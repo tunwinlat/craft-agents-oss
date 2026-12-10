@@ -44,7 +44,11 @@ test('pilot login requires Craft auth and same-origin POSTs; only the starter re
     expect(auth.status).toBe(200)
     const cookie = auth.headers.get('set-cookie')!.split(';')[0]!
     const page = await web.fetch(new Request(pagePath, { headers: { cookie } }))
-    expect(await page.text()).toContain('Sign in with ChatGPT')
+    const html = await page.text()
+    expect(html).toContain('Sign in with ChatGPT')
+    expect(html).toContain('<dialog id="device-dialog" aria-labelledby="dialog-title"')
+    expect(html).toContain('Preview sign-in')
+    expect(html).not.toContain('TEST-456')
     expect(page.headers.get('content-security-policy')).toContain("frame-ancestors 'none'")
     const post = (body: object, from = origin, authenticated = true) => web.fetch(new Request(`${origin}/api/codex-pilot`, {
       method: 'POST', headers: { origin: from, 'content-type': 'application/json', ...(authenticated ? { cookie } : {}) }, body: JSON.stringify(body),
