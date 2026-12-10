@@ -29,6 +29,7 @@ import { join } from 'node:path'
 import { readFileSync, existsSync } from 'node:fs'
 import { version as packageVersion } from '../package.json'
 import { enableDebug } from '@craft-agent/shared/utils/debug'
+import { setPowerShellValidatorRoot } from '@craft-agent/shared/agent'
 import { bootstrapServer, startHealthHttpServer, generateServerToken } from '@craft-agent/server-core/bootstrap'
 import { validateSession, createWebuiHandler, nodeHttpAdapter } from '@craft-agent/server-core/webui'
 import type { WebuiHandler } from '@craft-agent/server-core/webui'
@@ -94,6 +95,20 @@ function parseOptionalWebSocketUrl(name: string, value: string | undefined): str
 // In packaged mode, use CRAFT_BUNDLED_ASSETS_ROOT env or cwd.
 const bundledAssetsRoot = process.env.CRAFT_BUNDLED_ASSETS_ROOT
   ?? join(import.meta.dir, '..', '..', '..', '..')
+
+// Headless startup never runs Electron's validator initialization. Prefer
+// packaged resources when present; source deployments ship the parser in shared.
+const powerShellValidatorRoot = [
+  process.env.CRAFT_RESOURCES_PATH,
+  join(bundledAssetsRoot, 'resources'),
+  join(import.meta.dir, '..', '..', 'shared', 'src', 'agent'),
+].find((dir): dir is string => Boolean(dir && existsSync(join(dir, 'powershell-parser.ps1'))))
+if (powerShellValidatorRoot) {
+  setPowerShellValidatorRoot(powerShellValidatorRoot)
+  console.log('[server] PowerShell validator initialized')
+} else {
+  console.warn('[server] PowerShell parser resource missing; tool validation may reject PowerShell commands')
+}
 
 // TLS configuration — when cert + key paths are provided, server listens on wss://
 let tls: WsRpcTlsOptions | undefined
@@ -312,7 +327,10 @@ const healthServer = await startHealthHttpServer({
 
 const serverProto = instance.protocol === 'wss' ? 'https' : 'http'
 console.log(`CRAFT_SERVER_URL=${instance.protocol}://${instance.host}:${instance.port}`)
-console.log(`CRAFT_SERVER_TOKEN=${instance.token}`)
+// A managed service can supply the token via a private file without journaling it.
+if (process.env.CRAFT_PRINT_SERVER_TOKEN !== '0') {
+  console.log(`CRAFT_SERVER_TOKEN=${instance.token}`)
+}
 if (webuiHandler) {
   console.log(`CRAFT_WEBUI_URL=${serverProto}://0.0.0.0:${instance.port}`)
 }

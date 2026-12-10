@@ -63,6 +63,23 @@ describe('PiAgent Guarded mode', () => {
     expect(sent.find(m => m.type === 'pre_tool_use_response')).toMatchObject({ action: 'block', reason: 'The turn was stopped.' })
   })
 
+  it('answers the worker with a block if pre-tool validation throws', async () => {
+    const { agent, sent } = createAgent()
+    ;(agent as any).emitAutomationEvent = async () => { throw new Error('validator failed') }
+    try {
+      ;(agent as any).handleLine(JSON.stringify({ ...pushRequest, type: 'pre_tool_use_request' }))
+      await Bun.sleep(0)
+      expect(sent).toEqual([{
+        type: 'pre_tool_use_response',
+        requestId: 'req-1',
+        action: 'block',
+        reason: 'Tool validation failed before execution. Check the server logs for details.',
+      }])
+    } finally {
+      agent.destroy()
+    }
+  })
+
   it('never asks in Execute mode', async () => {
     initializeModeState(SESSION, 'allow-all')
     const { agent, sent } = createAgent()

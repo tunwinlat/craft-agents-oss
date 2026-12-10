@@ -21,6 +21,7 @@ interface SpawnedServer {
   url: string
   token: string
   healthPort: number
+  powerShellValidatorReady: boolean
   proc: Subprocess
   stop: () => Promise<void>
 }
@@ -50,11 +51,13 @@ async function spawnTestServer(extraEnv?: Record<string, string>): Promise<Spawn
 
     let url = ''
     let buffer = ''
+    let powerShellValidatorReady = false
 
     const processLines = () => {
       const lines = buffer.split('\n')
       buffer = lines.pop() ?? ''
       for (const line of lines) {
+        if (line === '[server] PowerShell validator initialized') powerShellValidatorReady = true
         if (line.startsWith('CRAFT_SERVER_URL=')) {
           url = line.slice('CRAFT_SERVER_URL='.length).trim()
         }
@@ -64,6 +67,7 @@ async function spawnTestServer(extraEnv?: Record<string, string>): Promise<Spawn
             url,
             token,
             healthPort: 0, // health port not printed; we skip health test if 0
+            powerShellValidatorReady,
             proc,
             stop: async () => {
               proc.kill('SIGTERM')
@@ -134,8 +138,9 @@ describe('headless server smoke test', () => {
     }
   })
 
-  it('accepts valid token handshake', async () => {
+  it('initializes shell validation before accepting authenticated clients', async () => {
     server = await spawnTestServer()
+    expect(server.powerShellValidatorReady).toBe(true)
     const ws = await connectWs(server.url, server.token)
     expect(ws.readyState).toBe(WebSocket.OPEN)
     ws.close()
