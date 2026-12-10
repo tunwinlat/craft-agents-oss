@@ -137,8 +137,8 @@ describe('startWebuiHttpServer', () => {
     expect(res.headers.get('set-cookie')).toContain('Secure')
   })
 
-  it('derives a browser-facing websocket URL from forwarded public host headers', async () => {
-    const { baseUrl } = await createServer({ wsProtocol: 'wss', wsPort: 9100 })
+  it('uses wss for an HTTPS proxy in front of a plaintext upstream', async () => {
+    const { baseUrl } = await createServer({ wsProtocol: 'ws', wsPort: 9100 })
 
     const authRes = await fetch(`${baseUrl}/api/auth`, {
       method: 'POST',

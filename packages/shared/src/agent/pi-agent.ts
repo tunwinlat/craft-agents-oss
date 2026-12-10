@@ -996,15 +996,26 @@ export class PiAgent extends BaseAgent {
         this.handleSubprocessEvent(msg.event as Record<string, unknown>);
         break;
 
-      case 'pre_tool_use_request':
-        // Subprocess needs permission check + transforms before tool execution
-        this.handlePreToolUseRequest(msg as {
+      case 'pre_tool_use_request': {
+        // The subprocess awaits a response even when local validation throws.
+        // Fail closed so it can report a tool error instead of stalling the turn.
+        const request = msg as {
           requestId: string;
           toolName: string;
           toolCallId?: string;
           input: Record<string, unknown>;
+        };
+        void this.handlePreToolUseRequest(request).catch((error: unknown) => {
+          this.debug(`PreToolUse failed for ${request.toolName} (${request.requestId}): ${error instanceof Error ? error.message : 'Unknown error'}`);
+          this.send({
+            type: 'pre_tool_use_response',
+            requestId: request.requestId,
+            action: 'block',
+            reason: 'Tool validation failed before execution. Check the server logs for details.',
+          });
         });
         break;
+      }
 
       case 'large_result_gate_request':
         // Subprocess asks whether a large tool result needs a summary (toggle `largeResults`)
