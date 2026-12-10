@@ -1,0 +1,72 @@
+import { afterEach, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { CodexAppServerClient } from './app-server-client.ts';
+
+let home: string | undefined;
+let client: CodexAppServerClient | undefined;
+
+afterEach(() => {
+  client?.close();
+  if (home) rmSync(home, { recursive: true, force: true });
+  client = undefined;
+  home = undefined;
+});
+
+async function startFixture() {
+  home = mkdtempSync(join(tmpdir(), 'craft-codex-rpc-test-'));
+  const executable = join(home, 'codex');
+  writeFileSync(executable, `#!${process.execPath}\n${String.raw`
+import { createInterface } from 'node:readline';
+const send = value => console.log(JSON.stringify(value));
+let initialized = false;
+let checkId;
+createInterface({ input: process.stdin }).on('line', line => {
+  const message = JSON.parse(line);
+  const { id, method } = message;
+  if (method === 'initialize') send({ id, result: {} });
+  if (method === 'initialized') initialized = true;
+  if (method === 'check') {
+    checkId = id;
+    send({ id: 'approval-id', method: 'item/permissions/requestApproval', params: {} });
+  }
+  if (id === 'approval-id') send({ id: checkId, result: {
+    initialized, denied: message.error?.code === -32601, home: process.env.CODEX_HOME,
+  } });
+  if (method === 'fail') send({ id, error: { code: -32602, message: 'fixture unredacted secret' } });
+  if (method === 'notify') {
+    const msg = JSON.stringify({ method: 'fixture/event', params: { ok: true } });
+    process.stdout.write(msg.slice(0, 8));
+    setTimeout(() => { process.stdout.write(msg.slice(8) + '\n'); send({ id, result: true }); }, 5);
+  }
+  if (method === 'bad-line') console.log('not a JSON line');
+});
+`}`, { mode: 0o700 });
+  client = await CodexAppServerClient.start({ executable, cwd: home, env: { CODEX_HOME: home } });
+  return client;
+}
+
+test('initializes stdio, uses the supplied profile, and refuses server permission requests', async () => {
+  const rpc = await startFixture();
+  expect(await rpc.request('check')).toEqual({ initialized: true, denied: true, home });
+});
+
+test('redacts arbitrary server error messages', async () => {
+  const rpc = await startFixture();
+  await expect(rpc.request('fail')).rejects.toThrow('Codex fail failed (RPC -32602)');
+});
+
+test('dispatches partial JSONL notifications and rejects responses on malformed input', async () => {
+  const rpc = await startFixture();
+  const received: unknown[] = [];
+  const off = rpc.onNotification((method, params) => received.push([method, params]));
+  expect(await rpc.request('notify')).toBe(true);
+  expect(received).toEqual([['fixture/event', { ok: true }]]);
+  off();
+  await expect(rpc.request('bad-line')).rejects.toThrow('Codex app-server disconnected');
+});
+
+test('never resolves a global codex executable', async () => {
+  await expect(CodexAppServerClient.start({ executable: 'codex', cwd: tmpdir(), env: {} })).rejects.toThrow('absolute paths');
+});
