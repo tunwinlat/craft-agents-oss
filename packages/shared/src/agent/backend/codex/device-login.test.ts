@@ -4,11 +4,17 @@ import { startCodexDeviceLogin } from './device-login.ts';
 function fakeRpc(overrides: Record<string, unknown> = {}, beforeStartReply?: (emit: ReturnType<typeof makeEmitter>) => void) {
   const listeners = new Set<(method: string, params: unknown) => void>();
   const emit = makeEmitter(listeners);
+  const closeListeners = new Set<() => void>();
   const calls: { method: string; params?: object }[] = [];
   return {
     calls,
     emit,
-    listenerCount: () => listeners.size,
+    listenerCount: () => listeners.size + closeListeners.size,
+    onClose(listener: () => void) {
+      closeListeners.add(listener);
+      return () => { closeListeners.delete(listener); };
+    },
+    close() { for (const listener of closeListeners) listener(); },
     async request(method: string, params?: object) {
       calls.push({ method, params });
       if (method === 'account/login/cancel') return { status: 'canceled' };
@@ -40,7 +46,7 @@ describe('Codex device-code login', () => {
     expect(flow.userCode).toBe('TEST-123');
     rpc.emit('other-login');
     rpc.emit('native-login', true, 'account/updated');
-    expect(rpc.listenerCount()).toBe(1);
+    expect(rpc.listenerCount()).toBe(2);
     rpc.emit('native-login');
     expect(await flow.completion).toBe('connected');
     expect(rpc.listenerCount()).toBe(0);
@@ -68,6 +74,14 @@ describe('Codex device-code login', () => {
     await Bun.sleep(20);
     expect(await flow.completion).toBe('expired');
     expect(rpc.calls.at(-1)?.method).toBe('account/login/cancel');
+    expect(rpc.listenerCount()).toBe(0);
+  });
+
+  test('reports the end of an attempt if the runtime disconnects', async () => {
+    const rpc = fakeRpc();
+    const flow = await startCodexDeviceLogin(rpc);
+    rpc.close();
+    expect(await flow.completion).toBe('failed');
     expect(rpc.listenerCount()).toBe(0);
   });
 

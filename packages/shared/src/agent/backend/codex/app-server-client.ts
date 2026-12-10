@@ -40,6 +40,9 @@ export class CodexAppServerClient {
   private closed = false;
   private readonly pending = new Map<number, PendingRequest>();
   private readonly listeners = new Set<NotificationListener>();
+  private readonly closeListeners = new Set<() => void>();
+
+  get isClosed(): boolean { return this.closed; }
 
   private constructor(private readonly child: ChildProcessWithoutNullStreams) {
     child.stdout.setEncoding('utf8').on('data', (chunk: string) => this.receive(chunk));
@@ -100,9 +103,21 @@ export class CodexAppServerClient {
     return () => this.listeners.delete(listener);
   }
 
+  onClose(listener: () => void): () => void {
+    if (this.closed) {
+      queueMicrotask(listener);
+      return () => {};
+    }
+    this.closeListeners.add(listener);
+    return () => this.closeListeners.delete(listener);
+  }
+
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    const closeListeners = [...this.closeListeners];
+    this.closeListeners.clear();
+    for (const listener of closeListeners) queueMicrotask(listener);
     this.buffer = '';
     this.listeners.clear();
     for (const pending of this.pending.values()) pending.reject(new Error('Codex app-server disconnected'));

@@ -1,6 +1,7 @@
 interface AccountRpc {
   request(method: string, params?: object, timeoutMs?: number): Promise<unknown>;
   onNotification(listener: (method: string, params: unknown) => void): () => void;
+  onClose?(listener: () => void): () => void;
 }
 
 export type CodexLoginOutcome = 'connected' | 'failed' | 'canceled' | 'expired';
@@ -32,6 +33,7 @@ export async function startCodexDeviceLogin(rpc: AccountRpc, maxWaitMs = MAX_WAI
   let loginId: string | undefined;
   let settled = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let unsubscribeClose: (() => void) | undefined;
   let resolveCompletion!: (outcome: CodexLoginOutcome) => void;
   // Notifications can arrive in the same stdout read as the start response.
   const early = new Map<string, CodexLoginOutcome>();
@@ -41,6 +43,7 @@ export async function startCodexDeviceLogin(rpc: AccountRpc, maxWaitMs = MAX_WAI
     settled = true;
     clearTimeout(timer);
     unsubscribe();
+    unsubscribeClose?.();
     early.clear();
     resolveCompletion(outcome);
   }
@@ -52,6 +55,7 @@ export async function startCodexDeviceLogin(rpc: AccountRpc, maxWaitMs = MAX_WAI
     if (loginId === event.loginId) settle(outcome);
     else if (!loginId && early.size < 8) early.set(event.loginId, outcome);
   });
+  unsubscribeClose = rpc.onClose?.(() => settle('failed'));
   async function stop(outcome: 'canceled' | 'expired') {
     if (settled) return;
     settle(outcome);
@@ -63,6 +67,7 @@ export async function startCodexDeviceLogin(rpc: AccountRpc, maxWaitMs = MAX_WAI
       throw new Error('Codex did not start a ChatGPT device-code login');
     }
     loginId = reply.loginId;
+    if (settled) throw new Error('Codex app-server disconnected during sign-in');
     const verificationUrl = checkVerificationUrl(reply.verificationUrl);
     if (typeof reply.userCode !== 'string' || !/^[A-Z0-9-]{4,32}$/i.test(reply.userCode)) {
       throw new Error('Codex returned an invalid one-time code');

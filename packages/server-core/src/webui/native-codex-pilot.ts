@@ -8,7 +8,7 @@ const API_PATH = '/api/codex-pilot'
 const PRIVATE_HEADERS = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff' }
 
 type Json = Record<string, unknown>
-type Rpc = Pick<CodexAppServerClient, 'request' | 'onNotification' | 'close'>
+type Rpc = Pick<CodexAppServerClient, 'request' | 'onNotification' | 'close'> & Partial<Pick<CodexAppServerClient, 'isClosed' | 'onClose'>>
 type PublicAccount = { plan: string | null; workspace: string | null }
 type Attempt = { id: string; status: 'waiting' | CodexLoginOutcome; cancel(): Promise<void> }
 
@@ -54,8 +54,14 @@ export function createNativeCodexPilot(options: {
 
   async function session(): Promise<Rpc> {
     if (disposed) throw new Error('Codex pilot is unavailable')
-    if (!connection) connection = options.openClient().catch(error => { connection = undefined; throw error })
-    return connection
+    for (let tries = 0; tries < 2; tries++) {
+      if (!connection) connection = options.openClient().catch(error => { connection = undefined; throw error })
+      const candidate = connection
+      const rpc = await candidate
+      if (!rpc.isClosed) return rpc
+      if (connection === candidate) connection = undefined
+    }
+    throw new Error('The native Codex runtime is not staying up')
   }
 
   async function account(): Promise<PublicAccount | null> {
@@ -131,7 +137,7 @@ function pilotPage(): Response {
 <style nonce="${nonce}">:root{color-scheme:light dark}body{max-width:36rem;margin:10vh auto;padding:0 1.25rem;font:1rem/1.5 system-ui}h1{line-height:1.15}button,a{font:inherit}button{padding:.55rem .8rem;cursor:pointer}code{font-size:1.5rem;letter-spacing:.08em}#status{min-height:2lh}[hidden]{display:none!important}section{margin-top:1rem;padding:1rem;border:1px solid GrayText;border-radius:.6rem}</style></head>
 <body><main><p>Craft Agents · Staging</p><h1>ChatGPT / Codex (native)</h1><p>This pilot connects your ChatGPT account to the bundled Codex runtime. It does not change your Pi connection or start a session.</p>
 <p id="status" role="status" aria-live="polite">Checking connection…</p>
-<button id="start" hidden>Sign in with ChatGPT</button> <button id="disconnect" hidden>Disconnect Codex</button>
+<button id="start" hidden>Sign in with ChatGPT</button> <button id="disconnect" hidden>Disconnect Codex</button> <button id="retry" hidden>Retry connection</button>
 <section id="flow" hidden><h2>Verify on OpenAI</h2><p>Enter this one-time code on OpenAI’s page. Don’t share it in chat.</p><p><code id="code"></code></p>
 <p><a id="verify" target="_blank" rel="noopener noreferrer">Open OpenAI verification page ↗</a></p><button id="cancel">Cancel sign-in</button></section>
 </main>
@@ -139,6 +145,7 @@ function pilotPage(): Response {
 const status = document.querySelector('#status');
 const start = document.querySelector('#start');
 const disconnect = document.querySelector('#disconnect');
+const retry = document.querySelector('#retry');
 const flow = document.querySelector('#flow');
 const verify = document.querySelector('#verify');
 const code = document.querySelector('#code');
@@ -186,7 +193,14 @@ disconnect.addEventListener('click', async () => {
   if (!confirm('Disconnect the native Codex account in this staging pilot?')) return;
   try { showAccount((await request('disconnect')).account); } catch (error) { status.textContent = error.message; }
 });
-request('account').then(result => showAccount(result.account)).catch(error => { status.textContent = error.message; });
+async function loadAccount() {
+  retry.hidden = true;
+  status.textContent = 'Checking connection…';
+  try { showAccount((await request('account')).account); }
+  catch (error) { status.textContent = error.message; retry.hidden = false; }
+}
+retry.addEventListener('click', loadAccount);
+void loadAccount();
 </script></body></html>`
   return new Response(page, { headers: {
     ...PRIVATE_HEADERS,
