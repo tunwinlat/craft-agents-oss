@@ -24,6 +24,7 @@ import { generateCallbackPage } from '@craft-agent/shared/auth'
 import type { PlatformServices } from '../runtime/platform'
 import type { IOAuthFlowStore } from '../handlers/oauth-flow-store-interface'
 import type { ISessionManager } from '../handlers/session-manager-interface'
+import type { NativeCodexPilot } from './native-codex-pilot'
 
 // ---------------------------------------------------------------------------
 // MIME types for static file serving
@@ -141,6 +142,8 @@ export interface WebuiHandlerOptions {
   logger: PlatformServices['logger']
   /** OAuth callback deps — when provided, enables /api/oauth/callback route. */
   oauthCallbackDeps?: OAuthCallbackDeps
+  /** Explicitly enabled only by the isolated native Codex staging launcher. */
+  nativeCodexPilot?: NativeCodexPilot
   /**
    * Trusted proxy IPs/CIDRs. When set, proxy headers (x-forwarded-for, x-forwarded-proto)
    * are only trusted from these sources. When empty/unset, proxy headers are ignored
@@ -386,6 +389,10 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
       return Response.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
+    if (options.nativeCodexPilot?.matches(path)) {
+      return options.nativeCodexPilot.handleAuthenticated(req)
+    }
+
     // ── Serve SPA static files ──
     if (path !== '/') {
       const file = Bun.file(join(webuiDir, path))
@@ -409,7 +416,10 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
 
   return {
     fetch,
-    dispose: () => clearInterval(cleanupTimer),
+    dispose: () => {
+      clearInterval(cleanupTimer)
+      options.nativeCodexPilot?.dispose()
+    },
     setOAuthCallbackDeps: (deps: OAuthCallbackDeps) => {
       options.oauthCallbackDeps = deps
     },
