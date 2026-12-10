@@ -150,8 +150,8 @@
     "@dnd-kit/dom": "^0.4.0-beta-20260227032529",
     "@dnd-kit/helpers": "^0.4.0-beta-20260227032529",
     "@github/copilot-sdk": "^0.1.23",
-    "@earendil-works/pi-ai": "1.6.1",
-    "@earendil-works/pi-coding-agent": "1.6.1",
+    "@earendil-works/pi-ai": "1.9.0",
+    "@earendil-works/pi-coding-agent": "1.9.0",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "@radix-ui/react-avatar": "^1.1.11",
     "@radix-ui/react-collapsible": "^1.1.12",
@@ -219,6 +219,6 @@
     "@img/sharp-libvips-linux-x64": "1.2.4"
   },
   "patchedDependencies": {
-    "@earendil-works/pi-ai@1.6.1": "patches/@earendil-works%2Fpi-ai@1.6.1.patch"
+    "@earendil-works/pi-ai@1.9.0": "patches/@earendil-works%2Fpi-ai@1.9.0.patch"
   }
 }
