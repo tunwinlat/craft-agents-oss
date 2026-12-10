@@ -102,7 +102,7 @@ export function resolveWebSocketUrl(
 
   const host = getRequestHost(req)
   if (host) {
-    return `${wsProtocol}://${formatHostWithPort(host, wsPort)}`
+    return `${getRequestProto(req) === 'https' ? 'wss' : wsProtocol}://${formatHostWithPort(host, wsPort)}`
   }
 
   return `${wsProtocol}://127.0.0.1:${wsPort}`

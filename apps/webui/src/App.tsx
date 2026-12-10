@@ -82,7 +82,12 @@ export default function App() {
         throw new Error(`Failed to fetch config: ${configRes.status}`)
       }
 
-      const { wsUrl } = await configRes.json() as { wsUrl: string }
+      const config = await configRes.json() as { wsUrl: string }
+      // Embedded deployments can proxy HTTP and RPC on the same public origin.
+      // Use the browser's port in that mode, not the backend listener's port.
+      const wsUrl = import.meta.env.VITE_CRAFT_WEBUI_SAME_ORIGIN === 'true'
+        ? window.location.origin.replace(/^http/, 'ws')
+        : config.wsUrl
       if (!wsUrl) throw new Error('Server did not return a WebSocket URL')
 
       // 2. Determine workspace — check URL params first
