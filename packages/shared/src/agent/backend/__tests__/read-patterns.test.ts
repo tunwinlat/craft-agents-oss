@@ -9,7 +9,9 @@
  */
 import { describe, it, expect } from 'bun:test';
 import { parseReadCommand } from '../read-patterns.ts';
-import { looksLikePowerShell, isPowerShellAvailable } from '../../powershell-validator.ts';
+import { looksLikePowerShell, isPowerShellAvailable, setPowerShellValidatorRoot } from '../../powershell-validator.ts';
+
+setPowerShellValidatorRoot(new URL('../../', import.meta.url).pathname);
 
 // ============================================================
 // Bash Read Commands

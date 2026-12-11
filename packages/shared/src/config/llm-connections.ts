@@ -765,9 +765,12 @@ export function preferredModelRank(id: string, preferred: readonly string[]): nu
  */
 export function sortPiModelsByPreference<T extends { id: string }>(models: readonly T[], piAuthProvider?: string): T[] {
   const preferred = (piAuthProvider && PI_PREFERRED_DEFAULTS[toPiProviderId(piAuthProvider)]) || [];
-  if (preferred.length === 0) return [...models];
   // Unranked entries sort after every preferred model, keeping the SDK's catalog order.
   const rank = (id: string): number => {
+    // Keep specialized healthcare variants available in the catalog, but out
+    // of the default-model prefix where they would displace general models.
+    if (id.endsWith('-healthcare')) return preferred.length + 1;
+    if (preferred.length === 0) return 0;
     const r = preferredModelRank(id, preferred)
     return r < 0 ? preferred.length : r
   }
