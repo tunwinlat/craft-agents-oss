@@ -222,6 +222,14 @@ export const RPC_CHANNELS = {
     LOGOUT: 'copilot:logout',
     DEVICE_CODE: 'copilot:deviceCode',
   },
+  // Native Codex (ChatGPT sign-in for the bundled Codex runtime; device-code flow)
+  codex: {
+    START_OAUTH: 'codex:startOAuth',
+    CANCEL_OAUTH: 'codex:cancelOAuth',
+    GET_AUTH_STATUS: 'codex:getAuthStatus',
+    LOGOUT: 'codex:logout',
+    DEVICE_CODE: 'codex:deviceCode',
+  },
   settings: {
     SETUP_LLM_CONNECTION: 'settings:setupLlmConnection',
     TEST_LLM_CONNECTION_SETUP: 'settings:testLlmConnectionSetup',

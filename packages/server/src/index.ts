@@ -35,7 +35,7 @@ import { validateSession, createWebuiHandler, nodeHttpAdapter, createNativeCodex
 import type { WebuiHandler } from '@craft-agent/server-core/webui'
 import { getCredentialManager } from '@craft-agent/shared/credentials'
 import { getWorkspaces, loadStoredConfig, saveConfig } from '@craft-agent/shared/config'
-import { NATIVE_CODEX_SESSION_DISABLED_FEATURES, setNativeCodexHost } from '@craft-agent/shared/agent/codex'
+import { nativeCodexProfileDir } from '@craft-agent/shared/agent/codex'
 import { CONFIG_DIR } from '@craft-agent/shared/config/paths'
 import { createMessagingBootstrap, type MessagingBootstrapHandle } from '@craft-agent/messaging-gateway'
 
@@ -138,7 +138,7 @@ const serverToken = process.env.CRAFT_SERVER_TOKEN
 const nativeCodexBeta = (() => {
   if (process.env.CRAFT_NATIVE_CODEX_BETA !== '1') return undefined
   const executable = process.env.CRAFT_CODEX_PILOT_BINARY
-  const profileDir = process.env.CRAFT_CODEX_PILOT_PROFILE
+  const profileDir = nativeCodexProfileDir(CONFIG_DIR)
   const fixtureDir = process.env.CRAFT_CODEX_PILOT_FIXTURE
   const publicOrigin = process.env.CRAFT_CODEX_PILOT_ORIGIN
   const builtPage = webuiDir && join(webuiDir, 'native-codex.html')
@@ -148,18 +148,9 @@ const nativeCodexBeta = (() => {
       !publicOrigin || (process.env.CRAFT_RPC_HOST ?? '127.0.0.1') !== '127.0.0.1') {
     throw new Error('Native Codex beta needs a built Web UI, bundled binary, isolated profile and fixture, HTTPS origin, and loopback listener')
   }
-  // Full Craft sessions: one app-server per session, in its real working directory.
-  const normalSessionsEnabled = process.env.CRAFT_NATIVE_CODEX_NORMAL_SESSIONS === '1'
-  if (normalSessionsEnabled) {
-    const runtimeDir = dirname(executable)
-    const bundledPath = join(dirname(runtimeDir), 'codex-path')
-    setNativeCodexHost({
-      executable,
-      profileDir,
-      pathDirs: [runtimeDir, ...(existsSync(bundledPath) ? [bundledPath] : [])],
-      disabledFeatures: NATIVE_CODEX_SESSION_DISABLED_FEATURES,
-    })
-  }
+  // Ordinary sessions are configured in bootstrapServer (bundled runtime, Craft-owned profile);
+  // this beta page shares that profile and offers its sign-in as a shortcut.
+  const normalSessionsEnabled = true
   const pilot = createNativeCodexPilot({
     publicOrigin,
     builtPage,

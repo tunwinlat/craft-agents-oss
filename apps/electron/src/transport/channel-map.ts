@@ -20,6 +20,12 @@ export const CHANNEL_MAP = {
   // Session management
   getSessions: invoke(RPC_CHANNELS.sessions.GET),
   getUnreadSummary: invoke(RPC_CHANNELS.sessions.GET_UNREAD_SUMMARY),
+  // Native Codex sign-in
+  startCodexOAuth: invoke(RPC_CHANNELS.codex.START_OAUTH),
+  cancelCodexOAuth: invoke(RPC_CHANNELS.codex.CANCEL_OAUTH),
+  getCodexAuthStatus: invoke(RPC_CHANNELS.codex.GET_AUTH_STATUS),
+  logoutCodex: invoke(RPC_CHANNELS.codex.LOGOUT),
+  onCodexDeviceCode: listener(RPC_CHANNELS.codex.DEVICE_CODE),
   getProviderUsage: invoke(RPC_CHANNELS.sessions.GET_PROVIDER_USAGE),
   markAllSessionsRead: invoke(RPC_CHANNELS.sessions.MARK_ALL_READ),
   getSessionMessages: invoke(RPC_CHANNELS.sessions.GET_MESSAGES),

@@ -144,14 +144,11 @@ describe('native Codex routing', () => {
       hostRuntime,
     });
     try {
-      setNativeCodexHost(TEST_CODEX_HOST);
+      // Availability follows the bundled runtime only (no feature flag).
       delete process.env.CRAFT_NATIVE_CODEX_BETA;
-      expect(isProviderAvailable('codex')).toBe(false);
-      expect(create).toThrow('Native Codex beta is disabled');
-      process.env.CRAFT_NATIVE_CODEX_BETA = '1';
       setNativeCodexHost(undefined);
       expect(isProviderAvailable('codex')).toBe(false);
-      expect(create).toThrow('Native Codex runtime is not configured');
+      expect(create).toThrow('The Codex runtime is not available on this server.');
       setNativeCodexHost(TEST_CODEX_HOST);
       expect(isProviderAvailable('codex')).toBe(true);
       const agent = create();
@@ -206,7 +203,7 @@ describe('native Codex routing', () => {
     expect(result.exitCode).toBe(0);
     expect(JSON.parse(result.stdout.toString())).toEqual({
       routes: [['codex', 'none', 'codex/auto'], ['pi', 'oauth', 'pi/gpt-6.2-sol'], ['anthropic', 'api_key', 'claude-sonnet-4-6']],
-      unavailable: { success: false, error: 'Native Codex beta is disabled on this host.' },
+      unavailable: { success: false, error: 'The Codex runtime is not available on this server.' },
       missing: 'Native Codex connection not found: deleted-native-slug',
     });
   });

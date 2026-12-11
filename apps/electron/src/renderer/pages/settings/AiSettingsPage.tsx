@@ -15,7 +15,7 @@ import { Button, IconButton } from '@/components/ui/button'
 import { HeaderMenu } from '@/components/ui/HeaderMenu'
 import { routes } from '@/lib/navigate'
 import { isWebUI } from '@/lib/platform'
-import { X, MoreHorizontal, Pencil, Trash2, Star, ChevronDown, ChevronRight, CheckCircle2, AlertTriangle, RefreshCcw, Settings2, MessageSquareMore, Zap, Clock, Check, Plus } from 'lucide-react'
+import { X, MoreHorizontal, Pencil, Trash2, Star, ChevronDown, ChevronRight, CheckCircle2, AlertTriangle, RefreshCcw, Settings2, MessageSquareMore, Zap, Clock, Check, Plus, LogOut } from 'lucide-react'
 import type { CredentialHealthStatus, CredentialHealthIssue } from '../../../shared/types'
 import { Spinner, FullscreenOverlayBase, Tooltip, TooltipTrigger, TooltipContent, AnimatedCollapsibleContent } from '@craft-agent/ui'
 import { useSetAtom } from 'jotai'
@@ -271,7 +271,7 @@ function ConnectionRow({ connection, isLastConnection, onRenameClick, onDelete, 
     const provider = connection.providerType || connection.type
     const isSubscription = connection.authType === 'oauth'
     switch (provider) {
-      case 'codex': parts.push(t('model.codexAuto')); break
+      case 'codex': parts.push('ChatGPT Codex'); break
       case 'anthropic': parts.push(isSubscription ? 'Anthropic Subscription' : 'Anthropic API'); break
       case 'pi': {
         // Show upstream provider name for API key connections (e.g. "Google AI Studio")
@@ -372,7 +372,7 @@ function ConnectionRow({ connection, isLastConnection, onRenameClick, onDelete, 
               <span>{t("settings.ai.setAsDefault")}</span>
             </StyledDropdownMenuItem>
           )}
-          {connection.providerType === 'codex' ? null : connection.authType === 'oauth' ? (
+          {connection.providerType === 'codex' || connection.authType === 'oauth' ? (
             <StyledDropdownMenuItem onClick={() => runAfterMenuClose(onReauthenticate)}>
               <RefreshCcw className="h-3.5 w-3.5" />
               <span>{t("settings.ai.reAuthenticate")}</span>
@@ -390,7 +390,13 @@ function ConnectionRow({ connection, isLastConnection, onRenameClick, onDelete, 
             <CheckCircle2 className="h-3.5 w-3.5" />
             <span>{t("settings.ai.validateConnection")}</span>
           </StyledDropdownMenuItem>
-          {connection.providerType !== 'codex' && (() => {
+          {connection.providerType === 'codex' && (
+            <StyledDropdownMenuItem onClick={() => { void window.electronAPI.logoutCodex().then(() => onValidate()) }}>
+              <LogOut className="h-3.5 w-3.5" />
+              <span>Sign out of ChatGPT</span>
+            </StyledDropdownMenuItem>
+          )}
+          {(() => {
             const currentBehavior = resolveMidStreamBehavior(connection)
             return (
               <DropdownMenuSub>
@@ -875,18 +881,6 @@ function ChatStartersSection({ workspaceId, onSettingsChange }: ChatStartersSect
 export default function AiSettingsPage() {
   const { t } = useTranslation()
   const { llmConnections, refreshLlmConnections, activeWorkspaceId } = useAppShellContext()
-  const [nativeCodexPilot, setNativeCodexPilot] = useState(false)
-
-  useEffect(() => {
-    if (!isWebUI) return
-    const controller = new AbortController()
-    void fetch('/api/config', { credentials: 'same-origin', signal: controller.signal })
-      .then(response => response.ok ? response.json() : null)
-      .then(config => {
-        if (!controller.signal.aborted && config?.nativeCodexPilot === true) setNativeCodexPilot(true)
-      }).catch(() => { /* The beta entry stays hidden if config is unavailable. */ })
-    return () => controller.abort()
-  }, [])
 
   // API Setup overlay state
   const [showApiSetup, setShowApiSetup] = useState(false)
@@ -1082,6 +1076,13 @@ export default function AiSettingsPage() {
   const handleReauthenticateConnection = useCallback((connection: LlmConnectionWithStatus) => {
     openApiSetup(connection.slug)
     apiSetupOnboarding.reset()
+
+    // Native Codex: sign out of the Codex profile, then run the ChatGPT device sign-in again.
+    if (connection.providerType === 'codex') {
+      void window.electronAPI.logoutCodex().catch(() => undefined)
+        .then(() => apiSetupOnboarding.handleStartOAuth('codex_native', connection.slug))
+      return
+    }
 
     if (connection.authType === 'oauth') {
       const method = connection.providerType === 'pi'
@@ -1697,14 +1698,6 @@ export default function AiSettingsPage() {
           </Button>
         </div>
       </SettingsSection>
-
-      {nativeCodexPilot && (
-        <SettingsSection title="Native Codex beta" description="Try the native Codex connection separately from your existing AI connections.">
-          <Button asChild variant="secondary" size="md">
-            <a href="/native-codex.html" target="_blank" rel="noopener noreferrer">Open Native Codex beta</a>
-          </Button>
-        </SettingsSection>
-      )}
 
       {/* Performance */}
       <SettingsSection title={t("settings.ai.performance")} description={t("settings.ai.performanceDesc")}>

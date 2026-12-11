@@ -3,8 +3,7 @@ import { getNativeCodexConnectionError, type LlmConnection } from '../../../../c
 import type { ProviderDriver, StoredConnectionValidationResult } from '../driver-types.ts';
 
 export function getNativeCodexUnavailableReason(): string | undefined {
-  if (process.env.CRAFT_NATIVE_CODEX_BETA !== '1') return 'Native Codex beta is disabled on this host.';
-  if (!isNativeCodexRuntimeConfigured()) return 'Native Codex runtime is not configured on this host.';
+  if (!isNativeCodexRuntimeConfigured()) return 'The Codex runtime is not available on this server.';
 }
 
 /** Checks local routing readiness only. The Codex runtime verifies sign-in on use. */

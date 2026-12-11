@@ -62,6 +62,7 @@ export function CredentialsStep({
   const isClaudeOAuth = apiSetupMethod === 'claude_oauth'
   const isChatGptOAuth = apiSetupMethod === 'pi_chatgpt_oauth'
   const isCopilotOAuth = apiSetupMethod === 'pi_copilot_oauth'
+  const isCodexNative = apiSetupMethod === 'codex_native'
   const isAnthropicApiKey = apiSetupMethod === 'anthropic_api_key'
   const isPiApiKey = apiSetupMethod === 'pi_api_key'
   const isApiKey = isAnthropicApiKey || isPiApiKey
@@ -123,6 +124,70 @@ export function CredentialsStep({
           {status === 'success' && (
             <div className="rounded-md bg-success-tint text-success text-label p-3">
               {t("onboarding.credentials.chatGPTConnected")}
+            </div>
+          )}
+        </div>
+      </StepFormLayout>
+    )
+  }
+
+  // --- Native Codex sign-in (ChatGPT device flow) ---
+  if (isCodexNative) {
+    return (
+      <StepFormLayout
+        title={t("onboarding.credentials.connectCodex")}
+        description={t("onboarding.credentials.connectCodexDesc")}
+        actions={
+          <>
+            <BackButton onClick={onBack} disabled={status === 'validating'} />
+            <ContinueButton
+              onClick={() => onStartOAuth?.()}
+              className="gap-2"
+              loading={status === 'validating'}
+              loadingText={t("onboarding.credentials.waitingForAuth")}
+            >
+              <ExternalLink className="size-4" />
+              {t("onboarding.credentials.signInCodex")}
+            </ContinueButton>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          {copilotDeviceCode ? (
+            <div className="rounded-lg bg-sunken p-4 text-label space-y-3">
+              <p className="text-secondary text-center">
+                {t("onboarding.credentials.enterCodeOnChatGPT")}
+              </p>
+              <div className="flex flex-col items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleCopyCode}
+                  className="text-title font-mono font-semibold tracking-widest text-foreground px-4 py-2 rounded-md bg-raised shadow-elev-1 hover:bg-fill-hover cursor-pointer"
+                >
+                  {copilotDeviceCode.userCode}
+                </button>
+                <span className={`text-label-sm text-tertiary flex items-center gap-1 transition-opacity ${copiedCode ? 'opacity-100' : 'opacity-0'}`}>
+                  <Check className="size-3" />
+                  {t("onboarding.credentials.copiedToClipboard")}
+                </span>
+              </div>
+              <p className="text-tertiary text-label-sm text-center">
+                {t("onboarding.credentials.browserOpenedChatGPT")}
+              </p>
+            </div>
+          ) : (
+            <div className="rounded-lg bg-sunken p-4 text-label text-secondary text-center">
+              <p>{t("onboarding.credentials.clickToSignInCodex")}</p>
+            </div>
+          )}
+          {status === 'error' && errorMessage && (
+            <div className="rounded-md bg-destructive-tint text-destructive text-label p-3 text-center">
+              {errorMessage}
+            </div>
+          )}
+          {status === 'success' && (
+            <div className="rounded-md bg-success-tint text-success text-label p-3 text-center">
+              {t("onboarding.credentials.codexConnected")}
             </div>
           )}
         </div>
