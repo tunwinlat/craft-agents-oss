@@ -31,6 +31,8 @@ export interface CodexAppServerOptions {
   cwd: string;
   /** Required explicit server-side environment; never inherit process.env. */
   env: NodeJS.ProcessEnv;
+  /** Opt in only when the caller needs version-pinned experimental wire fields. */
+  experimentalApi?: true;
 }
 
 /** Private stdio transport for the Codex app-server; does not expose a listener. */
@@ -68,6 +70,9 @@ export class CodexAppServerClient {
     try {
       await client.request('initialize', {
         clientInfo: { name: 'craft_agents', title: 'Craft Agents', version: '0.1.0' },
+        ...(options.experimentalApi === true && {
+          capabilities: { experimentalApi: true, requestAttestation: false },
+        }),
       });
       client.write({ method: 'initialized' });
       return client;
