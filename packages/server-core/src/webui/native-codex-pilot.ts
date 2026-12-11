@@ -2,14 +2,17 @@ import { randomUUID } from 'node:crypto'
 import { lstat, mkdir } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 import { renderNativeCodexPilotPage } from './native-codex-pilot-page'
+import { createNativeCodexChatPilot, NativeCodexPilotError, type NativeCodexTurn } from './native-codex-chat-pilot'
 import { CodexAppServerClient, startCodexDeviceLogin, type CodexLoginOutcome } from '@craft-agent/shared/agent/codex'
 
 const PILOT_PATH = '/codex-pilot'
+export const NATIVE_CODEX_APP_PATH = '/native-codex.html'
 const API_PATH = '/api/codex-pilot'
 const PRIVATE_HEADERS = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff' }
 
 type Json = Record<string, unknown>
-type Rpc = Pick<CodexAppServerClient, 'request' | 'onNotification' | 'close'> & Partial<Pick<CodexAppServerClient, 'isClosed' | 'onClose'>>
+type Rpc = Pick<CodexAppServerClient, 'request' | 'onNotification' | 'close'>
+  & Partial<Pick<CodexAppServerClient, 'isClosed' | 'onClose' | 'closeAndWait'>>
 type PublicAccount = { plan: string | null; workspace: string | null }
 type Attempt = { id: string; status: 'waiting' | CodexLoginOutcome; cancel(): Promise<void> }
 
@@ -26,6 +29,7 @@ function boundedText(value: unknown): string | null {
 }
 
 export interface NativeCodexPilot {
+  readonly hasBuiltApp: boolean
   matches(path: string): boolean
   handleAuthenticated(req: Request): Promise<Response>
   dispose(): void
@@ -41,10 +45,12 @@ export async function openIsolatedCodexProfile(executable: string, profile: stri
   return CodexAppServerClient.start({ executable, cwd: profile, env: { HOME: profile, CODEX_HOME: profile, PATH: '/usr/bin:/bin' } })
 }
 
-/** Authentication-only pilot; never starts a model turn or inherits Pi credentials. */
+/** Opt-in staging connection; the optional chat runner never falls back to Pi. */
 export function createNativeCodexPilot(options: {
   publicOrigin: string
   openClient: () => Promise<Rpc>
+  openTurn?: (resumeThreadId?: string) => Promise<NativeCodexTurn>
+  builtPage?: string
 }): NativeCodexPilot {
   const origin = new URL(options.publicOrigin)
   if (origin.origin !== options.publicOrigin || origin.protocol !== 'https:') throw new Error('The Codex pilot requires a canonical HTTPS origin')
@@ -52,6 +58,16 @@ export function createNativeCodexPilot(options: {
   let active: Attempt | undefined
   let busy = false
   let disposed = false
+  let lastAccount: PublicAccount | null = null
+  const chat = options.openTurn && createNativeCodexChatPilot(options.openTurn)
+
+  async function closeLoginClient() {
+    const pending = connection
+    connection = undefined
+    const rpc = await pending
+    if (rpc?.closeAndWait) await rpc.closeAndWait()
+    else rpc?.close()
+  }
 
   async function session(): Promise<Rpc> {
     if (disposed) throw new Error('Codex pilot is unavailable')
@@ -65,31 +81,62 @@ export function createNativeCodexPilot(options: {
     throw new Error('The native Codex runtime is not staying up')
   }
 
-  async function account(): Promise<PublicAccount | null> {
+  async function account(readDuringMutation = false): Promise<PublicAccount | null> {
+    if (chat?.isRunning || (busy && !readDuringMutation)) return lastAccount
     const rpc = await session()
     const result = object(await rpc.request('account/read', { refreshToken: false }))
     const account = object(result?.account)
-    if (account?.type !== 'chatgpt') return null
-    return { plan: boundedText(account.planType), workspace: boundedText(account.workspaceName) }
+    lastAccount = account?.type === 'chatgpt'
+      ? { plan: boundedText(account.planType), workspace: boundedText(account.workspaceName) }
+      : null
+    return lastAccount
   }
 
   async function handleAuthenticated(req: Request): Promise<Response> {
     const path = new URL(req.url).pathname
-    if (path === PILOT_PATH && req.method === 'GET') return renderNativeCodexPilotPage()
+    if (path === PILOT_PATH && req.method === 'GET') {
+      return options.builtPage ? Response.redirect(NATIVE_CODEX_APP_PATH, 302) : renderNativeCodexPilotPage()
+    }
+    if (path === NATIVE_CODEX_APP_PATH && req.method === 'GET' && options.builtPage) {
+      return new Response(Bun.file(options.builtPage), {
+        headers: {
+          ...PRIVATE_HEADERS, 'Content-Type': 'text/html; charset=utf-8',
+          'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+        },
+      })
+    }
     if (path !== API_PATH || req.method !== 'POST') return json({ error: 'Not found' }, 404)
     // Strict request origin and content type protect this authenticated mutation API from CSRF.
     if (req.headers.get('Origin') !== origin.origin || req.headers.get('Content-Type')?.split(';')[0]?.trim() !== 'application/json') {
       return json({ error: 'Invalid request origin or format' }, 403)
     }
     let body: Json | undefined
-    try { body = object(await req.json()) } catch { return json({ error: 'Invalid request' }, 400) }
+    try {
+      const input = await req.text()
+      if (input.length > 48_000) return json({ error: 'Request exceeds the staging limit' }, 413)
+      body = object(JSON.parse(input))
+    } catch { return json({ error: 'Invalid request' }, 400) }
     try {
       if (body?.action === 'account') return json({ account: await account() })
-      if (body?.action === 'start') {
-        if (busy || active?.status === 'waiting') return json({ error: 'A sign-in attempt is already running. Cancel it from its original tab or wait for it to expire.' }, 409)
+      if (body?.action === 'chat-start') {
+        if (!chat) return json({ error: 'Native Codex test chat is unavailable' }, 404)
+        if (busy || active?.status === 'waiting' || chat.isRunning) {
+          return json({ error: 'Another native Codex action is running.' }, 409)
+        }
         busy = true
         try {
-          if (await account()) return json({ error: 'Disconnect the existing native Codex account before starting another login.' }, 409)
+          if (!(await account(true))) return json({ error: 'Sign in to ChatGPT before starting a native test chat.' }, 409)
+          await closeLoginClient()
+          return json(chat.start(body))
+        } finally { busy = false }
+      }
+      if (body?.action === 'chat-poll' && chat) return json(chat.poll(body))
+      if (body?.action === 'chat-stop' && chat) return json(chat.stop(body))
+      if (body?.action === 'start') {
+        if (busy || chat?.isRunning || active?.status === 'waiting') return json({ error: 'A native Codex action is already running. Cancel it from its original tab or wait for it to finish.' }, 409)
+        busy = true
+        try {
+          if (await account(true)) return json({ error: 'Disconnect the existing native Codex account before starting another login.' }, 409)
           const flow = await startCodexDeviceLogin(await session())
           const attempt: Attempt = { id: randomUUID(), status: 'waiting', cancel: flow.cancel }
           active = attempt
@@ -104,28 +151,33 @@ export function createNativeCodexPilot(options: {
         return json({ status: active.status, ...(active.status === 'connected' ? { account: await account() } : {}) })
       }
       if (body?.action === 'disconnect') {
-        if (busy || active?.status === 'waiting') return json({ error: 'Cancel the pending sign-in first.' }, 409)
+        if (busy || chat?.isRunning || active?.status === 'waiting') return json({ error: 'Stop the pending native Codex action first.' }, 409)
         busy = true
         try {
           await (await session()).request('account/logout')
           active = undefined
+          lastAccount = null
+          chat?.reset()
           return json({ account: null })
         } finally { busy = false }
       }
       return json({ error: 'Invalid action' }, 400)
-    } catch {
+    } catch (error) {
+      if (error instanceof NativeCodexPilotError) return json({ error: error.message }, error.status)
       // Do not return raw Codex errors or response data to the browser or logs.
       return json({ error: 'Native Codex did not complete the request. If sign-in was blocked, check whether device-code sign-in is enabled in your ChatGPT security settings.' }, 502)
     }
   }
 
   return {
-    matches: path => path === PILOT_PATH || path === API_PATH,
+    hasBuiltApp: Boolean(options.builtPage),
+    matches: path => path === PILOT_PATH || path === API_PATH || (!!options.builtPage && path === NATIVE_CODEX_APP_PATH),
     handleAuthenticated,
     dispose() {
       disposed = true
+      chat?.dispose()
       void active?.cancel().catch(() => undefined)
-      void connection?.then(rpc => rpc.close(), () => undefined)
+      void closeLoginClient().catch(() => undefined)
     },
   }
 }

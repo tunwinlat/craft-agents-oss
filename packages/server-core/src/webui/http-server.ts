@@ -24,7 +24,7 @@ import { generateCallbackPage } from '@craft-agent/shared/auth'
 import type { PlatformServices } from '../runtime/platform'
 import type { IOAuthFlowStore } from '../handlers/oauth-flow-store-interface'
 import type { ISessionManager } from '../handlers/session-manager-interface'
-import type { NativeCodexPilot } from './native-codex-pilot'
+import { NATIVE_CODEX_APP_PATH, type NativeCodexPilot } from './native-codex-pilot'
 
 // ---------------------------------------------------------------------------
 // MIME types for static file serving
@@ -358,6 +358,7 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
       }
       return Response.json({
         wsUrl: resolveWebSocketUrl(req, { publicWsUrl, wsProtocol, wsPort }),
+        ...(options.nativeCodexPilot?.hasBuiltApp && { nativeCodexPilot: true }),
       })
     }
 
@@ -383,6 +384,10 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
 
     if (!session) {
       const accept = req.headers.get('accept') ?? ''
+      if (options.nativeCodexPilot?.hasBuiltApp && req.method === 'GET' &&
+          (path === NATIVE_CODEX_APP_PATH || path === '/codex-pilot')) {
+        return Response.redirect(`/login?next=${NATIVE_CODEX_APP_PATH}`, 302)
+      }
       if (accept.includes('text/html') || path === '/' || path === '') {
         return Response.redirect('/login', 302)
       }
@@ -391,6 +396,9 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
 
     if (options.nativeCodexPilot?.matches(path)) {
       return options.nativeCodexPilot.handleAuthenticated(req)
+    }
+    if (path === NATIVE_CODEX_APP_PATH || path === '/codex-pilot' || path === '/api/codex-pilot') {
+      return new Response('Not Found', { status: 404 })
     }
 
     // ── Serve SPA static files ──

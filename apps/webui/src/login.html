@@ -67,7 +67,8 @@
 
         if (res.ok) {
           // Cookie is set by the response — redirect to app
-          window.location.href = '/';
+          const next = new URLSearchParams(window.location.search).get('next');
+          window.location.href = next === '/native-codex.html' ? next : '/';
           return;
         }
 

@@ -43,10 +43,12 @@ export class CodexAppServerClient {
   private readonly pending = new Map<number, PendingRequest>();
   private readonly listeners = new Set<NotificationListener>();
   private readonly closeListeners = new Set<() => void>();
+  private readonly processExited: Promise<void>;
 
   get isClosed(): boolean { return this.closed; }
 
   private constructor(private readonly child: ChildProcessWithoutNullStreams) {
+    this.processExited = new Promise(resolve => child.once('close', () => resolve()));
     child.stdout.setEncoding('utf8').on('data', (chunk: string) => this.receive(chunk));
     // Drain, do not persist: the protocol provides typed errors independently of stderr.
     child.stderr.resume();
@@ -115,6 +117,12 @@ export class CodexAppServerClient {
     }
     this.closeListeners.add(listener);
     return () => this.closeListeners.delete(listener);
+  }
+
+  /** Close the transport and wait until the process has released the profile. */
+  async closeAndWait(): Promise<void> {
+    this.close();
+    await this.processExited;
   }
 
   close(): void {
