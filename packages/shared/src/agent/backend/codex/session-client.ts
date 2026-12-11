@@ -35,6 +35,7 @@ export function startCodexSessionClient(
     env: buildCodexEnv(host),
     experimentalApi: true,
     disabledFeatures: host.disabledFeatures,
+    enabledFeatures: host.enabledFeatures,
     // Without a handler, server requests are refused (safe for model listing / mini completions).
     onServerRequest: onServerRequest ?? (async () => { throw new Error('Not supported in this context'); }),
   });
@@ -73,6 +74,7 @@ export function toNativeCodexModel(raw: unknown, contextWindows: Record<string, 
       provider: 'codex',
       contextWindow: contextWindows[slug] ?? 272_000,
       supportsThinking: efforts.length > 0,
+      supportsUltraThinking: efforts.includes('ultra'),
       supportsImages: modalities.includes('image'),
     },
   };

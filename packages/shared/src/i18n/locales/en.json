@@ -2005,6 +2005,8 @@
   "thinking.notSupported": "Not supported by this model",
   "thinking.off": "No Thinking",
   "thinking.offDesc": "Fastest responses, no reasoning",
+  "thinking.ultra": "Ultra",
+  "thinking.ultraDesc": "Beyond Max, for models that support it (Codex)",
   "thinking.xhigh": "Extra High",
   "thinking.xhighDesc": "Deeper reasoning for long-horizon agentic work (current Opus models; falls back to High on other models)",
   "time.compact.days": "{{count}}d",

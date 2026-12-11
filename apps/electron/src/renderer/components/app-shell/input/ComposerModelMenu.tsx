@@ -19,7 +19,7 @@ import {
 import { ConnectionIcon } from '@/components/icons/ConnectionIcon'
 import { ANTHROPIC_MODELS, NATIVE_CODEX_MODEL_ID, NATIVE_CODEX_MODELS, type ModelDefinition } from '@config/models'
 import { isCompatProvider, modelSupportsImages, type LlmConnectionWithStatus } from '@config/llm-connections'
-import { THINKING_LEVELS, getThinkingLevelNameKey, type ThinkingLevel } from '@craft-agent/shared/agent/thinking-levels'
+import { getThinkingLevelsForModel, getThinkingLevelNameKey, type ThinkingLevel } from '@craft-agent/shared/agent/thinking-levels'
 import { getPickerModelName, stripPiPrefixForDisplay } from './model-picker-helpers'
 import type { PickerMode } from './picker-mode'
 import type { ToggleModelVision } from './useModelVisionToggle'
@@ -52,6 +52,8 @@ export interface ComposerModelMenuProps {
   onToggleVision: ToggleModelVision
   thinkingLevel: ThinkingLevel
   thinkingDisabled: boolean
+  /** Offer the `ultra` level (models that support it). */
+  ultraThinkingAvailable?: boolean
   onThinkingLevelChange?: (level: ThinkingLevel) => void
   /** The context-usage footer; left out when not given (Crafty's short sessions). */
   contextDisplay?: ReturnType<typeof getContextDisplay>
@@ -127,6 +129,7 @@ export function ComposerModelMenu({
   onToggleVision,
   thinkingLevel,
   thinkingDisabled,
+  ultraThinkingAvailable = false,
   onThinkingLevelChange,
   contextDisplay,
   contextLabels,
@@ -135,7 +138,7 @@ export function ComposerModelMenu({
   triggerClassName,
 }: ComposerModelMenuProps) {
   const { t } = useTranslation()
-  const availableThinkingLevels = THINKING_LEVELS
+  const availableThinkingLevels = getThinkingLevelsForModel(ultraThinkingAvailable)
 
   return (
     <DropdownMenu open={open} onOpenChange={onOpenChange} modal={modal}>

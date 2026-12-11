@@ -2005,6 +2005,8 @@
   "thinking.notSupported": "此模型不支持",
   "thinking.off": "无思考",
   "thinking.offDesc": "最快的响应，无推理",
+  "thinking.ultra": "超高",
+  "thinking.ultraDesc": "高于最大，仅支持的模型可用（Codex）",
   "thinking.xhigh": "超高",
   "thinking.xhighDesc": "适用于长周期代理任务的更深入推理（Opus 4.7；在其他模型上回退到『高』）",
   "time.compact.days": "{{count}}天",

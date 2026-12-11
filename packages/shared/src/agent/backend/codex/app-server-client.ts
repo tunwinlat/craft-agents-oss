@@ -42,6 +42,8 @@ export interface CodexAppServerOptions {
   experimentalApi?: true;
   /** Features to turn off for this process (`--disable`), independent of the profile's config.toml. */
   disabledFeatures?: readonly string[];
+  /** Features to turn on for this process (`--enable`). */
+  enabledFeatures?: readonly string[];
   /** Server-request handler. Omitted: every server request is refused (read-only pilot behavior). */
   onServerRequest?: CodexServerRequestHandler;
 }
@@ -79,9 +81,13 @@ export class CodexAppServerClient {
       throw new Error('The bundled Codex executable and working directory must be absolute paths');
     }
     const disabled = options.disabledFeatures ?? [];
-    if (!disabled.every(feature => FEATURE_NAME.test(feature))) throw new Error('Invalid Codex feature name');
+    const enabled = options.enabledFeatures ?? [];
+    if (![...disabled, ...enabled].every(feature => FEATURE_NAME.test(feature))) throw new Error('Invalid Codex feature name');
     const child = spawn(options.executable, [
-      'app-server', ...disabled.flatMap(feature => ['--disable', feature]), '--listen', 'stdio://',
+      'app-server',
+      ...enabled.flatMap(feature => ['--enable', feature]),
+      ...disabled.flatMap(feature => ['--disable', feature]),
+      '--listen', 'stdio://',
     ], {
       cwd: options.cwd,
       env: options.env,

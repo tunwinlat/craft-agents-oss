@@ -37,6 +37,8 @@ export interface ModelPickerState {
   currentModelDisplayName: string
   /** The current model says it can't think. */
   thinkingDisabled: boolean
+  /** The current model offers the `ultra` thinking level. */
+  ultraThinkingAvailable: boolean
   connectionsByProvider: Array<[string, LlmConnectionWithStatus[]]>
 }
 
@@ -90,6 +92,11 @@ export function useModelPickerState({
     return effectiveConnectionDetails?.models || ANTHROPIC_MODELS
   }, [effectiveConnectionDetails, connectionUnavailable])
 
+  const ultraThinkingAvailable = React.useMemo(() => {
+    const model = availableModels.find(m => typeof m !== 'string' && m.id === (connectionDefaultModel ?? currentModel))
+    return typeof model !== 'string' && model?.supportsUltraThinking === true
+  }, [availableModels, currentModel, connectionDefaultModel])
+
   const thinkingDisabled = React.useMemo(() => {
     const model = availableModels.find(m => typeof m !== 'string' && m.id === (connectionDefaultModel ?? currentModel))
     return typeof model !== 'string' && model?.supportsThinking === false
@@ -123,6 +130,7 @@ export function useModelPickerState({
     availableModels,
     currentModelDisplayName,
     thinkingDisabled,
+    ultraThinkingAvailable,
     connectionsByProvider,
   }
 }

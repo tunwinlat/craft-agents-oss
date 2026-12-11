@@ -147,6 +147,8 @@ export interface ModelDefinition {
    * steered with `effort` only; see isAdaptiveThinkingAlwaysOnModel().
    */
   thinkingAlwaysOn?: boolean;
+  /** The model accepts the `ultra` thinking level (above max). Defaults to false. */
+  supportsUltraThinking?: boolean;
 }
 
 // ============================================
@@ -171,6 +173,7 @@ export const MODEL_REGISTRY: ModelDefinition[] = [
     contextWindow: 272_000,
     supportsThinking: true,
     supportsImages: true,
+    supportsUltraThinking: true,
   },
   // ----------------------------------------
   // Anthropic Claude Models

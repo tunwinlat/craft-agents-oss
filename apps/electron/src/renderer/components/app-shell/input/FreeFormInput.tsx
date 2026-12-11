@@ -334,6 +334,7 @@ export function FreeFormInput({
     availableModels,
     currentModelDisplayName,
     thinkingDisabled,
+    ultraThinkingAvailable,
     connectionsByProvider,
   } = useModelPickerState({
     llmConnections,
@@ -1832,6 +1833,7 @@ export function FreeFormInput({
               onToggleVision={handleToggleModelVision}
               thinkingLevel={thinkingLevel}
               thinkingDisabled={thinkingDisabled}
+              ultraThinkingAvailable={ultraThinkingAvailable}
               onThinkingLevelChange={onThinkingLevelChange}
               contextDisplay={contextDisplay}
               contextLabels={contextLabels}

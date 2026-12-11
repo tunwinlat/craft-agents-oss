@@ -15,7 +15,8 @@ describe('native Codex model and connection metadata', () => {
     expect(getModelDisplayName('codex/auto')).toBe('Codex (account default)');
     expect(getModelProvider('codex/gpt-6.2-sol')).toBe('codex');
     expect(getModelContextWindow('codex/auto')).toBe(272_000);
-    expect(resolveMidStreamBehavior({ ...native, midStreamBehavior: 'steer' })).toBe('queue');
+    expect(resolveMidStreamBehavior({ ...native, midStreamBehavior: 'steer' })).toBe('steer');
+    expect(resolveMidStreamBehavior({ ...native })).toBe('steer');
   });
 
   it('accepts a Codex-managed sign-in but rejects generic credentials, endpoints and other model IDs', () => {

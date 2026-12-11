@@ -114,6 +114,14 @@ function dynamicToolTarget(item: Json): { toolName: string; input: Record<string
   return { toolName: fromCodexToolName(namespace ? `${namespace}__${tool}` : tool), input: args };
 }
 
+/** Codex `mcpToolCall` item → Craft tool name (`craft` server tools are Craft's own). */
+export function mcpCallToolName(item: Json): string {
+  const server = str(item.server) ?? 'codex';
+  const tool = str(item.tool) ?? 'tool';
+  if (server === 'craft') return tool.startsWith('mcp__') ? tool : `mcp__${tool}`;
+  return `mcp__${server}__${tool}`;
+}
+
 function contentText(items: unknown): string {
   if (!Array.isArray(items)) return '';
   return items.map(entry => {
@@ -387,7 +395,7 @@ export class CodexTurnEventMapper {
       case 'mcpToolCall': {
         const target = item.type === 'dynamicToolCall'
           ? dynamicToolTarget(item)
-          : { toolName: `mcp__${str(item.server) ?? 'codex'}__${str(item.tool) ?? 'tool'}`, input: object(item.arguments) ?? {} };
+          : { toolName: mcpCallToolName(item), input: object(item.arguments) ?? {} };
         open(itemId);
         return [{ type: 'tool_start', toolName: target.toolName, toolUseId: itemId, input: withoutMetadata(target.input), ...toolMetadata(target.input), ...base }];
       }
@@ -448,7 +456,7 @@ export class CodexTurnEventMapper {
         const result = object(item.result);
         const error = object(item.error);
         const text = error ? (str(error.message) ?? 'MCP tool failed.') : (contentText(result?.content) || JSON.stringify(result ?? {}));
-        return this.toolResult(itemId, `mcp__${str(item.server) ?? 'codex'}__${str(item.tool) ?? 'tool'}`, text, !!error);
+        return this.toolResult(itemId, mcpCallToolName(item), text, !!error);
       }
       case 'webSearch':
         return this.toolResult(itemId, 'WebSearch', `Searched: ${str(item.query) ?? ''}`, false);

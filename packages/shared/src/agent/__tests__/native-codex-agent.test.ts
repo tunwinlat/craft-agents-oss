@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { cleanupModeState } from '../mode-manager.ts';
@@ -40,6 +41,18 @@ createInterface({ input: process.stdin }).on('line', line => {
       total: { inputTokens: 1200, outputTokens: 30, cachedInputTokens: 1000 },
       last: { inputTokens: 1200, outputTokens: 30, cachedInputTokens: 1000 }, modelContextWindow: 500000 } } });
     return send({ method: 'turn/completed', params: { threadId: THREAD, turn: { id: TURN, status: 'completed' } } });
+  }
+  if (method === 'turn/steer') {
+    send({ id, result: { turnId: TURN } });
+    const n = (m, p) => send({ method: m, params: { threadId: THREAD, turnId: TURN, ...p } });
+    const text = msg.params.input[0].text;
+    n('item/started', { item: { type: 'agentMessage', id: 'msg-s', phase: 'final_answer', text: '' } });
+    n('item/completed', { item: { type: 'agentMessage', id: 'msg-s', phase: 'final_answer', text: 'steered: ' + text } });
+    return send({ method: 'turn/completed', params: { threadId: THREAD, turn: { id: TURN, status: 'completed' } } });
+  }
+  if (method === 'turn/start' && msg.params.input[0].text.includes('WAIT_FOR_STEER')) {
+    send({ id, result: { turn: { id: TURN, status: 'inProgress' } } });
+    return send({ method: 'turn/started', params: { threadId: THREAD, turn: { id: TURN, status: 'inProgress' } } });
   }
   if (method === 'turn/start') {
     send({ id, result: { turn: { id: TURN, status: 'inProgress' } } });
@@ -88,12 +101,17 @@ afterEach(() => {
 
 test('maps Craft modes to Codex sandboxes, with yolo for Execute', () => {
   const roots = { plans: '/p', data: '/d' };
-  expect(codexPolicy('safe', roots)).toEqual({ sandbox: 'read-only', sandboxPolicy: { type: 'readOnly', networkAccess: false }, approvalPolicy: 'on-request' });
-  expect(codexPolicy('ask', roots).sandboxPolicy).toEqual({ type: 'workspaceWrite', writableRoots: ['/p', '/d'], networkAccess: false });
+  // Network (web search, fetch, installs) is on in Explore and Ask too.
+  expect(codexPolicy('safe', roots)).toEqual({ sandbox: 'read-only', sandboxPolicy: { type: 'readOnly', networkAccess: true }, approvalPolicy: 'on-request' });
+  expect(codexPolicy('ask', roots).sandboxPolicy).toEqual({ type: 'workspaceWrite', writableRoots: ['/p', '/d'], networkAccess: true });
   expect(codexPolicy('guarded', roots).approvalPolicy).toBe('on-request');
   expect(codexPolicy('allow-all', roots)).toEqual({ sandbox: 'danger-full-access', sandboxPolicy: { type: 'dangerFullAccess' }, approvalPolicy: 'never' });
   expect(['off', 'low', 'medium', 'high', 'xhigh', 'max'].map(level => codexEffort(level as never)))
     .toEqual(['low', 'low', 'medium', 'high', 'xhigh', 'max']);
+  // Ultra passes through where supported and clamps down where it is not.
+  expect(codexEffort('ultra', ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'])).toBe('ultra');
+  expect(codexEffort('ultra', ['low', 'medium', 'high', 'xhigh', 'max'])).toBe('max');
+  expect(codexEffort('ultra')).toBe('ultra');
 });
 
 test('runs a full turn: tools, streamed text, Craft tool calls, usage, and thread persistence', async () => {
@@ -119,9 +137,30 @@ test('runs a full turn: tools, streamed text, Craft tool calls, usage, and threa
     expect(log[0]!.env).not.toContain('CRAFT_SERVER_TOKEN');
     const start = log.find(m => m.method === 'thread/start')!.params;
     expect(start).toMatchObject({ cwd: join(dir, 'project'), sandbox: 'danger-full-access', approvalPolicy: 'never', model: 'gpt-6.2-sol', ephemeral: false });
-    expect(start.dynamicTools.map((t: { name: string }) => t.name)).toContain('craft_call_tool');
-    expect(start.dynamicTools.map((t: { name: string }) => t.name)).toContain('craft__session__SubmitPlan');
+    expect(start.dynamicTools).toBeUndefined();
+    expect(start.config.web_search).toBe('live');
+    const craft = start.config.mcp_servers.craft;
+    expect(craft.args[0]).toEndWith('mcp-bridge.mjs');
     expect(start.developerInstructions).toContain('<codex_runtime>');
+
+    // The craft MCP server (what Codex connects to through the bridge) lists and runs Craft tools.
+    const socket = connect(craft.args[1]);
+    const replies: Array<Record<string, any>> = [];
+    let buffer = '';
+    socket.setEncoding('utf8');
+    socket.on('data', (chunk: string) => {
+      buffer += chunk;
+      for (let end; (end = buffer.indexOf('\n')) >= 0; buffer = buffer.slice(end + 1)) replies.push(JSON.parse(buffer.slice(0, end)));
+    });
+    const rpc = (id: number, method: string, params: object = {}) => socket.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+    rpc(1, 'initialize', { protocolVersion: '2025-06-18' });
+    rpc(2, 'tools/list');
+    rpc(3, 'tools/call', { name: 'nope__thing', arguments: {} });
+    for (let i = 0; i < 100 && replies.length < 3; i++) await new Promise(r => setTimeout(r, 10));
+    socket.destroy();
+    expect(replies.find(r => r.id === 1)!.result.capabilities.tools.listChanged).toBe(true);
+    expect(replies.find(r => r.id === 2)!.result.tools.map((t: { name: string }) => t.name)).toContain('session__SubmitPlan');
+    expect(replies.find(r => r.id === 3)!.result).toMatchObject({ isError: true });
     const turn = log.find(m => m.method === 'turn/start')!.params;
     expect(turn).toMatchObject({ threadId: THREAD, effort: 'high', model: 'gpt-6.2-sol', sandboxPolicy: { type: 'dangerFullAccess' }, approvalPolicy: 'never' });
     expect(turn.input[0].text).toContain('list the files');
@@ -149,7 +188,7 @@ test('resumes the saved thread with the session mode, model, and thinking level'
     const turn = log.find(m => m.method === 'turn/start')!.params;
     expect(turn.model).toBeUndefined(); // account default
     expect(turn.effort).toBe('low');
-    expect(turn.sandboxPolicy).toEqual({ type: 'readOnly', networkAccess: false });
+    expect(turn.sandboxPolicy).toEqual({ type: 'readOnly', networkAccess: true });
     expect(turn.approvalPolicy).toBe('on-request');
   } finally {
     agent.destroy();
@@ -162,6 +201,27 @@ test('reports a missing host configuration without starting anything', async () 
   try {
     const events = await collectEvents(agent.chat('hi'));
     expect(events).toEqual([{ type: 'error', message: 'Native Codex runtime is not configured on this host.' }, { type: 'complete' }]);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('steers a running turn with a mid-turn message', async () => {
+  const agent = agentFor();
+  agent.setPermissionMode('allow-all');
+  try {
+    expect(agent.canSteerNow()).toBe(false);
+    const events: Array<Record<string, any>> = [];
+    const run = (async () => { for await (const e of agent.chat('WAIT_FOR_STEER')) events.push(e as never); })();
+    for (let i = 0; i < 200 && !agent.canSteerNow(); i++) await new Promise(r => setTimeout(r, 10));
+    expect(agent.canSteerNow()).toBe(true);
+    expect(agent.redirect('also do X', { messageId: 'm1' })).toBe(true);
+    await run;
+    expect(messages().find(m => m.method === 'turn/steer')!.params).toMatchObject({
+      threadId: THREAD, expectedTurnId: TURN, input: [{ type: 'text', text: 'also do X' }],
+    });
+    expect(events.find(e => e.type === 'text_complete')).toMatchObject({ text: 'steered: also do X' });
+    expect(agent.takePendingSteers()).toEqual([]);
   } finally {
     agent.destroy();
   }

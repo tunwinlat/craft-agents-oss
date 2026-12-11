@@ -3,7 +3,7 @@ export { startCodexDeviceLogin, type CodexDeviceLogin, type CodexLoginOutcome } 
 export { CodexSubagentActivity } from './subagent-activity.ts';
 export { OPERATOR_PROFILE_DISABLED_FEATURES } from './signed-fixture-policy.ts';
 export {
-  getNativeCodexHost, isNativeCodexRuntimeConfigured, NATIVE_CODEX_SESSION_DISABLED_FEATURES,
+  getNativeCodexHost, isNativeCodexRuntimeConfigured, NATIVE_CODEX_SESSION_DISABLED_FEATURES, NATIVE_CODEX_SESSION_ENABLED_FEATURES,
   setNativeCodexHost, type NativeCodexHost,
 } from './session-runtime.ts';
 export {
@@ -13,3 +13,5 @@ export {
 export {
   openSignedCodexPilotTurn, type CodexReadOnlyTurn, type CodexReadOnlyTurnEvent, type CodexReadOnlyTurnResult,
 } from './signed-pilot-turn.ts';
+export { resolveCodexRuntime, type ResolvedCodexRuntime } from './runtime-resolver.ts';
+export { CraftCodexMcpServer, CRAFT_MCP_BRIDGE_PATH, CRAFT_MCP_SERVER_NAME, fromCraftMcpToolName, toCraftMcpToolName, type CraftMcpTool } from './mcp-server.ts';

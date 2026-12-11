@@ -2015,6 +2015,8 @@
   "thinking.notSupported": "Nieobsługiwane przez ten model",
   "thinking.off": "Bez rozumowania",
   "thinking.offDesc": "Najszybsze odpowiedzi, bez rozumowania",
+  "thinking.ultra": "Ultra",
+  "thinking.ultraDesc": "Powyżej Max, dla modeli, które to obsługują (Codex)",
   "thinking.xhigh": "Bardzo Wysoki",
   "thinking.xhighDesc": "Głębsze rozumowanie dla długoterminowych zadań agentowych (Opus 4.7; w innych modelach spada do Wysokiego)",
   "time.compact.days": "{{count}}d",

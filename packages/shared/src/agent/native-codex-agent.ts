@@ -2,13 +2,15 @@
  * NativeCodexAgent — Craft session backend on the signed-in native Codex runtime.
  *
  * One long-lived `codex app-server` per Craft session runs in the session's real working
- * directory. Craft's session tools and source tools are offered to Codex as dynamic tools and
- * executed here (same permission pipeline as Pi). Permission modes map to Codex sandboxes:
- *   Explore   → read-only sandbox; writes only to the session plans/data folders (via approval)
- *   Ask/Guarded → workspace-write sandbox; escalations go through Craft's permission prompt
- *   Execute   → danger-full-access, never asks (yolo)
+ * directory. Craft's session tools and source tools reach Codex through a per-session MCP server
+ * (`craft`, see mcp-server.ts) whose tool list follows sources as they are toggled, and run here
+ * through the same permission pipeline as Pi. Permission modes map to Codex sandboxes:
+ *   Explore     → read-only sandbox (network on); writes only to the plans/data folders (via approval)
+ *   Ask/Guarded → workspace-write sandbox (network on); escalations go through Craft's permission prompt
+ *   Execute     → danger-full-access, never asks (yolo)
+ * Mid-turn messages steer the running turn (turn/steer). Idle app-servers shut down and resume later.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentEvent } from '@craft-agent/core/types';
@@ -29,11 +31,12 @@ import { extractWorkspaceSlug } from '../utils/workspace.ts';
 import { EventQueue } from './backend/event-queue.ts';
 import type { CodexAppServerClient } from './backend/codex/app-server-client.ts';
 import { CodexRpcError } from './backend/codex/app-server-client.ts';
-import { CRAFT_CALL_TOOL, CodexTurnEventMapper, fromCodexToolName, toCodexToolName, tokenTotals, type CodexTokenTotals } from './backend/codex/event-mapper.ts';
+import { CRAFT_CALL_TOOL, CodexTurnEventMapper, fromCodexToolName, tokenTotals, type CodexTokenTotals } from './backend/codex/event-mapper.ts';
+import { CRAFT_MCP_BRIDGE_PATH, CRAFT_MCP_SERVER_NAME, CraftCodexMcpServer, fromCraftMcpToolName, toCraftMcpToolName } from './backend/codex/mcp-server.ts';
 import { NATIVE_CODEX_MODEL_PREFIX, startCodexSessionClient } from './backend/codex/session-client.ts';
 import { getNativeCodexHost } from './backend/codex/session-runtime.ts';
 import { getSessionToolProxyDefs, SESSION_TOOL_NAMES } from './backend/pi/session-tool-defs.ts';
-import { AbortReason, type BackendConfig, type ChatOptions, type SdkMcpServerConfig } from './backend/types.ts';
+import { AbortReason, type BackendConfig, type ChatOptions, type PendingSteer, type RedirectMetadata, type SdkMcpServerConfig } from './backend/types.ts';
 import { BaseAgent } from './base-agent.ts';
 import { executeBrowserToolCommand } from './browser-tool-runtime.ts';
 import { createClaudeContext, type SessionToolContext } from './claude-context.ts';
@@ -61,9 +64,17 @@ export {
 // Craft stores an opaque SDK ID in a shared field; a bare UUID has no provider provenance.
 const SDK_ID_PREFIX = 'codex:';
 const THREAD_ID = /^[a-f0-9-]{36}$/;
-const SIDECAR = 'codex-thread.json';
 const AUTO_MODEL = `${NATIVE_CODEX_MODEL_PREFIX}auto`;
-const MAX_LISTED_TOOL_SCHEMA = 2_000;
+/** Close a chat's idle Codex process after this long; the thread resumes on the next message. */
+const IDLE_SHUTDOWN_MS = Number(process.env.CRAFT_CODEX_IDLE_MS) > 0 ? Number(process.env.CRAFT_CODEX_IDLE_MS) : 10 * 60_000;
+
+/** Latest Codex account rate-limit snapshot (as sent by the runtime). */
+export interface CodexRateLimits {
+  primary?: { usedPercent: number; windowDurationMins?: number | null; resetsAt?: number | null } | null;
+  secondary?: { usedPercent: number; windowDurationMins?: number | null; resetsAt?: number | null } | null;
+  planType?: string | null;
+  rateLimitReachedType?: string | null;
+}
 
 type Json = Record<string, unknown>;
 
@@ -92,9 +103,13 @@ interface PendingPermission {
 
 type Authorization = { ok: true; input: Record<string, unknown> } | { ok: false; reason: string };
 
-/** Craft thinking level → Codex reasoning effort. */
-export function codexEffort(level: ThinkingLevel): string {
-  return level === 'off' ? 'low' : level;
+/** Craft thinking level → Codex reasoning effort, clamped to what the model supports. */
+export function codexEffort(level: ThinkingLevel, supported?: readonly string[]): string {
+  const wanted = level === 'off' ? 'low' : level;
+  if (!supported?.length || supported.includes(wanted)) return wanted;
+  const order = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+  for (let i = order.indexOf(wanted); i >= 0; i--) if (supported.includes(order[i]!)) return order[i]!;
+  return supported[0]!;
 }
 
 /** Craft permission mode → Codex sandbox and approval policy (per turn). */
@@ -107,12 +122,12 @@ export function codexPolicy(mode: PermissionMode, roots: { plans?: string; data?
     return { sandbox: 'danger-full-access', sandboxPolicy: { type: 'dangerFullAccess' }, approvalPolicy: 'never' };
   }
   if (mode === 'safe') {
-    return { sandbox: 'read-only', sandboxPolicy: { type: 'readOnly', networkAccess: false }, approvalPolicy: 'on-request' };
+    return { sandbox: 'read-only', sandboxPolicy: { type: 'readOnly', networkAccess: true }, approvalPolicy: 'on-request' };
   }
   const writableRoots = [roots.plans, roots.data].filter((r): r is string => !!r);
   return {
     sandbox: 'workspace-write',
-    sandboxPolicy: { type: 'workspaceWrite', writableRoots, networkAccess: false },
+    sandboxPolicy: { type: 'workspaceWrite', writableRoots, networkAccess: true },
     approvalPolicy: 'on-request',
   };
 }
@@ -124,7 +139,6 @@ export class NativeCodexAgent extends BaseAgent {
   private threadId: string | null;
   /** Thread ID currently loaded in `client` (resume/start already done). */
   private loadedThreadId: string | null = null;
-  private registeredTools: Set<string> | null = null;
   private client?: CodexAppServerClient;
   private clientStarting?: Promise<CodexAppServerClient>;
   private active?: ActiveTurn;
@@ -135,6 +149,12 @@ export class NativeCodexAgent extends BaseAgent {
   private sessionToolContext: SessionToolContext | null = null;
   private lastTotals?: CodexTokenTotals;
   private permissionCounter = 0;
+  private mcp?: CraftCodexMcpServer;
+  private idleTimer?: ReturnType<typeof setTimeout>;
+  /** Codex model slug → supported efforts; '' → the account default model. */
+  private modelEfforts?: Promise<Map<string, string[]>>;
+  private rateLimits?: CodexRateLimits;
+  private readonly undeliveredSteers: PendingSteer[] = [];
 
   constructor(config: BackendConfig) {
     super(config, config.model ?? AUTO_MODEL);
@@ -160,7 +180,6 @@ export class NativeCodexAgent extends BaseAgent {
     this.forceAbort(AbortReason.UserStop);
     this.threadId = this.parseSdkId(sessionId);
     this.loadedThreadId = null;
-    this.registeredTools = null;
   }
 
   override setWorkspace(workspace: Workspace): void {
@@ -186,33 +205,6 @@ export class NativeCodexAgent extends BaseAgent {
     this.config.onSdkSessionIdUpdate?.(`${SDK_ID_PREFIX}${threadId}`);
   }
 
-  private sidecarPath(sessionPath = this.getSessionStoragePath()): string | undefined {
-    return sessionPath ? join(sessionPath, SIDECAR) : undefined;
-  }
-
-  private loadRegisteredTools(threadId: string, sessionPath?: string): Set<string> | null {
-    const path = this.sidecarPath(sessionPath);
-    if (!path || !existsSync(path)) return null;
-    try {
-      const data = object(JSON.parse(readFileSync(path, 'utf8')));
-      if (data?.threadId !== threadId || !Array.isArray(data.tools)) return null;
-      return new Set(data.tools.filter((t): t is string => typeof t === 'string'));
-    } catch {
-      return null;
-    }
-  }
-
-  private saveRegisteredTools(threadId: string, tools: Set<string>): void {
-    const path = this.sidecarPath();
-    if (!path) return;
-    try {
-      mkdirSync(join(path, '..'), { recursive: true });
-      writeFileSync(path, JSON.stringify({ threadId, tools: [...tools] }, null, 2), { mode: 0o600 });
-    } catch (error) {
-      this.debug(`Could not persist Codex tool registry: ${error instanceof Error ? error.message : error}`);
-    }
-  }
-
   // ============================================================
   // App-server lifecycle
   // ============================================================
@@ -224,6 +216,7 @@ export class NativeCodexAgent extends BaseAgent {
   }
 
   private async ensureClient(): Promise<CodexAppServerClient> {
+    this.clearIdle();
     if (this.client && !this.client.isClosed) return this.client;
     if (this.clientStarting) return this.clientStarting;
     const host = getNativeCodexHost();
@@ -252,10 +245,71 @@ export class NativeCodexAgent extends BaseAgent {
   }
 
   private closeClient(): void {
+    this.clearIdle();
     const client = this.client;
     this.client = undefined;
     this.loadedThreadId = null;
     client?.close();
+  }
+
+  private clearIdle(): void {
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = undefined;
+  }
+
+  /** Free the chat's Codex process when idle; the next message resumes the same thread. */
+  private scheduleIdle(): void {
+    this.clearIdle();
+    if (this.destroyed || !this.client) return;
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = undefined;
+      if (this.active && !this.active.settled) return;
+      this.debug('Closing idle Codex app-server');
+      this.closeClient();
+    }, IDLE_SHUTDOWN_MS);
+    this.idleTimer.unref?.();
+  }
+
+  /** Craft tools as an MCP server (started once per agent). */
+  private async craftMcpConfig(): Promise<Json> {
+    this.mcp ??= new CraftCodexMcpServer({
+      listTools: () => this.availableTools().map(t => ({ name: toCraftMcpToolName(t.name), description: t.description, inputSchema: t.inputSchema })),
+      callTool: (name, args) => this.runCraftTool(fromCraftMcpToolName(name), args),
+    });
+    const socket = await this.mcp.start();
+    return {
+      mcp_servers: {
+        [CRAFT_MCP_SERVER_NAME]: { command: process.execPath, args: [CRAFT_MCP_BRIDGE_PATH, socket], tool_timeout_sec: 3_600, startup_timeout_sec: 30 },
+      },
+      // Network and web search are on in every mode (see codexPolicy).
+      web_search: 'live',
+    };
+  }
+
+  /** Supported efforts for the session's model ('' = account default), from model/list. */
+  private async effortsFor(client: CodexAppServerClient, slug: string | undefined): Promise<string[] | undefined> {
+    this.modelEfforts ??= (async () => {
+      const map = new Map<string, string[]>();
+      try {
+        const result = object(await client.request('model/list', {}, 30_000));
+        for (const raw of Array.isArray(result?.data) ? result.data : []) {
+          const model = object(raw);
+          const id = typeof model?.model === 'string' ? model.model : typeof model?.id === 'string' ? model.id : undefined;
+          if (!id) continue;
+          const efforts = (Array.isArray(model?.supportedReasoningEfforts) ? model.supportedReasoningEfforts : [])
+            .map(e => object(e)?.reasoningEffort).filter((e): e is string => typeof e === 'string');
+          map.set(id, efforts);
+          if (model?.isDefault === true) map.set('', efforts);
+        }
+      } catch { this.modelEfforts = undefined; }
+      return map;
+    })();
+    return (await this.modelEfforts).get(slug ?? '');
+  }
+
+  /** Latest account rate limits reported by the runtime (for the usage indicator). */
+  getRateLimits(): CodexRateLimits | undefined {
+    return this.rateLimits;
   }
 
   // ============================================================
@@ -299,9 +353,9 @@ export class NativeCodexAgent extends BaseAgent {
     const codexNotes = [
       '<codex_runtime>',
       'You are running as the native Codex runtime inside Craft Agents. Use your own shell and apply_patch tools for files and commands.',
-      'Craft tools are provided as function tools. Craft names `mcp__<server>__<tool>` appear to you as `craft__<server>__<tool>`',
-      '(session tools: craft__session__*, sources: craft__<source>__*). When Craft instructions mention mcp__x__y, call craft__x__y.',
-      `If a Craft tool you need is not in your tool list, call \`${CRAFT_CALL_TOOL}\` with {"tool": "<exact name>", "arguments": {...}}.`,
+      'Craft tools come from the `craft` MCP server. A Craft tool named `mcp__<server>__<tool>` is the craft MCP tool `<server>__<tool>`',
+      '(session tools: session__*, the user\'s sources: <source>__*). When Craft instructions mention mcp__x__y, call the craft tool x__y.',
+      'The tool list updates when the user enables or disables sources during the conversation.',
       'Craft tools accept optional `_displayName` (2-4 words) and `_intent` (one sentence) fields for the UI; include them.',
       'To delegate or parallelize work, use your built-in sub-agents: they run inside this Craft session and the user sees their work nested in it.',
       'Use craft__session__spawn_session only when the user explicitly asks for a separate Craft session.',
@@ -321,44 +375,6 @@ export class NativeCodexAgent extends BaseAgent {
       if (callLlm) callLlm.description += `\n\nDefault fast model for this session: ${this.config.miniModel}.`;
     }
     return [...sessionDefs, ...(this.config.mcpPool?.getProxyToolDefs() ?? [])];
-  }
-
-  private dynamicToolSpecs(tools: ToolDef[]): Json[] {
-    return [
-      ...tools.filter(t => /^[A-Za-z0-9_-]{1,64}$/.test(toCodexToolName(t.name))).map(t => ({
-        type: 'function', name: toCodexToolName(t.name), description: t.description.slice(0, 4_000), inputSchema: t.inputSchema,
-      })),
-      {
-        type: 'function',
-        name: CRAFT_CALL_TOOL,
-        description: 'Call a Craft tool by exact name when it is not in your function list (for example a source enabled after this conversation started).',
-        inputSchema: {
-          type: 'object',
-          properties: {
-            tool: { type: 'string', description: 'Exact Craft tool name, e.g. craft__linear__list_issues' },
-            arguments: { type: 'object', description: 'Arguments for that tool', additionalProperties: true },
-          },
-          required: ['tool', 'arguments'],
-        },
-      },
-    ];
-  }
-
-  /** Tools Codex cannot see natively in this thread; listed per turn for craft_call_tool. */
-  private unregisteredToolsContext(tools: ToolDef[]): string | null {
-    const registered = this.registeredTools;
-    const missing = tools.filter(t => !registered?.has(toCodexToolName(t.name)));
-    if (missing.length === 0) return null;
-    const lines = missing.slice(0, 80).map(t => {
-      const schema = JSON.stringify(t.inputSchema);
-      return `- ${toCodexToolName(t.name)}: ${t.description.split('\n')[0]?.slice(0, 300) ?? ''}\n  input schema: ${schema.length > MAX_LISTED_TOOL_SCHEMA ? `${schema.slice(0, MAX_LISTED_TOOL_SCHEMA)}…` : schema}`;
-    });
-    return [
-      '<craft_additional_tools>',
-      `These Craft tools are available but not in your function list. Call them via \`${CRAFT_CALL_TOOL}\` with {"tool": "<name>", "arguments": {...}}.`,
-      ...lines,
-      '</craft_additional_tools>',
-    ].join('\n');
   }
 
   private policy(): ReturnType<typeof codexPolicy> {
@@ -383,7 +399,8 @@ export class NativeCodexAgent extends BaseAgent {
     const policy = this.policy();
     const cwd = this.runCwd();
     const developerInstructions = this.buildDeveloperInstructions();
-    const common = { cwd, approvalPolicy: policy.approvalPolicy, sandbox: policy.sandbox, developerInstructions };
+    const config = await this.craftMcpConfig();
+    const common = { cwd, approvalPolicy: policy.approvalPolicy, sandbox: policy.sandbox, developerInstructions, config };
 
     // Branch: fork the parent's thread at the branch point.
     const parent = this.parseSdkId(this.config.session?.branchFromSdkSessionId);
@@ -394,8 +411,6 @@ export class NativeCodexAgent extends BaseAgent {
       }, 60_000));
       const threadId = object(result?.thread)?.id;
       if (typeof threadId !== 'string' || !THREAD_ID.test(threadId)) throw new Error('Codex did not return a forked thread.');
-      this.registeredTools = this.loadRegisteredTools(parent, this.config.session?.branchFromSessionPath) ?? new Set();
-      this.saveRegisteredTools(threadId, this.registeredTools);
       this.loadedThreadId = threadId;
       this.persistThread(threadId);
       return { threadId, recovered: false };
@@ -404,7 +419,6 @@ export class NativeCodexAgent extends BaseAgent {
     if (this.threadId) {
       try {
         await client.request('thread/resume', { ...common, threadId: this.threadId, excludeTurns: true }, 60_000);
-        this.registeredTools ??= this.loadRegisteredTools(this.threadId);
         this.loadedThreadId = this.threadId;
         return { threadId: this.threadId, recovered: false };
       } catch (error) {
@@ -414,18 +428,13 @@ export class NativeCodexAgent extends BaseAgent {
       }
     }
 
-    const tools = this.availableTools();
-    const specs = this.dynamicToolSpecs(tools);
     const result = object(await client.request('thread/start', {
       ...common,
       ...(this.modelSlug() && { model: this.modelSlug() }),
       ephemeral: false,
-      dynamicTools: specs,
     }, 60_000));
     const threadId = object(result?.thread)?.id;
     if (typeof threadId !== 'string' || !THREAD_ID.test(threadId)) throw new Error('Codex did not return a thread.');
-    this.registeredTools = new Set(specs.map(s => String(s.name)));
-    this.saveRegisteredTools(threadId, this.registeredTools);
     this.loadedThreadId = threadId;
     const recovered = this.config.session?.sdkSessionId?.startsWith(SDK_ID_PREFIX) === true;
     return { threadId, recovered };
@@ -542,7 +551,7 @@ export class NativeCodexAgent extends BaseAgent {
       { plansFolderPath: getSessionPlansPath(root, this._sessionId) },
       sourceContext,
     );
-    const toolsContext = this.unregisteredToolsContext(this.availableTools());
+    this.mcp?.notifyToolsChanged();
     const attachmentParts: string[] = [];
     const images: Json[] = [];
     for (const att of attachments ?? []) {
@@ -563,10 +572,11 @@ export class NativeCodexAgent extends BaseAgent {
         attachmentParts.push(info);
       }
     }
-    const text = [...volatileParts, toolsContext, ...attachmentParts, message].filter(Boolean).join('\n\n');
+    const text = [...volatileParts, ...attachmentParts, message].filter(Boolean).join('\n\n');
 
     const policy = this.policy();
-    const effort = codexEffort(options?.thinkingOverride ?? this._thinkingLevel);
+    const level = options?.thinkingOverride ?? this._thinkingLevel;
+    const effort = codexEffort(level, level === 'ultra' ? await this.effortsFor(client, this.modelSlug()) : undefined);
     const result = object(await client.request('turn/start', {
       threadId,
       input: [{ type: 'text', text, text_elements: [] }, ...images],
@@ -605,6 +615,12 @@ export class NativeCodexAgent extends BaseAgent {
       if (totals) this.lastTotals = totals;
     }
     if (method === 'item/completed' && item?.type === 'contextCompaction') this.prerequisiteManager.resetReadState();
+    if (method === 'account/rateLimits/updated') {
+      const limits = object(p?.rateLimits);
+      if (limits && (limits.limitId === undefined || limits.limitId === null || limits.limitId === 'codex')) {
+        this.rateLimits = limits as CodexRateLimits;
+      }
+    }
 
     const active = this.active;
     if (!active || active.settled) return;
@@ -669,6 +685,7 @@ export class NativeCodexAgent extends BaseAgent {
     active.events.complete();
     if (this.active === active) this.active = undefined;
     active.resolve();
+    this.scheduleIdle();
   }
 
   private interruptTurn(active: ActiveTurn): void {
@@ -715,6 +732,44 @@ export class NativeCodexAgent extends BaseAgent {
     return !!this.active && !this.active.settled;
   }
 
+  /** Steers that failed after their turn ended; the session replays them. */
+  takePendingSteers(): PendingSteer[] {
+    return this.undeliveredSteers.splice(0);
+  }
+
+  /** A turn is running in Codex and can take more input. */
+  override canSteerNow(): boolean {
+    const active = this.active;
+    return !!active && !active.settled && !active.stopped && !!active.turnId && !active.acceptAnyTurn
+      && !!this.client && !this.client.isClosed && !!this.threadId;
+  }
+
+  override isCompactionInFlight(): boolean {
+    return !!this.active && !this.active.settled && this.active.acceptAnyTurn === true;
+  }
+
+  /** Deliver a mid-turn message into the running Codex turn (turn/steer). */
+  override redirect(message: string, options?: RedirectMetadata): boolean {
+    const active = this.active;
+    if (!this.canSteerNow() || !active?.turnId) {
+      if (this.isCompactionInFlight()) return false;
+      this.forceAbort(AbortReason.Redirect);
+      return false;
+    }
+    const client = this.client!;
+    void client.request('turn/steer', {
+      threadId: this.threadId,
+      expectedTurnId: active.turnId,
+      input: [{ type: 'text', text: message, text_elements: [] }],
+    }, 30_000).catch(error => {
+      // The turn ended first: hand the message back so the session replays it as a new turn.
+      this.debug(`Codex steer not delivered: ${error instanceof Error ? error.message : error}`);
+      if (!active.settled) active.events.enqueue({ type: 'steer_undelivered', message, ...(options?.messageId && { messageId: options.messageId }) });
+      else this.undeliveredSteers.push({ message, ...(options?.messageId && { messageId: options.messageId }) });
+    });
+    return true;
+  }
+
   // ============================================================
   // Server requests: approvals and Craft tool calls
   // ============================================================
@@ -742,8 +797,15 @@ export class NativeCodexAgent extends BaseAgent {
         }
         return { decision: 'accept' };
       }
-      case 'mcpServer/elicitation/request':
+      case 'mcpServer/elicitation/request': {
+        // Codex asks before each MCP tool call. Craft's own tools are authorized (mode rules,
+        // prompts) inside the call itself, so accept those here; refuse anything else.
+        const meta = object(params._meta);
+        if (params.serverName === CRAFT_MCP_SERVER_NAME && meta?.codex_approval_kind === 'mcp_tool_call') {
+          return { action: 'accept', content: null };
+        }
         return { action: 'decline', content: null };
+      }
       case 'execCommandApproval':
       case 'applyPatchApproval':
         return { decision: 'denied' };
@@ -760,15 +822,20 @@ export class NativeCodexAgent extends BaseAgent {
       toolName = typeof input.tool === 'string' ? input.tool : '';
       input = object(input.arguments) ?? {};
     }
-    toolName = fromCodexToolName(toolName);
-    const reply = (text: string, success: boolean) => ({ success, contentItems: [{ type: 'inputText', text }] });
+    // Threads created before the MCP bridge registered Craft tools as dynamic tools.
+    const result = await this.runCraftTool(fromCodexToolName(toolName), input);
+    return { success: !result.isError, contentItems: [{ type: 'inputText', text: result.text }] };
+  }
+
+  /** Run a Craft session/source tool (by its Craft name) through Craft's permission pipeline. */
+  private async runCraftTool(toolName: string, input: Record<string, unknown>): Promise<{ text: string; isError: boolean }> {
     const bare = toolName.startsWith('mcp__session__') ? toolName.slice('mcp__session__'.length) : toolName;
     const isSessionTool = SESSION_TOOL_NAMES.has(bare);
-    if (!isSessionTool && !toolName.startsWith('mcp__')) return reply(`Unknown Craft tool: ${toolName || '(none)'}`, false);
+    if (!isSessionTool && !toolName.startsWith('mcp__')) return { text: `Unknown Craft tool: ${toolName || '(none)'}`, isError: true };
 
     const intent = typeof input._intent === 'string' ? input._intent : undefined;
     const auth = await this.authorize(isSessionTool ? `mcp__session__${bare}` : toolName, input, { escalation: false });
-    if (!auth.ok) return reply(auth.reason, false);
+    if (!auth.ok) return { text: auth.reason, isError: true };
     const args = { ...auth.input };
     delete args._intent;
     delete args._displayName;
@@ -776,14 +843,14 @@ export class NativeCodexAgent extends BaseAgent {
     try {
       if (isSessionTool) {
         const result = await this.executeSessionTool(bare, args);
-        return reply(result.content, !result.isError);
+        return { text: result.content, isError: result.isError };
       }
       const pool = this.config.mcpPool;
-      if (!pool?.isProxyTool(toolName)) return reply(`Craft tool ${toolName} is not available. Its source may be off.`, false);
+      if (!pool?.isProxyTool(toolName)) return { text: `Craft tool ${toolName} is not available. Its source may be off.`, isError: true };
       const result = await pool.callTool(toolName, args, { intent });
-      return reply(result.content, !result.isError);
+      return { text: result.content, isError: result.isError };
     } catch (error) {
-      return reply(error instanceof Error ? error.message : String(error), false);
+      return { text: error instanceof Error ? error.message : String(error), isError: true };
     }
   }
 
@@ -944,11 +1011,12 @@ export class NativeCodexAgent extends BaseAgent {
     }
   }
 
-  // Sources are synced into the pool by BaseAgent; Codex sees them via dynamic tools.
+  // Sources are synced into the pool by BaseAgent; the craft MCP server announces the new list.
   override async setSourceServers(
     mcpServers: Record<string, SdkMcpServerConfig>, apiServers: Record<string, unknown>, intendedSlugs?: string[],
   ): Promise<void> {
     await super.setSourceServers(mcpServers, apiServers, intendedSlugs);
+    this.mcp?.notifyToolsChanged();
   }
 
   // ============================================================
@@ -1026,6 +1094,8 @@ export class NativeCodexAgent extends BaseAgent {
     if (this.config.session?.id) unregisterSessionScopedToolCallbacks(this.config.session.id);
     this.sessionToolContext = null;
     this.closeClient();
+    this.mcp?.close();
+    this.mcp = undefined;
     super.destroy();
   }
 
@@ -1033,10 +1103,13 @@ export class NativeCodexAgent extends BaseAgent {
     this.stopConfigWatcher();
     if (this.config.session?.id) unregisterSessionScopedToolCallbacks(this.config.session.id);
     this.sessionToolContext = null;
+    this.clearIdle();
     const client = this.client;
     this.client = undefined;
     this.loadedThreadId = null;
     await client?.closeAndWait().catch(() => undefined);
+    this.mcp?.close();
+    this.mcp = undefined;
   }
 
   async updateRuntimeConfig(update: { model: string }): Promise<boolean> {

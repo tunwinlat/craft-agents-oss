@@ -33,6 +33,8 @@ export const THINKING_LEVEL_IDS = [
   'high',
   'xhigh',
   'max',
+  // Beyond max: only some models (e.g. Codex) offer it; others clamp to max.
+  'ultra',
 ] as const;
 
 export type ThinkingLevel = (typeof THINKING_LEVEL_IDS)[number];
@@ -58,7 +60,13 @@ export const THINKING_LEVELS: readonly ThinkingLevelDefinition[] = [
   { id: 'high', nameKey: 'thinking.high', descriptionKey: 'thinking.highDesc' },
   { id: 'xhigh', nameKey: 'thinking.xhigh', descriptionKey: 'thinking.xhighDesc' },
   { id: 'max', nameKey: 'thinking.max', descriptionKey: 'thinking.maxDesc' },
+  { id: 'ultra', nameKey: 'thinking.ultra', descriptionKey: 'thinking.ultraDesc' },
 ] as const;
+
+/** Levels to offer for a model: `ultra` only where the model supports it. */
+export function getThinkingLevelsForModel(supportsUltra: boolean): readonly ThinkingLevelDefinition[] {
+  return supportsUltra ? THINKING_LEVELS : THINKING_LEVELS.filter(level => level.id !== 'ultra');
+}
 
 /** Default thinking level for new sessions when workspace has no default */
 export const DEFAULT_THINKING_LEVEL: ThinkingLevel = 'medium';
@@ -75,6 +83,7 @@ export const THINKING_TO_EFFORT: Record<ThinkingLevel, 'low' | 'medium' | 'high'
   high: 'high',
   xhigh: 'xhigh',
   max: 'max',
+  ultra: 'max',
 };
 
 /**
@@ -94,6 +103,7 @@ const TOKEN_BUDGETS = {
     high: 6_000,
     xhigh: 7_000,
     max: 8_000,
+    ultra: 8_000,
   },
   default: {
     off: 0,
@@ -102,6 +112,7 @@ const TOKEN_BUDGETS = {
     high: 20_000,
     xhigh: 26_000,
     max: 32_000,
+    ultra: 32_000,
   },
 } as const;
 

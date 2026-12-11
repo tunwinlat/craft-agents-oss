@@ -26,7 +26,7 @@ export function prepareNativeCodexConnection(current: StoredConfig, options: Swi
     authType: 'none' as const,
     models: [NATIVE_CODEX_DEFAULT_MODEL],
     defaultModel: NATIVE_CODEX_DEFAULT_MODEL,
-    midStreamBehavior: 'queue' as const,
+    midStreamBehavior: 'steer' as const,
     createdAt: options.now,
   }
   return {

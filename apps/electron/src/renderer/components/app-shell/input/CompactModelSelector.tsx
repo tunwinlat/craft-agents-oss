@@ -34,6 +34,7 @@ import {
 } from '@config/llm-connections'
 import {
   THINKING_LEVELS,
+  getThinkingLevelsForModel,
   type ThinkingLevel,
 } from '@craft-agent/shared/agent/thinking-levels'
 import { ConnectionIcon } from '@/components/icons/ConnectionIcon'
@@ -93,6 +94,7 @@ export function CompactModelSelector({
     availableModels,
     currentModelDisplayName,
     thinkingDisabled,
+    ultraThinkingAvailable,
     connectionsByProvider,
   } = useModelPickerState({
     llmConnections,
@@ -393,7 +395,7 @@ export function CompactModelSelector({
               <div className={SHEET_SECTION}>
                 {t('chat.modelPicker.thinkingSection')}
               </div>
-              {THINKING_LEVELS.map(({ id, nameKey, descriptionKey }) => {
+              {getThinkingLevelsForModel(ultraThinkingAvailable).map(({ id, nameKey, descriptionKey }) => {
                 const isSelected = thinkingLevel === id
                 return (
                   <DrawerClose asChild key={id}>

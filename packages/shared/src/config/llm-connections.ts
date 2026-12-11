@@ -547,7 +547,7 @@ export function isPiProvider(providerType: LlmProviderType): boolean {
  *   downside to defaulting to immediate steering.
  */
 export function defaultMidStreamBehavior(providerType: LlmProviderType): MidStreamBehavior {
-  return providerType === 'anthropic' || providerType === 'codex' ? 'queue' : 'steer';
+  return providerType === 'anthropic' ? 'queue' : 'steer';
 }
 
 /**
@@ -561,7 +561,6 @@ export function defaultMidStreamBehavior(providerType: LlmProviderType): MidStre
 export function resolveMidStreamBehavior(
   connection: Pick<LlmConnection, 'midStreamBehavior' | 'providerType'>,
 ): MidStreamBehavior {
-  if (connection.providerType === 'codex') return 'queue';
   if (connection.midStreamBehavior === 'steer' || connection.midStreamBehavior === 'queue') {
     return connection.midStreamBehavior;
   }

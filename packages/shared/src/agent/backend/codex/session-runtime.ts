@@ -14,12 +14,17 @@ export interface NativeCodexHost {
   pathDirs: readonly string[];
   /** Features turned off for session app-servers (plugins/apps that would sync into the profile). */
   disabledFeatures: readonly string[];
+  /** Features turned on for session app-servers. */
+  enabledFeatures?: readonly string[];
 }
 
 /** Features Craft provides itself (sources, browser) or that mutate the shared profile. */
 export const NATIVE_CODEX_SESSION_DISABLED_FEATURES: readonly string[] = [
   'apps', 'plugins', 'remote_plugin', 'browser_use', 'computer_use',
 ];
+
+/** Craft's tool list changes mid-thread (sources toggled): let Codex re-list MCP tools. */
+export const NATIVE_CODEX_SESSION_ENABLED_FEATURES: readonly string[] = ['mcp_tool_list_changed'];
 
 let host: NativeCodexHost | undefined;
 

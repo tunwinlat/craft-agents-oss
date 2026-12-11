@@ -80,20 +80,21 @@
   "dependencies": {
     "@craft-agent/core": "workspace:*",
     "@craft-agent/session-tools-core": "workspace:*",
+    "@earendil-works/pi-agent-core": "1.9.0",
+    "@earendil-works/pi-ai": "1.9.0",
+    "@earendil-works/pi-coding-agent": "1.9.0",
     "@isaacs/ttlcache": "^2.1.4",
     "@leeoniya/ufuzzy": "^1.0.19",
+    "@openai/codex": "0.177.1",
     "bash-parser": "^0.5.0",
     "croner": "^10.0.1",
+    "date-fns": "^4.1.0",
     "filtrex": "^3.1.0",
     "glob": "^13.0.0",
-    "date-fns": "^4.1.0",
     "i18next": "^26.0.3",
     "incr-regex-package": "^1.0.4",
     "shell-quote": "^1.8.3",
-    "yaml": "^2.8.2",
-    "@earendil-works/pi-agent-core": "1.9.0",
-    "@earendil-works/pi-ai": "1.9.0",
-    "@earendil-works/pi-coding-agent": "1.9.0"
+    "yaml": "^2.8.2"
   },
   "peerDependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.321",

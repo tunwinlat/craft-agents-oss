@@ -2005,6 +2005,8 @@
   "thinking.notSupported": "このモデルではサポートされていません",
   "thinking.off": "思考なし",
   "thinking.offDesc": "最速の応答、推論なし",
+  "thinking.ultra": "ウルトラ",
+  "thinking.ultraDesc": "Max を超える推論。対応モデルのみ（Codex）",
   "thinking.xhigh": "超高",
   "thinking.xhighDesc": "長時間のエージェント作業向けのより深い推論（Opus 4.7。他のモデルでは「高」にフォールバック）",
   "time.compact.days": "{{count}}日",
