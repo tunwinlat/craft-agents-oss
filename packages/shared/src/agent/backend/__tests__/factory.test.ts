@@ -34,7 +34,9 @@ import type { Workspace, LlmConnection } from '../../../config/storage.ts';
 import type { SessionConfig as Session } from '../../../sessions/storage.ts';
 import { ClaudeAgent } from '../../claude-agent.ts';
 import { PiAgent } from '../../pi-agent.ts';
-import { NativeCodexAgent, setNativeCodexSessionRuntime } from '../../native-codex-agent.ts';
+import { NativeCodexAgent, setNativeCodexHost } from '../../native-codex-agent.ts';
+
+const TEST_CODEX_HOST = { executable: '/nonexistent/codex', profileDir: '/nonexistent/profile', pathDirs: [], disabledFeatures: [] };
 import { isValidProviderAuthCombination } from '../../../config/llm-connections.ts';
 
 // Test helpers
@@ -142,15 +144,15 @@ describe('native Codex routing', () => {
       hostRuntime,
     });
     try {
-      setNativeCodexSessionRuntime(async () => { openCount++; throw new Error('No turn should open during routing'); });
+      setNativeCodexHost(TEST_CODEX_HOST);
       delete process.env.CRAFT_NATIVE_CODEX_BETA;
       expect(isProviderAvailable('codex')).toBe(false);
       expect(create).toThrow('Native Codex beta is disabled');
       process.env.CRAFT_NATIVE_CODEX_BETA = '1';
-      setNativeCodexSessionRuntime(undefined);
+      setNativeCodexHost(undefined);
       expect(isProviderAvailable('codex')).toBe(false);
       expect(create).toThrow('Native Codex runtime is not configured');
-      setNativeCodexSessionRuntime(async () => { openCount++; throw new Error('No turn should open during routing'); });
+      setNativeCodexHost(TEST_CODEX_HOST);
       expect(isProviderAvailable('codex')).toBe(true);
       const agent = create();
       try {
@@ -166,7 +168,7 @@ describe('native Codex routing', () => {
     } finally {
       if (oldFlag === undefined) delete process.env.CRAFT_NATIVE_CODEX_BETA;
       else process.env.CRAFT_NATIVE_CODEX_BETA = oldFlag;
-      setNativeCodexSessionRuntime(undefined);
+      setNativeCodexHost(undefined);
     }
   });
 

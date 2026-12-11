@@ -20,7 +20,7 @@ export function prepareNativeCodexConnection(current: StoredConfig, options: Swi
   if (existing && existing.providerType !== 'codex') throw new Error('The native Codex connection ID is already in use.')
   const native = existing ?? {
     slug: NATIVE_CODEX_CONNECTION_SLUG,
-    name: 'ChatGPT / Codex (native, read-only)',
+    name: 'ChatGPT / Codex (native)',
     providerType: 'codex' as const,
     // The native runtime manages ChatGPT credentials; no Craft API/OAuth token.
     authType: 'none' as const,

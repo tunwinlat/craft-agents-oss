@@ -10,7 +10,7 @@
  *   2. switcher        — empty session AND multiple connections configured
  *                        (lets the user pick a different connection BEFORE
  *                        the first message locks the session to one)
- *   3. locked-single   — fixed model (Native Codex or single-model `pi_compat`) and no
+ *   3. locked-single   — fixed model (single-model `pi_compat`) and no
  *                        switcher available (mid-session, or only one
  *                        connection configured)
  *   4. flat            — fall-through: list models for the active connection

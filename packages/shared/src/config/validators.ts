@@ -107,12 +107,12 @@ const LlmConnectionSchema = z.object({
   if (connection.providerType !== 'codex') return;
   const error = getNativeCodexConnectionError(connection);
   if (error) ctx.addIssue({ code: 'custom', message: error });
-  if (connection.defaultModel !== undefined && connection.defaultModel !== NATIVE_CODEX_MODEL_ID) {
-    ctx.addIssue({ code: 'custom', path: ['defaultModel'], message: `Native Codex uses ${NATIVE_CODEX_MODEL_ID}.` });
+  const isCodexModel = (id: string) => id === NATIVE_CODEX_MODEL_ID || /^codex\/[\w.:-]{1,100}$/.test(id);
+  if (connection.defaultModel !== undefined && !isCodexModel(connection.defaultModel)) {
+    ctx.addIssue({ code: 'custom', path: ['defaultModel'], message: 'Native Codex models use the codex/ prefix.' });
   }
-  if (connection.models?.length && (connection.models.length !== 1
-    || connection.models.some(model => (typeof model === 'string' ? model : model.id) !== NATIVE_CODEX_MODEL_ID))) {
-    ctx.addIssue({ code: 'custom', path: ['models'], message: `Native Codex uses ${NATIVE_CODEX_MODEL_ID}.` });
+  if (connection.models?.some(model => !isCodexModel(typeof model === 'string' ? model : model.id))) {
+    ctx.addIssue({ code: 'custom', path: ['models'], message: 'Native Codex models use the codex/ prefix.' });
   }
 });
 

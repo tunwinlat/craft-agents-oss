@@ -1,269 +1,168 @@
-import { afterEach, expect, mock, test } from 'bun:test';
-import { setNativeCodexSessionRuntime as setHostRuntime } from '@craft-agent/shared/agent/codex';
-import type { CodexReadOnlyTurn, CodexReadOnlyTurnEvent, CodexReadOnlyTurnResult } from '../backend/codex/read-only-turn-protocol.ts';
-import { AbortReason } from '../backend/types.ts';
+import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { cleanupModeState } from '../mode-manager.ts';
-import {
-  isNativeCodexRuntimeConfigured, NativeCodexAgent, NativeCodexWorkspaceUnavailableError,
-  setNativeCodexSessionRuntime, type NativeCodexSessionRuntime,
-} from '../native-codex-agent.ts';
-import { collectEvents, createMockBackendConfig, createMockSession } from './test-utils.ts';
+import { codexEffort, codexPolicy, NativeCodexAgent, setNativeCodexHost } from '../native-codex-agent.ts';
+import { collectEvents, createMockBackendConfig, createMockSession, createMockWorkspace } from './test-utils.ts';
 
-const ROOT = '0192d110-0000-7000-8000-000000000001';
-const OTHER = '0192d110-0000-7000-8000-000000000002';
-const SAVED = `codex:${ROOT}`;
-const PERMISSION_TEST_SESSION = 'native-codex-test-permissions';
-const complete = { type: 'complete' } as const;
+const THREAD = '01a263b5-a144-7103-af44-1830a1c1b3e8';
+const TURN = '01a263b5-a162-7e83-8f01-c164de4d9811';
+const SESSION = 'native-codex-agent-test';
 
-function mockTurn(threadId = ROOT, run: CodexReadOnlyTurn['run'] = async () => ({ status: 'completed' })) {
-  return { threadId, run: mock(run), interrupt: mock(() => true), close: mock(() => {}) };
+let dir: string;
+let profile: string;
+
+// A minimal stand-in for `codex app-server`: logs every client message to $CODEX_HOME/log.jsonl.
+const FAKE_SERVER = String.raw`
+import { appendFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+const log = value => appendFileSync(process.env.CODEX_HOME + '/log.jsonl', JSON.stringify(value) + '\n');
+const send = value => process.stdout.write(JSON.stringify(value) + '\n');
+const THREAD = '${THREAD}', TURN = '${TURN}';
+let pendingTool;
+log({ argv: process.argv.slice(2), env: Object.keys(process.env).sort() });
+createInterface({ input: process.stdin }).on('line', line => {
+  const msg = JSON.parse(line);
+  log(msg);
+  const { id, method } = msg;
+  if (method === 'initialize') return send({ id, result: {} });
+  if (method === 'thread/start' || method === 'thread/resume') return send({ id, result: { thread: { id: THREAD } } });
+  if (id === 'tool-1') {
+    // Craft answered our dynamic tool call: finish the turn.
+    const n = (m, p) => send({ method: m, params: { threadId: THREAD, turnId: TURN, ...p } });
+    n('item/completed', { item: { type: 'dynamicToolCall', id: 'dyn-1', tool: 'craft_call_tool', arguments: { tool: 'mcp__nope__thing', arguments: {} }, contentItems: msg.result.contentItems, success: msg.result.success } });
+    n('item/started', { item: { type: 'agentMessage', id: 'msg-1', phase: 'final_answer', text: '' } });
+    n('item/agentMessage/delta', { itemId: 'msg-1', delta: 'Hel' });
+    n('item/agentMessage/delta', { itemId: 'msg-1', delta: 'lo' });
+    n('item/completed', { item: { type: 'agentMessage', id: 'msg-1', phase: 'final_answer', text: 'Hello' } });
+    send({ method: 'thread/tokenUsage/updated', params: { threadId: THREAD, turnId: TURN, tokenUsage: {
+      total: { inputTokens: 1200, outputTokens: 30, cachedInputTokens: 1000 },
+      last: { inputTokens: 1200, outputTokens: 30, cachedInputTokens: 1000 }, modelContextWindow: 500000 } } });
+    return send({ method: 'turn/completed', params: { threadId: THREAD, turn: { id: TURN, status: 'completed' } } });
+  }
+  if (method === 'turn/start') {
+    send({ id, result: { turn: { id: TURN, status: 'inProgress' } } });
+    const n = (m, p) => send({ method: m, params: { threadId: THREAD, turnId: TURN, ...p } });
+    send({ method: 'turn/started', params: { threadId: THREAD, turn: { id: TURN, status: 'inProgress' } } });
+    n('item/started', { item: { type: 'commandExecution', id: 'cmd-1', command: "/usr/bin/zsh -lc 'ls -la'", commandActions: [{ type: 'listFiles', command: 'ls -la' }] } });
+    n('item/commandExecution/outputDelta', { itemId: 'cmd-1', delta: 'file.txt\n' });
+    n('item/completed', { item: { type: 'commandExecution', id: 'cmd-1', command: "/usr/bin/zsh -lc 'ls -la'", status: 'completed', exitCode: 0, aggregatedOutput: null } });
+    n('item/started', { item: { type: 'dynamicToolCall', id: 'dyn-1', tool: 'craft_call_tool', arguments: { tool: 'mcp__nope__thing', arguments: {} } } });
+    return send({ id: 'tool-1', method: 'item/tool/call', params: { threadId: THREAD, turnId: TURN, callId: 'dyn-1', tool: 'craft_call_tool', arguments: { tool: 'mcp__nope__thing', arguments: {} } } });
+  }
+  if (id !== undefined && method) send({ id, result: {} });
+});
+`;
+
+function messages(): Array<Record<string, any>> {
+  return readFileSync(join(profile, 'log.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
 }
 
-function mockRuntime(open: NativeCodexSessionRuntime) {
-  const runtime = mock(open);
-  setNativeCodexSessionRuntime(runtime);
-  return runtime;
+function agentFor(overrides: Record<string, unknown> = {}) {
+  const workspace = createMockWorkspace({ rootPath: join(dir, 'workspace') });
+  const workingDirectory = join(dir, 'project');
+  return new NativeCodexAgent(createMockBackendConfig({
+    provider: 'codex', model: 'codex/gpt-6.2-sol', thinkingLevel: 'high', workspace,
+    session: createMockSession({ id: SESSION, workspaceRootPath: workspace.rootPath, workingDirectory }),
+    ...overrides,
+  }));
 }
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'craft-codex-agent-'));
+  profile = join(dir, 'profile');
+  mkdirSync(profile);
+  mkdirSync(join(dir, 'project'));
+  mkdirSync(join(dir, 'workspace', 'sessions', SESSION), { recursive: true });
+  const executable = join(dir, 'codex');
+  writeFileSync(executable, `#!${process.execPath}\n${FAKE_SERVER}`, { mode: 0o700 });
+  setNativeCodexHost({ executable, profileDir: profile, pathDirs: [dir], disabledFeatures: ['plugins'] });
+});
 
 afterEach(() => {
-  setNativeCodexSessionRuntime(undefined);
-  cleanupModeState(PERMISSION_TEST_SESSION);
+  setNativeCodexHost(undefined);
+  cleanupModeState(SESSION);
+  rmSync(dir, { recursive: true, force: true });
 });
 
-test('persists an opaque native SDK ID and resumes the identical root across turns and reconstruction', async () => {
-  const handles: ReturnType<typeof mockTurn>[] = [];
-  const runtime = mockRuntime(async () => {
-    const handle = mockTurn();
-    handles.push(handle);
-    return handle;
-  });
-  const onSdkSessionIdUpdate = mock((_id: string) => {});
-  // Even a UUID of the same shape is not proof that an earlier backend's ID is a Codex thread.
-  const session = createMockSession({ sdkSessionId: OTHER, branchFromSdkSessionId: OTHER, workingDirectory: '/test/project' });
-  const agent = new NativeCodexAgent(createMockBackendConfig({ session, onSdkSessionIdUpdate }));
-  expect(agent.getSessionId()).toBeNull();
-  expect(agent.supportsBranching).toBe(false);
-  expect(await collectEvents(agent.chat('first'))).toEqual([complete]);
-  expect(onSdkSessionIdUpdate.mock.calls).toEqual([[SAVED]]);
-  expect(agent.getSessionId()).toBe(SAVED);
-  expect(await collectEvents(agent.chat('second'))).toEqual([complete]);
-  agent.destroy();
-
-  const restored = new NativeCodexAgent(createMockBackendConfig({ session: { ...session, sdkSessionId: SAVED }, onSdkSessionIdUpdate }));
-  expect(await collectEvents(restored.chat('after reload'))).toEqual([complete]);
-  expect(runtime.mock.calls.map(([options]) => options)).toEqual([undefined, ROOT, ROOT].map(resumeThreadId => ({
-    workspaceRootPath: '/test/workspace', workingDirectory: '/test/project', resumeThreadId,
-  })));
-  expect(onSdkSessionIdUpdate).toHaveBeenCalledTimes(1);
-  for (const handle of handles) expect(handle.close).toHaveBeenCalledTimes(1);
+test('maps Craft modes to Codex sandboxes, with yolo for Execute', () => {
+  const roots = { plans: '/p', data: '/d' };
+  expect(codexPolicy('safe', roots)).toEqual({ sandbox: 'read-only', sandboxPolicy: { type: 'readOnly', networkAccess: false }, approvalPolicy: 'on-request' });
+  expect(codexPolicy('ask', roots).sandboxPolicy).toEqual({ type: 'workspaceWrite', writableRoots: ['/p', '/d'], networkAccess: false });
+  expect(codexPolicy('guarded', roots).approvalPolicy).toBe('on-request');
+  expect(codexPolicy('allow-all', roots)).toEqual({ sandbox: 'danger-full-access', sandboxPolicy: { type: 'dangerFullAccess' }, approvalPolicy: 'never' });
+  expect(['off', 'low', 'medium', 'high', 'xhigh', 'max'].map(level => codexEffort(level as never)))
+    .toEqual(['low', 'low', 'medium', 'high', 'xhigh', 'max']);
 });
 
-test('resume failure or a mismatched handle never clears the ID or opens a fresh thread', async () => {
-  const mismatched = mockTurn(OTHER);
-  const runtime = mockRuntime(async () => {
-    if (runtime.mock.calls.length === 1) throw new Error('secret bearer/path from runtime');
-    return mismatched;
-  });
-  const onSdkSessionIdUpdate = mock((_id: string) => {});
-  const onSdkSessionIdCleared = mock(() => {});
-  const agent = new NativeCodexAgent(createMockBackendConfig({
-    session: createMockSession({ sdkSessionId: SAVED }), onSdkSessionIdUpdate, onSdkSessionIdCleared,
-  }));
-  for (const prompt of ['resume', 'retry resume']) {
-    expect(await collectEvents(agent.chat(prompt))).toEqual([
-      { type: 'error', message: 'Native Codex could not resume its saved thread.' }, complete,
-    ]);
-    expect(agent.getSessionId()).toBe(SAVED);
-  }
-  expect(runtime.mock.calls.map(([options]) => options.resumeThreadId)).toEqual([ROOT, ROOT]);
-  expect(mismatched.run).not.toHaveBeenCalled();
-  expect(mismatched.close).toHaveBeenCalledTimes(1);
-  expect(onSdkSessionIdUpdate).not.toHaveBeenCalled();
-  expect(onSdkSessionIdCleared).not.toHaveBeenCalled();
-});
-
-test('rejects a malformed native SDK ID without treating it as a fresh conversation', async () => {
-  const runtime = mockRuntime(async () => mockTurn());
-  const agent = new NativeCodexAgent(createMockBackendConfig({ session: createMockSession({ sdkSessionId: 'codex:malformed' }) }));
-  expect(await collectEvents(agent.chat('resume'))).toEqual([
-    { type: 'error', message: 'Native Codex saved thread ID is invalid.' }, complete,
-  ]);
-  expect(runtime).not.toHaveBeenCalled();
-});
-
-test('streams text and nested tool lifecycle events into the same Craft chat before completion', async () => {
-  const outcome = Promise.withResolvers<CodexReadOnlyTurnResult>();
-  const projected: CodexReadOnlyTurnEvent[] = [
-    { type: 'tool_start', toolName: 'codex_subagent', toolUseId: 'parent', input: {}, turnId: 'turn' },
-    { type: 'tool_start', toolName: 'codex_activity', toolUseId: 'child', parentToolUseId: 'parent', input: {}, turnId: 'turn' },
-    { type: 'tool_result', toolUseId: 'child', parentToolUseId: 'parent', result: 'done', isError: false, turnId: 'turn' },
-    { type: 'tool_result', toolUseId: 'parent', result: 'done', isError: false, turnId: 'turn' },
-    { type: 'text_delta', text: 'ans', turnId: 'turn' },
-    { type: 'text_complete', text: 'answer', turnId: 'turn' },
-  ];
-  const handle = mockTurn(ROOT, async (_text, emit) => {
-    for (const event of projected) emit(event);
-    return outcome.promise;
-  });
-  mockRuntime(async () => handle);
-  const agent = new NativeCodexAgent(createMockBackendConfig());
-  agent.onSpawnSession = mock(async () => { throw new Error('must not spawn a Craft session'); });
-  const chat = agent.chat('prompt');
-  for (const event of projected) expect(await chat.next()).toEqual({ value: event, done: false });
-  expect(agent.isProcessing()).toBe(true);
-  expect(agent.onSpawnSession).not.toHaveBeenCalled();
-  outcome.resolve({ status: 'completed' });
-  expect(await collectEvents(chat)).toEqual([complete]);
-  expect(agent.isProcessing()).toBe(false);
-});
-
-test('is unavailable without host injection and explains workspace denial without reflecting its details', async () => {
-  const agent = new NativeCodexAgent(createMockBackendConfig());
-  expect(isNativeCodexRuntimeConfigured()).toBe(false);
-  expect(await collectEvents(agent.chat('prompt'))).toEqual([
-    { type: 'error', message: 'Native Codex read-only runtime is not configured.' }, complete,
-  ]);
-  const runtime = mock(async () => { throw new NativeCodexWorkspaceUnavailableError('private path'); });
-  setHostRuntime(runtime);
-  expect(isNativeCodexRuntimeConfigured()).toBe(true);
-  expect(runtime).not.toHaveBeenCalled();
-  expect(await collectEvents(agent.chat('prompt'))).toEqual([
-    { type: 'error', message: 'Native Codex is not available for this workspace.' }, complete,
-  ]);
-});
-
-test('accepts only bounded user text and does not connect sources or delegate auxiliary requests', async () => {
-  const sync = mock(async () => []);
-  const handle = mockTurn();
-  const runtime = mockRuntime(async () => handle);
-  const agent = new NativeCodexAgent(createMockBackendConfig({
-    session: createMockSession({ id: PERMISSION_TEST_SESSION }),
-    mcpPool: { sync, disconnectAll: async () => {} } as unknown as NonNullable<ReturnType<typeof createMockBackendConfig>['mcpPool']>,
-  }));
-  await agent.setSourceServers({ sample: { type: 'http', url: 'https://example.invalid' } }, {}, ['sample']);
-  expect(agent.getActiveSourceSlugs()).toEqual([]);
-  expect(sync).not.toHaveBeenCalled();
-  expect(await agent.runMiniCompletion('title')).toBeNull();
-  await expect(agent.queryLlm({ prompt: 'query' })).rejects.toThrow('does not support');
-  for (const chat of [
-    agent.chat('prompt', [{ type: 'text', path: '/not/read', name: 'file.txt', mimeType: 'text/plain', size: 4 }]),
-    agent.chat(' '), agent.chat('a'.repeat(65_537)),
-  ]) expect((await collectEvents(chat)).map(event => event.type)).toEqual(['error', 'complete']);
-  expect(runtime).not.toHaveBeenCalled();
-
+test('runs a full turn: tools, streamed text, Craft tool calls, usage, and thread persistence', async () => {
+  const persisted: string[] = [];
+  const agent = agentFor({ onSdkSessionIdUpdate: (id: string) => persisted.push(id) });
   agent.setPermissionMode('allow-all');
-  agent.respondToPermission('not-a-real-request', true, true);
-  const prompt = 'Raw prompt [skill:not-enabled]';
-  expect(await collectEvents(agent.chat(prompt, [], { sessionContext: 'hidden context', turnContext: 'hidden guide' }))).toEqual([complete]);
-  expect(handle.run.mock.calls[0]?.[0]).toBe(prompt);
-  expect(runtime.mock.calls[0]?.[0]).toEqual({ workspaceRootPath: '/test/workspace', workingDirectory: undefined, resumeThreadId: undefined });
+  try {
+    const events = await collectEvents(agent.chat('list the files'));
+    const types = events.map(e => e.type);
+    expect(types).toContain('text_delta');
+    expect(events.find(e => e.type === 'tool_start' && e.toolName === 'Bash')).toMatchObject({ input: { command: 'ls -la' }, turnId: TURN });
+    expect(events.find(e => e.type === 'tool_result' && e.toolUseId === 'cmd-1')).toMatchObject({ result: 'file.txt\n', isError: false });
+    // Unknown source tool → Craft replies with an error and Codex sees it.
+    expect(events.find(e => e.type === 'tool_result' && e.toolUseId === 'dyn-1')).toMatchObject({ toolName: 'mcp__nope__thing', isError: true });
+    expect(events.find(e => e.type === 'text_complete')).toMatchObject({ text: 'Hello', turnId: TURN });
+    expect(events.at(-1)).toMatchObject({ type: 'complete', usage: { inputTokens: 1200, outputTokens: 30, cacheReadTokens: 1000, contextWindow: 500000 } });
+    expect(persisted).toEqual([`codex:${THREAD}`]);
+    expect(agent.getSessionId()).toBe(`codex:${THREAD}`);
+
+    const log = messages();
+    expect(log[0]!.argv).toEqual(['app-server', '--disable', 'plugins', '--listen', 'stdio://']);
+    // Craft's own server secrets are not inherited by Codex.
+    expect(log[0]!.env).not.toContain('CRAFT_SERVER_TOKEN');
+    const start = log.find(m => m.method === 'thread/start')!.params;
+    expect(start).toMatchObject({ cwd: join(dir, 'project'), sandbox: 'danger-full-access', approvalPolicy: 'never', model: 'gpt-6.2-sol', ephemeral: false });
+    expect(start.dynamicTools.map((t: { name: string }) => t.name)).toContain('craft_call_tool');
+    expect(start.dynamicTools.map((t: { name: string }) => t.name)).toContain('craft__session__SubmitPlan');
+    expect(start.developerInstructions).toContain('<codex_runtime>');
+    const turn = log.find(m => m.method === 'turn/start')!.params;
+    expect(turn).toMatchObject({ threadId: THREAD, effort: 'high', model: 'gpt-6.2-sol', sandboxPolicy: { type: 'dangerFullAccess' }, approvalPolicy: 'never' });
+    expect(turn.input[0].text).toContain('list the files');
+    const toolReply = log.find(m => m.id === 'tool-1')!;
+    expect(toolReply.result.success).toBe(false);
+  } finally {
+    agent.destroy();
+  }
 });
 
-test('cooperative stop interrupts once, drains tool cleanup and keeps the native thread ID', async () => {
-  const started = Promise.withResolvers<(event: CodexReadOnlyTurnEvent) => void>();
-  const outcome = Promise.withResolvers<CodexReadOnlyTurnResult>();
-  const handle = mockTurn(ROOT, async (_text, emit) => { started.resolve(emit); return outcome.promise; });
-  mockRuntime(async () => handle);
-  const agent = new NativeCodexAgent(createMockBackendConfig({ session: createMockSession({ sdkSessionId: SAVED }) }));
-  const chat = collectEvents(agent.chat('prompt'));
-  const emit = await started.promise;
-  expect(agent.stopTurn()).toBe(true);
-  await agent.abort();
-  expect(handle.interrupt).toHaveBeenCalledTimes(1);
-  expect(handle.close).not.toHaveBeenCalled();
-  const cleanup = { type: 'tool_result', toolUseId: 'child', result: 'Interrupted', isError: true } as const;
-  emit(cleanup);
-  outcome.resolve({ status: 'interrupted', confirmed: true });
-  expect(await chat).toEqual([cleanup, complete]);
-  expect(handle.close).toHaveBeenCalledTimes(1);
-  expect(agent.getSessionId()).toBe(SAVED);
-});
-
-test('stop during open completes promptly; overlapping chats cannot run and a late handle is closed unused', async () => {
-  const opening = Promise.withResolvers<CodexReadOnlyTurn>();
-  const runtime = mockRuntime(() => opening.promise);
-  const onSdkSessionIdUpdate = mock((_id: string) => {});
-  const agent = new NativeCodexAgent(createMockBackendConfig({ onSdkSessionIdUpdate }));
-  const chat = collectEvents(agent.chat('will stop'));
-  expect(agent.stopTurn()).toBe(true);
-  expect(await chat).toEqual([complete]);
-  expect((await collectEvents(agent.chat('overlap'))).map(event => event.type)).toEqual(['error', 'complete']);
-  expect(runtime).toHaveBeenCalledTimes(1);
-
-  const handle = mockTurn();
-  opening.resolve(handle);
-  await opening.promise;
-  expect(handle.run).not.toHaveBeenCalled();
-  expect(handle.close).toHaveBeenCalledTimes(1);
-  expect(onSdkSessionIdUpdate).not.toHaveBeenCalled();
-  expect(agent.isProcessing()).toBe(false);
-});
-
-test.each(['hard stop', 'refused interrupt', 'destroy', 'iterator return'])('%s closes an active runner and ignores trailing events', async action => {
-  const outcome = Promise.withResolvers<CodexReadOnlyTurnResult>();
-  const first = { type: 'text_delta', text: 'partial' } as const;
-  let emitEvent: ((event: CodexReadOnlyTurnEvent) => void) | undefined;
-  const handle = mockTurn(ROOT, async (_text, emit) => {
-    emitEvent = emit;
-    emit(first);
-    return outcome.promise;
+test('resumes the saved thread with the session mode, model, and thinking level', async () => {
+  const agent = agentFor({
+    session: createMockSession({
+      id: SESSION, workspaceRootPath: join(dir, 'workspace'), workingDirectory: join(dir, 'project'), sdkSessionId: `codex:${THREAD}`,
+    }),
   });
-  handle.close.mockImplementation(() => outcome.resolve({ status: 'interrupted', confirmed: false }));
-  mockRuntime(async () => handle);
-  const agent = new NativeCodexAgent(createMockBackendConfig());
-  const chat = agent.chat('prompt');
-  expect(await chat.next()).toEqual({ value: first, done: false });
-  if (action === 'iterator return') await chat.return(undefined);
-  else if (action === 'destroy') agent.dispose();
-  else if (action === 'refused interrupt') {
-    handle.interrupt.mockReturnValue(false);
-    expect(agent.stopTurn()).toBe(true);
-  } else agent.forceAbort(AbortReason.UserStop);
-
-  emitEvent?.({ type: 'text_complete', text: 'late' });
-  expect(await collectEvents(chat)).toEqual(action === 'iterator return' ? [] : [complete]);
-  expect(handle.close).toHaveBeenCalledTimes(1);
-  expect(handle.interrupt).toHaveBeenCalledTimes(action === 'refused interrupt' ? 1 : 0);
-  expect(agent.isProcessing()).toBe(false);
-  if (action === 'destroy') {
-    expect((await collectEvents(agent.chat('closed'))).map(event => event.type)).toEqual(['error', 'complete']);
+  agent.setPermissionMode('safe');
+  agent.setModel('codex/auto');
+  agent.setThinkingLevel('off');
+  try {
+    await collectEvents(agent.chat('again'));
+    const log = messages();
+    expect(log.some(m => m.method === 'thread/start')).toBe(false);
+    expect(log.find(m => m.method === 'thread/resume')!.params).toMatchObject({ threadId: THREAD, sandbox: 'read-only' });
+    const turn = log.find(m => m.method === 'turn/start')!.params;
+    expect(turn.model).toBeUndefined(); // account default
+    expect(turn.effort).toBe('low');
+    expect(turn.sandboxPolicy).toEqual({ type: 'readOnly', networkAccess: false });
+    expect(turn.approvalPolicy).toBe('on-request');
+  } finally {
+    agent.destroy();
   }
 });
 
-test('a failed first turn does not save an ID that may never have materialized', async () => {
-  const handle = mockTurn(ROOT, async () => ({ status: 'failed', reason: 'deadline' }));
-  let opens = 0;
-  const runtime = mockRuntime(async () => ++opens === 1 ? handle : mockTurn());
-  const agent = new NativeCodexAgent(createMockBackendConfig());
-  expect(await collectEvents(agent.chat('timeout'))).toEqual([
-    { type: 'error', message: 'Native Codex turn timed out.' }, complete,
-  ]);
-  expect(handle.close).toHaveBeenCalledTimes(1);
-  expect(agent.getSessionId()).toBeNull();
-  expect(await collectEvents(agent.chat('retry first turn'))).toEqual([complete]);
-  expect(agent.getSessionId()).toBe(SAVED);
-  expect(runtime.mock.calls.map(([options]) => options.resumeThreadId)).toEqual([undefined, undefined]);
-});
-
-test('names the fixed open stage or host precondition, but never arbitrary runtime text', async () => {
-  const errors = [
-    'Codex signed pilot could not open a turn: unsafe operator profile',
-    'Sign in to Native Codex in Craft before starting a normal session.',
-    'Codex signed pilot could not open a turn: /home/user/.secret token=abc',
-    'raw stderr with /home/user/profile path',
-  ];
-  mockRuntime(async () => { throw new Error(errors.shift()); });
-  const agent = new NativeCodexAgent(createMockBackendConfig({ session: createMockSession() }));
-  const messages = [];
-  for (let i = 0; i < 4; i++) {
-    const [event] = await collectEvents(agent.chat('hi'));
-    messages.push(event && 'message' in event ? event.message : undefined);
+test('reports a missing host configuration without starting anything', async () => {
+  setNativeCodexHost(undefined);
+  const agent = agentFor();
+  try {
+    const events = await collectEvents(agent.chat('hi'));
+    expect(events).toEqual([{ type: 'error', message: 'Native Codex runtime is not configured on this host.' }, { type: 'complete' }]);
+  } finally {
+    agent.destroy();
   }
-  expect(messages).toEqual([
-    'Native Codex could not open a read-only thread (unsafe operator profile).',
-    'Sign in to Native Codex in Craft before starting a normal session.',
-    'Native Codex could not open a read-only thread.',
-    'Native Codex could not open a read-only thread.',
-  ]);
-  agent.destroy();
 });

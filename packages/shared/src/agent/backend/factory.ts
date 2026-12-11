@@ -152,7 +152,8 @@ export function createBackend(config: BackendConfig): AgentBackend {
         || (config.providerType !== undefined && config.providerType !== 'codex')) {
         throw new Error('Native Codex only supports its host-managed ChatGPT profile.');
       }
-      return new NativeCodexAgent({ ...config, providerType: 'codex', authType: 'none', model: NATIVE_CODEX_MODEL_ID });
+      const model = config.model?.startsWith('codex/') ? config.model : NATIVE_CODEX_MODEL_ID;
+      return new NativeCodexAgent({ ...config, providerType: 'codex', authType: 'none', model });
     }
 
     default:
@@ -668,7 +669,11 @@ export function resolveModelForProvider(
   managedModel: string | undefined,
   connection: LlmConnection | null
 ): string {
-  if (provider === 'codex') return NATIVE_CODEX_MODEL_ID;
+  if (provider === 'codex') {
+    // Session choice, else the connection default, else the account default alias.
+    const pick = [managedModel, connection?.defaultModel].find(id => !!id && id.startsWith('codex/'));
+    return pick ?? NATIVE_CODEX_MODEL_ID;
+  }
 
   // Cross-provider guard: if the model belongs to a different provider, fall back
   // to the connection's default. This prevents e.g. sending a Claude model to Pi.

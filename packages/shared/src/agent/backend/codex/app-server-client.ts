@@ -6,6 +6,8 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 
 type RecordValue = Record<string, unknown>;
 type NotificationListener = (method: string, params: unknown) => void;
+/** Answer a server-initiated request (approvals, dynamic tool calls). Throw to reply with an error. */
+export type CodexServerRequestHandler = (method: string, params: unknown) => Promise<unknown> | unknown;
 
 interface PendingRequest {
   method: string;
@@ -18,6 +20,11 @@ function object(value: unknown): RecordValue | undefined {
 }
 
 export class CodexRpcError extends Error {
+  /**
+   * The server's own error text. Not part of `message` (account methods can touch credentials);
+   * full-session callers that talk only to model/thread methods may choose to surface it.
+   */
+  serverMessage?: string;
   constructor(readonly method: string, readonly code: number) {
     // Never echo arbitrary response bodies: some account methods touch credentials.
     super(`Codex ${method} failed (RPC ${code})`);
@@ -35,6 +42,8 @@ export interface CodexAppServerOptions {
   experimentalApi?: true;
   /** Features to turn off for this process (`--disable`), independent of the profile's config.toml. */
   disabledFeatures?: readonly string[];
+  /** Server-request handler. Omitted: every server request is refused (read-only pilot behavior). */
+  onServerRequest?: CodexServerRequestHandler;
 }
 
 const FEATURE_NAME = /^[a-z][a-z0-9_]*$/;
@@ -51,7 +60,10 @@ export class CodexAppServerClient {
 
   get isClosed(): boolean { return this.closed; }
 
-  private constructor(private readonly child: ChildProcessWithoutNullStreams) {
+  private constructor(
+    private readonly child: ChildProcessWithoutNullStreams,
+    private readonly onServerRequest?: CodexServerRequestHandler,
+  ) {
     this.processExited = new Promise(resolve => child.once('close', () => resolve()));
     child.stdout.setEncoding('utf8').on('data', (chunk: string) => this.receive(chunk));
     // Drain, do not persist: the protocol provides typed errors independently of stderr.
@@ -76,7 +88,7 @@ export class CodexAppServerClient {
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     });
-    const client = new CodexAppServerClient(child);
+    const client = new CodexAppServerClient(child, options.onServerRequest);
     try {
       await client.request('initialize', {
         clientInfo: { name: 'craft_agents', title: 'Craft Agents', version: '0.1.0' },
@@ -177,10 +189,26 @@ export class CodexAppServerClient {
     if (!message) return this.close();
     const { id, method, params } = message;
     if (typeof method === 'string' && (typeof id === 'number' || typeof id === 'string')) {
-      // The read-only pilot cannot grant approvals, call client-side tools, or
-      // silently release extra permissions. All server requests fail closed.
-      try { this.write({ id, error: { code: -32601, message: 'Client request not supported' } }); }
-      catch { this.close(); }
+      if (!this.onServerRequest) {
+        // The read-only pilot cannot grant approvals, call client-side tools, or
+        // silently release extra permissions. All server requests fail closed.
+        try { this.write({ id, error: { code: -32601, message: 'Client request not supported' } }); }
+        catch { this.close(); }
+        return;
+      }
+      const handler = this.onServerRequest;
+      void (async () => {
+        try {
+          const result = await handler(method, params);
+          if (!this.closed) this.write({ id, result: result ?? null });
+        } catch (error) {
+          if (!this.closed) {
+            try {
+              this.write({ id, error: { code: -32603, message: error instanceof Error ? error.message : 'Request failed' } });
+            } catch { this.close(); }
+          }
+        }
+      })();
     } else if (typeof method === 'string' && id === undefined) {
       for (const listener of this.listeners) {
         try { listener(method, params); } catch { this.close(); break; }
@@ -189,7 +217,9 @@ export class CodexAppServerClient {
       const pending = this.pending.get(id);
       const error = object(message.error);
       if (error && pending) {
-        pending.reject(new CodexRpcError(pending.method, typeof error.code === 'number' ? error.code : -32603));
+        const rpcError = new CodexRpcError(pending.method, typeof error.code === 'number' ? error.code : -32603);
+        if (typeof error.message === 'string') rpcError.serverMessage = error.message.slice(0, 2_000);
+        pending.reject(rpcError);
       } else if (Object.hasOwn(message, 'result')) {
         pending?.resolve(message.result);
       } else if (pending) {

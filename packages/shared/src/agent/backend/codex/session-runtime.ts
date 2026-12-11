@@ -1,29 +1,40 @@
-import type { CodexReadOnlyTurn } from './read-only-turn-protocol.ts';
-
-export type NativeCodexSessionRuntime = (options: {
-  resumeThreadId?: string;
-  workspaceRootPath: string;
-  workingDirectory?: string;
-}) => Promise<CodexReadOnlyTurn>;
-
-/** A safe error category for the host to signal that a workspace is not authorized. */
-export class NativeCodexWorkspaceUnavailableError extends Error {}
-
-let runtime: NativeCodexSessionRuntime | undefined;
+import { isAbsolute } from 'node:path';
 
 /**
- * The host supplies a bounded read-only runtime. Workspace paths are context, not permission
- * grants or signed-pilot fixture paths. If a resume ID is given, open exactly that thread or fail.
+ * Host-supplied configuration for full Native Codex sessions. The server configures this once
+ * at startup; each Craft session then runs its own long-lived `codex app-server` against the
+ * signed-in profile (CODEX_HOME), in the session's real working directory.
  */
-export function setNativeCodexSessionRuntime(openTurn: NativeCodexSessionRuntime | undefined): void {
-  runtime = openTurn;
+export interface NativeCodexHost {
+  /** Absolute path to the bundled `codex` executable. */
+  executable: string;
+  /** The isolated, signed-in Codex profile (CODEX_HOME). */
+  profileDir: string;
+  /** Extra PATH entries placed first (bundled helpers such as codex-code-mode-host, rg). */
+  pathDirs: readonly string[];
+  /** Features turned off for session app-servers (plugins/apps that would sync into the profile). */
+  disabledFeatures: readonly string[];
 }
 
-/** Whether the host injected an opener, without probing the workspace or account. */
+/** Features Craft provides itself (sources, browser) or that mutate the shared profile. */
+export const NATIVE_CODEX_SESSION_DISABLED_FEATURES: readonly string[] = [
+  'apps', 'plugins', 'remote_plugin', 'browser_use', 'computer_use',
+];
+
+let host: NativeCodexHost | undefined;
+
+export function setNativeCodexHost(next: NativeCodexHost | undefined): void {
+  if (next && (!isAbsolute(next.executable) || !isAbsolute(next.profileDir) || !next.pathDirs.every(dir => isAbsolute(dir)))) {
+    throw new Error('Native Codex host paths must be absolute.');
+  }
+  host = next;
+}
+
+export function getNativeCodexHost(): NativeCodexHost | undefined {
+  return host;
+}
+
+/** Whether the host configured full Native Codex sessions, without probing the account. */
 export function isNativeCodexRuntimeConfigured(): boolean {
-  return runtime !== undefined;
-}
-
-export function getNativeCodexSessionRuntime(): NativeCodexSessionRuntime | undefined {
-  return runtime;
+  return host !== undefined;
 }

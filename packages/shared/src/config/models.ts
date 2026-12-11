@@ -163,14 +163,14 @@ export const NATIVE_CODEX_MODEL_ID = 'codex/auto';
 export const MODEL_REGISTRY: ModelDefinition[] = [
   {
     id: NATIVE_CODEX_MODEL_ID,
-    name: 'Codex Auto (read-only)',
-    shortName: 'Codex Auto (read-only)',
-    description: 'The signed-in Codex runtime selects the model.',
+    name: 'Codex (account default)',
+    shortName: 'Codex Default',
+    description: 'Uses the default model of your signed-in Codex account.',
     descriptionKey: 'model.codexAutoDesc',
     provider: 'codex',
-    contextWindow: 0, // Runtime-selected; no fixed context window.
-    supportsThinking: false,
-    supportsImages: false,
+    contextWindow: 272_000,
+    supportsThinking: true,
+    supportsImages: true,
   },
   // ----------------------------------------
   // Anthropic Claude Models

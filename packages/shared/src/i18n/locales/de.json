@@ -792,7 +792,7 @@
   "mode.guardedShort": "Abgesichert",
   "mode.permissionMode": "Berechtigungsmodus",
   "mode.safe": "Erkunden",
-  "model.codexAuto": "Codex Auto (schreibgeschützt)",
+  "model.codexAuto": "Codex (Kontostandard)",
   "model.codexAutoDesc": "Die angemeldete Codex-Laufzeit wählt das Modell aus.",
   "model.fableDesc": "Modell der nächsten Generation für komplexe Aufgaben",
   "model.haikuDesc": "Am schnellsten für kurze Antworten",

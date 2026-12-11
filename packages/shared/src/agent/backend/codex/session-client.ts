@@ -1,0 +1,117 @@
+import { homedir, tmpdir } from 'node:os';
+import type { ModelDefinition } from '../../../config/models.ts';
+import { CodexAppServerClient, type CodexServerRequestHandler } from './app-server-client.ts';
+import type { NativeCodexHost } from './session-runtime.ts';
+
+/** Craft model IDs for Native Codex are `codex/<codex model slug>`. */
+export const NATIVE_CODEX_MODEL_PREFIX = 'codex/';
+
+// Only ordinary user/locale/terminal/proxy variables reach Codex and the commands it runs.
+// Craft's own server variables (tokens, ports, feature flags) are never inherited.
+const PASSTHROUGH_ENV = /^(?:USER|LOGNAME|LANG|LANGUAGE|LC_[A-Z_]+|TERM|COLORTERM|TZ|TMPDIR|SHELL|SSH_AUTH_SOCK|DISPLAY|WAYLAND_DISPLAY|DBUS_SESSION_BUS_ADDRESS|XDG_[A-Z_]+|(?:HTTP|HTTPS|NO|ALL)_PROXY|(?:http|https|no|all)_proxy|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|SSL_CERT_DIR|GIT_[A-Z_]+|EDITOR|VISUAL|PAGER)$/;
+
+export function buildCodexEnv(host: NativeCodexHost, source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (value !== undefined && PASSTHROUGH_ENV.test(key)) env[key] = value;
+  }
+  const basePath = source.PATH || '/usr/local/bin:/usr/bin:/bin';
+  return {
+    ...env,
+    HOME: source.HOME || homedir(),
+    CODEX_HOME: host.profileDir,
+    PATH: [...host.pathDirs, basePath].join(':'),
+  };
+}
+
+export function startCodexSessionClient(
+  host: NativeCodexHost,
+  cwd: string,
+  onServerRequest?: CodexServerRequestHandler,
+): Promise<CodexAppServerClient> {
+  return CodexAppServerClient.start({
+    executable: host.executable,
+    cwd,
+    env: buildCodexEnv(host),
+    experimentalApi: true,
+    disabledFeatures: host.disabledFeatures,
+    // Without a handler, server requests are refused (safe for model listing / mini completions).
+    onServerRequest: onServerRequest ?? (async () => { throw new Error('Not supported in this context'); }),
+  });
+}
+
+function object(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+export interface NativeCodexModelInfo {
+  definition: ModelDefinition;
+  isDefault: boolean;
+  defaultEffort?: string;
+  efforts: string[];
+}
+
+/** Map one `model/list` entry to Craft's model definition. Returns undefined for hidden/invalid. */
+export function toNativeCodexModel(raw: unknown, contextWindows: Record<string, number> = {}): NativeCodexModelInfo | undefined {
+  const model = object(raw);
+  const slug = typeof model?.model === 'string' ? model.model : typeof model?.id === 'string' ? model.id : undefined;
+  if (!model || !slug || model.hidden === true || !/^[\w.:-]{1,100}$/.test(slug)) return undefined;
+  const efforts = (Array.isArray(model.supportedReasoningEfforts) ? model.supportedReasoningEfforts : [])
+    .map(entry => object(entry)?.reasoningEffort)
+    .filter((e): e is string => typeof e === 'string');
+  const modalities = Array.isArray(model.inputModalities) ? model.inputModalities : ['text', 'image'];
+  const name = typeof model.displayName === 'string' && model.displayName ? model.displayName : slug;
+  return {
+    isDefault: model.isDefault === true,
+    defaultEffort: typeof model.defaultReasoningEffort === 'string' ? model.defaultReasoningEffort : undefined,
+    efforts,
+    definition: {
+      id: `${NATIVE_CODEX_MODEL_PREFIX}${slug}`,
+      name,
+      shortName: name,
+      description: typeof model.description === 'string' ? model.description : 'Codex model',
+      provider: 'codex',
+      contextWindow: contextWindows[slug] ?? 272_000,
+      supportsThinking: efforts.length > 0,
+      supportsImages: modalities.includes('image'),
+    },
+  };
+}
+
+/** Context windows are in the profile's model cache, not in `model/list`. */
+async function readContextWindows(profileDir: string): Promise<Record<string, number>> {
+  try {
+    const { readFile } = await import('node:fs/promises');
+    const cache = object(JSON.parse(await readFile(`${profileDir}/models_cache.json`, 'utf8')));
+    const windows: Record<string, number> = {};
+    for (const entry of Array.isArray(cache?.models) ? cache.models : []) {
+      const model = object(entry);
+      if (typeof model?.slug === 'string' && typeof model.context_window === 'number') windows[model.slug] = model.context_window;
+    }
+    return windows;
+  } catch {
+    return {};
+  }
+}
+
+/** Ask the signed-in runtime which models this account can use. */
+export async function listNativeCodexModels(host: NativeCodexHost): Promise<NativeCodexModelInfo[]> {
+  const client = await startCodexSessionClient(host, tmpdir());
+  try {
+    const models: NativeCodexModelInfo[] = [];
+    const windows = await readContextWindows(host.profileDir);
+    let cursor: string | null | undefined;
+    for (let page = 0; page < 10; page++) {
+      const result = object(await client.request('model/list', cursor ? { cursor } : {}, 30_000));
+      for (const raw of Array.isArray(result?.data) ? result.data : []) {
+        const info = toNativeCodexModel(raw, windows);
+        if (info) models.push(info);
+      }
+      cursor = typeof result?.nextCursor === 'string' ? result.nextCursor : null;
+      if (!cursor) break;
+    }
+    return models;
+  } finally {
+    await client.closeAndWait();
+  }
+}

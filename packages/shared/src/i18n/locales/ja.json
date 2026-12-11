@@ -792,7 +792,7 @@
   "mode.guardedShort": "保護付き",
   "mode.permissionMode": "権限モード",
   "mode.safe": "探索",
-  "model.codexAuto": "Codex Auto（読み取り専用）",
+  "model.codexAuto": "Codex（アカウントの既定）",
   "model.codexAutoDesc": "サインイン済みの Codex ランタイムがモデルを選択します。",
   "model.fableDesc": "複雑な作業向けの次世代モデル",
   "model.haikuDesc": "素早い回答に最速",

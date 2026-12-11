@@ -35,7 +35,7 @@ import { validateSession, createWebuiHandler, nodeHttpAdapter, createNativeCodex
 import type { WebuiHandler } from '@craft-agent/server-core/webui'
 import { getCredentialManager } from '@craft-agent/shared/credentials'
 import { getWorkspaces, loadStoredConfig, saveConfig } from '@craft-agent/shared/config'
-import { setNativeCodexSessionRuntime } from '@craft-agent/shared/agent/codex'
+import { NATIVE_CODEX_SESSION_DISABLED_FEATURES, setNativeCodexHost } from '@craft-agent/shared/agent/codex'
 import { CONFIG_DIR } from '@craft-agent/shared/config/paths'
 import { createMessagingBootstrap, type MessagingBootstrapHandle } from '@craft-agent/messaging-gateway'
 
@@ -46,7 +46,7 @@ if (process.argv.includes('--generate-token')) {
 }
 import type { WsRpcTlsOptions } from '@craft-agent/server-core/transport'
 import { registerCoreRpcHandlers, cleanupRpcClientResources } from '@craft-agent/server-core/handlers/rpc'
-import { SessionManager, setSessionPlatform, setSessionRuntimeHooks, createNativeCodexSessionOpener } from '@craft-agent/server-core/sessions'
+import { SessionManager, setSessionPlatform, setSessionRuntimeHooks } from '@craft-agent/server-core/sessions'
 import { initModelRefreshService, setFetcherPlatform } from '@craft-agent/server-core/model-fetchers'
 import { setSearchPlatform, setImageProcessor } from '@craft-agent/server-core/services'
 import type { HandlerDeps } from '@craft-agent/server-core/handlers'
@@ -148,38 +148,35 @@ const nativeCodexBeta = (() => {
       !publicOrigin || (process.env.CRAFT_RPC_HOST ?? '127.0.0.1') !== '127.0.0.1') {
     throw new Error('Native Codex beta needs a built Web UI, bundled binary, isolated profile and fixture, HTTPS origin, and loopback listener')
   }
-  let openNormalTurn
-  if (process.env.CRAFT_NATIVE_CODEX_NORMAL_SESSIONS === '1') {
-    const approvedRoots: unknown = JSON.parse(process.env.CRAFT_CODEX_READONLY_ROOTS ?? '[]')
-    if (!Array.isArray(approvedRoots) || !approvedRoots.every(dir => typeof dir === 'string' && isAbsolute(dir))) {
-      throw new Error('CRAFT_CODEX_READONLY_ROOTS must be a JSON array of absolute approved read-only workspace directories')
-    }
-    openNormalTurn = createNativeCodexSessionOpener({
+  // Full Craft sessions: one app-server per session, in its real working directory.
+  const normalSessionsEnabled = process.env.CRAFT_NATIVE_CODEX_NORMAL_SESSIONS === '1'
+  if (normalSessionsEnabled) {
+    const runtimeDir = dirname(executable)
+    const bundledPath = join(dirname(runtimeDir), 'codex-path')
+    setNativeCodexHost({
       executable,
       profileDir,
-      scratchRoot: join(dirname(profileDir), 'normal-session-snapshots'),
-      approvedRoots,
-      protectedRoots: [CONFIG_DIR, dirname(executable)],
+      pathDirs: [runtimeDir, ...(existsSync(bundledPath) ? [bundledPath] : [])],
+      disabledFeatures: NATIVE_CODEX_SESSION_DISABLED_FEATURES,
     })
   }
   const pilot = createNativeCodexPilot({
     publicOrigin,
     builtPage,
-    openNormalTurn,
-    activateNormalConnection: openNormalTurn && (() => {
+    normalSessionsEnabled,
+    activateNormalConnection: normalSessionsEnabled ? (() => {
       const current = loadStoredConfig()
       if (!current) throw new Error('Craft configuration is unavailable')
       saveConfig(prepareNativeCodexConnection(current, {
         connected: true, normalSessionBackendReady: true, makeDefault: true, now: Date.now(),
       }))
-    }),
+    }) : undefined,
     openClient: () => openIsolatedCodexProfile(executable, profileDir),
     async openTurn(resumeThreadId) {
       const { openSignedCodexPilotTurn } = await import('@craft-agent/shared/agent/codex')
       return openSignedCodexPilotTurn({ executable, profileDir, fixtureDir, resumeThreadId })
     },
   })
-  setNativeCodexSessionRuntime(pilot.normalSessionRuntime)
   return pilot
 })()
 

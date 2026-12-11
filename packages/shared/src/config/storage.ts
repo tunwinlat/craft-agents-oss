@@ -1804,13 +1804,21 @@ export function inferModelSelectionMode(
     : 'userDefined3Tier';
 }
 
-/** Keep the native model alias fixed without changing authentication or defaults. */
+/**
+ * Keep Native Codex model entries valid (codex/ IDs only) without changing authentication.
+ * The live list comes from the signed-in runtime (model refresh); codex/auto is the fallback.
+ */
 function normalizeNativeCodexModels(connection: LlmConnection): boolean {
-  if (connection.defaultModel === NATIVE_CODEX_MODEL_ID
-    && connection.models?.length === 1 && connection.models[0] === NATIVE_CODEX_MODEL_ID
-    && connection.modelSelectionMode === undefined) return false;
-  connection.defaultModel = NATIVE_CODEX_MODEL_ID;
-  connection.models = [NATIVE_CODEX_MODEL_ID];
+  const isCodex = (id: string) => id === NATIVE_CODEX_MODEL_ID || /^codex\/[\w.:-]{1,100}$/.test(id);
+  const models = (connection.models ?? []).filter(m => isCodex(typeof m === 'string' ? m : m.id));
+  const nextModels = models.length ? models : [NATIVE_CODEX_MODEL_ID];
+  const ids = nextModels.map(m => (typeof m === 'string' ? m : m.id));
+  const nextDefault = connection.defaultModel && ids.includes(connection.defaultModel) ? connection.defaultModel : NATIVE_CODEX_MODEL_ID;
+  const changed = nextModels.length !== (connection.models?.length ?? -1)
+    || nextDefault !== connection.defaultModel || connection.modelSelectionMode !== undefined;
+  if (!changed) return false;
+  connection.models = nextModels;
+  connection.defaultModel = ids.includes(nextDefault) ? nextDefault : ids[0]!;
   delete connection.modelSelectionMode;
   return true;
 }

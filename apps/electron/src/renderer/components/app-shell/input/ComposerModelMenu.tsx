@@ -248,7 +248,7 @@ export function ComposerModelMenu({
                     {isAuthenticated && (
                       <StyledDropdownMenuSubContent className="min-w-[220px]">
                         {/* Show models for this connection - use provider-specific models as fallback */}
-                        {(conn.providerType === 'codex' ? NATIVE_CODEX_MODELS : (conn.models || ANTHROPIC_MODELS)).map((model) => {
+                        {(conn.models?.length ? conn.models : conn.providerType === 'codex' ? NATIVE_CODEX_MODELS : ANTHROPIC_MODELS).map((model) => {
                           const modelId = typeof model === 'string' ? model : model.id
                           const modelName = getPickerModelName(model, t)
                           const isSelectedModel = isCurrentConnection && currentModel === modelId

@@ -253,7 +253,7 @@ export function CompactModelSelector({
                       </button>
                       {isAuthenticated && isExpanded && (
                         <div className="pl-6 flex flex-col gap-0.5">
-                          {(conn.providerType === 'codex' ? NATIVE_CODEX_MODELS : (conn.models || ANTHROPIC_MODELS)).map(model => {
+                          {(conn.models?.length ? conn.models : conn.providerType === 'codex' ? NATIVE_CODEX_MODELS : ANTHROPIC_MODELS).map(model => {
                             const modelId = typeof model === 'string' ? model : model.id
                             const modelName = getPickerModelName(model, t)
                             const isSelectedModel =

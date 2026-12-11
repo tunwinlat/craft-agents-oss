@@ -69,7 +69,6 @@ export function useModelPickerState({
   // Standard providers (anthropic, pi) get null, so the normal model list shows
   const connectionDefaultModel = React.useMemo(() => {
     const conn = effectiveConnectionDetails
-    if (conn?.providerType === 'codex') return NATIVE_CODEX_MODEL_ID
     if (!conn || !isCompatProvider(conn.providerType)) return null
     // A custom endpoint with several models can switch between them
     if (conn.models && conn.models.length > 1) return null
@@ -87,7 +86,7 @@ export function useModelPickerState({
     // Connection removed: never fall through to another connection's models
     if (connectionUnavailable) return []
     // Every connection has models (backfillAllConnectionModels); ANTHROPIC_MODELS is a safety net
-    if (effectiveConnectionDetails?.providerType === 'codex') return NATIVE_CODEX_MODELS
+    if (effectiveConnectionDetails?.providerType === 'codex' && !effectiveConnectionDetails.models?.length) return NATIVE_CODEX_MODELS
     return effectiveConnectionDetails?.models || ANTHROPIC_MODELS
   }, [effectiveConnectionDetails, connectionUnavailable])
 

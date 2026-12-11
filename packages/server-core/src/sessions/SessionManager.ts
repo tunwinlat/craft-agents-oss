@@ -1167,7 +1167,7 @@ export function createManagedSession(
 
 /**
  * Resolve supportsBranching for a managed session.
- * Prefers the live agent instance; native Codex does not support forking.
+ * Prefers the live agent instance; falls back to true for all backends.
  */
 function resolveSupportsBranching(managed: ManagedSession): boolean {
   // If agent is live, use its instance property (authoritative)
@@ -1175,7 +1175,7 @@ function resolveSupportsBranching(managed: ManagedSession): boolean {
     return managed.agent.supportsBranching
   }
 
-  return managed.model !== NATIVE_CODEX_MODEL_ID
+  return true // default: branching enabled for all backends (Codex forks its thread)
 }
 
 const DEFAULT_TOKEN_USAGE = {
@@ -3503,8 +3503,8 @@ export class SessionManager implements ISessionManager {
       const sourceProviderType = sourceBackendContext.connection?.providerType
         ?? sourceBackendContext.provider
       const sourcePiAuthProvider = sourceBackendContext.connection?.piAuthProvider
-      if (sourceProviderType === 'codex' || targetProviderType === 'codex') {
-        throw new Error('Branching is not supported by Native Codex.')
+      if ((sourceProviderType === 'codex') !== (targetProviderType === 'codex')) {
+        throw new Error('Branching between Native Codex and another provider is not supported.')
       }
 
       const providerMismatch = sourceBackendContext.provider !== targetBackendContext.provider
@@ -3636,8 +3636,7 @@ export class SessionManager implements ISessionManager {
       })
     }
 
-    // Native Codex uses the named read-only sandbox even when other providers default to Execute.
-    const initialPermissionMode = targetProviderType === 'codex' ? 'safe' : defaultPermissionMode
+    const initialPermissionMode = defaultPermissionMode
     // Use storage layer to create and persist the session
     const storedSession = await createStoredSession(workspaceRootPath, {
       name: options?.name,
@@ -3748,7 +3747,7 @@ export class SessionManager implements ISessionManager {
       // Coding mode: branch source → caller → workspace default. Stored only when on, so default sessions stay unchanged.
       codingMode: (validatedBranch ? branchSourceCodingMode : options?.codingMode ?? wsConfig?.defaults?.codingMode) || undefined,
       systemPromptPreset: options?.systemPromptPreset,
-      enabledSourceSlugs: resolvedContext.provider === 'codex' ? [] : defaultEnabledSourceSlugs,
+      enabledSourceSlugs: defaultEnabledSourceSlugs,
       branchFromMessageId: validatedBranch?.sourceMessageId,
       branchContextStrategy: validatedBranch?.branchContextStrategy,
       branchFromSdkSessionId: validatedBranch?.branchFromSdkSessionId,
@@ -4136,7 +4135,6 @@ export class SessionManager implements ISessionManager {
       }
 
       const provider = backendContext.provider
-      if (provider === 'codex') this.setSessionPermissionMode(managed.id, 'safe')
       if (connection) {
         sessionLog.info(`Using LLM connection "${connection.slug}" (${connection.providerType}) for session ${managed.id}`)
       } else {
@@ -4158,7 +4156,7 @@ export class SessionManager implements ISessionManager {
       // ============================================================
 
       const sessionPath = getSessionStoragePath(managed.workspace.rootPath, managed.id)
-      const enabledSlugs = provider === 'codex' ? [] : (managed.enabledSourceSlugs || [])
+      const enabledSlugs = managed.enabledSourceSlugs || []
       const allSources = loadAllSources(managed.workspace.rootPath)
       const enabledSources = allSources.filter(s =>
         enabledSlugs.includes(s.config.slug) && isSourceUsable(s)
@@ -5628,7 +5626,9 @@ export class SessionManager implements ISessionManager {
       }
 
       managed.llmConnection = connectionSlug
-      if (connection.providerType === 'codex') managed.model = NATIVE_CODEX_MODEL_ID
+      if (connection.providerType === 'codex' && !managed.model?.startsWith('codex/')) {
+        managed.model = connection.defaultModel?.startsWith('codex/') ? connection.defaultModel : NATIVE_CODEX_MODEL_ID
+      }
       // Persist in-memory state directly to avoid race with pending queue writes
       this.persistSession(managed)
       await this.flushSession(managed.id)
@@ -6475,7 +6475,7 @@ export class SessionManager implements ISessionManager {
       }
       const wsConfig = loadWorkspaceConfig(managed.workspace.rootPath)
       const sessionConn = resolveSessionConnection(managed.llmConnection, wsConfig?.defaults?.defaultLlmConnection)
-      if (sessionConn?.providerType === 'codex') model = NATIVE_CODEX_MODEL_ID
+      if (sessionConn?.providerType === 'codex' && !model?.startsWith('codex/')) model = NATIVE_CODEX_MODEL_ID
       managed.model = model ?? undefined
       // Persist to disk (include connection if it was updated)
       const updates: { model?: string; llmConnection?: string } = { model: model ?? undefined }
@@ -8430,9 +8430,6 @@ export class SessionManager implements ISessionManager {
   setSessionPermissionMode(sessionId: string, mode: PermissionMode): void {
     const managed = this.sessions.get(sessionId)
     if (managed) {
-      if (managed.model === NATIVE_CODEX_MODEL_ID && mode !== 'safe') {
-        throw new Error('Native Codex sessions are read-only.')
-      }
       const previousManagedMode = managed.permissionMode ?? 'ask'
       const diagnosticsBefore = getPermissionModeDiagnostics(sessionId)
       const previousEffectiveMode = diagnosticsBefore.permissionMode

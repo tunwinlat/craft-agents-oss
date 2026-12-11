@@ -792,7 +792,7 @@
   "mode.guardedShort": "Protegido",
   "mode.permissionMode": "Modo de permisos",
   "mode.safe": "Explorar",
-  "model.codexAuto": "Codex Auto (solo lectura)",
+  "model.codexAuto": "Codex (predeterminado de la cuenta)",
   "model.codexAutoDesc": "El entorno de Codex con sesión iniciada selecciona el modelo.",
   "model.fableDesc": "Modelo de nueva generación para trabajo complejo",
   "model.haikuDesc": "Lo más rápido para respuestas rápidas",
