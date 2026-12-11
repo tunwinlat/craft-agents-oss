@@ -69,6 +69,7 @@ export function Chat({ connected, onBusy }: { connected: boolean; onBusy: (busy:
   const [pollVersion, setPollVersion] = useState(0)
   const cursor = useRef(0)
   const session = useRef<string>()
+  const stopRequest = useRef<AbortController>()
   const input = useRef<HTMLTextAreaElement>(null)
   const transcript = useRef<HTMLDivElement>(null)
   const followLatest = useRef(true)
@@ -93,6 +94,7 @@ export function Chat({ connected, onBusy }: { connected: boolean; onBusy: (busy:
         transcript: result.events.length ? appendEvents(turn.transcript, result.events) : turn.transcript,
       } : turn))
       if (result.status === 'running') return false
+      stopRequest.current?.abort()
       setActive(undefined)
       setStopAccepted(false)
       setActionError('')
@@ -143,15 +145,19 @@ export function Chat({ connected, onBusy }: { connected: boolean; onBusy: (busy:
 
   async function stop() {
     if (!active || stopping || stopAccepted) return
+    const controller = new AbortController()
+    stopRequest.current = controller
     setStopping(true)
     setActionError('')
     try {
-      const result = await request('chat-stop', active)
+      const result = await request('chat-stop', active, controller.signal)
+      if (controller.signal.aborted) return
       setStopAccepted(result.accepted)
       if (!result.accepted) setActionError('The stop was not accepted. Check the turn status and try again if it is still running.')
     } catch (error) {
-      setActionError(pilotMessage(error))
+      if (!controller.signal.aborted) setActionError(pilotMessage(error))
     } finally {
+      stopRequest.current = undefined
       setStopping(false)
     }
   }
