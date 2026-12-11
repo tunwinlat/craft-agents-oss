@@ -135,6 +135,7 @@ function getProviderLabelFromType(providerType?: LlmProviderType, baseUrl?: stri
   if (providerType) {
     switch (providerType) {
       case 'anthropic': return 'Anthropic';
+      case 'codex': return 'Native Codex';
       case 'pi':
       case 'pi_compat': return 'Craft Agents Backend';
     }

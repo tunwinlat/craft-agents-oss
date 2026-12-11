@@ -15,6 +15,7 @@ import {
   type ModelDefinition,
   ANTHROPIC_MODELS,
   normalizeDeprecatedModelId,
+  NATIVE_CODEX_MODELS,
 } from './models';
 import { toPiProviderId } from './pi-provider-ids.ts';
 import type { CredentialManager } from '../credentials/manager.ts';
@@ -46,6 +47,7 @@ export function registerPiModelResolver(resolver: PiModelResolver): void {
  * - 'anthropic': Direct Anthropic API (api.anthropic.com) — uses Claude Agent SDK
  * - 'pi': Pi unified LLM API (20+ providers via @earendil-works/pi-ai)
  * - 'pi_compat': Pi with custom endpoint (Ollama, self-hosted models, Anthropic-compat endpoints)
+ * - 'codex': Opt-in native Codex runtime using its host-managed profile
  *
  * Legacy values (bedrock, vertex, anthropic_compat) are migrated on startup
  * by migrateLegacyProviderTypes() in storage.ts.
@@ -53,7 +55,8 @@ export function registerPiModelResolver(resolver: PiModelResolver): void {
 export type LlmProviderType =
   | 'anthropic'
   | 'pi'
-  | 'pi_compat';
+  | 'pi_compat'
+  | 'codex';
 
 /**
  * @deprecated Use LlmProviderType instead. Kept for migration compatibility.
@@ -78,7 +81,7 @@ export type LlmConnectionType = 'anthropic' | 'openai' | 'openai-compat';
  * - 'environment': Auto-detect from environment variables
  *
  * No auth:
- * - 'none': No authentication required (local models like Ollama)
+ * - 'none': No Craft-managed credentials (local endpoints or a Codex-managed sign-in)
  */
 export type LlmAuthType =
   | 'api_key'
@@ -544,7 +547,7 @@ export function isPiProvider(providerType: LlmProviderType): boolean {
  *   downside to defaulting to immediate steering.
  */
 export function defaultMidStreamBehavior(providerType: LlmProviderType): MidStreamBehavior {
-  return providerType === 'anthropic' ? 'queue' : 'steer';
+  return providerType === 'anthropic' || providerType === 'codex' ? 'queue' : 'steer';
 }
 
 /**
@@ -558,6 +561,7 @@ export function defaultMidStreamBehavior(providerType: LlmProviderType): MidStre
 export function resolveMidStreamBehavior(
   connection: Pick<LlmConnection, 'midStreamBehavior' | 'providerType'>,
 ): MidStreamBehavior {
+  if (connection.providerType === 'codex') return 'queue';
   if (connection.midStreamBehavior === 'steer' || connection.midStreamBehavior === 'queue') {
     return connection.midStreamBehavior;
   }
@@ -621,6 +625,7 @@ export function modelSupportsImages(
   connection: Pick<LlmConnection, 'providerType' | 'models' | 'customEndpoint'>,
   modelId: string,
 ): boolean {
+  if (connection.providerType === 'codex') return false;
   if (!isCompatProvider(connection.providerType)) return true;
 
   const entry = connection.models?.find(m =>
@@ -651,6 +656,8 @@ export function getModelsForProviderType(providerType: LlmProviderType, piAuthPr
   if (providerType === 'pi') {
     return sortPiModelsByPreference(_piModelResolver(piAuthProvider), piAuthProvider);
   }
+
+  if (providerType === 'codex') return NATIVE_CODEX_MODELS;
 
   // Anthropic uses Claude models with bare Anthropic IDs.
   return ANTHROPIC_MODELS;
@@ -769,13 +776,7 @@ export function sortPiModelsByPreference<T extends { id: string }>(models: reado
 }
 
 export function getDefaultModelsForConnection(providerType: LlmProviderType, piAuthProvider?: string): Array<ModelDefinition | string> {
-  if (providerType === 'pi') {
-    // Preferred models first, so getDefaultModelForConnection picks a modern model.
-    return sortPiModelsByPreference(_piModelResolver(piAuthProvider), piAuthProvider);
-  }
-  if (providerType === 'pi_compat') return [];  // Dynamic — user specifies
-  // anthropic
-  return ANTHROPIC_MODELS;
+  return getModelsForProviderType(providerType, piAuthProvider);
 }
 
 /**
@@ -861,9 +862,20 @@ export function isValidProviderAuthCombination(
     anthropic: ['api_key', 'oauth'],
     pi: ['api_key', 'oauth', 'iam_credentials', 'environment', 'none'],
     pi_compat: ['api_key_with_endpoint', 'none'],
+    codex: ['none'],
   };
 
   return validCombinations[providerType]?.includes(authType) ?? false;
+}
+
+/** Native Codex always gets its sign-in and endpoint from the host runtime. */
+export function getNativeCodexConnectionError(
+  connection: Pick<LlmConnection, 'authType' | 'baseUrl' | 'customEndpoint'> & { piAuthProvider?: unknown },
+): string | undefined {
+  if (!isValidProviderAuthCombination('codex', connection.authType)
+    || connection.baseUrl !== undefined || connection.piAuthProvider !== undefined || connection.customEndpoint !== undefined) {
+    return 'Native Codex uses its host-managed ChatGPT sign-in; Craft credentials and custom endpoints are not supported.';
+  }
 }
 
 /**

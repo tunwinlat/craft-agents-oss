@@ -5,6 +5,7 @@
  * allowing seamless provider switching.
  *
  * Naming convention:
+ * - NativeCodexAgent: Opt-in Codex runtime implementation
  * - ClaudeAgent: Claude SDK implementation (implements AgentBackend directly)
  * - PiAgent: Pi unified API implementation
  * - AgentBackend: Interface that all agents implement
@@ -79,6 +80,8 @@ export {
   // Connection validation
   validateConnection,
 } from './factory.ts';
+
+export { validateNativeCodexConnection } from './internal/drivers/codex.ts';
 
 // Shared infrastructure
 export { BaseEventAdapter } from './base-event-adapter.ts';

@@ -792,6 +792,8 @@
   "mode.guardedShort": "Guarded",
   "mode.permissionMode": "Permission Mode",
   "mode.safe": "Explore",
+  "model.codexAuto": "Codex Auto (read-only)",
+  "model.codexAutoDesc": "The signed-in Codex runtime selects the model.",
   "model.fableDesc": "Next-generation model for complex work",
   "model.haikuDesc": "Fastest for quick answers",
   "model.opusDesc": "Most capable for complex work",

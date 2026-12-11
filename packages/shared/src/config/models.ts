@@ -115,7 +115,7 @@ export function normalizeDeprecatedModelId(modelId: string): string {
 /**
  * Provider identifier for AI backends.
  */
-export type ModelProvider = 'anthropic' | 'pi';
+export type ModelProvider = 'anthropic' | 'pi' | 'codex';
 
 /**
  * Full model definition with capabilities and costs.
@@ -153,11 +153,25 @@ export interface ModelDefinition {
 // MODEL REGISTRY (Single Source of Truth)
 // ============================================
 
+/** A stable selection alias, not a concrete model ID sent to the runtime. */
+export const NATIVE_CODEX_MODEL_ID = 'codex/auto';
+
 /**
  * All available models across all providers.
  * This is the authoritative list - all other model arrays derive from this.
  */
 export const MODEL_REGISTRY: ModelDefinition[] = [
+  {
+    id: NATIVE_CODEX_MODEL_ID,
+    name: 'Codex Auto (read-only)',
+    shortName: 'Codex Auto (read-only)',
+    description: 'The signed-in Codex runtime selects the model.',
+    descriptionKey: 'model.codexAutoDesc',
+    provider: 'codex',
+    contextWindow: 0, // Runtime-selected; no fixed context window.
+    supportsThinking: false,
+    supportsImages: false,
+  },
   // ----------------------------------------
   // Anthropic Claude Models
   // ----------------------------------------
@@ -323,6 +337,7 @@ export function getModelsByProvider(provider: ModelProvider): ModelDefinition[] 
 
 /** All Anthropic Claude models */
 export const ANTHROPIC_MODELS = getModelsByProvider('anthropic');
+export const NATIVE_CODEX_MODELS = getModelsByProvider('codex');
 
 
 /**
@@ -434,7 +449,7 @@ export function getModelShortName(modelId: string): string {
  * Get known context window size for a model ID.
  */
 export function getModelContextWindow(modelId: string): number | undefined {
-  return getModelById(modelId)?.contextWindow;
+  return getModelById(modelId)?.contextWindow || undefined;
 }
 
 /**
@@ -482,5 +497,6 @@ export function isAdaptiveThinkingAlwaysOnModel(modelId: string): boolean {
  * Get the provider for a model ID.
  */
 export function getModelProvider(modelId: string): ModelProvider | undefined {
+  if (modelId.startsWith('codex/')) return 'codex';
   return getModelById(modelId)?.provider;
 }

@@ -7,6 +7,7 @@ import {
   resolveSetupTestConnectionHint,
   testBackendConnection,
   validateStoredBackendConnection,
+  validateNativeCodexConnection,
 } from '@craft-agent/shared/agent/backend'
 import { getModelRefreshService } from '@craft-agent/server-core/model-fetchers'
 import { parseTestConnectionError, createBuiltInConnection, validateModelList, piAuthProviderDisplayName, validateSetupTestInput, setupTestRequiresApiKey, resolveCustomEndpointSetup, resolveSetupTestApiKey, maskApiKey, isMaskedApiKey, storeSetupOAuthToken, deleteConnectionCredentials, releaseLegacyClaudeSlot } from '@craft-agent/server-core/domain'
@@ -72,6 +73,9 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
       // Ensure connection exists in config
       let connection = getLlmConnection(setup.slug)
       let isNewConnection = false
+      if (connection?.providerType === 'codex') {
+        return { success: false, error: 'Native Codex setup is managed by the host.' }
+      }
       if (!connection) {
         // Reauth guard: if updateOnly is set, the connection must already exist.
         // Clean up any orphaned credentials from a preceding OAuth flow.
@@ -438,6 +442,11 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
     const defaultSlug = getDefaultLlmConnection()
 
     return Promise.all(connections.map(async (conn): Promise<LlmConnectionWithStatus> => {
+      if (conn.providerType === 'codex') {
+        // Readiness only: the runtime validates its own account, not the Craft vault.
+        const { success, error } = validateNativeCodexConnection(conn)
+        return { ...conn, isAuthenticated: success, authError: error, isDefault: conn.slug === defaultSlug }
+      }
       // Check if credentials exist for this connection
       const hasCredentials = await credentialManager.hasLlmCredentials(conn.slug, conn.authType)
       return {
@@ -455,6 +464,7 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
 
   // Get stored API key for an LLM connection (masked — for edit form display only)
   server.handle(RPC_CHANNELS.llmConnections.GET_API_KEY, async (_ctx, slug: string): Promise<string | null> => {
+    if (getLlmConnection(slug)?.providerType === 'codex') return null
     const manager = getCredentialManager()
     const key = await manager.getLlmApiKey(slug)
     if (!key) return null

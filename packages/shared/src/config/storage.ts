@@ -48,9 +48,10 @@ import type { Workspace, AuthType } from '@craft-agent/core/types';
 
 // Import LLM connection types and constants
 import type { LlmConnection } from './llm-connections.ts';
-import { isValidProviderAuthCombination, getDefaultModelsForConnection, getDefaultModelForConnection, isPiProvider, toBedrockNativeId, type LlmProviderType } from './llm-connections.ts';
+import { getNativeCodexConnectionError, isValidProviderAuthCombination, getDefaultModelsForConnection, getDefaultModelForConnection, isPiProvider, toBedrockNativeId, type LlmProviderType } from './llm-connections.ts';
 import {
   getModelProvider,
+  NATIVE_CODEX_MODEL_ID,
   getModelById,
   getModelDisplayName,
   normalizeDeprecatedModelId,
@@ -1803,10 +1804,26 @@ export function inferModelSelectionMode(
     : 'userDefined3Tier';
 }
 
+/** Keep the native model alias fixed without changing authentication or defaults. */
+function normalizeNativeCodexModels(connection: LlmConnection): boolean {
+  if (connection.defaultModel === NATIVE_CODEX_MODEL_ID
+    && connection.models?.length === 1 && connection.models[0] === NATIVE_CODEX_MODEL_ID
+    && connection.modelSelectionMode === undefined) return false;
+  connection.defaultModel = NATIVE_CODEX_MODEL_ID;
+  connection.models = [NATIVE_CODEX_MODEL_ID];
+  delete connection.modelSelectionMode;
+  return true;
+}
+
 function backfillAllConnectionModels(config: StoredConfig): boolean {
   if (!config.llmConnections) return false;
   let changed = false;
   for (const connection of config.llmConnections) {
+    if (connection.providerType === 'codex') {
+      if (normalizeNativeCodexModels(connection)) changed = true;
+      continue;
+    }
+
     // Repair previously broken API-key migration first.
     if (shouldRepairPiApiKeyCodexProvider(connection)) {
       connection.piAuthProvider = 'openai';
@@ -2828,10 +2845,12 @@ export function addLlmConnection(connection: LlmConnection): boolean {
   }
 
   // Add connection with timestamp
-  config.llmConnections.push({
-    ...connection,
-    createdAt: connection.createdAt || Date.now(),
-  });
+  const next = { ...connection, createdAt: connection.createdAt || Date.now() };
+  if (next.providerType === 'codex') {
+    if (getNativeCodexConnectionError(next)) return false;
+    normalizeNativeCodexModels(next);
+  }
+  config.llmConnections.push(next);
 
   // Ensure default is set after adding first connection
   ensureDefaultLlmConnection(config);
@@ -2860,6 +2879,9 @@ export function updateLlmConnection(slug: string, updates: Partial<Omit<LlmConne
   if (index === -1) return false;
 
   const existing = connections[index]!;
+  // A native connection is always a new slug, never a conversion of a Pi/Claude connection.
+  if (updates.providerType !== undefined && updates.providerType !== existing.providerType
+    && (updates.providerType === 'codex' || existing.providerType === 'codex')) return false;
   const toModelIds = (models?: Array<{ id: string } | string>): string[] =>
     (models ?? []).map(m => typeof m === 'string' ? m : m.id);
 
@@ -2893,6 +2915,10 @@ export function updateLlmConnection(slug: string, updates: Partial<Omit<LlmConne
   };
 
   const updated = connections[index]!;
+  if (updated.providerType === 'codex') {
+    if (getNativeCodexConnectionError(updated)) return false;
+    normalizeNativeCodexModels(updated);
+  }
   if (updated.providerType === 'pi') {
     const beforeModelIds = toModelIds(existing.models);
     const afterModelIds = toModelIds(updated.models);

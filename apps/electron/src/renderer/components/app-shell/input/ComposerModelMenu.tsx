@@ -17,10 +17,10 @@ import {
   StyledDropdownMenuSubContent,
 } from '@/components/ui/styled-dropdown'
 import { ConnectionIcon } from '@/components/icons/ConnectionIcon'
-import { ANTHROPIC_MODELS, getModelShortName, type ModelDefinition } from '@config/models'
+import { ANTHROPIC_MODELS, NATIVE_CODEX_MODEL_ID, NATIVE_CODEX_MODELS, type ModelDefinition } from '@config/models'
 import { isCompatProvider, modelSupportsImages, type LlmConnectionWithStatus } from '@config/llm-connections'
 import { THINKING_LEVELS, getThinkingLevelNameKey, type ThinkingLevel } from '@craft-agent/shared/agent/thinking-levels'
-import { stripPiPrefixForDisplay } from './model-picker-helpers'
+import { getPickerModelName, stripPiPrefixForDisplay } from './model-picker-helpers'
 import type { PickerMode } from './picker-mode'
 import type { ToggleModelVision } from './useModelVisionToggle'
 import type { getContextDisplay, getContextDisplayLabels } from './context-display'
@@ -198,8 +198,8 @@ export function ComposerModelMenu({
                 className="flex items-center justify-between py-1.5"
               >
                 <div className="text-left">
-                  <div className={ITEM_NAME}>{stripPiPrefixForDisplay(connectionDefaultModel)}</div>
-                  <div className={ITEM_DESCRIPTION}>{t('chat.connectionDefault')}</div>
+                  <div className={ITEM_NAME}>{connectionDefaultModel === NATIVE_CODEX_MODEL_ID ? t('model.codexAuto') : stripPiPrefixForDisplay(connectionDefaultModel)}</div>
+                  <div className={ITEM_DESCRIPTION}>{connectionDefaultModel === NATIVE_CODEX_MODEL_ID ? t('model.codexAutoDesc') : t('chat.connectionDefault')}</div>
                 </div>
                 <div className="ml-3 flex shrink-0 items-center gap-1">
                   {showVisionToggle && effectiveConnectionDetails && (
@@ -248,11 +248,9 @@ export function ComposerModelMenu({
                     {isAuthenticated && (
                       <StyledDropdownMenuSubContent className="min-w-[220px]">
                         {/* Show models for this connection - use provider-specific models as fallback */}
-                        {(conn.models || ANTHROPIC_MODELS).map((model) => {
+                        {(conn.providerType === 'codex' ? NATIVE_CODEX_MODELS : (conn.models || ANTHROPIC_MODELS)).map((model) => {
                           const modelId = typeof model === 'string' ? model : model.id
-                          const modelName = typeof model === 'string'
-                            ? stripPiPrefixForDisplay(getModelShortName(model))
-                            : (model.name ?? stripPiPrefixForDisplay(model.id))
+                          const modelName = getPickerModelName(model, t)
                           const isSelectedModel = isCurrentConnection && currentModel === modelId
                           const showVisionToggle = isCompatProvider(conn.providerType)
                           const visionOn = showVisionToggle && modelSupportsImages(conn, modelId)
@@ -328,9 +326,7 @@ export function ComposerModelMenu({
             {/* Model options based on effective connection's provider type */}
             {availableModels.map((model) => {
               const modelId = typeof model === 'string' ? model : model.id
-              const modelName = typeof model === 'string'
-                ? stripPiPrefixForDisplay(getModelShortName(model))
-                : (model.name ?? stripPiPrefixForDisplay(model.id))
+              const modelName = getPickerModelName(model, t)
               const isSelected = currentModel === modelId
               const descriptionKey = typeof model !== 'string' && 'descriptionKey' in model ? (model.descriptionKey as string) : undefined
               const description = descriptionKey ? t(descriptionKey) : (typeof model !== 'string' && 'description' in model ? (model.description as string) : '')

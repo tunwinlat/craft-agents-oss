@@ -19,7 +19,8 @@ import { CONFIG_DIR } from './paths.ts';
 import { safeJsonParse, readJsonFileSync } from '../utils/files.ts';
 import { EntityColorSchema } from '../colors/validate.ts';
 import { THINKING_LEVEL_IDS } from '../agent/thinking-levels.ts';
-import { isValidProviderAuthCombination } from './llm-connections.ts';
+import { getNativeCodexConnectionError, isValidProviderAuthCombination } from './llm-connections.ts';
+import { NATIVE_CODEX_MODEL_ID } from './models.ts';
 import { isParseableColor } from './theme-roles.ts';
 import { SUPPORTED_LANGUAGE_CODES } from '../i18n/languages.ts';
 import {
@@ -74,7 +75,7 @@ const WorkspaceSchema = z.object({
 // --- LLM Connection schema for config validation ---
 
 const LlmProviderTypeSchema = z.enum([
-  'anthropic', 'openai', 'openai_compat', 'pi', 'pi_compat', 'copilot',
+  'anthropic', 'openai', 'openai_compat', 'pi', 'pi_compat', 'copilot', 'codex',
   // Legacy values kept for config parsing tolerance (migrated at runtime):
   'anthropic_compat', 'bedrock', 'vertex',
 ]);
@@ -101,8 +102,19 @@ const LlmConnectionSchema = z.object({
   modelSelectionMode: z.enum(['automaticallySyncedFromProvider', 'userDefined3Tier']).optional(),
   customEndpoint: CustomEndpointSchema.optional(),
   createdAt: z.number(),
-  // Allow additional fields (codexPath, awsRegion, gcpProjectId, etc.)
-}).passthrough();
+  // Allow additional legacy fields (codexPath, awsRegion, gcpProjectId, etc.)
+}).passthrough().superRefine((connection, ctx) => {
+  if (connection.providerType !== 'codex') return;
+  const error = getNativeCodexConnectionError(connection);
+  if (error) ctx.addIssue({ code: 'custom', message: error });
+  if (connection.defaultModel !== undefined && connection.defaultModel !== NATIVE_CODEX_MODEL_ID) {
+    ctx.addIssue({ code: 'custom', path: ['defaultModel'], message: `Native Codex uses ${NATIVE_CODEX_MODEL_ID}.` });
+  }
+  if (connection.models?.length && (connection.models.length !== 1
+    || connection.models.some(model => (typeof model === 'string' ? model : model.id) !== NATIVE_CODEX_MODEL_ID))) {
+    ctx.addIssue({ code: 'custom', path: ['models'], message: `Native Codex uses ${NATIVE_CODEX_MODEL_ID}.` });
+  }
+});
 
 export const StoredConfigSchema = z.object({
   workspaces: z.array(WorkspaceSchema).min(0),

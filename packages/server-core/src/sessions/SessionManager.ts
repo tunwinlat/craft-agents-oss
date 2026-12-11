@@ -17,10 +17,11 @@ import {
   cleanupSourceRuntimeArtifacts,
   providerTypeToAgentProvider,
   type AgentBackend,
+  type AgentProvider,
   type BackendHostRuntimeContext,
   type PostInitResult,
 } from '@craft-agent/shared/agent/backend'
-import { getLlmConnection, getLlmConnections, getDefaultThinkingLevel, canSwitchClaudeAccount, resetManagedAnthropicAuthEnvVars, resolveMidStreamBehavior, getPersistedUiLanguage, resolveTitleLanguageName } from '@craft-agent/shared/config'
+import { getLlmConnection, getLlmConnections, getDefaultThinkingLevel, canSwitchClaudeAccount, resetManagedAnthropicAuthEnvVars, resolveMidStreamBehavior, getPersistedUiLanguage, resolveTitleLanguageName, NATIVE_CODEX_MODEL_ID } from '@craft-agent/shared/config'
 import type { MidStreamBehavior } from '@craft-agent/shared/config'
 import { PrivilegedExecutionBroker } from '@craft-agent/server-core/services'
 import { isValidWorkingDirectory } from '../utils/path-validation'
@@ -1166,7 +1167,7 @@ export function createManagedSession(
 
 /**
  * Resolve supportsBranching for a managed session.
- * Prefers the live agent instance; falls back to true for all backends.
+ * Prefers the live agent instance; native Codex does not support forking.
  */
 function resolveSupportsBranching(managed: ManagedSession): boolean {
   // If agent is live, use its instance property (authoritative)
@@ -1174,7 +1175,7 @@ function resolveSupportsBranching(managed: ManagedSession): boolean {
     return managed.agent.supportsBranching
   }
 
-  return true // default: branching enabled for all backends
+  return managed.model !== NATIVE_CODEX_MODEL_ID
 }
 
 const DEFAULT_TOKEN_USAGE = {
@@ -3390,7 +3391,7 @@ export class SessionManager implements ISessionManager {
       managedModel: resolvedModelOption,
     })
     const targetProviderType = targetBackendContext.connection?.providerType
-      ?? (targetBackendContext.provider === 'pi' ? 'pi' : 'anthropic')
+      ?? targetBackendContext.provider
     const targetPiAuthProvider = targetBackendContext.connection?.piAuthProvider
 
     // Resolve working directory from options:
@@ -3454,7 +3455,7 @@ export class SessionManager implements ISessionManager {
       branchFromSessionPath?: string
       branchFromSdkCwd?: string
       branchFromSdkTurnId?: string
-      sourceProvider?: 'anthropic' | 'pi'
+      sourceProvider?: AgentProvider
     } | undefined
 
     if (options?.branchFromSessionId || options?.branchFromMessageId) {
@@ -3500,8 +3501,11 @@ export class SessionManager implements ISessionManager {
         managedModel: sourceManaged?.model || sourceSession.model,
       })
       const sourceProviderType = sourceBackendContext.connection?.providerType
-        ?? (sourceBackendContext.provider === 'pi' ? 'pi' : 'anthropic')
+        ?? sourceBackendContext.provider
       const sourcePiAuthProvider = sourceBackendContext.connection?.piAuthProvider
+      if (sourceProviderType === 'codex' || targetProviderType === 'codex') {
+        throw new Error('Branching is not supported by Native Codex.')
+      }
 
       const providerMismatch = sourceBackendContext.provider !== targetBackendContext.provider
       const providerTypeMismatch = sourceProviderType !== targetProviderType
@@ -3736,7 +3740,8 @@ export class SessionManager implements ISessionManager {
       permissionMode: defaultPermissionMode,
       workingDirectory: resolvedWorkingDir,
       model: resolvedModel,
-      llmConnection: options?.llmConnection,
+      // A native session must not turn into a Pi/Claude session if the default is changed again.
+      llmConnection: resolvedContext.provider === 'codex' ? resolvedContext.connection?.slug : options?.llmConnection,
       thinkingLevel: defaultThinkingLevel,
       // Coding mode: branch source → caller → workspace default. Stored only when on, so default sessions stay unchanged.
       codingMode: (validatedBranch ? branchSourceCodingMode : options?.codingMode ?? wsConfig?.defaults?.codingMode) || undefined,
@@ -5620,6 +5625,7 @@ export class SessionManager implements ISessionManager {
       }
 
       managed.llmConnection = connectionSlug
+      if (connection.providerType === 'codex') managed.model = NATIVE_CODEX_MODEL_ID
       // Persist in-memory state directly to avoid race with pending queue writes
       this.persistSession(managed)
       await this.flushSession(managed.id)
@@ -6460,11 +6466,14 @@ export class SessionManager implements ISessionManager {
     sessionLog.info(`[updateSessionModel] sessionId=${sessionId}, model=${model}, connection=${connection}`)
     const managed = this.sessions.get(sessionId)
     if (managed) {
-      managed.model = model ?? undefined
       // Also update connection if provided and not already locked
       if (connection && !managed.connectionLocked) {
         managed.llmConnection = connection
       }
+      const wsConfig = loadWorkspaceConfig(managed.workspace.rootPath)
+      const sessionConn = resolveSessionConnection(managed.llmConnection, wsConfig?.defaults?.defaultLlmConnection)
+      if (sessionConn?.providerType === 'codex') model = NATIVE_CODEX_MODEL_ID
+      managed.model = model ?? undefined
       // Persist to disk (include connection if it was updated)
       const updates: { model?: string; llmConnection?: string } = { model: model ?? undefined }
       if (connection && !managed.connectionLocked) {
@@ -6474,8 +6483,6 @@ export class SessionManager implements ISessionManager {
       // Update agent model if it already exists (takes effect on next query)
       if (managed.agent) {
         // Fallback chain: session model > workspace default > connection default
-        const wsConfig = loadWorkspaceConfig(managed.workspace.rootPath)
-        const sessionConn = resolveSessionConnection(managed.llmConnection, wsConfig?.defaults?.defaultLlmConnection)
         const effectiveModel = model ?? wsConfig?.defaults?.model ?? sessionConn?.defaultModel!
         sessionLog.info(`[updateSessionModel] Calling agent.setModel(${effectiveModel}) [agent exists=${!!managed.agent}, connectionLocked=${managed.connectionLocked}]`)
         managed.agent.setModel(effectiveModel)

@@ -23,7 +23,8 @@ import { navigate, routes } from '@/lib/navigate'
 import { useOptionalAppShellContext } from '@/context/AppShellContext'
 import {
   ANTHROPIC_MODELS,
-  getModelShortName,
+  NATIVE_CODEX_MODEL_ID,
+  NATIVE_CODEX_MODELS,
   getModelContextWindow,
 } from '@config/models'
 import {
@@ -36,7 +37,7 @@ import {
   type ThinkingLevel,
 } from '@craft-agent/shared/agent/thinking-levels'
 import { ConnectionIcon } from '@/components/icons/ConnectionIcon'
-import { stripPiPrefixForDisplay } from './model-picker-helpers'
+import { getPickerModelName, stripPiPrefixForDisplay } from './model-picker-helpers'
 import { useModelPickerState } from './useModelPickerState'
 import { getContextDisplay, getContextDisplayLabels, type ContextStatus } from './context-display'
 import { useModelVisionToggle } from './useModelVisionToggle'
@@ -252,11 +253,9 @@ export function CompactModelSelector({
                       </button>
                       {isAuthenticated && isExpanded && (
                         <div className="pl-6 flex flex-col gap-0.5">
-                          {(conn.models || ANTHROPIC_MODELS).map(model => {
+                          {(conn.providerType === 'codex' ? NATIVE_CODEX_MODELS : (conn.models || ANTHROPIC_MODELS)).map(model => {
                             const modelId = typeof model === 'string' ? model : model.id
-                            const modelName = typeof model === 'string'
-                              ? stripPiPrefixForDisplay(getModelShortName(model))
-                              : (model.name ?? stripPiPrefixForDisplay(model.id))
+                            const modelName = getPickerModelName(model, t)
                             const isSelectedModel =
                               isCurrentConnection && currentModel === modelId
                             const showVision = isCompatProvider(conn.providerType)
@@ -305,9 +304,7 @@ export function CompactModelSelector({
             // 'flat' — list models of the active connection
             availableModels.map(model => {
               const modelId = typeof model === 'string' ? model : model.id
-              const modelName = typeof model === 'string'
-                ? stripPiPrefixForDisplay(getModelShortName(model))
-                : (model.name ?? stripPiPrefixForDisplay(model.id))
+              const modelName = getPickerModelName(model, t)
               const isSelected = currentModel === modelId
               const descriptionKey =
                 typeof model !== 'string' && 'descriptionKey' in model
@@ -471,8 +468,8 @@ function LockedSingleRow({
   return (
     <div className={cn(SHEET_ROW, 'justify-between select-none')}>
       <div className="min-w-0">
-        <div className="text-copy font-medium truncate">{stripPiPrefixForDisplay(modelId)}</div>
-        <div className="text-label text-tertiary">{t('chat.connectionDefault')}</div>
+        <div className="text-copy font-medium truncate">{modelId === NATIVE_CODEX_MODEL_ID ? t('model.codexAuto') : stripPiPrefixForDisplay(modelId)}</div>
+        <div className="text-label text-tertiary">{modelId === NATIVE_CODEX_MODEL_ID ? t('model.codexAutoDesc') : t('chat.connectionDefault')}</div>
       </div>
       <div className="flex items-center gap-1 ml-3 shrink-0">
         {showVision && connection && (

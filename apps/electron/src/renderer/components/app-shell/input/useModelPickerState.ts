@@ -1,5 +1,6 @@
 import * as React from 'react'
-import { ANTHROPIC_MODELS, getModelDisplayName, type ModelDefinition } from '@config/models'
+import { useTranslation } from 'react-i18next'
+import { ANTHROPIC_MODELS, NATIVE_CODEX_MODEL_ID, NATIVE_CODEX_MODELS, getModelDisplayName, type ModelDefinition } from '@config/models'
 import {
   canSwitchClaudeAccount,
   isCompatProvider,
@@ -29,7 +30,7 @@ export interface ModelPickerState {
   currentConnectionDetails: LlmConnectionWithStatus | null
   /** Signed-in Claude accounts a started chat can move to (`canSwitchClaudeAccount`, OSS #1155); empty before the first message. */
   accountSwitchTargets: LlmConnectionWithStatus[]
-  /** Non-null only for a `pi_compat` connection with at most one model (a custom endpoint's fixed model). */
+  /** The fixed model for a single-model custom endpoint or Native Codex. */
   connectionDefaultModel: string | null
   pickerMode: PickerMode
   availableModels: Array<ModelDefinition | string>
@@ -52,6 +53,7 @@ export function useModelPickerState({
   isEmptySession,
   connectionUnavailable,
 }: ModelPickerStateInput): ModelPickerState {
+  const { t } = useTranslation()
   const effectiveConnection = resolveEffectiveConnectionSlug(currentConnection, workspaceDefaultConnection, llmConnections)
 
   const effectiveConnectionDetails = React.useMemo(() => {
@@ -67,6 +69,7 @@ export function useModelPickerState({
   // Standard providers (anthropic, pi) get null, so the normal model list shows
   const connectionDefaultModel = React.useMemo(() => {
     const conn = effectiveConnectionDetails
+    if (conn?.providerType === 'codex') return NATIVE_CODEX_MODEL_ID
     if (!conn || !isCompatProvider(conn.providerType)) return null
     // A custom endpoint with several models can switch between them
     if (conn.models && conn.models.length > 1) return null
@@ -84,24 +87,26 @@ export function useModelPickerState({
     // Connection removed: never fall through to another connection's models
     if (connectionUnavailable) return []
     // Every connection has models (backfillAllConnectionModels); ANTHROPIC_MODELS is a safety net
+    if (effectiveConnectionDetails?.providerType === 'codex') return NATIVE_CODEX_MODELS
     return effectiveConnectionDetails?.models || ANTHROPIC_MODELS
   }, [effectiveConnectionDetails, connectionUnavailable])
 
   const thinkingDisabled = React.useMemo(() => {
-    const model = availableModels.find(m => typeof m !== 'string' && m.id === currentModel)
+    const model = availableModels.find(m => typeof m !== 'string' && m.id === (connectionDefaultModel ?? currentModel))
     return typeof model !== 'string' && model?.supportsThinking === false
-  }, [availableModels, currentModel])
+  }, [availableModels, currentModel, connectionDefaultModel])
 
   // The full name, not the short one
   const currentModelDisplayName = React.useMemo(() => {
     const modelToDisplay = connectionDefaultModel ?? currentModel
+    if (modelToDisplay === NATIVE_CODEX_MODEL_ID) return t('model.codexAuto')
     const model = availableModels.find(m => (typeof m === 'string' ? m === modelToDisplay : m.id === modelToDisplay))
     if (!model) return stripPiPrefixForDisplay(getModelDisplayName(modelToDisplay))
     if (typeof model === 'string') return stripPiPrefixForDisplay(model)
     // Partial entries (custom-endpoint config, vision-toggle promotions) may lack a name; the
     // trigger must never go blank
     return model.name ?? stripPiPrefixForDisplay(model.id)
-  }, [availableModels, currentModel, connectionDefaultModel])
+  }, [availableModels, currentModel, connectionDefaultModel, t])
 
   const connectionsByProvider = React.useMemo(() => groupConnectionsByProvider(llmConnections), [llmConnections])
 

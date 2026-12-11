@@ -792,6 +792,8 @@
   "mode.guardedShort": "Védett",
   "mode.permissionMode": "Engedélymód",
   "mode.safe": "Felfedezés",
+  "model.codexAuto": "Codex Auto (csak olvasható)",
+  "model.codexAutoDesc": "A bejelentkezett Codex futtatókörnyezet választja ki a modellt.",
   "model.fableDesc": "Új generációs modell összetett feladatokhoz",
   "model.haikuDesc": "Leggyorsabb a rövid válaszokhoz",
   "model.opusDesc": "Legerősebb összetett feladatokhoz",

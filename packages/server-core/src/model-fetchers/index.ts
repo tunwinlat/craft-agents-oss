@@ -62,7 +62,7 @@ class ModelRefreshService {
 
   /**
    * Internal: actual refresh logic with fallback chain.
-   * Skips compat providers (not in fetcher map).
+   * Skips compat and native Codex providers (not in fetcher map).
    * Preserves user's defaultModel if still valid.
    * Updates connection.models in storage on success.
    */
@@ -73,8 +73,8 @@ class ModelRefreshService {
       return
     }
 
-    // Skip compat providers — users configure models manually
-    if (isCompatProvider(connection.providerType)) {
+    // Compat models are user-configured; the native Codex alias is fixed.
+    if (isCompatProvider(connection.providerType) || connection.providerType === 'codex') {
       return
     }
 

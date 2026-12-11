@@ -117,5 +117,7 @@ export function getDefaultProviderType(provider: AgentProvider): LlmProviderType
       return 'anthropic';
     case 'pi':
       return 'pi';
+    case 'codex':
+      return 'codex';
   }
 }

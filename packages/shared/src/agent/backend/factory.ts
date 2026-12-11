@@ -2,9 +2,10 @@
  * Agent Factory
  *
  * Creates the appropriate AI agent based on configuration.
- * Supports two agents:
+ * Supports three agents:
  * - ClaudeAgent (Anthropic) - Default, using @anthropic-ai/claude-agent-sdk
  * - PiAgent (Pi) - Using @earendil-works/pi-ai SDK
+ * - NativeCodexAgent - Opt-in, using the host-managed native Codex runtime
  *
  * All agents implement AgentBackend directly.
  *
@@ -25,6 +26,7 @@ import type {
 } from './types.ts';
 import { ClaudeAgent } from '../claude-agent.ts';
 import { PiAgent } from '../pi-agent.ts';
+import { NativeCodexAgent } from '../native-codex-agent.ts';
 import {
   getLlmConnection,
   getDefaultLlmConnection,
@@ -35,11 +37,12 @@ import type { LlmConnectionType, CustomEndpointConfig } from '../../config/llm-c
 // Import validation helpers for provider-auth combinations
 import {
   isValidProviderAuthCombination,
+  getNativeCodexConnectionError,
 } from '../../config/llm-connections.ts';
 import { parseValidationError, type LlmValidationResult } from '../../config/llm-validation.ts';
 import type { ModelFetchResult } from '../../config/model-fetcher.ts';
 // Model resolution utilities
-import { getModelProvider, DEFAULT_MODEL, normalizeDeprecatedModelId } from '../../config/models.ts';
+import { getModelProvider, DEFAULT_MODEL, NATIVE_CODEX_MODEL_ID, normalizeDeprecatedModelId } from '../../config/models.ts';
 import { homedir } from 'node:os';
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -59,10 +62,12 @@ import {
 } from './internal/runtime-resolver.ts';
 import { anthropicDriver } from './internal/drivers/anthropic.ts';
 import { piDriver } from './internal/drivers/pi.ts';
+import { codexDriver, getNativeCodexUnavailableReason, validateNativeCodexConnection } from './internal/drivers/codex.ts';
 
 const DRIVER_REGISTRY: Record<AgentProvider, ProviderDriver> = {
   anthropic: anthropicDriver,
   pi: piDriver,
+  codex: codexDriver,
 };
 
 function getProviderDriver(provider: AgentProvider): ProviderDriver {
@@ -140,6 +145,16 @@ export function createBackend(config: BackendConfig): AgentBackend {
       // Auth is API key based via Pi's AuthStorage
       return new PiAgent(config);
 
+    case 'codex': {
+      const error = getNativeCodexUnavailableReason();
+      if (error) throw new Error(error);
+      if ((config.authType !== undefined && config.authType !== 'none')
+        || (config.providerType !== undefined && config.providerType !== 'codex')) {
+        throw new Error('Native Codex only supports its host-managed ChatGPT profile.');
+      }
+      return new NativeCodexAgent({ ...config, providerType: 'codex', authType: 'none', model: NATIVE_CODEX_MODEL_ID });
+    }
+
     default:
       throw new Error(`Unknown provider: ${config.provider}`);
   }
@@ -163,6 +178,11 @@ export function createBackendFromResolvedContext(args: {
 }): AgentBackend {
   const { context, coreConfig, hostRuntime, providerOptions } = args;
   const { driver, resolvedPaths } = resolveDriverRuntime(context.provider, hostRuntime);
+
+  if (context.provider === 'codex' && context.connection) {
+    const error = getNativeCodexConnectionError(context.connection);
+    if (error) throw new Error(error);
+  }
 
   const buildArgs = {
     context,
@@ -221,7 +241,7 @@ export function resolveBackendHostTooling(args: {
  * @returns Array of provider identifiers that have working implementations
  */
 export function getAvailableProviders(): AgentProvider[] {
-  return ['anthropic', 'pi'];
+  return getNativeCodexUnavailableReason() ? ['anthropic', 'pi'] : ['anthropic', 'pi', 'codex'];
 }
 
 /**
@@ -244,6 +264,7 @@ export function isProviderAvailable(provider: AgentProvider): boolean {
  * AgentProvider determines which backend class to instantiate:
  * - 'anthropic' → ClaudeAgent
  * - 'pi' → PiAgent
+ * - 'codex' → NativeCodexAgent
  *
  * @param providerType - The full provider type from LLM connection
  * @returns The agent provider for SDK selection
@@ -258,6 +279,9 @@ export function providerTypeToAgentProvider(providerType: LlmProviderType): Agen
     case 'pi':
     case 'pi_compat':
       return 'pi';
+
+    case 'codex':
+      return 'codex';
 
     default:
       // Exhaustive check
@@ -355,6 +379,10 @@ export function resolveBackendContext(args: {
   workspaceDefaultConnectionSlug?: string;
   managedModel?: string;
 }): ResolvedBackendContext {
+  if (args.sessionConnectionSlug && args.managedModel && getModelProvider(args.managedModel) === 'codex'
+    && !getLlmConnection(args.sessionConnectionSlug)) {
+    throw new Error(`Native Codex connection not found: ${args.sessionConnectionSlug}`);
+  }
   const connection = resolveSessionConnection(
     args.sessionConnectionSlug,
     args.workspaceDefaultConnectionSlug
@@ -364,9 +392,9 @@ export function resolveBackendContext(args: {
     ? providerTypeToAgentProvider(connection.providerType || 'anthropic')
     : 'anthropic';
 
-  const authType = connection
-    ? connectionAuthTypeToBackendAuthType(connection.authType)
-    : undefined;
+  const authType = connection?.providerType === 'codex'
+    ? connection.authType
+    : connection ? connectionAuthTypeToBackendAuthType(connection.authType) : undefined;
 
   const resolvedModel = resolveModelForProvider(provider, args.managedModel, connection);
 
@@ -389,6 +417,7 @@ export function resolveSetupTestConnectionHint(args: {
   piAuthProvider?: string;
   customEndpoint?: CustomEndpointConfig;
 }): Pick<LlmConnection, 'providerType' | 'piAuthProvider' | 'customEndpoint'> {
+  if (args.provider === 'codex') return { providerType: 'codex' };
   if (args.provider === 'pi') {
     if (args.customEndpoint && args.baseUrl?.trim()) {
       return {
@@ -454,6 +483,8 @@ export async function validateStoredBackendConnection(args: {
     if (!connection) {
       return { success: false, error: 'Connection not found' };
     }
+
+    if (connection.providerType === 'codex') return validateNativeCodexConnection(connection);
 
     const credentialManager = getCredentialManager();
     const hasCredentials = await credentialManager.hasLlmCredentials(
@@ -546,6 +577,11 @@ export function createBackendFromConnection(
     );
   }
 
+  if (connection.providerType === 'codex') {
+    const error = getNativeCodexConnectionError(connection);
+    if (error) throw new Error(error);
+  }
+
   const context: ResolvedBackendContext = {
     connection,
     provider: providerTypeToAgentProvider(connection.providerType || 'anthropic'),
@@ -588,6 +624,7 @@ export const BACKEND_CAPABILITIES: Record<AgentProvider, {
 }> = {
   anthropic: { needsHttpPoolServer: false },
   pi: { needsHttpPoolServer: false },
+  codex: { needsHttpPoolServer: false },
 };
 
 // ============================================================
@@ -599,11 +636,13 @@ export const BACKEND_CAPABILITIES: Record<AgentProvider, {
  *
  * - anthropic: undefined (Claude uses env vars, not explicit authType)
  * - pi: 'api_key'
+ * - codex: 'none' (the native runtime owns sign-in)
  */
 export function getDefaultAuthType(provider: AgentProvider): LlmAuthType | undefined {
   switch (provider) {
     case 'anthropic': return undefined;
     case 'pi':        return 'api_key';
+    case 'codex':     return 'none';
     default:          return undefined;
   }
 }
@@ -629,6 +668,8 @@ export function resolveModelForProvider(
   managedModel: string | undefined,
   connection: LlmConnection | null
 ): string {
+  if (provider === 'codex') return NATIVE_CODEX_MODEL_ID;
+
   // Cross-provider guard: if the model belongs to a different provider, fall back
   // to the connection's default. This prevents e.g. sending a Claude model to Pi.
   if (managedModel) {
@@ -643,8 +684,13 @@ export function resolveModelForProvider(
     ? normalizeDeprecatedModelId(connection.defaultModel)
     : undefined;
 
+  if (connectionDefault && getModelProvider(connectionDefault) === 'codex') {
+    connectionDefault = undefined;
+  }
+
   if (provider === 'pi' && connection?.models?.length) {
-    const connectionModelIds = connection.models.map(m => typeof m === 'string' ? m : m.id);
+    const connectionModelIds = connection.models.map(m => typeof m === 'string' ? m : m.id)
+      .filter(id => getModelProvider(id) !== 'codex');
     if (managedModel && !connectionModelIds.includes(managedModel)) {
       managedModel = undefined;
     }
@@ -693,6 +739,9 @@ export async function testBackendConnection(args: {
   allowEmptyApiKey?: boolean;
   connection?: Pick<LlmConnection, 'providerType' | 'piAuthProvider' | 'customEndpoint'>;
 }): Promise<{ success: boolean; error?: string }> {
+  if (args.provider === 'codex' || args.connection?.providerType === 'codex') {
+    return { success: false, error: 'Native Codex does not support API key connection tests.' };
+  }
   const trimmedKey = args.apiKey.trim();
   if (!trimmedKey && !args.allowEmptyApiKey) {
     return { success: false, error: 'API key is required' };
@@ -853,7 +902,7 @@ export async function validateConnection(
       // Pi validates on connect via its auth storage — no pre-flight check available
       return { success: true };
 
-    default:
-      return { success: true };
+    case 'codex':
+      return validateNativeCodexConnection(connection);
   }
 }

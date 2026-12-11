@@ -452,7 +452,7 @@ export async function getAuthState(): Promise<AuthState> {
   if (connection) {
     // Any configured default connection counts as billing-configured,
     // including environment/IAM auth (Bedrock, Vertex).
-    effectiveAuthType = toLegacyBillingType(connection.authType)
+    effectiveAuthType = toLegacyBillingType(connection.providerType === 'codex' ? 'none' : connection.authType)
   }
   // No fallback to legacy config.authType - if no connection, return unauthenticated state
 
@@ -462,7 +462,11 @@ export async function getAuthState(): Promise<AuthState> {
   let claudeOAuthToken: string | null = null;
   let migrationRequired: MigrationInfo | undefined;
 
-  if (connection && defaultConnectionSlug) {
+  if (connection?.providerType === 'codex') {
+    // Host-managed sign-in: do not read the Craft vault or prompt for a generic key.
+    // Native runtime availability is reported separately by the connection status RPC.
+    hasCredentials = true;
+  } else if (connection && defaultConnectionSlug) {
     // Use LLM connection credentials
     // Pass providerType for OAuth routing (OpenAI OAuth needs idToken)
     hasCredentials = await manager.hasLlmCredentials(defaultConnectionSlug, connection.authType, connection.providerType);

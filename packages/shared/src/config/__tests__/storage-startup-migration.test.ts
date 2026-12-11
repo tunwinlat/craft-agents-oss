@@ -93,6 +93,22 @@ function getModelIds(connection: any): string[] {
 }
 
 describe('startup migration (integration)', () => {
+  it('keeps existing Pi sign-in and default while canonicalizing only the explicit native connection', () => {
+    const { configDir, configPath, workspaceRoot } = setupWorkspaceConfigDir()
+    writeRootConfig(configPath, workspaceRoot, [
+      { slug: 'pi-api-key', name: 'Pi account', providerType: 'pi', authType: 'oauth', piAuthProvider: 'openai-codex', createdAt: 1 },
+      { slug: 'native-test', name: 'Native Codex', providerType: 'codex', authType: 'none', models: ['pi/other-model'], defaultModel: 'auto', createdAt: 2 },
+    ])
+    runMigration(configDir)
+    const config = JSON.parse(readFileSync(configPath, 'utf-8'))
+    expect(config.defaultLlmConnection).toBe('pi-api-key')
+    expect(config.llmConnections[0]).toMatchObject({ providerType: 'pi', authType: 'oauth', piAuthProvider: 'openai-codex' })
+    expect(config.llmConnections[1]).toMatchObject({ providerType: 'codex', authType: 'none', models: ['codex/auto'], defaultModel: 'codex/auto' })
+    const migrated = readFileSync(configPath, 'utf-8')
+    runMigration(configDir)
+    expect(readFileSync(configPath, 'utf-8')).toBe(migrated)
+  })
+
   it('repairs broken pi-api-key openai-codex provider on startup migration', () => {
     const { configDir, workspaceRoot, configPath } = setupWorkspaceConfigDir()
 

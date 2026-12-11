@@ -802,6 +802,8 @@
   "mode.guardedShort": "Chroniony",
   "mode.permissionMode": "Tryb uprawnień",
   "mode.safe": "Eksploruj",
+  "model.codexAuto": "Codex Auto (tylko odczyt)",
+  "model.codexAutoDesc": "Model wybiera środowisko Codex z aktywną sesją logowania.",
   "model.fableDesc": "Model nowej generacji do złożonych zadań",
   "model.haikuDesc": "Najszybszy do szybkich odpowiedzi",
   "model.opusDesc": "Najbardziej zaawansowany do złożonych zadań",
