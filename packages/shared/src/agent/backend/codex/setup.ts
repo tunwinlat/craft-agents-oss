@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, renameSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { resolveCodexRuntime } from './runtime-resolver.ts';
 import {
@@ -22,6 +22,7 @@ export function nativeCodexProfileDir(configDir: string, env: NodeJS.ProcessEnv 
 export interface NativeCodexSetupResult {
   host?: NativeCodexHost;
   version?: string;
+  migratedFrom?: string;
   reason?: string;
 }
 
@@ -36,6 +37,13 @@ export function configureNativeCodex(configDir: string, env: NodeJS.ProcessEnv =
     return { reason: 'the @openai/codex runtime is not installed for this platform' };
   }
   const profileDir = nativeCodexProfileDir(configDir, env);
+  let migratedFrom: string | undefined;
+  // One-time move of the profile used by the earlier opt-in setup (keeps sign-in and threads).
+  const legacy = env.CRAFT_CODEX_PILOT_PROFILE;
+  if (!existsSync(profileDir) && legacy && isAbsolute(legacy) && legacy !== profileDir && existsSync(legacy)) {
+    renameSync(legacy, profileDir);
+    migratedFrom = legacy;
+  }
   mkdirSync(profileDir, { recursive: true, mode: 0o700 });
   chmodSync(profileDir, 0o700);
   const host: NativeCodexHost = {
@@ -46,5 +54,5 @@ export function configureNativeCodex(configDir: string, env: NodeJS.ProcessEnv =
     enabledFeatures: NATIVE_CODEX_SESSION_ENABLED_FEATURES,
   };
   setNativeCodexHost(host);
-  return { host, version: runtime.version };
+  return { host, version: runtime.version, ...(migratedFrom && { migratedFrom }) };
 }
