@@ -1048,13 +1048,13 @@ export function shouldPromptInAskMode(
     }
     const action = mediaTool === 'generate_image' ? 'Generate an image'
       : mediaTool === 'edit_image' ? 'Edit an image' : 'Generate a video';
-    const model = typeof input.model === 'string' && input.model ? ` with ${input.model}` : '';
+    // The model isn't named here: the chat's media picker, when set, overrides the requested one.
     const prompt = typeof input.prompt === 'string' ? input.prompt : '';
     return {
       promptType: 'api_mutation',
-      description: `${action}${model}: ${prompt.slice(0, 200)}`,
+      description: `${action}: ${prompt.slice(0, 200)}`,
       command: prompt.slice(0, 500),
-      reason: 'Uses credits on your media provider',
+      reason: 'Uses credits on your media provider, with the model picked in the chat (or the default)',
       remember: { kind: 'command', key: rememberKey },
     };
   }

@@ -29,6 +29,7 @@ export { PERMISSION_MODE_CONFIG } from '@craft-agent/shared/agent/modes';
 
 // Thinking level types
 import type { ThinkingLevel } from '@craft-agent/shared/agent/thinking-levels';
+import type { MediaRoleChoices } from '@craft-agent/shared/media/types';
 export type { ThinkingLevel };
 export { THINKING_LEVELS, DEFAULT_THINKING_LEVEL } from '@craft-agent/shared/agent/thinking-levels';
 
@@ -283,7 +284,8 @@ export interface ElectronAPI {
   sessionCommand(sessionId: string, command: Extract<SessionCommand, { type: 'continueInNewSession' }>): Promise<{ sessionId: string }>
   /** `undefined` from a server older than project families (it moved only `sessionId`). */
   sessionCommand(sessionId: string, command: Extract<SessionCommand, { type: 'setProjectId' | 'restoreProjectIds' }>): Promise<ProjectMoveResult | undefined>
-  sessionCommand(sessionId: string, command: Exclude<SessionCommand, { type: 'markPendingPlanExecutionDispatched' | 'continueInNewSession' | 'setProjectId' | 'restoreProjectIds' }>): Promise<void | ShareResult | RefreshTitleResult | { count: number }>
+  sessionCommand(sessionId: string, command: Extract<SessionCommand, { type: 'getMediaChoices' | 'setMediaModel' }>): Promise<MediaRoleChoices[]>
+  sessionCommand(sessionId: string, command: Exclude<SessionCommand, { type: 'markPendingPlanExecutionDispatched' | 'continueInNewSession' | 'setProjectId' | 'restoreProjectIds' | 'getMediaChoices' | 'setMediaModel' }>): Promise<void | ShareResult | RefreshTitleResult | { count: number }>
 
   // Server info (REMOTE_ELIGIBLE — returns data from whichever server owns the workspace)
   getServerHomeDir(): Promise<string>

@@ -26,6 +26,28 @@ export interface MediaModelDefinition {
   defaults?: Record<string, unknown>;
 }
 
+/** A media model picked by the user for one role in a chat: always used for that role. */
+export interface MediaModelChoice {
+  /** Connection slug. */
+  connection: string;
+  /** Model ID on that connection. */
+  model: string;
+}
+
+/** The chat's media picker: per role, the model the user chose (absent = automatic). */
+export type MediaSelection = Partial<Record<MediaRole, MediaModelChoice>>;
+
+/** One role in the chat's media picker. */
+export interface MediaRoleChoices {
+  role: MediaRole;
+  label: string;
+  options: Array<MediaModelChoice & { connectionName: string; name?: string }>;
+  /** The user's choice for this chat, when set and still available. */
+  selected?: MediaModelChoice;
+  /** What is used when nothing is chosen. */
+  automatic?: MediaModelChoice;
+}
+
 /**
  * - `venice`: Venice-style API. Images via OpenAI-compatible /images/generations, edits via
  *   JSON /image/edit (binary response), videos via /video/queue + /video/retrieve polling.

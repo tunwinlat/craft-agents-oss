@@ -375,6 +375,10 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
           throw new Error(`Invalid thinking level: ${command.level}. Valid values: ${VALID_THINKING_LEVELS_LIST}`)
         }
         return sessionManager.setSessionThinkingLevel(sessionId, command.level)
+      case 'getMediaChoices':
+        return sessionManager.getSessionMediaChoices(sessionId)
+      case 'setMediaModel':
+        return sessionManager.setSessionMediaModel(sessionId, command.role, command.choice ?? null)
       case 'setCodingMode':
         if (typeof command.enabled !== 'boolean') {
           throw new Error(`Invalid coding mode value: ${String(command.enabled)}. Expected a boolean`)

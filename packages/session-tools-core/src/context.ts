@@ -156,6 +156,10 @@ export interface MediaToolOutput {
   connectionName: string;
   /** The image this was made from (edits, image→video). */
   source?: string;
+  /** The model came from the chat's media picker (the user's choice). */
+  chosenInChat?: boolean;
+  /** Something to pass on, e.g. that the picker overrode the requested model. */
+  note?: string;
 }
 
 export interface MediaToolRequest {
@@ -888,6 +892,8 @@ export interface SessionInfo {
   parentSessionId?: string;
   llmConnection?: string;
   model?: string;
+  /** Media models the user picked for this chat, per role (see the media tools). */
+  mediaSelection?: Partial<Record<string, { connection: string; model: string }>>;
   isActive: boolean;
   /** The task the session belongs to (its own session, or a subtask's) */
   task?: SessionTaskInfo;

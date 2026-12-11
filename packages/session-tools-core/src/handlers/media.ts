@@ -14,7 +14,8 @@ function unavailable(): ToolResult {
 function describeOutput(out: MediaToolOutput, verb: string): string {
   const block = out.kind === 'video' ? 'video-preview' : 'image-preview';
   return [
-    `${verb} with ${out.model} on ${out.connectionName}.`,
+    `${verb} with ${out.model} on ${out.connectionName}${out.chosenInChat ? ' (the model the user picked for this chat)' : ''}.`,
+    ...(out.note ? [out.note] : []),
     `Saved to: ${out.path}`,
     ...(out.source ? [`Made from: ${out.source}`] : []),
     '',

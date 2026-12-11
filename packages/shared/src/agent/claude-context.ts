@@ -63,7 +63,7 @@ import { isGoogleOAuthConfigured as isGoogleOAuthConfiguredImpl } from '../auth/
 import { isMicrosoftOAuthConfigured as isMicrosoftOAuthConfiguredImpl } from '../auth/microsoft-oauth.ts';
 import { debug } from '../utils/debug.ts';
 import { getSessionPlansPath, getSessionPath, getSessionDataPath } from '../sessions/storage.ts';
-import { describeMediaModels, runEditImage, runGenerateImage, runGenerateVideo, type MediaToolResult } from '../media/service.ts';
+import { describeMediaModels, runEditImage, runGenerateImage, runGenerateVideo, sanitizeMediaSelection, type MediaToolResult } from '../media/service.ts';
 import type { MediaToolOutput } from '@craft-agent/session-tools-core';
 import { updatePreferences as updatePreferencesImpl } from '../config/preferences.ts';
 
@@ -310,6 +310,7 @@ export function createClaudeContext(options: ClaudeContextOptions): SessionToolC
       sessionConnection: info?.llmConnection,
       dataFolderPath: getSessionDataPath(workspacePath, sessionId),
       workingDirectory: info?.workingDirectory,
+      selection: sanitizeMediaSelection(info?.mediaSelection),
     };
   };
   const toOutput = (result: MediaToolResult): MediaToolOutput => ({
@@ -318,9 +319,14 @@ export function createClaudeContext(options: ClaudeContextOptions): SessionToolC
     model: result.model.id,
     connectionName: result.connection.name,
     ...(result.asset.source && { source: result.asset.source }),
+    ...(result.chosenInChat && { chosenInChat: true }),
+    ...(result.note && { note: result.note }),
   });
   context.media = {
-    describe: () => describeMediaModels(mediaContext().sessionConnection, mediaContext().dataFolderPath),
+    describe: () => {
+      const ctx = mediaContext();
+      return describeMediaModels(ctx.sessionConnection, ctx.dataFolderPath, ctx.selection);
+    },
     generateImage: async (req) => toOutput(await runGenerateImage(mediaContext(), req)),
     editImage: async (req) => toOutput(await runEditImage(mediaContext(), req)),
     generateVideo: async (req) => toOutput(await runGenerateVideo(mediaContext(), req)),

@@ -17,6 +17,7 @@ import type {
 } from '@craft-agent/core/types'
 import type { PermissionMode } from '../agent/mode-types'
 import type { ThinkingLevel } from '../agent/thinking-levels'
+import type { MediaModelChoice, MediaRole, MediaSelection } from '../media/types'
 import type { BoundPr, PrMonitorState } from './pr-watch'
 import type { CustomEndpointConfig } from '../config/llm-connections'
 import type {
@@ -76,6 +77,8 @@ export interface Session {
   model?: string
   llmConnection?: string
   thinkingLevel?: ThinkingLevel
+  /** Media models picked in the chat's media picker, per role */
+  mediaSelection?: MediaSelection
   /** Coding mode: lean coding prompt + session-tool profile (fixed once the session has messages) */
   codingMode?: boolean
   /** Coding mode: PRs pinned to this session (chat-header PR carousel; see pr_bind / pr_unbind) */
@@ -533,6 +536,10 @@ export type SessionCommand =
   | { type: 'setActiveViewing'; workspaceId: string }
   | { type: 'setPermissionMode'; mode: PermissionMode }
   | { type: 'setThinkingLevel'; level: ThinkingLevel }
+  /** The chat's media picker: per role, the models set up and the current choice. Returns `MediaRoleChoices[]`. */
+  | { type: 'getMediaChoices' }
+  /** Pick the media model for a role in this chat (`null` = automatic). Returns `MediaRoleChoices[]`. */
+  | { type: 'setMediaModel'; role: MediaRole; choice: MediaModelChoice | null }
   | { type: 'setCodingMode'; enabled: boolean }
   /** Coding mode is fixed once a session has messages: continue in a new session with it switched. Returns `{ sessionId }`. */
   | { type: 'continueInNewSession'; codingMode: boolean }
