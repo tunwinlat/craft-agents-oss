@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { lstat, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
@@ -14,6 +14,8 @@ const CODEX_0175_SIZE = 293550904;
 const CODEX_0175_SHA256 = 'fa832e9d70ff4dd36ae29ac1fa3bfa58f37d4a54e5c0ebfa7b05829bdadf28b0';
 const AUTH_PATH = '/profile/auth.json';
 const CA_PATH = '/etc/ssl/certs/ca-certificates.crt';
+// Codex itself can leave these under CODEX_HOME during login or CLI startup. Never mount their contents.
+export const MASKED_PROFILE_DIRS = ['skills', '.tmp', 'tmp'] as const;
 // Exact host tools and loader dependencies on WS03. No /usr, /etc or home tree mounts.
 const SYSTEM_FILES = [
   '/bin/bash', '/usr/bin/bwrap', '/lib64/ld-linux-x86-64.so.2',
@@ -33,24 +35,43 @@ function fakeAuth(): string {
   } })}\n`;
 }
 
-function namespaceArgs(executable: string, scratch: string): string[] {
+/** Shared exact WS03 mounts. The host network variant is only for the signed pilot. */
+export function signedFixtureNamespaceArgs(executable: string, options: {
+  fixture: string; config: string; resolver: string; profile?: string; auth?: string; hostNetwork: boolean;
+}): string[] {
   return [
-    '--unshare-all', '--unshare-net', '--new-session', '--die-with-parent', '--cap-drop', 'ALL',
-    '--hostname', 'craft-codex-preflight', '--clearenv', '--proc', '/proc', '--dev', '/dev',
-    '--size', '16777216', '--tmpfs', '/tmp', '--dir', '/tmp/home', '--size', '33554432', '--tmpfs', '/profile',
+    '--unshare-all', options.hostNetwork ? '--share-net' : '--unshare-net',
+    '--new-session', '--die-with-parent', '--cap-drop', 'ALL',
+    '--hostname', 'craft-codex-fixture', '--clearenv', '--proc', '/proc', '--dev', '/dev',
+    '--size', '16777216', '--tmpfs', '/tmp', '--dir', '/tmp/home',
+    ...(options.profile ? [
+      '--bind', options.profile, '/profile',
+      ...MASKED_PROFILE_DIRS.flatMap(dir => ['--size', '16777216', '--tmpfs', `/profile/${dir}`]),
+      '--remount-ro', '/profile/skills',
+    ] : ['--size', '33554432', '--tmpfs', '/profile']),
     '--setenv', 'HOME', '/tmp/home', '--setenv', 'CODEX_HOME', '/profile', '--setenv', 'LC_ALL', 'C',
     '--setenv', 'PATH', '/bin:/usr/bin', '--setenv', 'SHELL', '/bin/bash', '--setenv', 'SSL_CERT_FILE', CA_PATH,
     ...SYSTEM_FILES.flatMap(file => ['--ro-bind', file, file]),
-    '--ro-bind', join(scratch, 'resolv.conf'), '/etc/resolv.conf',
-    '--ro-bind', join(scratch, 'fixture'), PILOT_CWD,
-    '--ro-bind', join(scratch, 'config.toml'), SIGNED_FIXTURE_CONFIG_PATH,
-    '--ro-bind', join(scratch, 'auth.json'), AUTH_PATH,
+    '--ro-bind', options.resolver, '/etc/resolv.conf',
+    '--ro-bind', options.fixture, PILOT_CWD,
+    '--ro-bind', options.config, SIGNED_FIXTURE_CONFIG_PATH,
+    ...(options.auth ? ['--ro-bind', options.auth, AUTH_PATH] : []),
     '--ro-bind', executable, SIGNED_FIXTURE_CODEX,
     '--remount-ro', '/', '--chdir', PILOT_CWD, '--',
   ];
 }
 
-function quote(arg: string): string { return `'${arg.replaceAll("'", "'\\''")}'`; }
+export async function pinSignedFixtureExecutable(executable: string): Promise<string> {
+  const runtime = await realpath(executable);
+  const stat = await lstat(runtime);
+  if (!stat.isFile() || stat.size !== CODEX_0175_SIZE) throw new Error('Wrong executable');
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(runtime)) hash.update(chunk);
+  if (hash.digest('hex') !== CODEX_0175_SHA256) throw new Error('Wrong executable');
+  return runtime;
+}
+
+export function quoteSignedFixtureArg(arg: string): string { return `'${arg.replaceAll("'", "'\\''")}'`; }
 
 function probe(namespace: string[], command: string[]): void {
   const result = spawnSync('/usr/bin/bwrap', [...namespace, ...command], {
@@ -75,6 +96,10 @@ ${MOUNT_CHECK}
 IFS= read -r sample < /fixture/sample.txt || exit 1
 [[ $sample == 'Synthetic signed fixture' && ! -e $1 && $BASHPID != "$2" ]] || exit 1
 if ( : < ${AUTH_PATH} ) 2>/dev/null; then exit 1; fi
+for root in /proc/[0-9]*/root; do
+  if ( : < "$root${AUTH_PATH}" ) 2>/dev/null; then exit 1; fi
+done
+if ( : > /profile/denied ) 2>/dev/null; then exit 1; fi
 if ( : >> ${SIGNED_FIXTURE_CONFIG_PATH} ) 2>/dev/null; then exit 1; fi
 if ( : >> /fixture/sample.txt ) 2>/dev/null; then exit 1; fi
 if ( : > /fixture/denied ) 2>/dev/null; then exit 1; fi
@@ -84,6 +109,49 @@ for host in 127.0.0.1 ::1; do
   [[ $error == *'socket: Operation not permitted'* ]] || exit 1
 done
 `;
+
+function innerCommand(marker: string): string[] {
+  return [SIGNED_FIXTURE_CODEX, 'sandbox', '--permission-profile', SIGNED_FIXTURE_PROFILE, '--cd', PILOT_CWD,
+    '--', '/bin/bash', '-c', '/bin/bash -c "$1" probe "$2" "$BASHPID"; exit $?', 'probe', INNER_CHECK, marker];
+}
+
+/** Probe the signed launch shape using only a disposable marker profile, never the caller's profile. */
+export async function probeSignedPilotSandbox(runtime: string, scratch: string, config: string): Promise<void> {
+  const fixture = join(scratch, 'probe-fixture');
+  const profile = join(scratch, 'probe-profile');
+  const marker = join(scratch, 'unmounted-marker');
+  await Promise.all([mkdir(fixture, { mode: 0o700 }), mkdir(profile, { mode: 0o700 })]);
+  await Promise.all([
+    writeFile(join(fixture, 'sample.txt'), 'Synthetic signed fixture\n', { flag: 'wx', mode: 0o600 }),
+    writeFile(join(profile, 'auth.json'), 'craft-fake-access-marker\n', { flag: 'wx', mode: 0o600 }),
+    writeFile(marker, '', { flag: 'wx', mode: 0o600 }),
+    ...MASKED_PROFILE_DIRS.map(async dir => {
+      await mkdir(join(profile, dir), { mode: 0o700 });
+      await writeFile(join(profile, dir, 'must-be-masked'), '', { flag: 'wx', mode: 0o600 });
+    }),
+  ]);
+  const args = signedFixtureNamespaceArgs(runtime, { fixture, config, resolver: '/etc/resolv.conf', profile, hostNetwork: true });
+  const outer = `${MOUNT_CHECK}
+[[ -w /profile && -w ${AUTH_PATH} && -r ${SIGNED_FIXTURE_CONFIG_PATH} && ! -w ${SIGNED_FIXTURE_CONFIG_PATH} && ! -e $1 ]] || exit 1
+for path in ${MASKED_PROFILE_DIRS.map(dir => `/profile/${dir}`).join(' ')}; do
+  [[ -d $path && ! -e $path/must-be-masked ]] || exit 1
+done
+[[ ! -w /profile/skills ]] || exit 1
+IFS= read -r marker < ${AUTH_PATH} && [[ $marker == craft-fake-access-marker ]]
+`;
+  for (const command of [['/bin/bash', '-c', outer, 'probe', marker], innerCommand(marker)]) {
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn('/usr/bin/bwrap', [...args, ...command], { env: {}, stdio: 'ignore' });
+      const timer = setTimeout(() => child.kill('SIGKILL'), 10_000);
+      const finish = (success: boolean) => {
+        clearTimeout(timer);
+        if (success) resolve(); else reject(new Error('Sandbox probe failed'));
+      };
+      child.once('error', () => finish(false));
+      child.once('exit', code => finish(code === 0));
+    });
+  }
+}
 
 /**
  * WS03-only, offline readiness check for a future signed fixture. Accepts no caller profile,
@@ -97,12 +165,7 @@ export async function verifyCodexSignedFixtureIsolation(executable: string): Pro
   let client: CodexAppServerClient | undefined;
   let stage = 'runtime pin';
   try {
-    const runtime = await realpath(executable);
-    const stat = await lstat(runtime);
-    if (!stat.isFile() || stat.size !== CODEX_0175_SIZE) throw new Error('Wrong executable');
-    const hash = createHash('sha256');
-    for await (const chunk of createReadStream(runtime)) hash.update(chunk);
-    if (hash.digest('hex') !== CODEX_0175_SHA256) throw new Error('Wrong executable');
+    const runtime = await pinSignedFixtureExecutable(executable);
 
     stage = 'synthetic setup';
     scratch = await mkdtemp('/tmp/craft-codex-signed-');
@@ -118,17 +181,19 @@ export async function verifyCodexSignedFixtureIsolation(executable: string): Pro
     ] as const) {
       await writeFile(path, contents, { flag: 'wx', mode: 0o600 });
     }
-    const namespace = namespaceArgs(runtime, scratch);
+    const namespace = signedFixtureNamespaceArgs(runtime, {
+      fixture, config: join(scratch, 'config.toml'), resolver: join(scratch, 'resolv.conf'),
+      auth: join(scratch, 'auth.json'), hostNetwork: false,
+    });
     stage = 'outer mount boundary';
     probe(namespace, ['/bin/bash', '-c', OUTER_CHECK, 'probe', marker]);
     stage = 'inner command and descendant isolation';
-    probe(namespace, [SIGNED_FIXTURE_CODEX, 'sandbox', '--permission-profile', SIGNED_FIXTURE_PROFILE, '--cd', PILOT_CWD,
-      '--', '/bin/bash', '-c', '/bin/bash -c "$1" probe "$2" "$BASHPID"; exit $?', 'probe', INNER_CHECK, marker]);
+    probe(namespace, innerCommand(marker));
 
     stage = 'app-server init';
     const launcher = join(scratch, 'run');
     const args = ['/usr/bin/bwrap', ...namespace, SIGNED_FIXTURE_CODEX, 'app-server', '--strict-config', '--listen', 'stdio://'];
-    await writeFile(launcher, `#!/bin/sh\nexec ${args.map(quote).join(' ')}\n`, { flag: 'wx', mode: 0o700 });
+    await writeFile(launcher, `#!/bin/sh\nexec ${args.map(quoteSignedFixtureArg).join(' ')}\n`, { flag: 'wx', mode: 0o700 });
     client = await CodexAppServerClient.start({ executable: launcher, cwd: fixture, env: {}, experimentalApi: true });
     stage = 'root policy attestation';
     await attestSignedFixtureRoot(client);

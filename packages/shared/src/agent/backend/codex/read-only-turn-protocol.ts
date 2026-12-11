@@ -17,7 +17,7 @@ export const PILOT_DISABLED_FEATURES = [
   'unbounded_connection_retries', 'workspace_dependencies',
 ] as const;
 
-type Rpc = Pick<CodexAppServerClient, 'request' | 'onNotification' | 'close'>;
+type Rpc = Pick<CodexAppServerClient, 'request' | 'onNotification' | 'close'> & Partial<Pick<CodexAppServerClient, 'onClose'>>;
 type JsonObject = Record<string, unknown>;
 type Sink = (event: CodexReadOnlyTurnEvent) => void;
 
@@ -108,6 +108,11 @@ export async function openReadOnlyThread(
   }
 }
 
+/** Internal: the signed runner must attest this named profile on the idle root first. */
+export function createAttestedSignedTurn(client: Rpc, threadId: string, permissions: 'craft_fixture'): CodexReadOnlyTurn {
+  return new ReadOnlyTurn(client, threadId, { turnMs: 120_000, interruptMs: 5_000 }, permissions);
+}
+
 /** Strip free-form child prompts, summaries, and raw tool content before projection. */
 function activityParams(params: JsonObject, item: JsonObject): JsonObject {
   const states = Object.fromEntries(Object.entries(object(item.agentsStates) ?? {}).slice(0, MAX_CHILD_TURNS)
@@ -129,6 +134,7 @@ class ReadOnlyTurn implements CodexReadOnlyTurn {
   private turnId?: string;
   private settle?: (result: CodexReadOnlyTurnResult) => void;
   private unlisten?: () => void;
+  private unlistenClose?: () => void;
   private clearAbort?: () => void;
   private turnTimer?: ReturnType<typeof setTimeout>;
   private stopTimer?: ReturnType<typeof setTimeout>;
@@ -141,7 +147,7 @@ class ReadOnlyTurn implements CodexReadOnlyTurn {
   private textLength = 0;
 
   constructor(private readonly client: Rpc, readonly threadId: string,
-    private readonly limits: { turnMs: number; interruptMs: number }) {
+    private readonly limits: { turnMs: number; interruptMs: number }, private readonly permissions?: 'craft_fixture') {
     this.activity = new CodexSubagentActivity(threadId);
   }
 
@@ -165,6 +171,8 @@ class ReadOnlyTurn implements CodexReadOnlyTurn {
       this.clearAbort = () => signal?.removeEventListener('abort', abort);
       try {
         this.unlisten = this.client.onNotification((method, params) => this.receive(method, params));
+        this.unlistenClose = this.client.onClose?.(() => this.finish(this.stopRequested
+          ? { status: 'interrupted', confirmed: false } : { status: 'failed', reason: 'transport' }));
       } catch {
         this.finish({ status: 'failed', reason: 'transport' });
         return;
@@ -173,7 +181,10 @@ class ReadOnlyTurn implements CodexReadOnlyTurn {
         threadId: this.threadId,
         cwd: PILOT_CWD,
         approvalPolicy: 'never',
-        sandboxPolicy: { type: 'readOnly', networkAccess: false },
+        // A legacy override would replace the stricter named profile, not reinforce it.
+        ...(this.permissions
+          ? { permissions: this.permissions, runtimeWorkspaceRoots: [PILOT_CWD] }
+          : { sandboxPolicy: { type: 'readOnly', networkAccess: false } }),
         input: [{ type: 'text', text, text_elements: [] }],
       }).then(result => {
         if (this.closed) return;
@@ -302,6 +313,7 @@ class ReadOnlyTurn implements CodexReadOnlyTurn {
     clearTimeout(this.turnTimer);
     clearTimeout(this.stopTimer);
     this.unlisten?.();
+    this.unlistenClose?.();
     this.clearAbort?.();
     this.client.close();
     this.early = [];

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
-  openReadOnlyThread, PILOT_DISABLED_FEATURES, type CodexReadOnlyTurnEvent,
+  createAttestedSignedTurn, openReadOnlyThread, PILOT_DISABLED_FEATURES, type CodexReadOnlyTurnEvent,
 } from './read-only-turn-protocol';
 
 const root = '00000000-0000-7000-8000-000000000001';
@@ -73,6 +73,20 @@ function spawnChild(server: FixtureServer): void {
 }
 
 describe('read-only Codex turn protocol', () => {
+  test('signed turn reasserts the named permissions and fixture roots without a broader sandbox override', async () => {
+    const server = new FixtureServer();
+    const handle = createAttestedSignedTurn(server, root, 'craft_fixture');
+    const result = handle.run('Read the synthetic fixture', () => {});
+    expect(server.requests).toEqual([{ method: 'turn/start', params: {
+      threadId: root, cwd, runtimeWorkspaceRoots: [cwd], permissions: 'craft_fixture', approvalPolicy: 'never',
+      input: [{ type: 'text', text: 'Read the synthetic fixture', text_elements: [] }],
+    } }]);
+    server.started();
+    server.done();
+    expect(await result).toEqual({ status: 'completed' });
+    expect(server.closeCount).toBe(1);
+  });
+
   test('starts a durable root with fixed permissions; resume does not load history or fall back', async () => {
     const server = new FixtureServer();
     const started = await openReadOnlyThread(server);

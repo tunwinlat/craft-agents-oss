@@ -2,15 +2,15 @@ import { expect, test } from 'bun:test';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { verifyCodexSignedFixtureIsolation } from './signed-fixture-preflight';
-import { attestSignedFixtureRoot, SIGNED_FIXTURE_CONFIG } from './signed-fixture-policy';
+import { attestSignedFixtureRoot, attestSignedPilotRoot, SIGNED_FIXTURE_CONFIG, SIGNED_PILOT_CONFIG } from './signed-fixture-policy';
 
 const threadId = '018f60d3-5f51-7e58-a9d7-0aa1760046c0';
 
-function responses() {
-  const layer = Bun.TOML.parse(SIGNED_FIXTURE_CONFIG) as { features: Record<string, boolean> };
+function responses(pilot = false) {
+  const layer = Bun.TOML.parse(pilot ? SIGNED_PILOT_CONFIG : SIGNED_FIXTURE_CONFIG) as { features: Record<string, boolean> };
   return {
     'config/read': {
-      config: { ...layer, sandbox_mode: null, plugins: {}, model_providers: {}, profiles: {},
+      config: { openai_base_url: null, ...layer, sandbox_mode: null, plugins: {}, model_providers: {}, profiles: {},
         permissions: { craft_fixture: {
           extends: null, credentials: null,
           filesystem: { ':minimal': 'read', '/fixture': 'read', '/runtime/codex': 'read', glob_scan_max_depth: null },
@@ -23,8 +23,8 @@ function responses() {
     },
     'thread/start': {
       thread: {
-        id: threadId, sessionId: threadId, status: { type: 'idle' }, ephemeral: true, cwd: '/fixture', cliVersion: '0.175.0',
-        parentThreadId: null, attachedToThreadId: null, forkedFromId: null, projectId: null, path: null,
+        id: threadId, sessionId: threadId, status: { type: 'idle' }, ephemeral: !pilot, cwd: '/fixture', cliVersion: '0.175.0',
+        parentThreadId: null, attachedToThreadId: null, forkedFromId: null, projectId: null, path: null as string | null,
         canAcceptDirectInput: true, modelProvider: 'openai', turns: [],
         environments: [{ environmentId: 'local', cwd: '/fixture', runtimeWorkspaceRoots: ['/fixture'] }],
       },
@@ -37,7 +37,7 @@ function responses() {
   };
 }
 
-function fakeRpc(reply = responses()) {
+function fakeRpc(reply: ReturnType<typeof responses> & { 'thread/resume'?: ReturnType<typeof responses>['thread/start'] } = responses()) {
   const calls: Array<[string, object | undefined]> = [];
   return {
     calls,
@@ -113,6 +113,30 @@ test('refuses PATH lookup and unpinned executables', async () => {
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('signed pilot uses the default model and starts a durable named root', async () => {
+  const rpc = fakeRpc(responses(true));
+  expect(await attestSignedPilotRoot(rpc)).toBe(threadId);
+  expect(rpc.calls[1]).toEqual(['thread/start', {
+    cwd: '/fixture', runtimeWorkspaceRoots: ['/fixture'], permissions: 'craft_fixture',
+    approvalPolicy: 'never', ephemeral: false,
+  }]);
+});
+
+test('signed resume accepts only the exact durable fixture root, without history or fallback', async () => {
+  const reply = responses(true);
+  reply['thread/start'].thread.path = `/profile/sessions/2026/12/10/rollout-2026-12-10T12-00-00-${threadId}.jsonl`;
+  const rpc = fakeRpc({ ...reply, 'thread/resume': reply['thread/start'] });
+  expect(await attestSignedPilotRoot(rpc, threadId)).toBe(threadId);
+  expect(rpc.calls[1]).toEqual(['thread/resume', {
+    cwd: '/fixture', runtimeWorkspaceRoots: ['/fixture'], permissions: 'craft_fixture',
+    approvalPolicy: 'never', threadId, excludeTurns: true,
+  }]);
+  const otherId = '018f60d3-5f51-7e58-a9d7-0aa1760046c1';
+  const mismatch = fakeRpc({ ...reply, 'thread/resume': reply['thread/start'] });
+  await expect(attestSignedPilotRoot(mismatch, otherId)).rejects.toThrow('root policy');
+  expect(mismatch.calls.map(([method]) => method)).toEqual(['config/read', 'thread/resume']);
 });
 
 const executable = process.env.CRAFT_TEST_CODEX_0175;
