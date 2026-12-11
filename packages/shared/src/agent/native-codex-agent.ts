@@ -303,6 +303,8 @@ export class NativeCodexAgent extends BaseAgent {
       '(session tools: craft__session__*, sources: craft__<source>__*). When Craft instructions mention mcp__x__y, call craft__x__y.',
       `If a Craft tool you need is not in your tool list, call \`${CRAFT_CALL_TOOL}\` with {"tool": "<exact name>", "arguments": {...}}.`,
       'Craft tools accept optional `_displayName` (2-4 words) and `_intent` (one sentence) fields for the UI; include them.',
+      'To delegate or parallelize work, use your built-in sub-agents: they run inside this Craft session and the user sees their work nested in it.',
+      'Use craft__session__spawn_session only when the user explicitly asks for a separate Craft session.',
       '</codex_runtime>',
     ].join('\n');
     return [systemPrompt, ...this.promptBuilder.buildStableContextParts(), codexNotes].filter(Boolean).join('\n\n');

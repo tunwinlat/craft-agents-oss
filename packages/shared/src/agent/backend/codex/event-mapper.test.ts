@@ -69,3 +69,41 @@ test('Codex gets user/locale/proxy variables but never Craft server secrets', ()
   );
   expect(env).toEqual({ HOME: '/home/u', USER: 'u', LANG: 'C.UTF-8', HTTPS_PROXY: 'http://p', CODEX_HOME: '/p', PATH: '/x:/usr/bin' });
 });
+
+test('nests Codex sub-agent work under an Agent card like Claude subagents (live sequence)', () => {
+  const CHILD = '01a263dd-09d9-7ab1-8855-40ff384d9664';
+  const GRAND = '01a263dd-0000-7ab1-8855-40ff384d0000';
+  const mapper = new CodexTurnEventMapper(T, TURN);
+  const root = (method: string, item: Record<string, unknown>) => mapper.map(method, { threadId: T, turnId: TURN, item });
+  const child = (thread: string, method: string, item: Record<string, unknown>) => mapper.map(method, { threadId: thread, turnId: 'child-turn', item });
+
+  // Unknown threads are ignored until announced.
+  expect(child(CHILD, 'item/started', { type: 'commandExecution', id: 'early', command: 'x' })).toEqual([]);
+  const start = root('item/started', { type: 'subAgentActivity', id: 'a1', kind: 'started', agentThreadId: CHILD, agentPath: '/root/echo_check', model: 'gpt-6-luna' });
+  expect(start).toEqual([{
+    type: 'tool_start', toolName: 'Agent', toolUseId: `codex-agent:${CHILD}`, turnId: TURN,
+    input: { description: 'Echo check', subagent_type: 'Codex', model: 'gpt-6-luna', agent_path: '/root/echo_check' },
+    displayName: 'Sub-agent', intent: 'Echo check',
+  }]);
+  expect(root('item/completed', { type: 'subAgentActivity', id: 'a1', kind: 'started', agentThreadId: CHILD })).toEqual([]);
+  // The wait call itself is not a card.
+  expect(root('item/started', { type: 'collabAgentToolCall', id: 'w', tool: 'wait', receiverThreadIds: [], agentsStates: {} })).toEqual([]);
+
+  expect(child(CHILD, 'item/started', { type: 'commandExecution', id: 'c1', command: "/usr/bin/zsh -lc 'echo sub-agent-ok'" }))
+    .toMatchObject([{ type: 'tool_start', toolName: 'Bash', toolUseId: 'c1', parentToolUseId: `codex-agent:${CHILD}`, input: { command: 'echo sub-agent-ok' } }]);
+  expect(child(CHILD, 'item/completed', { type: 'commandExecution', id: 'c1', status: 'completed', exitCode: 0, aggregatedOutput: 'sub-agent-ok\n' }))
+    .toMatchObject([{ type: 'tool_result', toolUseId: 'c1', parentToolUseId: `codex-agent:${CHILD}`, isError: false }]);
+
+  // Nested sub-agent spawned by the child.
+  expect(child(CHILD, 'item/started', { type: 'subAgentActivity', id: 'a2', kind: 'started', agentThreadId: GRAND, agentPath: '/root/echo_check/deeper' }))
+    .toMatchObject([{ toolName: 'Agent', toolUseId: `codex-agent:${GRAND}`, parentToolUseId: `codex-agent:${CHILD}` }]);
+  expect(child(GRAND, 'item/started', { type: 'webSearch', id: 'ws', query: 'q' }))
+    .toMatchObject([{ parentToolUseId: `codex-agent:${GRAND}` }]);
+
+  // The child's answer becomes its card result, not a root reply.
+  expect(child(CHILD, 'item/completed', { type: 'agentMessage', id: 'm', phase: 'final_answer', text: 'sub-agent-ok' })).toEqual([]);
+  expect(root('item/completed', { type: 'subAgentActivity', id: 'a3', kind: 'completed', agentThreadId: CHILD }))
+    .toEqual([{ type: 'tool_result', toolUseId: `codex-agent:${CHILD}`, toolName: 'Agent', result: 'sub-agent-ok', isError: false, turnId: TURN }]);
+  // Turn teardown closes the grandchild's open search before its card.
+  expect(mapper.closeOpenTools('Interrupted.').map(e => e.type === 'tool_result' && e.toolUseId)).toEqual(['ws', `codex-agent:${GRAND}`]);
+});

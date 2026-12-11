@@ -1,5 +1,4 @@
 import type { AgentEvent, AgentEventUsage } from '@craft-agent/core/types';
-import { CodexSubagentActivity } from './subagent-activity.ts';
 
 /**
  * Pure projection of Codex app-server notifications (one root turn) onto Craft AgentEvents.
@@ -156,26 +155,44 @@ export type CodexTurnOutcome =
   | { status: 'interrupted' }
   | { status: 'failed'; message: string };
 
+/** Craft's sub-agent card (grouped like Claude's Task/Agent tool). */
+export const SUBAGENT_TOOL_NAME = 'Agent';
+
+interface SubAgentCard {
+  toolUseId: string;
+  /** Card of the thread that spawned this one (nested sub-agents). */
+  parentToolUseId?: string;
+  lastMessage?: string;
+  finished: boolean;
+}
+
+/** `/root/echo_check` → `Echo check`. */
+function agentLabel(path: string | undefined, fallback: string): string {
+  const last = path?.split('/').filter(Boolean).pop();
+  if (!last || last === 'root') return fallback;
+  const words = last.replace(/[_-]+/g, ' ').trim();
+  return words ? words[0]!.toUpperCase() + words.slice(1) : fallback;
+}
+
 /**
- * Stateful mapper for one root turn. Feed every notification; it ignores other threads/turns,
- * except sub-agent activity rooted in this turn.
+ * Stateful mapper for one root turn. Root-thread items become top-level Craft events; items of
+ * Codex sub-agent threads are nested under an `Agent` card (parentToolUseId), like Claude's
+ * in-session subagents.
  */
 export class CodexTurnEventMapper {
   private readonly finalItems = new Set<string>();
-  private readonly streamedItems = new Set<string>();
   private readonly commandOutput = new Map<string, string>();
-  private readonly startedTools = new Set<string>();
-  private readonly childTurns = new Map<string, string>();
-  private readonly activity: CodexSubagentActivity;
+  /** toolUseId → parentToolUseId (undefined for root tools). */
+  private readonly startedTools = new Map<string, string | undefined>();
+  /** child thread ID → its Agent card. */
+  private readonly agents = new Map<string, SubAgentCard>();
   private startTotals?: CodexTokenTotals;
   private lastTotals?: CodexTokenTotals;
   private lastInput = 0;
   private contextWindow?: number;
   outcome?: CodexTurnOutcome;
 
-  constructor(private readonly threadId: string, private turnId?: string) {
-    this.activity = new CodexSubagentActivity(threadId);
-  }
+  constructor(private readonly threadId: string, private turnId?: string) {}
 
   setTurnId(turnId: string): void { this.turnId = turnId; }
 
@@ -198,29 +215,21 @@ export class CodexTurnEventMapper {
 
   get totals(): CodexTokenTotals | undefined { return this.lastTotals; }
 
+  /** Whether a thread belongs to this turn (root or one of its sub-agents). */
+  ownsThread(threadId: unknown): boolean {
+    return threadId === this.threadId || (typeof threadId === 'string' && this.agents.has(threadId));
+  }
+
   map(method: string, raw: unknown): AgentEvent[] {
     const params = object(raw);
     if (!params) return [];
     const threadId = params.threadId;
     const item = object(params.item);
+    const root = threadId === this.threadId;
+    const agent = typeof threadId === 'string' ? this.agents.get(threadId) : undefined;
+    if (!root && !agent) return [];
 
-    // Sub-agent activity (child threads spawned from this turn).
-    if (threadId !== this.threadId) {
-      if (!id(threadId) || !this.turnId) return [];
-      const turn = object(params.turn);
-      if (method === 'turn/started' && turn?.rootTurnId === this.turnId && id(turn.id) && this.childTurns.size < MAX_CHILD_TURNS) {
-        this.childTurns.set(threadId, turn.id);
-        return [];
-      }
-      if ((method === 'item/started' || method === 'item/completed') && item &&
-          (item.type === 'subAgentActivity' || item.type === 'collabAgentToolCall') &&
-          this.childTurns.get(threadId) === params.turnId) {
-        return this.activity.onNotification(method, params, this.turnId) as AgentEvent[];
-      }
-      return [];
-    }
-
-    if (method === 'thread/tokenUsage/updated') {
+    if (root && method === 'thread/tokenUsage/updated') {
       const usage = object(params.tokenUsage);
       const totals = tokenTotals(usage?.total);
       if (!totals) return [];
@@ -231,14 +240,16 @@ export class CodexTurnEventMapper {
       return [{ type: 'usage_update', usage: { inputTokens: this.lastInput, contextWindow: this.contextWindow } }];
     }
 
-    if (this.turnId && params.turnId !== undefined && params.turnId !== this.turnId) return [];
+    // Root items must belong to this turn; sub-agent threads run their own turns.
+    if (root && this.turnId && params.turnId !== undefined && params.turnId !== this.turnId) return [];
+    const parent = agent?.toolUseId;
 
     switch (method) {
       case 'item/agentMessage/delta': {
+        if (!root) return [];
         const itemId = str(params.itemId);
         const delta = str(params.delta);
         if (!itemId || !delta || !this.finalItems.has(itemId)) return [];
-        this.streamedItems.add(itemId);
         return [{ type: 'text_delta', text: delta, turnId: this.craftTurnId() }];
       }
       case 'item/commandExecution/outputDelta': {
@@ -253,76 +264,139 @@ export class CodexTurnEventMapper {
       case 'item/started':
       case 'item/completed':
         if (!item) return [];
-        if ((item.type === 'subAgentActivity' || item.type === 'collabAgentToolCall') && this.turnId) {
-          return this.activity.onNotification(method, params, this.turnId) as AgentEvent[];
+        if (item.type === 'subAgentActivity' || item.type === 'collabAgentToolCall') {
+          return this.subAgentItem(method, item, parent);
         }
-        return method === 'item/started' ? this.itemStarted(item) : this.itemCompleted(item);
+        if (!root) {
+          // A sub-agent's answer is its card's result, not a root reply.
+          if (item.type === 'agentMessage') {
+            if (method === 'item/completed' && agent && typeof item.text === 'string' && item.text) agent.lastMessage = item.text;
+            return [];
+          }
+          if (item.type === 'reasoning' || item.type === 'plan' || item.type === 'contextCompaction' || item.type === 'userMessage') return [];
+        }
+        return method === 'item/started' ? this.itemStarted(item, parent) : this.itemCompleted(item);
       case 'error': {
+        if (!root) return [];
         const error = object(params.error);
         const message = str(error?.message) ?? 'Codex reported an error.';
         if (params.willRetry === true) return [{ type: 'retry', phase: 'backoff', message }];
         return [];
       }
       case 'turn/completed': {
+        if (!root) return [];
         const turn = object(params.turn);
         const status = str(turn?.status);
         if (status === 'completed') this.outcome = { status: 'completed' };
         else if (status === 'interrupted') this.outcome = { status: 'interrupted' };
         else this.outcome = { status: 'failed', message: str(object(turn?.error)?.message) ?? 'Codex turn failed.' };
-        return [...this.activity.interruptAll() as AgentEvent[]];
+        return [];
       }
       default:
         return [];
     }
   }
 
-  private itemStarted(item: Json): AgentEvent[] {
+  private startAgent(childId: string, parent: string | undefined, input: Record<string, unknown>): AgentEvent[] {
+    if (childId === this.threadId || this.agents.has(childId) || this.agents.size >= MAX_CHILD_TURNS) return [];
+    const card: SubAgentCard = { toolUseId: `codex-agent:${childId}`, parentToolUseId: parent, finished: false };
+    this.agents.set(childId, card);
+    this.startedTools.set(card.toolUseId, parent);
+    return [{
+      type: 'tool_start', toolName: SUBAGENT_TOOL_NAME, toolUseId: card.toolUseId, turnId: this.craftTurnId(),
+      ...(parent && { parentToolUseId: parent }),
+      input, displayName: 'Sub-agent', intent: String(input.description ?? 'Delegated work'),
+    }];
+  }
+
+  private finishAgent(childId: string, status: string, message?: string): AgentEvent[] {
+    const card = this.agents.get(childId);
+    if (!card || card.finished) return [];
+    const isError = status !== 'completed';
+    const summary = (message ?? card.lastMessage ?? '').trim().slice(0, MAX_OUTPUT_CHARS);
+    const label = status === 'completed' ? '' : status === 'interrupted' ? 'Interrupted' : status === 'errored' ? 'Failed' : 'Stopped';
+    card.finished = true;
+    return this.toolResult(card.toolUseId, SUBAGENT_TOOL_NAME,
+      summary ? (label ? `${label}: ${summary}` : summary) : (label || 'Completed'), isError);
+  }
+
+  private subAgentItem(method: string, item: Json, parent: string | undefined): AgentEvent[] {
+    if (item.type === 'subAgentActivity') {
+      const childId = str(item.agentThreadId);
+      if (!childId) return [];
+      if (item.kind === 'started') {
+        if (this.agents.has(childId)) return [];
+        const label = agentLabel(str(item.agentPath), 'Codex sub-agent');
+        return this.startAgent(childId, parent, {
+          description: label, subagent_type: 'Codex',
+          ...(str(item.model) && { model: str(item.model) }),
+          ...(str(item.agentPath) && { agent_path: str(item.agentPath) }),
+        });
+      }
+      if (method !== 'item/completed') return [];
+      if (item.kind === 'completed') return this.finishAgent(childId, 'completed');
+      if (item.kind === 'interrupted') return this.finishAgent(childId, 'interrupted');
+      return [];
+    }
+    // collabAgentToolCall: spawn (older protocol) creates cards; any call may report final states.
+    const events: AgentEvent[] = [];
+    if (item.tool === 'spawnAgent' && Array.isArray(item.receiverThreadIds)) {
+      const prompt = str(item.prompt);
+      for (const childId of item.receiverThreadIds) {
+        if (typeof childId !== 'string' || this.agents.has(childId)) continue;
+        events.push(...this.startAgent(childId, parent, {
+          description: prompt ? prompt.split('\n')[0]!.slice(0, 80) : 'Codex sub-agent',
+          subagent_type: 'Codex', ...(prompt && { prompt }), ...(str(item.model) && { model: str(item.model) }),
+        }));
+      }
+    }
+    if (method === 'item/completed') {
+      for (const [childId, raw] of Object.entries(object(item.agentsStates) ?? {})) {
+        const state = object(raw);
+        const status = str(state?.status);
+        if (status && ['completed', 'interrupted', 'errored', 'shutdown', 'notFound'].includes(status)) {
+          events.push(...this.finishAgent(childId, status, str(state?.message)));
+        }
+      }
+    }
+    return events;
+  }
+
+  private itemStarted(item: Json, parent: string | undefined): AgentEvent[] {
     const itemId = str(item.id);
     if (!itemId) return [];
+    const base = { turnId: this.craftTurnId(), ...(parent && { parentToolUseId: parent }) };
+    const open = (toolUseId: string) => { this.startedTools.set(toolUseId, parent); };
     switch (item.type) {
       case 'agentMessage':
         if (item.phase === 'final_answer' || item.phase === undefined || item.phase === null) this.finalItems.add(itemId);
         return [];
-      case 'commandExecution': {
-        this.startedTools.add(itemId);
+      case 'commandExecution':
+        open(itemId);
         return [{
-          type: 'tool_start', toolName: 'Bash', toolUseId: itemId, turnId: this.craftTurnId(),
+          type: 'tool_start', toolName: 'Bash', toolUseId: itemId, ...base,
           input: { command: displayCommand(item), ...(str(item.cwd) && { cwd: str(item.cwd) }) },
           displayName: 'Run Command',
         }];
-      }
       case 'fileChange':
         return fileChangeCards(item).map(card => {
-          this.startedTools.add(card.toolUseId);
-          return {
-            type: 'tool_start' as const, toolName: card.toolName, toolUseId: card.toolUseId,
-            input: card.input, displayName: card.displayName, turnId: this.craftTurnId(),
-          };
+          open(card.toolUseId);
+          return { type: 'tool_start' as const, toolName: card.toolName, toolUseId: card.toolUseId, input: card.input, displayName: card.displayName, ...base };
         });
       case 'dynamicToolCall':
       case 'mcpToolCall': {
         const target = item.type === 'dynamicToolCall'
           ? dynamicToolTarget(item)
           : { toolName: `mcp__${str(item.server) ?? 'codex'}__${str(item.tool) ?? 'tool'}`, input: object(item.arguments) ?? {} };
-        this.startedTools.add(itemId);
-        const meta = toolMetadata(target.input);
-        return [{
-          type: 'tool_start', toolName: target.toolName, toolUseId: itemId, turnId: this.craftTurnId(),
-          input: withoutMetadata(target.input), ...meta,
-        }];
+        open(itemId);
+        return [{ type: 'tool_start', toolName: target.toolName, toolUseId: itemId, input: withoutMetadata(target.input), ...toolMetadata(target.input), ...base }];
       }
       case 'webSearch':
-        this.startedTools.add(itemId);
-        return [{
-          type: 'tool_start', toolName: 'WebSearch', toolUseId: itemId, turnId: this.craftTurnId(),
-          input: { query: str(item.query) ?? '' }, displayName: 'Web Search',
-        }];
+        open(itemId);
+        return [{ type: 'tool_start', toolName: 'WebSearch', toolUseId: itemId, input: { query: str(item.query) ?? '' }, displayName: 'Web Search', ...base }];
       case 'imageView':
-        this.startedTools.add(itemId);
-        return [{
-          type: 'tool_start', toolName: 'Read', toolUseId: itemId, turnId: this.craftTurnId(),
-          input: { file_path: str(item.path) ?? '' }, displayName: 'View Image',
-        }];
+        open(itemId);
+        return [{ type: 'tool_start', toolName: 'Read', toolUseId: itemId, input: { file_path: str(item.path) ?? '' }, displayName: 'View Image', ...base }];
       default:
         return [];
     }
@@ -357,45 +431,55 @@ export class CodexTurnEventMapper {
         const isError = declined || status === 'failed' || (exitCode !== undefined && exitCode !== 0);
         const result = declined ? 'Command was declined.'
           : output || (exitCode !== undefined ? `(exit code ${exitCode})` : '(no output)');
-        return this.toolResult(itemId, 'Bash', isError && exitCode !== undefined && !declined ? `${result}\n\nExit code: ${exitCode}` : result, isError, item);
+        return this.toolResult(itemId, 'Bash', isError && exitCode !== undefined && !declined ? `${result}\n\nExit code: ${exitCode}` : result, isError);
       }
       case 'fileChange': {
         const status = str(item.status);
         const isError = status === 'failed' || status === 'declined';
         const result = status === 'declined' ? 'Change was declined.' : status === 'failed' ? 'Change failed to apply.' : 'Change applied.';
-        return fileChangeCards(item).flatMap(card => this.toolResult(card.toolUseId, card.toolName, result, isError, item));
+        return fileChangeCards(item).flatMap(card => this.toolResult(card.toolUseId, card.toolName, result, isError));
       }
       case 'dynamicToolCall': {
         const target = dynamicToolTarget(item);
         const text = contentText(item.contentItems) || (item.success === false ? 'Tool call failed.' : '(no output)');
-        return this.toolResult(itemId, target.toolName, text, item.success === false, item);
+        return this.toolResult(itemId, target.toolName, text, item.success === false);
       }
       case 'mcpToolCall': {
         const result = object(item.result);
         const error = object(item.error);
         const text = error ? (str(error.message) ?? 'MCP tool failed.') : (contentText(result?.content) || JSON.stringify(result ?? {}));
-        return this.toolResult(itemId, `mcp__${str(item.server) ?? 'codex'}__${str(item.tool) ?? 'tool'}`, text, !!error, item);
+        return this.toolResult(itemId, `mcp__${str(item.server) ?? 'codex'}__${str(item.tool) ?? 'tool'}`, text, !!error);
       }
       case 'webSearch':
-        return this.toolResult(itemId, 'WebSearch', `Searched: ${str(item.query) ?? ''}`, false, item);
+        return this.toolResult(itemId, 'WebSearch', `Searched: ${str(item.query) ?? ''}`, false);
       case 'imageView':
-        return this.toolResult(itemId, 'Read', 'Viewed image.', false, item);
+        return this.toolResult(itemId, 'Read', 'Viewed image.', false);
       default:
         return [];
     }
   }
 
-  private toolResult(toolUseId: string, toolName: string, result: string, isError: boolean, _item: Json): AgentEvent[] {
-    if (!this.startedTools.delete(toolUseId)) return [];
-    return [{ type: 'tool_result', toolUseId, toolName, result, isError, turnId: this.craftTurnId() }];
+  private toolResult(toolUseId: string, toolName: string, result: string, isError: boolean): AgentEvent[] {
+    if (!this.startedTools.has(toolUseId)) return [];
+    const parent = this.startedTools.get(toolUseId);
+    this.startedTools.delete(toolUseId);
+    return [{ type: 'tool_result', toolUseId, toolName, result, isError, turnId: this.craftTurnId(), ...(parent && { parentToolUseId: parent }) }];
   }
 
-  /** Close any tool cards left open (interrupt/transport loss). */
+  /** Close any cards left open (turn end, interrupt, transport loss): children before their agents. */
   closeOpenTools(reason: string): AgentEvent[] {
-    const events: AgentEvent[] = [...this.startedTools].map(toolUseId => ({
-      type: 'tool_result' as const, toolUseId, result: reason, isError: true, turnId: this.craftTurnId(),
-    }));
-    this.startedTools.clear();
-    return [...events, ...this.activity.interruptAll() as AgentEvent[]];
+    const agentIds = new Set([...this.agents.values()].map(a => a.toolUseId));
+    const order = [...this.startedTools.keys()].sort((a, b) => Number(agentIds.has(a)) - Number(agentIds.has(b)));
+    const events: AgentEvent[] = [];
+    for (const toolUseId of order) {
+      const card = [...this.agents.values()].find(a => a.toolUseId === toolUseId);
+      if (card && !card.finished && card.lastMessage) {
+        card.finished = true;
+        events.push(...this.toolResult(toolUseId, SUBAGENT_TOOL_NAME, card.lastMessage, false));
+      } else {
+        events.push(...this.toolResult(toolUseId, card ? SUBAGENT_TOOL_NAME : '', reason, true));
+      }
+    }
+    return events;
   }
 }
