@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { cleanupModeState } from '../mode-manager.ts';
 import { codexEffort, codexPolicy, NativeCodexAgent, setNativeCodexHost } from '../native-codex-agent.ts';
+import { hasMediaModels } from '../../media/service.ts';
 import { collectEvents, createMockBackendConfig, createMockSession, createMockWorkspace } from './test-utils.ts';
 
 const THREAD = '01a263b5-a144-7103-af44-1830a1c1b3e8';
@@ -132,7 +133,9 @@ test('runs a full turn: tools, streamed text, Craft tool calls, usage, and threa
     expect(agent.getSessionId()).toBe(`codex:${THREAD}`);
 
     const log = messages();
-    expect(log[0]!.argv).toEqual(['app-server', '--disable', 'plugins', '--listen', 'stdio://']);
+    // Codex's built-in image generation is off when Craft media models are configured.
+    const disabled = hasMediaModels() ? ['--disable', 'image_generation'] : [];
+    expect(log[0]!.argv).toEqual(['app-server', '--disable', 'plugins', ...disabled, '--listen', 'stdio://']);
     // Craft's own server secrets are not inherited by Codex.
     expect(log[0]!.env).not.toContain('CRAFT_SERVER_TOKEN');
     const start = log.find(m => m.method === 'thread/start')!.params;
@@ -242,6 +245,35 @@ test('Codex approval requests for rm follow the session mode (Execute approves, 
     expect(prompts).toEqual(['Bash']); // asked the user, who declined
     agent.setPermissionMode('safe');
     expect(await ask("/usr/bin/zsh -lc 'rm -rf /tmp/some-dir'")).toEqual({ decision: 'decline' });
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('media tools: Explore blocks, Ask prompts once per tool, Execute runs (shared permission pipeline)', async () => {
+  const agent = agentFor();
+  const authorize = (tool: string) => (agent as unknown as { authorize(t: string, i: Record<string, unknown>, o: { escalation: boolean }): Promise<{ ok: boolean; reason?: string }> })
+    .authorize(`mcp__session__${tool}`, { prompt: 'a fox in neon rain', model: 'z-image-turbo' }, { escalation: false });
+  const prompts: Array<{ toolName: string; description: string }> = [];
+  let answer = false;
+  agent.onPermissionRequest = req => { prompts.push({ toolName: req.toolName, description: req.description }); setTimeout(() => agent.respondToPermission(req.requestId, answer), 0); };
+  try {
+    agent.setPermissionMode('safe');
+    expect((await authorize('generate_image')).ok).toBe(false);
+    expect((await authorize('list_media_models')).ok).toBe(true); // read-only listing is fine in Explore
+    expect(prompts).toEqual([]);
+
+    agent.setPermissionMode('ask');
+    expect((await authorize('generate_image')).ok).toBe(false); // user declined
+    expect(prompts.at(-1)).toEqual({ toolName: 'mcp__session__generate_image', description: 'Generate an image with z-image-turbo: a fox in neon rain' });
+    answer = true;
+    expect((await authorize('generate_video')).ok).toBe(true);
+    expect(prompts.at(-1)?.toolName).toBe('mcp__session__generate_video');
+
+    agent.setPermissionMode('allow-all');
+    const before = prompts.length;
+    expect((await authorize('edit_image')).ok).toBe(true);
+    expect(prompts.length).toBe(before); // Execute: no prompt
   } finally {
     agent.destroy();
   }

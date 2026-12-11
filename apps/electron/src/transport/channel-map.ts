@@ -416,6 +416,10 @@ export const CHANNEL_MAP = {
   deleteLlmConnection: invoke(RPC_CHANNELS.llmConnections.DELETE),
   testLlmConnection: invoke(RPC_CHANNELS.llmConnections.TEST),
   setDefaultLlmConnection: invoke(RPC_CHANNELS.llmConnections.SET_DEFAULT),
+  setConnectionMedia: invoke(RPC_CHANNELS.llmConnections.SET_MEDIA),
+  discoverConnectionMedia: invoke(RPC_CHANNELS.llmConnections.DISCOVER_MEDIA),
+  getDefaultMediaConnection: invoke(RPC_CHANNELS.llmConnections.GET_DEFAULT_MEDIA),
+  setDefaultMediaConnection: invoke(RPC_CHANNELS.llmConnections.SET_DEFAULT_MEDIA),
   setWorkspaceDefaultLlmConnection: invoke(RPC_CHANNELS.llmConnections.SET_WORKSPACE_DEFAULT),
 
   // Projects

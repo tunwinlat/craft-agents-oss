@@ -5,6 +5,7 @@
  * Adds the `mcp__session__` prefix that the Pi SDK expects.
  */
 
+import { hasMediaModels } from '../../../media/service.ts';
 import {
   getToolDefsAsJsonSchema,
   SESSION_TOOL_NAMES,
@@ -28,6 +29,7 @@ export function getSessionToolProxyDefs(profileOptions?: SessionToolProfileOptio
     // browser is enabled.
     includeDecide: isDecisionFeatureActive('decideTool'),
     includeBrowser: getBrowserToolEnabled(),
+    includeMedia: hasMediaModels(),
     ...profileOptions,
   });
 }

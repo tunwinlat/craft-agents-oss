@@ -733,6 +733,11 @@ export interface ElectronAPI {
   deleteLlmConnection(slug: string): Promise<{ success: boolean; error?: string }>
   testLlmConnection(slug: string): Promise<{ success: boolean; error?: string }>
   setDefaultLlmConnection(slug: string): Promise<{ success: boolean; error?: string }>
+  // Image/video models on a connection
+  setConnectionMedia(slug: string, media: { mediaModels?: import('@craft-agent/shared/media').MediaModelDefinition[]; mediaApi?: import('@craft-agent/shared/media').MediaApiConfig }): Promise<{ success: boolean; error?: string }>
+  discoverConnectionMedia(slug: string, mediaApi?: import('@craft-agent/shared/media').MediaApiConfig): Promise<{ success: boolean; models?: import('@craft-agent/shared/media').MediaModelDefinition[]; error?: string }>
+  getDefaultMediaConnection(): Promise<string | null>
+  setDefaultMediaConnection(slug: string | null): Promise<{ success: boolean }>
   getDefaultThinkingLevel(): Promise<ThinkingLevel>
   setDefaultThinkingLevel(level: ThinkingLevel): Promise<{ success: boolean; error?: string }>
   /** Claude auto-compact window in tokens; null = the SDK default (the model's full window) */

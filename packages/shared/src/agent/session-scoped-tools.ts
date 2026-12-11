@@ -15,6 +15,7 @@
  * - call_llm (backend-specific, not in registry)
  */
 
+import { hasMediaModels } from '../media/service.ts';
 import { tool } from '@anthropic-ai/claude-agent-sdk';
 import { getSessionPlansPath, getSessionPath } from '../sessions/storage.ts';
 import { DOC_REFS } from '../docs/index.ts';
@@ -279,6 +280,8 @@ export function getSessionScopedTools(
       includeDecide: isDecisionFeatureActive('decideTool'),
       // Users with external browser tools (Playwright, Puppeteer, etc.) can disable the built-in one.
       includeBrowser: getBrowserToolEnabled(),
+      // Image/video tools appear once a connection has media models.
+      includeMedia: hasMediaModels(),
       ...profileOptions,
     });
     const visible = new Set(defs.map(def => def.name));

@@ -136,6 +136,9 @@ export {
 // Context interface
 export type {
   SessionToolContext,
+  MediaCapability,
+  MediaToolOutput,
+  MediaToolRequest,
   SessionToolCallbacks,
   FileSystemInterface,
   CredentialManagerInterface,

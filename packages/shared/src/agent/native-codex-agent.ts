@@ -35,6 +35,7 @@ import { CRAFT_CALL_TOOL, CodexTurnEventMapper, fromCodexToolName, tokenTotals, 
 import { CRAFT_MCP_BRIDGE_PATH, CRAFT_MCP_SERVER_NAME, CraftCodexMcpServer, fromCraftMcpToolName, toCraftMcpToolName } from './backend/codex/mcp-server.ts';
 import { NATIVE_CODEX_MODEL_PREFIX, readNativeCodexUsage, startCodexSessionClient } from './backend/codex/session-client.ts';
 import { codexRateLimitsToUsage, type ProviderUsage } from './provider-usage.ts';
+import { hasMediaModels } from '../media/service.ts';
 import { getNativeCodexHost } from './backend/codex/session-runtime.ts';
 import { getSessionToolProxyDefs, SESSION_TOOL_NAMES } from './backend/pi/session-tool-defs.ts';
 import { AbortReason, type BackendConfig, type ChatOptions, type PendingSteer, type RedirectMetadata, type SdkMcpServerConfig } from './backend/types.ts';
@@ -225,7 +226,12 @@ export class NativeCodexAgent extends BaseAgent {
     const host = getNativeCodexHost();
     if (!host) throw new Error('Native Codex runtime is not configured on this host.');
     this.clientStarting = (async () => {
-      const client = await startCodexSessionClient(host, this.runCwd(), (method, params) => this.handleServerRequest(method, params));
+      // With Craft media models set up, images come from the user's chosen provider (generate_image /
+      // edit_image), not Codex's built-in image generation, which Craft neither shows nor saves.
+      const sessionHost = hasMediaModels()
+        ? { ...host, disabledFeatures: [...host.disabledFeatures, 'image_generation'] }
+        : host;
+      const client = await startCodexSessionClient(sessionHost, this.runCwd(), (method, params) => this.handleServerRequest(method, params));
       client.onNotification((method, params) => this.onNotification(method, params));
       client.onClose(() => {
         if (this.client !== client) return;
@@ -377,6 +383,7 @@ export class NativeCodexAgent extends BaseAgent {
       'Craft tools accept optional `_displayName` (2-4 words) and `_intent` (one sentence) fields for the UI; include them.',
       'To delegate or parallelize work, use your built-in sub-agents: they run inside this Craft session and the user sees their work nested in it.',
       'Use craft__session__spawn_session only when the user explicitly asks for a separate Craft session.',
+      'For images and videos use the craft media tools (session__generate_image, session__edit_image, session__generate_video, session__list_media_models): they use the user\'s chosen provider and show results in the chat.',
       '</codex_runtime>',
     ].join('\n');
     return [systemPrompt, ...this.promptBuilder.buildStableContextParts(), codexNotes].filter(Boolean).join('\n\n');

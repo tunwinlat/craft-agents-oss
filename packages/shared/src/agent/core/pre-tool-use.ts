@@ -1038,6 +1038,27 @@ export function shouldPromptInAskMode(
   onDebug?: (message: string) => void,
 ): PromptInfo | null {
 
+  // --- Image/video generation: spends provider credits, so Ask mode asks first ---
+  const mediaTool = /^mcp__session__(generate_image|edit_image|generate_video)$/.exec(toolName)?.[1];
+  if (mediaTool) {
+    const rememberKey = `media:${mediaTool}`;
+    if (permissionManager.isCommandWhitelisted(rememberKey)) {
+      onDebug?.(`Auto-allowing ${mediaTool} (previously approved)`);
+      return null;
+    }
+    const action = mediaTool === 'generate_image' ? 'Generate an image'
+      : mediaTool === 'edit_image' ? 'Edit an image' : 'Generate a video';
+    const model = typeof input.model === 'string' && input.model ? ` with ${input.model}` : '';
+    const prompt = typeof input.prompt === 'string' ? input.prompt : '';
+    return {
+      promptType: 'api_mutation',
+      description: `${action}${model}: ${prompt.slice(0, 200)}`,
+      command: prompt.slice(0, 500),
+      reason: 'Uses credits on your media provider',
+      remember: { kind: 'command', key: rememberKey },
+    };
+  }
+
   // --- File writes ---
   if (FILE_WRITE_TOOLS.has(toolName)) {
     const filePath = (input.file_path as string) || (input.notebook_path as string) || 'unknown';

@@ -21,6 +21,7 @@ import { handleSubmitPlan } from './handlers/submit-plan.ts';
 import { handleConfigValidate } from './handlers/config-validate.ts';
 import { handleSkillValidate } from './handlers/skill-validate.ts';
 import { handleMermaidValidate } from './handlers/mermaid-validate.ts';
+import { handleEditImage, handleGenerateImage, handleGenerateVideo, handleListMediaModels } from './handlers/media.ts';
 import { handleSourceTest } from './handlers/source-test.ts';
 import {
   handleSourceOAuthTrigger,
@@ -82,6 +83,31 @@ export const ConfigValidateSchema = z.object({
 
 export const SkillValidateSchema = z.object({
   skillSlug: z.string().describe('The slug of the skill to validate'),
+});
+
+const MediaOptionsSchema = z.record(z.string(), z.unknown()).optional()
+  .describe('Extra provider parameters, e.g. {"size":"1024x1024"} or {"aspect_ratio":"16:9"}, {"resolution":"720p"}, {"negative_prompt":"..."}');
+
+export const ListMediaModelsSchema = z.object({});
+
+export const GenerateImageSchema = z.object({
+  prompt: z.string().min(1).describe('What to generate'),
+  model: z.string().optional().describe('Image model ID (see list_media_models); defaults to the connection\'s first image model'),
+  options: MediaOptionsSchema,
+});
+
+export const EditImageSchema = z.object({
+  prompt: z.string().min(1).describe('How to change the image'),
+  image: z.string().optional().describe('Absolute path of the image to edit (a generated image or an attachment). Omit to edit the most recent generated image.'),
+  model: z.string().optional().describe('Image-edit model ID (see list_media_models)'),
+  options: MediaOptionsSchema,
+});
+
+export const GenerateVideoSchema = z.object({
+  prompt: z.string().min(1).describe('The video to make; with an image, describe the motion and camera'),
+  image: z.string().optional().describe('Animate this image (absolute path, or "last" for the most recent generated image). Omit for text-to-video.'),
+  model: z.string().optional().describe('Video model ID (see list_media_models)'),
+  options: MediaOptionsSchema.describe('Provider parameters, e.g. {"duration":"5s","aspect_ratio":"16:9","resolution":"720p"}'),
 });
 
 export const MermaidValidateSchema = z.object({
@@ -431,6 +457,13 @@ Checks:
 - Content is non-empty after frontmatter
 - Icon format if present (svg/png/jpg)`,
 
+  list_media_models: `List the image and video models the user set up on their provider connections (by role: image generation, image edit, text→video, image→video), and this session's recent generated media. Call it before picking a specific model.`,
+  generate_image: `Generate an image with the user's image-generation model. The session's own connection is used when it has one.
+The image is saved in the session's data folder; include the returned image-preview block in your reply so the user sees it.`,
+  edit_image: `Edit an image with the user's image-edit model: pass the change as the prompt. Omit "image" to edit the most recent generated image (so "make it daytime" works right after generate_image), or pass the path of another image or attachment.
+Include the returned image-preview block in your reply.`,
+  generate_video: `Generate a video with the user's video models and wait until it is ready (usually 1–5 minutes). With "image" (a path, or "last" for the most recent generated image) it animates that image (image→video); without it, text→video. Describe motion and camera in the prompt; set duration etc. in options.
+Include the returned video-preview block in your reply.`,
   mermaid_validate: `Validate Mermaid diagram syntax before outputting.
 
 Use this when:
@@ -803,6 +836,11 @@ export const SESSION_TOOL_DEFS: SessionToolDef[] = [
   { name: 'SubmitPlan', description: TOOL_DESCRIPTIONS.SubmitPlan, inputSchema: SubmitPlanSchema, executionMode: 'registry', safeMode: 'allow', handler: handleSubmitPlan },
   { name: 'config_validate', description: TOOL_DESCRIPTIONS.config_validate, inputSchema: ConfigValidateSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, handler: handleConfigValidate },
   { name: 'skill_validate', description: TOOL_DESCRIPTIONS.skill_validate, inputSchema: SkillValidateSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, handler: handleSkillValidate },
+  { name: 'list_media_models', description: TOOL_DESCRIPTIONS.list_media_models, inputSchema: ListMediaModelsSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, handler: handleListMediaModels },
+  // Spend provider credits: blocked in Explore, prompted in Ask (pre-tool-use), run directly in Execute.
+  { name: 'generate_image', description: TOOL_DESCRIPTIONS.generate_image, inputSchema: GenerateImageSchema, executionMode: 'registry', safeMode: 'block', handler: handleGenerateImage },
+  { name: 'edit_image', description: TOOL_DESCRIPTIONS.edit_image, inputSchema: EditImageSchema, executionMode: 'registry', safeMode: 'block', handler: handleEditImage },
+  { name: 'generate_video', description: TOOL_DESCRIPTIONS.generate_video, inputSchema: GenerateVideoSchema, executionMode: 'registry', safeMode: 'block', handler: handleGenerateVideo },
   { name: 'mermaid_validate', description: TOOL_DESCRIPTIONS.mermaid_validate, inputSchema: MermaidValidateSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, handler: handleMermaidValidate },
   { name: 'source_test', description: TOOL_DESCRIPTIONS.source_test, inputSchema: SourceTestSchema, executionMode: 'registry', safeMode: 'allow', handler: handleSourceTest },
   { name: 'source_oauth_trigger', description: TOOL_DESCRIPTIONS.source_oauth_trigger, inputSchema: SourceOAuthTriggerSchema, executionMode: 'registry', safeMode: 'block', handler: handleSourceOAuthTrigger },
@@ -922,6 +960,9 @@ export const CODING_PROFILE_TOOLS: Readonly<Record<string, 'always' | 'sources' 
  * Session tools only the `coding` profile offers: the PR tools act on the session's PR carousel,
  * which only Coding sessions have, so other sessions would just pay for their descriptions.
  */
+/** Image/video tools: offered only when a connection has media models. */
+export const MEDIA_TOOLS: ReadonlySet<string> = new Set(['list_media_models', 'generate_image', 'edit_image', 'generate_video']);
+
 export const CODING_ONLY_TOOLS: ReadonlySet<string> = new Set(['pr_status', 'pr_bind', 'pr_unbind', 'pr_set_auto_merge']);
 
 export interface SessionToolFilterOptions {
@@ -935,6 +976,8 @@ export interface SessionToolFilterOptions {
   includeDecide?: boolean;
   /** Include `browser_tool` (the "Built-in browser" setting). Defaults to true. */
   includeBrowser?: boolean;
+  /** Include the media tools (a connection has image/video models). Defaults to false. */
+  includeMedia?: boolean;
   /** Agent profile. `coding` keeps only {@link CODING_PROFILE_TOOLS}; `default` (when unset) drops {@link CODING_ONLY_TOOLS}. */
   profile?: AgentProfile;
   /** Coding profile: the session has at least one enabled source (keeps the `sources` tools). */
@@ -963,6 +1006,7 @@ export function getSessionToolDefs(options?: SessionToolFilterOptions): SessionT
   const includeDeveloperFeedback = options?.includeDeveloperFeedback ?? true;
   const includeDecide = options?.includeDecide ?? false;
   const includeBrowser = options?.includeBrowser ?? true;
+  const includeMedia = options?.includeMedia ?? false;
   const coding = options?.profile === 'coding';
 
   return SESSION_TOOL_DEFS.filter(def => {
@@ -973,6 +1017,9 @@ export function getSessionToolDefs(options?: SessionToolFilterOptions): SessionT
       return false;
     }
     if (!includeBrowser && def.name === 'browser_tool') {
+      return false;
+    }
+    if (!includeMedia && MEDIA_TOOLS.has(def.name)) {
       return false;
     }
     if (coding && !keptInCodingProfile(def.name, options)) {

@@ -2095,6 +2095,8 @@ export function shouldAllowToolInMode(
         // Classification, not visibility: `decide` is read-only and Explore-safe
         // whenever the backend advertised it.
         includeDecide: true,
+        // Same for the media tools: list_media_models is read-only, generating spends credits.
+        includeMedia: true,
       });
 
       if (safeAllowedSessionTools.has(toolName)) {

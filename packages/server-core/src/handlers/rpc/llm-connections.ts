@@ -17,6 +17,7 @@ import type { HandlerDeps } from '../handler-deps'
 import { randomUUID } from 'node:crypto'
 import { CLIENT_OPEN_EXTERNAL } from '@craft-agent/server-core/transport'
 import { loadStoredConfig, saveConfig } from '@craft-agent/shared/config'
+import { discoverMediaModels, mediaApiFor, MEDIA_ROLES, type MediaApiConfig, type MediaModelDefinition } from '@craft-agent/shared/media'
 import { NATIVE_CODEX_CONNECTION_SLUG, prepareNativeCodexConnection } from '../../webui/native-codex-default'
 import { cancelNativeCodexSignIn, getNativeCodexAccountStatus, signInNativeCodex, signOutNativeCodex } from '../../services/native-codex-account'
 
@@ -34,6 +35,10 @@ export const HANDLED_CHANNELS = [
   RPC_CHANNELS.llmConnections.SET_DEFAULT,
   RPC_CHANNELS.llmConnections.SET_WORKSPACE_DEFAULT,
   RPC_CHANNELS.llmConnections.REFRESH_MODELS,
+  RPC_CHANNELS.llmConnections.SET_MEDIA,
+  RPC_CHANNELS.llmConnections.DISCOVER_MEDIA,
+  RPC_CHANNELS.llmConnections.GET_DEFAULT_MEDIA,
+  RPC_CHANNELS.llmConnections.SET_DEFAULT_MEDIA,
   RPC_CHANNELS.chatgpt.START_OAUTH,
   RPC_CHANNELS.chatgpt.COMPLETE_OAUTH,
   RPC_CHANNELS.chatgpt.CANCEL_OAUTH,
@@ -634,6 +639,43 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
   })
 
   // Refresh available models for a connection (dynamic model discovery)
+  // Image/video models: the connection's media models + API style, and provider discovery.
+  server.handle(RPC_CHANNELS.llmConnections.SET_MEDIA, async (_ctx, slug: string, media: { mediaModels?: MediaModelDefinition[]; mediaApi?: MediaApiConfig }): Promise<{ success: boolean; error?: string }> => {
+    const connection = getLlmConnection(slug)
+    if (!connection) return { success: false, error: 'Connection not found' }
+    const models = (media.mediaModels ?? []).filter(m => m && typeof m.id === 'string' && m.id.trim() && (MEDIA_ROLES as readonly string[]).includes(m.role))
+      .map(m => ({ id: m.id.trim(), role: m.role, ...(m.name && { name: m.name }), ...(m.defaults && { defaults: m.defaults }) }))
+    const ok = updateLlmConnection(slug, { mediaModels: models.length ? models : undefined, mediaApi: media.mediaApi })
+    if (!ok) return { success: false, error: 'Failed to update connection' }
+    pushTyped(server, RPC_CHANNELS.llmConnections.CHANGED, { to: 'all' })
+    return { success: true }
+  })
+
+  server.handle(RPC_CHANNELS.llmConnections.DISCOVER_MEDIA, async (_ctx, slug: string, mediaApi?: MediaApiConfig): Promise<{ success: boolean; models?: MediaModelDefinition[]; error?: string }> => {
+    const connection = getLlmConnection(slug)
+    if (!connection) return { success: false, error: 'Connection not found' }
+    if (!connection.baseUrl) return { success: false, error: 'This connection has no base URL.' }
+    const apiKey = await getCredentialManager().getLlmApiKey(slug)
+    if (!apiKey) return { success: false, error: 'This connection has no API key.' }
+    try {
+      const models = await discoverMediaModels({ baseUrl: connection.baseUrl, apiKey, api: mediaApi ?? mediaApiFor(connection) })
+      return { success: true, models }
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : String(error) }
+    }
+  })
+
+  server.handle(RPC_CHANNELS.llmConnections.GET_DEFAULT_MEDIA, async (): Promise<string | null> => {
+    return loadStoredConfig()?.defaultMediaConnection ?? null
+  })
+
+  server.handle(RPC_CHANNELS.llmConnections.SET_DEFAULT_MEDIA, async (_ctx, slug: string | null): Promise<{ success: boolean }> => {
+    const current = loadStoredConfig()
+    if (!current) return { success: false }
+    saveConfig({ ...current, defaultMediaConnection: slug || undefined })
+    return { success: true }
+  })
+
   server.handle(RPC_CHANNELS.llmConnections.REFRESH_MODELS, async (_ctx, slug: string): Promise<{ success: boolean; error?: string }> => {
     try {
       const connection = getLlmConnection(slug)
