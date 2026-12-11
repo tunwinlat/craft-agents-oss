@@ -14,6 +14,7 @@ import { useTranslation } from 'react-i18next'
 import { Button, IconButton } from '@/components/ui/button'
 import { HeaderMenu } from '@/components/ui/HeaderMenu'
 import { routes } from '@/lib/navigate'
+import { isWebUI } from '@/lib/platform'
 import { X, MoreHorizontal, Pencil, Trash2, Star, ChevronDown, ChevronRight, CheckCircle2, AlertTriangle, RefreshCcw, Settings2, MessageSquareMore, Zap, Clock, Check, Plus } from 'lucide-react'
 import type { CredentialHealthStatus, CredentialHealthIssue } from '../../../shared/types'
 import { Spinner, FullscreenOverlayBase, Tooltip, TooltipTrigger, TooltipContent, AnimatedCollapsibleContent } from '@craft-agent/ui'
@@ -873,6 +874,18 @@ function ChatStartersSection({ workspaceId, onSettingsChange }: ChatStartersSect
 export default function AiSettingsPage() {
   const { t } = useTranslation()
   const { llmConnections, refreshLlmConnections, activeWorkspaceId } = useAppShellContext()
+  const [nativeCodexPilot, setNativeCodexPilot] = useState(false)
+
+  useEffect(() => {
+    if (!isWebUI) return
+    const controller = new AbortController()
+    void fetch('/api/config', { credentials: 'same-origin', signal: controller.signal })
+      .then(response => response.ok ? response.json() : null)
+      .then(config => {
+        if (!controller.signal.aborted && config?.nativeCodexPilot === true) setNativeCodexPilot(true)
+      }).catch(() => { /* The beta entry stays hidden if config is unavailable. */ })
+    return () => controller.abort()
+  }, [])
 
   // API Setup overlay state
   const [showApiSetup, setShowApiSetup] = useState(false)
@@ -1683,6 +1696,14 @@ export default function AiSettingsPage() {
           </Button>
         </div>
       </SettingsSection>
+
+      {nativeCodexPilot && (
+        <SettingsSection title="Native Codex beta" description="Try the native Codex connection separately from your existing AI connections.">
+          <Button asChild variant="secondary" size="md">
+            <a href="/native-codex.html" target="_blank" rel="noopener noreferrer">Open Native Codex beta</a>
+          </Button>
+        </SettingsSection>
+      )}
 
       {/* Performance */}
       <SettingsSection title={t("settings.ai.performance")} description={t("settings.ai.performanceDesc")}>
