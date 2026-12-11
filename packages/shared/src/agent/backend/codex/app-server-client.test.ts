@@ -14,7 +14,7 @@ afterEach(() => {
   home = undefined;
 });
 
-async function startFixture() {
+async function startFixture(disabledFeatures?: readonly string[]) {
   home = mkdtempSync(join(tmpdir(), 'craft-codex-rpc-test-'));
   const executable = join(home, 'codex');
   writeFileSync(executable, `#!${process.execPath}\n${String.raw`
@@ -41,9 +41,10 @@ createInterface({ input: process.stdin }).on('line', line => {
     setTimeout(() => { process.stdout.write(msg.slice(8) + '\n'); send({ id, result: true }); }, 5);
   }
   if (method === 'bad-line') console.log('not a JSON line');
+  if (method === 'argv') send({ id, result: process.argv.slice(2) });
 });
 `}`, { mode: 0o700 });
-  client = await CodexAppServerClient.start({ executable, cwd: home, env: { CODEX_HOME: home } });
+  client = await CodexAppServerClient.start({ executable, cwd: home, env: { CODEX_HOME: home }, disabledFeatures });
   return client;
 }
 
@@ -69,4 +70,17 @@ test('dispatches partial JSONL notifications and rejects responses on malformed 
 
 test('never resolves a global codex executable', async () => {
   await expect(CodexAppServerClient.start({ executable: 'codex', cwd: tmpdir(), env: {} })).rejects.toThrow('absolute paths');
+});
+
+test('passes disabled features as --disable flags before the stdio listener', async () => {
+  const rpc = await startFixture(['plugins', 'remote_plugin']);
+  expect(await rpc.request('argv')).toEqual([
+    'app-server', '--disable', 'plugins', '--disable', 'remote_plugin', '--listen', 'stdio://',
+  ]);
+});
+
+test('rejects malformed feature names before spawning', async () => {
+  await expect(CodexAppServerClient.start({
+    executable: '/bin/false', cwd: tmpdir(), env: {}, disabledFeatures: ['plugins --enable x'],
+  })).rejects.toThrow('Invalid Codex feature name');
 });

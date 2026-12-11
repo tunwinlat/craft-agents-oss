@@ -16,6 +16,26 @@ export {
 // Craft stores an opaque SDK ID in a shared field; a bare UUID has no provider provenance.
 const SDK_ID_PREFIX = 'codex:';
 
+// Fixed, path-free host messages that are safe and useful to show verbatim.
+const SIGNED_STAGE_PREFIX = 'Codex signed pilot could not open a turn: ';
+const SAFE_STAGE = /^[a-z][a-z /-]{0,80}$/;
+const SAFE_HOST_MESSAGES = new Set([
+  'Another Native Codex action is running.',
+  'Sign in to Native Codex in Craft before starting a normal session.',
+  'Native Codex is closing.',
+]);
+
+/** Add a fixed diagnostic to `failure` without reflecting arbitrary runtime text. */
+function describeOpenFailure(failure: string, error: unknown): string {
+  const message = error instanceof Error ? error.message : '';
+  if (SAFE_HOST_MESSAGES.has(message)) return message;
+  if (message.startsWith(SIGNED_STAGE_PREFIX)) {
+    const stage = message.slice(SIGNED_STAGE_PREFIX.length);
+    if (SAFE_STAGE.test(stage)) return `${failure.replace(/\.$/, '')} (${stage}).`;
+  }
+  return failure;
+}
+
 interface ActiveTurn {
   events: EventQueue;
   handle?: CodexReadOnlyTurn;
@@ -128,7 +148,8 @@ export class NativeCodexAgent extends BaseAgent {
       // Never reflect raw runtime errors (which can contain profile paths or credentials).
       if (!active.stopped) {
         active.events.enqueue({ type: 'error', message: error instanceof NativeCodexWorkspaceUnavailableError
-          ? 'Native Codex is not available for this workspace.' : failure });
+          ? 'Native Codex is not available for this workspace.'
+          : active.handle ? failure : describeOpenFailure(failure, error) });
       }
     } finally {
       this.closeHandle(active);

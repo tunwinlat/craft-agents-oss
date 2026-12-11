@@ -7,6 +7,11 @@ export const SIGNED_FIXTURE_CODEX = '/runtime/codex';
 export const SIGNED_FIXTURE_CONFIG_PATH = '/profile/config.toml';
 const CHATGPT_PROBE_URL = 'http://127.0.0.1:1/backend-api';
 const DISABLED_FEATURES = [...PILOT_DISABLED_FEATURES, 'remote_control', 'tool_suggest'];
+/**
+ * The unsandboxed login/account client shares the operator profile with signed turns. Keep it
+ * from syncing plugins/apps/memories into the profile, which the turn preflight rejects.
+ */
+export const OPERATOR_PROFILE_DISABLED_FEATURES: readonly string[] = DISABLED_FEATURES;
 const FILESYSTEM = { ':minimal': 'read', [PILOT_CWD]: 'read', [SIGNED_FIXTURE_CODEX]: 'read' };
 const NETWORK = { enabled: false };
 const OFFLINE_ENDPOINTS = { openai_base_url: PILOT_MODEL_URL, chatgpt_base_url: CHATGPT_PROBE_URL };

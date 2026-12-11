@@ -3,7 +3,7 @@ import { lstat, mkdir } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 import { renderNativeCodexPilotPage } from './native-codex-pilot-page'
 import { createNativeCodexChatPilot, NativeCodexPilotError, type NativeCodexTurn } from './native-codex-chat-pilot'
-import { CodexAppServerClient, startCodexDeviceLogin, type CodexLoginOutcome, type CodexReadOnlyTurn, type NativeCodexSessionRuntime } from '@craft-agent/shared/agent/codex'
+import { CodexAppServerClient, OPERATOR_PROFILE_DISABLED_FEATURES, startCodexDeviceLogin, type CodexLoginOutcome, type CodexReadOnlyTurn, type NativeCodexSessionRuntime } from '@craft-agent/shared/agent/codex'
 
 const PILOT_PATH = '/codex-pilot'
 export const NATIVE_CODEX_APP_PATH = '/native-codex.html'
@@ -44,7 +44,10 @@ export async function openIsolatedCodexProfile(executable: string, profile: stri
   if (!actual.isDirectory() || actual.uid !== process.getuid?.() || (actual.mode & 0o077) !== 0) {
     throw new Error('The Codex pilot profile must be a private directory owned by the server user')
   }
-  return CodexAppServerClient.start({ executable, cwd: profile, env: { HOME: profile, CODEX_HOME: profile, PATH: '/usr/bin:/bin' } })
+  return CodexAppServerClient.start({
+    executable, cwd: profile, env: { HOME: profile, CODEX_HOME: profile, PATH: '/usr/bin:/bin' },
+    disabledFeatures: OPERATOR_PROFILE_DISABLED_FEATURES,
+  })
 }
 
 /** Opt-in staging connection; the optional chat runner never falls back to Pi. */

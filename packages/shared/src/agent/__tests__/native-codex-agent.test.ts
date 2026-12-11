@@ -244,3 +244,26 @@ test('a failed first turn does not save an ID that may never have materialized',
   expect(agent.getSessionId()).toBe(SAVED);
   expect(runtime.mock.calls.map(([options]) => options.resumeThreadId)).toEqual([undefined, undefined]);
 });
+
+test('names the fixed open stage or host precondition, but never arbitrary runtime text', async () => {
+  const errors = [
+    'Codex signed pilot could not open a turn: unsafe operator profile',
+    'Sign in to Native Codex in Craft before starting a normal session.',
+    'Codex signed pilot could not open a turn: /home/user/.secret token=abc',
+    'raw stderr with /home/user/profile path',
+  ];
+  mockRuntime(async () => { throw new Error(errors.shift()); });
+  const agent = new NativeCodexAgent(createMockBackendConfig({ session: createMockSession() }));
+  const messages = [];
+  for (let i = 0; i < 4; i++) {
+    const [event] = await collectEvents(agent.chat('hi'));
+    messages.push(event && 'message' in event ? event.message : undefined);
+  }
+  expect(messages).toEqual([
+    'Native Codex could not open a read-only thread (unsafe operator profile).',
+    'Sign in to Native Codex in Craft before starting a normal session.',
+    'Native Codex could not open a read-only thread.',
+    'Native Codex could not open a read-only thread.',
+  ]);
+  agent.destroy();
+});
