@@ -61,7 +61,7 @@ test('pilot login requires Craft auth and same-origin POSTs; only the starter re
     expect(rpc.calls).toEqual([])
     const start = await post({ action: 'start' })
     expect(start.headers.get('cache-control')).toBe('no-store')
-    const flow = await start.json()
+    const flow = await start.json() as { id: string; userCode: string }
     expect(flow.userCode).toBe('TEST-456')
     expect(flow.id).not.toBe('server-native-id')
     expect((await post({ action: 'start' })).status).toBe(409)
@@ -102,8 +102,10 @@ test('only the rebuilt opt-in app is advertised, and chat waits for native sign-
     expect(await (await web.fetch(new Request(app, { headers: h }))).text()).toContain('Built native beta')
     expect((await web.fetch(new Request(`${origin}/codex-pilot`, { headers: h }))).headers.get('location')).toBe('/native-codex.html')
     const config = new Request(`${origin}/api/config`, { headers: h })
-    expect((await (await web.fetch(config)).json()).nativeCodexPilot).toBe(true)
-    expect((await (await disabled.fetch(config)).json()).nativeCodexPilot).toBeUndefined()
+    const normalConfig = await (await web.fetch(config)).json() as { nativeCodexPilot?: boolean }
+    const disabledConfig = await (await disabled.fetch(config)).json() as { nativeCodexPilot?: boolean }
+    expect(normalConfig.nativeCodexPilot).toBe(true)
+    expect(disabledConfig.nativeCodexPilot).toBeUndefined()
     expect((await disabled.fetch(new Request(app, { headers: h }))).status).toBe(404)
     const start = () => web.fetch(new Request(`${origin}/api/codex-pilot`, {
       method: 'POST', headers: h, body: JSON.stringify({ action: 'chat-start', text: 'Summarize a synthetic fixture' }),
