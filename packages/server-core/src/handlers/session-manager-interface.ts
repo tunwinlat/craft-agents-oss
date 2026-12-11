@@ -303,6 +303,7 @@ export interface ISessionManager {
   refreshTitle(sessionId: string): Promise<{ success: boolean; title?: string; error?: string }>
   refreshBadge(): void
   getUnreadSummary(): UnreadSummary
+  getProviderUsage(sessionId: string): Promise<import('@craft-agent/shared/agent/provider-usage').ProviderUsage | null>
 
   // ---------------------------------------------------------------------------
   // Workspace

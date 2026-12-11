@@ -61,6 +61,7 @@ import {
 } from './working-directory-history'
 import { WorkingDirectorySelector, formatPathForDisplay } from './WorkingDirectorySelector'
 import { CompactPermissionModeSelector } from './CompactPermissionModeSelector'
+import { ProviderUsageChip } from './ProviderUsageChip'
 import { CompactModelSelector } from './CompactModelSelector'
 import { useModelPickerState } from './useModelPickerState'
 import { useModelVisionToggle } from './useModelVisionToggle'
@@ -1779,6 +1780,8 @@ export function FreeFormInput({
               never shrink, so Send stays inside the card (craft-agents-oss#798). The 4px inset
               keeps focus rings visible inside the clipping group. */}
           <div className="-m-1 flex min-w-0 shrink items-center gap-1 overflow-hidden p-1">
+          {/* Plan usage of the session's provider (Claude/Codex), left of the mode */}
+          <ProviderUsageChip sessionId={sessionId} isProcessing={isProcessing} compact={compactMode} />
           {compactMode
             ? onPermissionModeChange && (
               <CompactPermissionModeSelector

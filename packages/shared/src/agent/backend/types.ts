@@ -1,3 +1,4 @@
+import type { ProviderUsage } from '../provider-usage.ts';
 /**
  * Backend Abstraction Types
  *
@@ -457,6 +458,9 @@ export interface AgentBackend {
 
   /** Transfer undelivered text steers to the host before handoff/teardown. */
   takePendingSteers?(): PendingSteer[];
+
+  /** Subscription plan usage for the composer's usage chip; null when not applicable. */
+  getProviderUsage?(): Promise<ProviderUsage | null>;
 
   /**
    * Run a simple text completion using the backend's auth infrastructure.

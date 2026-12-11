@@ -20,6 +20,8 @@ export const RPC_CHANNELS = {
   sessions: {
     GET: 'sessions:get',
     GET_UNREAD_SUMMARY: 'sessions:getUnreadSummary',
+    // Plan usage of the session's provider account (composer usage chip)
+    GET_PROVIDER_USAGE: 'sessions:getProviderUsage',
     MARK_ALL_READ: 'sessions:markAllRead',
     UNREAD_SUMMARY_CHANGED: 'sessions:unreadSummaryChanged',
     CREATE: 'sessions:create',

@@ -151,6 +151,7 @@ export type { LoadedSource } from '../sources/types.ts';
 // Re-exported for backwards compatibility with existing imports from claude-agent.ts
 import { AbortReason, type RecoveryMessage } from './core/index.ts';
 import type { PermissionRemember } from './core/permission-remember.ts';
+import { claudeUsageToUsage, type ProviderUsage } from './provider-usage.ts';
 export { AbortReason, type RecoveryMessage };
 
 /** File extensions that can be converted to readable text by CLI tools. */
@@ -633,6 +634,30 @@ export class ClaudeAgent extends BaseAgent {
    * model becomes the session's model in Craft too (SessionManager, `model_refusal`), so the next
    * turn sets it again as Craft passes it (with its 1M suffix).
    */
+  private lastProviderUsage: ProviderUsage | null = null;
+
+  /**
+   * Claude plan usage (5-hour / weekly windows) from the live query, as `/usage` shows it. Null for
+   * API-key and third-party sessions; the last value while no query is live.
+   */
+  async getProviderUsage(): Promise<ProviderUsage | null> {
+    const live = this.currentQuery;
+    if (!live) return this.lastProviderUsage;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const response = await Promise.race([
+        live.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }),
+        new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), 10_000); }),
+      ]);
+      if (response) this.lastProviderUsage = claudeUsageToUsage(response);
+    } catch (error) {
+      debug(`[usage] Could not read Claude plan usage: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      clearTimeout(timer);
+    }
+    return this.lastProviderUsage;
+  }
+
   private async syncPersistentModel(model: string | undefined): Promise<void> {
     const live = this.currentQuery;
     const key = model ?? '';

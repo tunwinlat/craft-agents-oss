@@ -246,6 +246,8 @@ export interface ElectronAPI {
   // Session management
   getSessions(): Promise<Session[]>
   getUnreadSummary(): Promise<UnreadSummary>
+  /** Plan usage of the session's provider account (Claude/Codex), or null. */
+  getProviderUsage(sessionId: string): Promise<import('@craft-agent/shared/agent/provider-usage').ProviderUsage | null>
   markAllSessionsRead(workspaceId: string): Promise<void>
   getSessionMessages(sessionId: string): Promise<Session | null>
   /** One session without its messages (servers before `sessions:getMetadata` reject it). */

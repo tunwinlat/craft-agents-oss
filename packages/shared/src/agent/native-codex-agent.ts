@@ -33,7 +33,8 @@ import type { CodexAppServerClient } from './backend/codex/app-server-client.ts'
 import { CodexRpcError } from './backend/codex/app-server-client.ts';
 import { CRAFT_CALL_TOOL, CodexTurnEventMapper, fromCodexToolName, tokenTotals, type CodexTokenTotals } from './backend/codex/event-mapper.ts';
 import { CRAFT_MCP_BRIDGE_PATH, CRAFT_MCP_SERVER_NAME, CraftCodexMcpServer, fromCraftMcpToolName, toCraftMcpToolName } from './backend/codex/mcp-server.ts';
-import { NATIVE_CODEX_MODEL_PREFIX, startCodexSessionClient } from './backend/codex/session-client.ts';
+import { NATIVE_CODEX_MODEL_PREFIX, readNativeCodexUsage, startCodexSessionClient } from './backend/codex/session-client.ts';
+import { codexRateLimitsToUsage, type ProviderUsage } from './provider-usage.ts';
 import { getNativeCodexHost } from './backend/codex/session-runtime.ts';
 import { getSessionToolProxyDefs, SESSION_TOOL_NAMES } from './backend/pi/session-tool-defs.ts';
 import { AbortReason, type BackendConfig, type ChatOptions, type PendingSteer, type RedirectMetadata, type SdkMcpServerConfig } from './backend/types.ts';
@@ -310,6 +311,21 @@ export class NativeCodexAgent extends BaseAgent {
   /** Latest account rate limits reported by the runtime (for the usage indicator). */
   getRateLimits(): CodexRateLimits | undefined {
     return this.rateLimits;
+  }
+
+  /** Account usage windows: live from the running app-server, else a short-lived read. */
+  async getProviderUsage(): Promise<ProviderUsage | null> {
+    const client = this.client;
+    if (client && !client.isClosed) {
+      try {
+        const result = object(await client.request('account/rateLimits/read', {}, 15_000));
+        if (result?.rateLimits) this.rateLimits = result.rateLimits as CodexRateLimits;
+      } catch { /* fall back to the last pushed snapshot */ }
+      return codexRateLimitsToUsage(this.rateLimits);
+    }
+    if (this.rateLimits) return codexRateLimitsToUsage(this.rateLimits);
+    const host = getNativeCodexHost();
+    return host ? readNativeCodexUsage(host).catch(() => null) : null;
   }
 
   // ============================================================

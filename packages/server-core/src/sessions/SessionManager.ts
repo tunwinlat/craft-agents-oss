@@ -89,6 +89,8 @@ import { buildMcpSourceToolCallbacks } from '../sources/mcp-source-tool-callback
 import { ConfigWatcher, type ConfigWatcherCallbacks } from '@craft-agent/shared/config'
 import { toolMetadataStore, getLastApiError } from '@craft-agent/shared/interceptor'
 import { isParentTaskTool } from '@craft-agent/shared/utils/toolNames'
+import { getNativeCodexHost, readNativeCodexUsage } from '@craft-agent/shared/agent/codex'
+import type { ProviderUsage } from '@craft-agent/shared/agent/provider-usage'
 import { redactBrowserPasswordFills } from '@craft-agent/shared/agent'
 import { restoreFiles } from '@craft-agent/shared/utils/bundle-files'
 import { getCredentialManager } from '@craft-agent/shared/credentials'
@@ -3164,6 +3166,42 @@ export class SessionManager implements ISessionManager {
    * Aggregate unread state across all workspaces.
    * Excludes hidden and archived sessions from counts/indicators.
    */
+  private readonly providerUsageCache = new Map<string, { at: number; value: ProviderUsage | null }>()
+
+  /**
+   * Plan usage of the session's provider account (Claude 5-hour/weekly, Codex windows) for the
+   * composer chip. Cached briefly per connection: every session of an account shares it.
+   */
+  async getProviderUsage(sessionId: string): Promise<ProviderUsage | null> {
+    const managed = this.sessions.get(sessionId)
+    if (!managed) return null
+    const wsConfig = loadWorkspaceConfig(managed.workspace.rootPath)
+    const connection = resolveSessionConnection(managed.llmConnection, wsConfig?.defaults?.defaultLlmConnection)
+    if (!connection || (connection.providerType !== 'codex' && connection.providerType !== 'anthropic')) return null
+    const cached = this.providerUsageCache.get(connection.slug)
+    if (cached && Date.now() - cached.at < 30_000) return cached.value
+    let value: ProviderUsage | null = null
+    try {
+      // Any live agent on the same connection can answer (Claude needs a running query).
+      const agents = [managed.agent, ...[...this.sessions.values()]
+        .filter(m => m !== managed && m.llmConnection === connection.slug).map(m => m.agent)]
+      for (const agent of agents) {
+        if (!agent?.getProviderUsage) continue
+        value = await agent.getProviderUsage()
+        if (value) break
+      }
+      if (!value && connection.providerType === 'codex') {
+        const host = getNativeCodexHost()
+        if (host) value = await readNativeCodexUsage(host)
+      }
+    } catch (error) {
+      sessionLog.warn(`Provider usage unavailable for ${connection.slug}: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    value ??= cached?.value ?? null
+    this.providerUsageCache.set(connection.slug, { at: Date.now(), value })
+    return value
+  }
+
   getUnreadSummary(): UnreadSummary {
     const byWorkspace: Record<string, number> = {}
     const hasUnreadByWorkspace: Record<string, boolean> = {}

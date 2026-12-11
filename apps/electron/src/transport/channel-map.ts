@@ -20,6 +20,7 @@ export const CHANNEL_MAP = {
   // Session management
   getSessions: invoke(RPC_CHANNELS.sessions.GET),
   getUnreadSummary: invoke(RPC_CHANNELS.sessions.GET_UNREAD_SUMMARY),
+  getProviderUsage: invoke(RPC_CHANNELS.sessions.GET_PROVIDER_USAGE),
   markAllSessionsRead: invoke(RPC_CHANNELS.sessions.MARK_ALL_READ),
   getSessionMessages: invoke(RPC_CHANNELS.sessions.GET_MESSAGES),
   getSessionMetadata: invoke(RPC_CHANNELS.sessions.GET_METADATA),
