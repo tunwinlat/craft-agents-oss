@@ -3,7 +3,7 @@ import { lstat, mkdir } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 import { renderNativeCodexPilotPage } from './native-codex-pilot-page'
 import { createNativeCodexChatPilot, NativeCodexPilotError, type NativeCodexTurn } from './native-codex-chat-pilot'
-import { CodexAppServerClient, startCodexDeviceLogin, type CodexLoginOutcome } from '@craft-agent/shared/agent/codex'
+import { CodexAppServerClient, startCodexDeviceLogin, type CodexLoginOutcome, type CodexReadOnlyTurn, type NativeCodexSessionRuntime } from '@craft-agent/shared/agent/codex'
 
 const PILOT_PATH = '/codex-pilot'
 export const NATIVE_CODEX_APP_PATH = '/native-codex.html'
@@ -30,6 +30,8 @@ function boundedText(value: unknown): string | null {
 
 export interface NativeCodexPilot {
   readonly hasBuiltApp: boolean
+  /** Present only if the normal session backend was explicitly configured. */
+  readonly normalSessionRuntime?: NativeCodexSessionRuntime
   matches(path: string): boolean
   handleAuthenticated(req: Request): Promise<Response>
   dispose(): void
@@ -50,6 +52,8 @@ export function createNativeCodexPilot(options: {
   publicOrigin: string
   openClient: () => Promise<Rpc>
   openTurn?: (resumeThreadId?: string) => Promise<NativeCodexTurn>
+  openNormalTurn?: NativeCodexSessionRuntime
+  activateNormalConnection?: () => void
   builtPage?: string
 }): NativeCodexPilot {
   const origin = new URL(options.publicOrigin)
@@ -58,6 +62,7 @@ export function createNativeCodexPilot(options: {
   let active: Attempt | undefined
   let busy = false
   let disposed = false
+  let ordinaryTurn: CodexReadOnlyTurn | undefined
   let lastAccount: PublicAccount | null = null
   const chat = options.openTurn && createNativeCodexChatPilot(options.openTurn)
 
@@ -82,7 +87,7 @@ export function createNativeCodexPilot(options: {
   }
 
   async function account(readDuringMutation = false): Promise<PublicAccount | null> {
-    if (chat?.isRunning || (busy && !readDuringMutation)) return lastAccount
+    if (ordinaryTurn || chat?.isRunning || (busy && !readDuringMutation)) return lastAccount
     const rpc = await session()
     const result = object(await rpc.request('account/read', { refreshToken: false }))
     const account = object(result?.account)
@@ -91,6 +96,40 @@ export function createNativeCodexPilot(options: {
       : null
     return lastAccount
   }
+
+  function available() {
+    return !disposed && !busy && !ordinaryTurn && !chat?.isRunning && active?.status !== 'waiting'
+  }
+
+  const normalSessionRuntime: NativeCodexSessionRuntime | undefined = options.openNormalTurn && (async input => {
+    if (!available()) throw new Error('Another Native Codex action is running.')
+    busy = true
+    try {
+      if (!(await account(true))) throw new Error('Sign in to Native Codex in Craft before starting a normal session.')
+      await closeLoginClient()
+      const handle = await options.openNormalTurn!(input)
+      let closing: Promise<void> | undefined
+      const closeAndWait = () => {
+        if (!closing) closing = (async () => {
+          try {
+            if (handle.closeAndWait) await handle.closeAndWait()
+            else handle.close()
+          } finally { if (ordinaryTurn === wrapped) ordinaryTurn = undefined }
+        })()
+        return closing
+      }
+      const wrapped: CodexReadOnlyTurn = {
+        threadId: handle.threadId,
+        run: (...args) => handle.run(...args),
+        interrupt: () => handle.interrupt(),
+        close: () => { void closeAndWait().catch(() => undefined) },
+        closeAndWait,
+      }
+      if (disposed) { await closeAndWait(); throw new Error('Native Codex is closing.') }
+      ordinaryTurn = wrapped
+      return wrapped
+    } finally { busy = false }
+  })
 
   async function handleAuthenticated(req: Request): Promise<Response> {
     const path = new URL(req.url).pathname
@@ -118,9 +157,19 @@ export function createNativeCodexPilot(options: {
     } catch { return json({ error: 'Invalid request' }, 400) }
     try {
       if (body?.action === 'account') return json({ account: await account() })
+      if (body?.action === 'use-for-new-sessions') {
+        if (!normalSessionRuntime || !options.activateNormalConnection) return json({ error: 'Native Codex is not available for normal sessions yet.' }, 409)
+        if (!available()) return json({ error: 'Stop the pending Native Codex action first.' }, 409)
+        busy = true
+        try {
+          if (!(await account(true))) return json({ error: 'Sign in to ChatGPT to use Native Codex for new sessions.' }, 409)
+          options.activateNormalConnection()
+          return json({ defaultConnection: 'chatgpt-codex-native' })
+        } finally { busy = false }
+      }
       if (body?.action === 'chat-start') {
         if (!chat) return json({ error: 'Native Codex test chat is unavailable' }, 404)
-        if (busy || active?.status === 'waiting' || chat.isRunning) {
+        if (!available()) {
           return json({ error: 'Another native Codex action is running.' }, 409)
         }
         busy = true
@@ -133,7 +182,7 @@ export function createNativeCodexPilot(options: {
       if (body?.action === 'chat-poll' && chat) return json(chat.poll(body))
       if (body?.action === 'chat-stop' && chat) return json(chat.stop(body))
       if (body?.action === 'start') {
-        if (busy || chat?.isRunning || active?.status === 'waiting') return json({ error: 'A native Codex action is already running. Cancel it from its original tab or wait for it to finish.' }, 409)
+        if (!available()) return json({ error: 'A native Codex action is already running. Cancel it from its original tab or wait for it to finish.' }, 409)
         busy = true
         try {
           if (await account(true)) return json({ error: 'Disconnect the existing native Codex account before starting another login.' }, 409)
@@ -151,7 +200,7 @@ export function createNativeCodexPilot(options: {
         return json({ status: active.status, ...(active.status === 'connected' ? { account: await account() } : {}) })
       }
       if (body?.action === 'disconnect') {
-        if (busy || chat?.isRunning || active?.status === 'waiting') return json({ error: 'Stop the pending native Codex action first.' }, 409)
+        if (!available()) return json({ error: 'Stop the pending native Codex action first.' }, 409)
         busy = true
         try {
           await (await session()).request('account/logout')
@@ -171,11 +220,13 @@ export function createNativeCodexPilot(options: {
 
   return {
     hasBuiltApp: Boolean(options.builtPage),
+    normalSessionRuntime,
     matches: path => path === PILOT_PATH || path === API_PATH || (!!options.builtPage && path === NATIVE_CODEX_APP_PATH),
     handleAuthenticated,
     dispose() {
       disposed = true
       chat?.dispose()
+      ordinaryTurn?.close()
       void active?.cancel().catch(() => undefined)
       void closeLoginClient().catch(() => undefined)
     },

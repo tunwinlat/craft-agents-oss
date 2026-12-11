@@ -17,7 +17,7 @@ export const PILOT_DISABLED_FEATURES = [
   'unbounded_connection_retries', 'workspace_dependencies',
 ] as const;
 
-type Rpc = Pick<CodexAppServerClient, 'request' | 'onNotification' | 'close'> & Partial<Pick<CodexAppServerClient, 'onClose'>>;
+type Rpc = Pick<CodexAppServerClient, 'request' | 'onNotification' | 'close'> & Partial<Pick<CodexAppServerClient, 'onClose' | 'closeAndWait'>>;
 type JsonObject = Record<string, unknown>;
 type Sink = (event: CodexReadOnlyTurnEvent) => void;
 
@@ -38,6 +38,8 @@ export interface CodexReadOnlyTurn {
   interrupt(): boolean;
   /** Hard-stop immediately (also use this when abandoning an unopened turn). */
   close(): void;
+  /** Optional host synchronization before reusing a writable Codex profile. */
+  closeAndWait?(): Promise<void>;
 }
 
 function object(value: unknown): JsonObject | undefined {
@@ -219,6 +221,11 @@ class ReadOnlyTurn implements CodexReadOnlyTurn {
 
   close(): void {
     this.finish({ status: 'interrupted', confirmed: false });
+  }
+
+  async closeAndWait(): Promise<void> {
+    this.close();
+    await this.client.closeAndWait?.();
   }
 
   private sendInterrupt(): void {

@@ -164,7 +164,7 @@ test('cooperative stop interrupts once, drains tool cleanup and keeps the native
   const outcome = Promise.withResolvers<CodexReadOnlyTurnResult>();
   const handle = mockTurn(ROOT, async (_text, emit) => { started.resolve(emit); return outcome.promise; });
   mockRuntime(async () => handle);
-  const agent = new NativeCodexAgent(createMockBackendConfig());
+  const agent = new NativeCodexAgent(createMockBackendConfig({ session: createMockSession({ sdkSessionId: SAVED }) }));
   const chat = collectEvents(agent.chat('prompt'));
   const emit = await started.promise;
   expect(agent.stopTurn()).toBe(true);
@@ -230,14 +230,17 @@ test.each(['hard stop', 'refused interrupt', 'destroy', 'iterator return'])('%s 
   }
 });
 
-test('bounded turn failure emits one error and one completion and keeps its ID for a follow-up', async () => {
+test('a failed first turn does not save an ID that may never have materialized', async () => {
   const handle = mockTurn(ROOT, async () => ({ status: 'failed', reason: 'deadline' }));
-  const runtime = mockRuntime(async ({ resumeThreadId }) => resumeThreadId ? mockTurn(resumeThreadId) : handle);
+  let opens = 0;
+  const runtime = mockRuntime(async () => ++opens === 1 ? handle : mockTurn());
   const agent = new NativeCodexAgent(createMockBackendConfig());
   expect(await collectEvents(agent.chat('timeout'))).toEqual([
     { type: 'error', message: 'Native Codex turn timed out.' }, complete,
   ]);
   expect(handle.close).toHaveBeenCalledTimes(1);
-  expect(await collectEvents(agent.chat('retry same thread'))).toEqual([complete]);
-  expect(runtime.mock.calls.map(([options]) => options.resumeThreadId)).toEqual([undefined, ROOT]);
+  expect(agent.getSessionId()).toBeNull();
+  expect(await collectEvents(agent.chat('retry first turn'))).toEqual([complete]);
+  expect(agent.getSessionId()).toBe(SAVED);
+  expect(runtime.mock.calls.map(([options]) => options.resumeThreadId)).toEqual([undefined, undefined]);
 });

@@ -108,15 +108,17 @@ export class NativeCodexAgent extends BaseAgent {
         active.events.enqueue({ type: 'error', message: failure });
         return;
       }
-      if (resumeThreadId === undefined) {
-        this.sdkSessionId = `${SDK_ID_PREFIX}${handle.threadId}`;
-        this.config.onSdkSessionIdUpdate?.(this.sdkSessionId);
-      }
       if (active.stopped) return;
       failure = 'Native Codex turn failed.';
       const result = await handle.run(message, event => {
         if (!active.events.isComplete) active.events.enqueue(event);
       });
+      // An idle thread ID alone is not enough: Codex may never create a rollout
+      // when the first turn fails to start. Never poison a fresh chat's resume ID.
+      if (!active.stopped && resumeThreadId === undefined && result.status === 'completed') {
+        this.sdkSessionId = `${SDK_ID_PREFIX}${handle.threadId}`;
+        this.config.onSdkSessionIdUpdate?.(this.sdkSessionId);
+      }
       if (!active.stopped && result.status === 'failed') {
         active.events.enqueue({ type: 'error', message: result.reason === 'deadline' ? 'Native Codex turn timed out.' : failure });
       } else if (!active.stopped && result.status === 'interrupted') {
