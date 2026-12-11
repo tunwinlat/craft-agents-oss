@@ -246,6 +246,8 @@ export interface ElectronAPI {
   // Session management
   getSessions(): Promise<Session[]>
   getUnreadSummary(): Promise<UnreadSummary>
+  /** Plan usage of the session's provider account (Claude/Codex), or null. */
+  getProviderUsage(sessionId: string): Promise<import('@craft-agent/shared/agent/provider-usage').ProviderUsage | null>
   markAllSessionsRead(workspaceId: string): Promise<void>
   getSessionMessages(sessionId: string): Promise<Session | null>
   /** One session without its messages (servers before `sessions:getMetadata` reject it). */
@@ -470,6 +472,12 @@ export interface ElectronAPI {
   getCopilotAuthStatus(connectionSlug: string): Promise<{ authenticated: boolean }>
   copilotLogout(connectionSlug: string): Promise<{ success: boolean }>
   onCopilotDeviceCode(callback: (data: { userCode: string; verificationUri: string }) => void): () => void
+  // Native Codex (ChatGPT sign-in for the bundled Codex runtime)
+  startCodexOAuth(): Promise<{ success: boolean; error?: string; connectionSlug?: string }>
+  cancelCodexOAuth(): Promise<{ success: boolean }>
+  getCodexAuthStatus(): Promise<{ available: boolean; signedIn: boolean; plan?: string; workspace?: string; error?: string }>
+  logoutCodex(): Promise<{ success: boolean; error?: string }>
+  onCodexDeviceCode(callback: (data: { userCode: string; verificationUri: string }) => void): () => void
 
   /** Unified LLM connection setup */
   setupLlmConnection(setup: LlmConnectionSetup): Promise<{ success: boolean; error?: string }>

@@ -115,7 +115,7 @@ export function normalizeDeprecatedModelId(modelId: string): string {
 /**
  * Provider identifier for AI backends.
  */
-export type ModelProvider = 'anthropic' | 'pi';
+export type ModelProvider = 'anthropic' | 'pi' | 'codex';
 
 /**
  * Full model definition with capabilities and costs.
@@ -147,17 +147,34 @@ export interface ModelDefinition {
    * steered with `effort` only; see isAdaptiveThinkingAlwaysOnModel().
    */
   thinkingAlwaysOn?: boolean;
+  /** The model accepts the `ultra` thinking level (above max). Defaults to false. */
+  supportsUltraThinking?: boolean;
 }
 
 // ============================================
 // MODEL REGISTRY (Single Source of Truth)
 // ============================================
 
+/** A stable selection alias, not a concrete model ID sent to the runtime. */
+export const NATIVE_CODEX_MODEL_ID = 'codex/auto';
+
 /**
  * All available models across all providers.
  * This is the authoritative list - all other model arrays derive from this.
  */
 export const MODEL_REGISTRY: ModelDefinition[] = [
+  {
+    id: NATIVE_CODEX_MODEL_ID,
+    name: 'Codex (account default)',
+    shortName: 'Codex Default',
+    description: 'Uses the default model of your signed-in Codex account.',
+    descriptionKey: 'model.codexAutoDesc',
+    provider: 'codex',
+    contextWindow: 272_000,
+    supportsThinking: true,
+    supportsImages: true,
+    supportsUltraThinking: true,
+  },
   // ----------------------------------------
   // Anthropic Claude Models
   // ----------------------------------------
@@ -323,6 +340,7 @@ export function getModelsByProvider(provider: ModelProvider): ModelDefinition[] 
 
 /** All Anthropic Claude models */
 export const ANTHROPIC_MODELS = getModelsByProvider('anthropic');
+export const NATIVE_CODEX_MODELS = getModelsByProvider('codex');
 
 
 /**
@@ -434,7 +452,7 @@ export function getModelShortName(modelId: string): string {
  * Get known context window size for a model ID.
  */
 export function getModelContextWindow(modelId: string): number | undefined {
-  return getModelById(modelId)?.contextWindow;
+  return getModelById(modelId)?.contextWindow || undefined;
 }
 
 /**
@@ -482,5 +500,6 @@ export function isAdaptiveThinkingAlwaysOnModel(modelId: string): boolean {
  * Get the provider for a model ID.
  */
 export function getModelProvider(modelId: string): ModelProvider | undefined {
+  if (modelId.startsWith('codex/')) return 'codex';
   return getModelById(modelId)?.provider;
 }

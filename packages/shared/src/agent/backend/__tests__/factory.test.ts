@@ -9,6 +9,8 @@
  */
 import { describe, it, expect, beforeEach } from 'bun:test';
 import { join } from 'node:path';
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import {
   detectProvider,
   createBackend,
@@ -23,6 +25,7 @@ import {
   resolveModelForProvider,
   resolveSetupTestConnectionHint,
   createBackendFromConnection,
+  createBackendFromResolvedContext,
   testBackendConnection,
   validateStoredBackendConnection,
 } from '../factory.ts';
@@ -31,6 +34,9 @@ import type { Workspace, LlmConnection } from '../../../config/storage.ts';
 import type { SessionConfig as Session } from '../../../sessions/storage.ts';
 import { ClaudeAgent } from '../../claude-agent.ts';
 import { PiAgent } from '../../pi-agent.ts';
+import { NativeCodexAgent, setNativeCodexHost } from '../../native-codex-agent.ts';
+
+const TEST_CODEX_HOST = { executable: '/nonexistent/codex', profileDir: '/nonexistent/profile', pathDirs: [], disabledFeatures: [] };
 import { isValidProviderAuthCombination } from '../../../config/llm-connections.ts';
 
 // Test helpers
@@ -115,6 +121,93 @@ describe('createBackend / createAgent', () => {
     it('should be an alias for createBackend', () => {
       expect(createAgent).toBe(createBackend);
     });
+  });
+});
+
+describe('native Codex routing', () => {
+  const connection: LlmConnection = {
+    slug: 'codex-test', name: 'Native Codex', providerType: 'codex', authType: 'none', createdAt: 1,
+    defaultModel: 'codex/auto', models: ['codex/auto'],
+  };
+
+  it('uses only the native runtime, and fails closed when it is unavailable', async () => {
+    let openCount = 0;
+    const hostRuntime = { appRootPath: process.cwd(), isPackaged: false };
+    const create = () => createBackendFromResolvedContext({
+      context: {
+        connection, provider: providerTypeToAgentProvider(connection.providerType),
+        authType: 'none', resolvedModel: resolveModelForProvider('codex', 'pi/gpt-6.2-sol', connection),
+        capabilities: { needsHttpPoolServer: false },
+      },
+      coreConfig: createTestConfig(),
+      hostRuntime,
+    });
+    try {
+      // Availability follows the bundled runtime only (no feature flag).
+      setNativeCodexHost(undefined);
+      expect(isProviderAvailable('codex')).toBe(false);
+      expect(create).toThrow('The Codex runtime is not available on this server.');
+      setNativeCodexHost(TEST_CODEX_HOST);
+      expect(isProviderAvailable('codex')).toBe(true);
+      const agent = create();
+      try {
+        expect(agent).toBeInstanceOf(NativeCodexAgent);
+        expect(agent.getModel()).toBe('codex/auto');
+      } finally {
+        agent.destroy();
+      }
+      expect(await testBackendConnection({
+        provider: 'codex', apiKey: '', model: 'codex/auto', hostRuntime,
+      })).toEqual({ success: false, error: 'Native Codex does not support API key connection tests.' });
+      expect(openCount).toBe(0);
+    } finally {
+      setNativeCodexHost(undefined);
+    }
+  });
+
+  it('resolves new sessions to the native default without moving a pinned Pi session or workspace override', () => {
+    const configDir = mkdtempSync(join(tmpdir(), 'craft-codex-routing-'));
+    const rootPath = join(configDir, 'workspace');
+    mkdirSync(rootPath);
+    const workspace = { id: 'ws', name: 'Test Workspace', slug: 'ws', rootPath, createdAt: 1 };
+    writeFileSync(join(rootPath, 'config.json'), JSON.stringify(workspace));
+    writeFileSync(join(configDir, 'config.json'), JSON.stringify({
+      workspaces: [workspace], activeWorkspaceId: 'ws', activeSessionId: null,
+      defaultLlmConnection: connection.slug,
+      llmConnections: [connection, {
+        slug: 'pi-subscription', name: 'Pi ChatGPT', providerType: 'pi', authType: 'oauth', piAuthProvider: 'openai-codex',
+        defaultModel: 'pi/gpt-6.2-astra', models: ['pi/gpt-6.2-astra', 'pi/gpt-6.2-sol'], createdAt: 2,
+      }, {
+        slug: 'claude-api', name: 'Claude API', providerType: 'anthropic', authType: 'api_key',
+        defaultModel: 'claude-sonnet-4-6', createdAt: 3,
+      }],
+    }));
+    const result = Bun.spawnSync([process.execPath, '--eval', `
+      import { resolveBackendContext, validateStoredBackendConnection } from ${JSON.stringify(new URL('../factory.ts', import.meta.url).href)};
+      const routes = [
+        resolveBackendContext({}),
+        resolveBackendContext({ sessionConnectionSlug: 'pi-subscription', managedModel: 'pi/gpt-6.2-sol' }),
+        resolveBackendContext({ workspaceDefaultConnectionSlug: 'claude-api' }),
+      ];
+      const unavailable = await validateStoredBackendConnection({ slug: 'codex-test', hostRuntime: { appRootPath: process.cwd(), isPackaged: false } });
+      let missing;
+      try { resolveBackendContext({ sessionConnectionSlug: 'deleted-native-slug', managedModel: 'codex/auto' }); }
+      catch (error) { missing = error.message; }
+      console.log(JSON.stringify({ routes: routes.map(({ provider, authType, resolvedModel }) => [provider, authType, resolvedModel]), unavailable, missing }));
+    `], { env: { ...process.env, CRAFT_CONFIG_DIR: configDir } });
+    expect(result.stderr.toString()).toBe('');
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout.toString())).toEqual({
+      routes: [['codex', 'none', 'codex/auto'], ['pi', 'oauth', 'pi/gpt-6.2-sol'], ['anthropic', 'api_key', 'claude-sonnet-4-6']],
+      unavailable: { success: false, error: 'The Codex runtime is not available on this server.' },
+      missing: 'Native Codex connection not found: deleted-native-slug',
+    });
+  });
+
+  it('does not send native model IDs to Pi from a stale preference', () => {
+    expect(resolveModelForProvider('pi', 'codex/auto', {
+      ...connection, providerType: 'pi', defaultModel: 'pi/gpt-6.2-sol', models: ['pi/gpt-6.2-sol'],
+    })).toBe('pi/gpt-6.2-sol');
   });
 });
 

@@ -22,6 +22,8 @@ export const THINKING_TO_PI: Record<ThinkingLevel, PiThinkingLevel> = {
   high: 'high',
   xhigh: 'xhigh',
   max: 'max',
+  // Pi has no level above max.
+  ultra: 'max',
 };
 
 /**

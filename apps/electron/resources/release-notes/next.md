@@ -4,6 +4,8 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 
 ## Features
 
+- Hosts that opt in to the native Codex beta can select Codex Auto (read-only) for new sessions without changing existing Pi or Claude connections.
+
 ## Improvements
 
 ## Bug Fixes

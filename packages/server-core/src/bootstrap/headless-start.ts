@@ -6,6 +6,7 @@ import { lockHolderMatchesLock, parseTasklistImageName, type LockIdentity } from
 import { OAuthFlowStore } from '@craft-agent/shared/auth'
 import { ensureConfigDir, loadStoredConfig, saveConfig } from '@craft-agent/shared/config'
 import { CONFIG_DIR } from '@craft-agent/shared/config/paths'
+import { configureNativeCodex } from '@craft-agent/shared/agent/codex'
 import { setBundledAssetsRoot } from '@craft-agent/shared/utils'
 import { WsRpcServer, type WsRpcTlsOptions } from '../transport/server'
 import type { EventSink, RpcServer } from '../transport/types'
@@ -357,6 +358,18 @@ export async function bootstrapServer<TSessionManager, THandlerDeps>(
   bootstrapConfigArtifacts(platform)
   ensureGlobalConfigExists(platform)
   acquireServerLock(platform.logger)
+
+  // Native Codex: bundled runtime + Craft-owned profile (before model refresh lists its models).
+  try {
+    const codex = configureNativeCodex(CONFIG_DIR)
+    if (codex.host) {
+      platform.logger.info(`[bootstrap] Native Codex ${codex.version ?? ''} ready (profile ${codex.host.profileDir})${codex.migratedFrom ? `, moved profile from ${codex.migratedFrom}` : ''}`)
+    } else {
+      platform.logger.info(`[bootstrap] Native Codex unavailable: ${codex.reason}`)
+    }
+  } catch (error) {
+    platform.logger.warn(`[bootstrap] Native Codex setup failed: ${error instanceof Error ? error.message : String(error)}`)
+  }
 
   const modelRefreshService = options.initModelRefreshService()
   const sessionManager = options.createSessionManager()

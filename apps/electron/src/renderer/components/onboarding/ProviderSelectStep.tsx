@@ -13,7 +13,7 @@ import copilotIcon from "@/assets/provider-icons/copilot.svg"
  * The high-level provider choice the user makes on first launch.
  * This maps to one or more ApiSetupMethods downstream.
  */
-export type ProviderChoice = 'claude' | 'chatgpt' | 'copilot' | 'api_key' | 'local'
+export type ProviderChoice = 'claude' | 'chatgpt' | 'codex_native' | 'copilot' | 'api_key' | 'local'
 
 interface ProviderOption {
   id: ProviderChoice
@@ -26,6 +26,7 @@ interface ProviderOption {
 const PROVIDER_ICONS: Record<ProviderChoice, React.ReactNode> = {
   claude: <ProviderMark src={claudeIcon} />,
   chatgpt: <ProviderMark src={openaiIcon} mono />,
+  codex_native: <ProviderMark src={openaiIcon} mono />,
   copilot: <ProviderMark src={copilotIcon} mono />,
   api_key: <Key className="size-6 p-0.5" strokeWidth={1.75} />,
   local: <Monitor className="size-6 p-0.5" strokeWidth={1.75} />,
@@ -59,6 +60,12 @@ export function ProviderSelectStep({ onSelect, onSkip }: ProviderSelectStepProps
       name: t("onboarding.providerSelect.codexChatGPT"),
       description: t("onboarding.providerSelect.codexChatGPTDesc"),
       icon: PROVIDER_ICONS.chatgpt,
+    },
+    {
+      id: 'codex_native',
+      name: t("onboarding.providerSelect.codexNative"),
+      description: t("onboarding.providerSelect.codexNativeDesc"),
+      icon: PROVIDER_ICONS.codex_native,
     },
     {
       id: 'copilot',

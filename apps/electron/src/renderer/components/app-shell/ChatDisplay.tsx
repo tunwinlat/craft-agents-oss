@@ -371,6 +371,10 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   isFocusedPanelRef.current = isFocusedPanel
   // Skip smooth scroll briefly after session switch (instant scroll already happened)
   const skipSmoothScrollUntilRef = React.useRef(0)
+  // Session whose transcript was last landed at its latest message, and how long to keep it pinned
+  // there while the content settles (markdown, code blocks, images growing after first paint).
+  const pinnedSessionRef = React.useRef<string | null>(null)
+  const pinToBottomUntilRef = React.useRef(0)
   // Track message commit boundaries so we can auto-scroll when a new user message
   // actually lands in state (important when attachments delay optimistic insertion).
   const prevLastMessageIdRef = React.useRef<string | null>(null)
@@ -1050,6 +1054,13 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
       // Nothing to follow without turns; a task brief, read from the top, stays at its top
       if (totalTurnCountRef.current === 0) return
 
+      // Just opened: hold the latest message in view while the transcript settles, unless the user
+      // has scrolled away (handleScroll clears isStickToBottomRef).
+      if (Date.now() < pinToBottomUntilRef.current && isStickToBottomRef.current) {
+        viewport.scrollTop = viewport.scrollHeight
+        return
+      }
+
       // Unfocused panels: always scroll to bottom instantly (user isn't reading them)
       if (!isFocusedPanelRef.current) {
         messagesEndRef.current?.scrollIntoView({ behavior: 'instant' })
@@ -1313,6 +1324,24 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   const startIndex = Math.max(0, allTurns.length - visibleTurnCount)
   const turns = allTurns.slice(startIndex)
   const hasMoreAbove = startIndex > 0
+
+  // Open every session at its latest message. ScrollOnMount alone missed sessions whose messages
+  // arrive after the transcript mounts (always in compact mode, whose wrapper keeps its key) and
+  // content that grows right after the first jump, so switching sessions often landed at the top.
+  const hasTurns = turns.length > 0
+  React.useLayoutEffect(() => {
+    const id = session?.id ?? null
+    if (!id || messagesLoading || !hasTurns || pinnedSessionRef.current === id) return
+    pinnedSessionRef.current = id
+    // An active in-chat search scrolls to its first match instead.
+    if (isSearchActive) return
+    const viewport = scrollViewportRef.current
+    if (!viewport) return
+    isStickToBottomRef.current = true
+    viewport.scrollTop = viewport.scrollHeight
+    pinToBottomUntilRef.current = Date.now() + 2000
+    skipSmoothScrollUntilRef.current = Date.now() + 500
+  }, [session?.id, messagesLoading, hasTurns, isSearchActive])
 
   const assistantTurnIndexByMessageId = useMemo(() => {
     const map = new Map<string, number>()

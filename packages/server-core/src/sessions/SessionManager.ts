@@ -17,10 +17,11 @@ import {
   cleanupSourceRuntimeArtifacts,
   providerTypeToAgentProvider,
   type AgentBackend,
+  type AgentProvider,
   type BackendHostRuntimeContext,
   type PostInitResult,
 } from '@craft-agent/shared/agent/backend'
-import { getLlmConnection, getLlmConnections, getDefaultThinkingLevel, canSwitchClaudeAccount, resetManagedAnthropicAuthEnvVars, resolveMidStreamBehavior, getPersistedUiLanguage, resolveTitleLanguageName } from '@craft-agent/shared/config'
+import { getLlmConnection, getLlmConnections, getDefaultThinkingLevel, canSwitchClaudeAccount, resetManagedAnthropicAuthEnvVars, resolveMidStreamBehavior, getPersistedUiLanguage, resolveTitleLanguageName, NATIVE_CODEX_MODEL_ID } from '@craft-agent/shared/config'
 import type { MidStreamBehavior } from '@craft-agent/shared/config'
 import { PrivilegedExecutionBroker } from '@craft-agent/server-core/services'
 import { isValidWorkingDirectory } from '../utils/path-validation'
@@ -88,6 +89,8 @@ import { buildMcpSourceToolCallbacks } from '../sources/mcp-source-tool-callback
 import { ConfigWatcher, type ConfigWatcherCallbacks } from '@craft-agent/shared/config'
 import { toolMetadataStore, getLastApiError } from '@craft-agent/shared/interceptor'
 import { isParentTaskTool } from '@craft-agent/shared/utils/toolNames'
+import { getNativeCodexHost, readNativeCodexUsage } from '@craft-agent/shared/agent/codex'
+import type { ProviderUsage } from '@craft-agent/shared/agent/provider-usage'
 import { redactBrowserPasswordFills } from '@craft-agent/shared/agent'
 import { restoreFiles } from '@craft-agent/shared/utils/bundle-files'
 import { getCredentialManager } from '@craft-agent/shared/credentials'
@@ -1174,7 +1177,7 @@ function resolveSupportsBranching(managed: ManagedSession): boolean {
     return managed.agent.supportsBranching
   }
 
-  return true // default: branching enabled for all backends
+  return true // default: branching enabled for all backends (Codex forks its thread)
 }
 
 const DEFAULT_TOKEN_USAGE = {
@@ -3163,6 +3166,42 @@ export class SessionManager implements ISessionManager {
    * Aggregate unread state across all workspaces.
    * Excludes hidden and archived sessions from counts/indicators.
    */
+  private readonly providerUsageCache = new Map<string, { at: number; value: ProviderUsage | null }>()
+
+  /**
+   * Plan usage of the session's provider account (Claude 5-hour/weekly, Codex windows) for the
+   * composer chip. Cached briefly per connection: every session of an account shares it.
+   */
+  async getProviderUsage(sessionId: string): Promise<ProviderUsage | null> {
+    const managed = this.sessions.get(sessionId)
+    if (!managed) return null
+    const wsConfig = loadWorkspaceConfig(managed.workspace.rootPath)
+    const connection = resolveSessionConnection(managed.llmConnection, wsConfig?.defaults?.defaultLlmConnection)
+    if (!connection || (connection.providerType !== 'codex' && connection.providerType !== 'anthropic')) return null
+    const cached = this.providerUsageCache.get(connection.slug)
+    if (cached && Date.now() - cached.at < 30_000) return cached.value
+    let value: ProviderUsage | null = null
+    try {
+      // Any live agent on the same connection can answer (Claude needs a running query).
+      const agents = [managed.agent, ...[...this.sessions.values()]
+        .filter(m => m !== managed && m.llmConnection === connection.slug).map(m => m.agent)]
+      for (const agent of agents) {
+        if (!agent?.getProviderUsage) continue
+        value = await agent.getProviderUsage()
+        if (value) break
+      }
+      if (!value && connection.providerType === 'codex') {
+        const host = getNativeCodexHost()
+        if (host) value = await readNativeCodexUsage(host)
+      }
+    } catch (error) {
+      sessionLog.warn(`Provider usage unavailable for ${connection.slug}: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    value ??= cached?.value ?? null
+    this.providerUsageCache.set(connection.slug, { at: Date.now(), value })
+    return value
+  }
+
   getUnreadSummary(): UnreadSummary {
     const byWorkspace: Record<string, number> = {}
     const hasUnreadByWorkspace: Record<string, boolean> = {}
@@ -3390,7 +3429,7 @@ export class SessionManager implements ISessionManager {
       managedModel: resolvedModelOption,
     })
     const targetProviderType = targetBackendContext.connection?.providerType
-      ?? (targetBackendContext.provider === 'pi' ? 'pi' : 'anthropic')
+      ?? targetBackendContext.provider
     const targetPiAuthProvider = targetBackendContext.connection?.piAuthProvider
 
     // Resolve working directory from options:
@@ -3454,7 +3493,7 @@ export class SessionManager implements ISessionManager {
       branchFromSessionPath?: string
       branchFromSdkCwd?: string
       branchFromSdkTurnId?: string
-      sourceProvider?: 'anthropic' | 'pi'
+      sourceProvider?: AgentProvider
     } | undefined
 
     if (options?.branchFromSessionId || options?.branchFromMessageId) {
@@ -3500,8 +3539,11 @@ export class SessionManager implements ISessionManager {
         managedModel: sourceManaged?.model || sourceSession.model,
       })
       const sourceProviderType = sourceBackendContext.connection?.providerType
-        ?? (sourceBackendContext.provider === 'pi' ? 'pi' : 'anthropic')
+        ?? sourceBackendContext.provider
       const sourcePiAuthProvider = sourceBackendContext.connection?.piAuthProvider
+      if ((sourceProviderType === 'codex') !== (targetProviderType === 'codex')) {
+        throw new Error('Branching between Native Codex and another provider is not supported.')
+      }
 
       const providerMismatch = sourceBackendContext.provider !== targetBackendContext.provider
       const providerTypeMismatch = sourceProviderType !== targetProviderType
@@ -3632,10 +3674,11 @@ export class SessionManager implements ISessionManager {
       })
     }
 
+    const initialPermissionMode = defaultPermissionMode
     // Use storage layer to create and persist the session
     const storedSession = await createStoredSession(workspaceRootPath, {
       name: options?.name,
-      permissionMode: defaultPermissionMode,
+      permissionMode: initialPermissionMode,
       workingDirectory: resolvedWorkingDir,
       hidden: options?.hidden,
       sessionStatus: options?.sessionStatus,
@@ -3733,10 +3776,11 @@ export class SessionManager implements ISessionManager {
     const isBranch = !!validatedBranch
 
     const managed = createManagedSession(storedSession, workspace, {
-      permissionMode: defaultPermissionMode,
+      permissionMode: initialPermissionMode,
       workingDirectory: resolvedWorkingDir,
       model: resolvedModel,
-      llmConnection: options?.llmConnection,
+      // A native session must not turn into a Pi/Claude session if the default is changed again.
+      llmConnection: resolvedContext.provider === 'codex' ? resolvedContext.connection?.slug : options?.llmConnection,
       thinkingLevel: defaultThinkingLevel,
       // Coding mode: branch source → caller → workspace default. Stored only when on, so default sessions stay unchanged.
       codingMode: (validatedBranch ? branchSourceCodingMode : options?.codingMode ?? wsConfig?.defaults?.codingMode) || undefined,
@@ -5620,6 +5664,9 @@ export class SessionManager implements ISessionManager {
       }
 
       managed.llmConnection = connectionSlug
+      if (connection.providerType === 'codex' && !managed.model?.startsWith('codex/')) {
+        managed.model = connection.defaultModel?.startsWith('codex/') ? connection.defaultModel : NATIVE_CODEX_MODEL_ID
+      }
       // Persist in-memory state directly to avoid race with pending queue writes
       this.persistSession(managed)
       await this.flushSession(managed.id)
@@ -6460,11 +6507,14 @@ export class SessionManager implements ISessionManager {
     sessionLog.info(`[updateSessionModel] sessionId=${sessionId}, model=${model}, connection=${connection}`)
     const managed = this.sessions.get(sessionId)
     if (managed) {
-      managed.model = model ?? undefined
       // Also update connection if provided and not already locked
       if (connection && !managed.connectionLocked) {
         managed.llmConnection = connection
       }
+      const wsConfig = loadWorkspaceConfig(managed.workspace.rootPath)
+      const sessionConn = resolveSessionConnection(managed.llmConnection, wsConfig?.defaults?.defaultLlmConnection)
+      if (sessionConn?.providerType === 'codex' && !model?.startsWith('codex/')) model = NATIVE_CODEX_MODEL_ID
+      managed.model = model ?? undefined
       // Persist to disk (include connection if it was updated)
       const updates: { model?: string; llmConnection?: string } = { model: model ?? undefined }
       if (connection && !managed.connectionLocked) {
@@ -6474,8 +6524,6 @@ export class SessionManager implements ISessionManager {
       // Update agent model if it already exists (takes effect on next query)
       if (managed.agent) {
         // Fallback chain: session model > workspace default > connection default
-        const wsConfig = loadWorkspaceConfig(managed.workspace.rootPath)
-        const sessionConn = resolveSessionConnection(managed.llmConnection, wsConfig?.defaults?.defaultLlmConnection)
         const effectiveModel = model ?? wsConfig?.defaults?.model ?? sessionConn?.defaultModel!
         sessionLog.info(`[updateSessionModel] Calling agent.setModel(${effectiveModel}) [agent exists=${!!managed.agent}, connectionLocked=${managed.connectionLocked}]`)
         managed.agent.setModel(effectiveModel)

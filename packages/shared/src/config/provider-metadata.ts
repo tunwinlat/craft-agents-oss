@@ -22,6 +22,10 @@ const PROVIDER_METADATA: Record<string, ProviderMetadata> = {
     statusPageUrl: 'https://status.anthropic.com',
     dashboardUrl: 'https://console.anthropic.com',
   },
+  codex: {
+    name: 'Native Codex',
+    statusPageUrl: 'https://status.openai.com',
+  },
   openai: {
     name: 'OpenAI',
     statusPageUrl: 'https://status.openai.com',
@@ -80,8 +84,8 @@ export function getProviderMetadata(
   providerType: string,
   piAuthProvider?: string,
 ): ProviderMetadata | undefined {
-  if (providerType === 'anthropic') {
-    return PROVIDER_METADATA.anthropic
+  if (providerType === 'anthropic' || providerType === 'codex') {
+    return PROVIDER_METADATA[providerType]
   }
   if (piAuthProvider) {
     return PROVIDER_METADATA[piAuthProvider]

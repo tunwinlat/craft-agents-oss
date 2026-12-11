@@ -7,6 +7,7 @@ import {
   resolveSetupTestConnectionHint,
   testBackendConnection,
   validateStoredBackendConnection,
+  validateNativeCodexConnection,
 } from '@craft-agent/shared/agent/backend'
 import { getModelRefreshService } from '@craft-agent/server-core/model-fetchers'
 import { parseTestConnectionError, createBuiltInConnection, validateModelList, piAuthProviderDisplayName, validateSetupTestInput, setupTestRequiresApiKey, resolveCustomEndpointSetup, resolveSetupTestApiKey, maskApiKey, isMaskedApiKey, storeSetupOAuthToken, deleteConnectionCredentials, releaseLegacyClaudeSlot } from '@craft-agent/server-core/domain'
@@ -15,6 +16,9 @@ import { pushTyped, type RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
 import { randomUUID } from 'node:crypto'
 import { CLIENT_OPEN_EXTERNAL } from '@craft-agent/server-core/transport'
+import { loadStoredConfig, saveConfig } from '@craft-agent/shared/config'
+import { NATIVE_CODEX_CONNECTION_SLUG, prepareNativeCodexConnection } from '../../webui/native-codex-default'
+import { cancelNativeCodexSignIn, getNativeCodexAccountStatus, signInNativeCodex, signOutNativeCodex } from '../../services/native-codex-account'
 
 // Local OAuth state
 let copilotOAuthAbort: AbortController | null = null
@@ -36,6 +40,10 @@ export const HANDLED_CHANNELS = [
   RPC_CHANNELS.chatgpt.GET_AUTH_STATUS,
   RPC_CHANNELS.chatgpt.LOGOUT,
   RPC_CHANNELS.copilot.START_OAUTH,
+  RPC_CHANNELS.codex.START_OAUTH,
+  RPC_CHANNELS.codex.CANCEL_OAUTH,
+  RPC_CHANNELS.codex.GET_AUTH_STATUS,
+  RPC_CHANNELS.codex.LOGOUT,
   RPC_CHANNELS.copilot.CANCEL_OAUTH,
   RPC_CHANNELS.copilot.GET_AUTH_STATUS,
   RPC_CHANNELS.copilot.LOGOUT,
@@ -72,6 +80,9 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
       // Ensure connection exists in config
       let connection = getLlmConnection(setup.slug)
       let isNewConnection = false
+      if (connection?.providerType === 'codex') {
+        return { success: false, error: 'Native Codex setup is managed by the host.' }
+      }
       if (!connection) {
         // Reauth guard: if updateOnly is set, the connection must already exist.
         // Clean up any orphaned credentials from a preceding OAuth flow.
@@ -438,6 +449,11 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
     const defaultSlug = getDefaultLlmConnection()
 
     return Promise.all(connections.map(async (conn): Promise<LlmConnectionWithStatus> => {
+      if (conn.providerType === 'codex') {
+        // Readiness only: the runtime validates its own account, not the Craft vault.
+        const { success, error } = validateNativeCodexConnection(conn)
+        return { ...conn, isAuthenticated: success, authError: error, isDefault: conn.slug === defaultSlug }
+      }
       // Check if credentials exist for this connection
       const hasCredentials = await credentialManager.hasLlmCredentials(conn.slug, conn.authType)
       return {
@@ -455,6 +471,7 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
 
   // Get stored API key for an LLM connection (masked — for edit form display only)
   server.handle(RPC_CHANNELS.llmConnections.GET_API_KEY, async (_ctx, slug: string): Promise<string | null> => {
+    if (getLlmConnection(slug)?.providerType === 'codex') return null
     const manager = getCredentialManager()
     const key = await manager.getLlmApiKey(slug)
     if (!key) return null
@@ -842,6 +859,49 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
         success: false,
         error: error instanceof Error ? error.message : 'OAuth authentication failed',
       }
+    }
+  })
+
+  // Native Codex: ChatGPT device sign-in for the bundled Codex runtime. Creates (or reconnects)
+  // the "ChatGPT / Codex (native)" connection; it becomes the default only if it is the first one.
+  server.handle(RPC_CHANNELS.codex.START_OAUTH, async (ctx): Promise<{ success: boolean; error?: string; connectionSlug?: string }> => {
+    try {
+      const status = await getNativeCodexAccountStatus()
+      if (!status.available) return { success: false, error: 'The Codex runtime is not available on this server.' }
+      if (!status.signedIn) {
+        await signInNativeCodex(({ userCode, verificationUri }) => {
+          pushTyped(server, RPC_CHANNELS.codex.DEVICE_CODE, { to: 'client', clientId: ctx.clientId }, { userCode, verificationUri })
+          server.invokeClient(ctx.clientId, CLIENT_OPEN_EXTERNAL, verificationUri).catch(err => {
+            deps.platform.logger?.warn(`Failed to open browser for Codex sign-in: ${err}`)
+          })
+        })
+      }
+      const current = loadStoredConfig()
+      if (!current) return { success: false, error: 'Craft configuration is unavailable.' }
+      saveConfig(prepareNativeCodexConnection(current, {
+        connected: true, normalSessionBackendReady: true, makeDefault: !(current.llmConnections?.length), now: Date.now(),
+      }))
+      refreshModelsInBackground(NATIVE_CODEX_CONNECTION_SLUG, 'Codex sign-in')
+      return { success: true, connectionSlug: NATIVE_CODEX_CONNECTION_SLUG }
+    } catch (error) {
+      deps.platform.logger?.error('Codex sign-in failed:', error)
+      return { success: false, error: error instanceof Error ? error.message : 'Codex sign-in failed' }
+    }
+  })
+
+  server.handle(RPC_CHANNELS.codex.CANCEL_OAUTH, async (): Promise<{ success: boolean }> => {
+    await cancelNativeCodexSignIn()
+    return { success: true }
+  })
+
+  server.handle(RPC_CHANNELS.codex.GET_AUTH_STATUS, async () => getNativeCodexAccountStatus())
+
+  server.handle(RPC_CHANNELS.codex.LOGOUT, async (): Promise<{ success: boolean; error?: string }> => {
+    try {
+      await signOutNativeCodex()
+      return { success: true }
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : 'Sign-out failed' }
     }
   })
 

@@ -113,6 +113,15 @@ describe('groupConnectionsByProvider', () => {
     expect(result[0][1].map(c => c.slug)).toEqual(['first', 'second', 'third'])
   })
 
+  test('keeps native Codex separate from Pi ChatGPT connections', () => {
+    const native = conn('native-test', 'codex', { authType: 'none' })
+    const pi = conn('pi-chatgpt', 'pi', { authType: 'oauth', piAuthProvider: 'openai-codex' })
+    expect(groupConnectionsByProvider([native, pi])).toEqual([
+      ['Craft Agents Backend', [pi]],
+      ['Codex', [native]],
+    ])
+  })
+
   test('places "Anthropic" group before pi groups (display order)', () => {
     const piConn = conn('pi-1', 'pi')
     const anth = conn('anthropic-1', 'anthropic')

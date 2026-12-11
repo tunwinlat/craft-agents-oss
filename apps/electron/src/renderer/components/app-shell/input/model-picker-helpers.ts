@@ -1,3 +1,5 @@
+import type { TFunction } from 'i18next'
+import { getModelShortName, NATIVE_CODEX_MODEL_ID, type ModelDefinition } from '@config/models'
 import {
   isLocalConnection,
   type LlmConnection,
@@ -25,6 +27,14 @@ export function stripPiPrefixForDisplay(value: string): string {
   return value.startsWith('pi/') ? value.slice(3) : value
 }
 
+export function getPickerModelName(model: ModelDefinition | string, t: TFunction): string {
+  const id = typeof model === 'string' ? model : model.id
+  if (id === NATIVE_CODEX_MODEL_ID) return t('model.codexAuto')
+  return typeof model === 'string'
+    ? stripPiPrefixForDisplay(getModelShortName(model))
+    : (model.name ?? stripPiPrefixForDisplay(model.id))
+}
+
 export type ConnectionGroup = [groupName: string, connections: LlmConnection[]]
 
 /**
@@ -40,11 +50,14 @@ export function groupConnectionsByProvider<T extends LlmConnection>(
     'Anthropic': [],
     'Local': [],
     'Craft Agents Backend': [],
+    'Codex': [],
   }
   for (const conn of connections) {
     const provider = conn.providerType || 'anthropic'
     if (provider === 'anthropic') {
       groups['Anthropic'].push(conn)
+    } else if (provider === 'codex') {
+      groups['Codex'].push(conn)
     } else if (provider === 'pi_compat' && isLocalConnection(conn)) {
       groups['Local'].push(conn)
     } else if (provider === 'pi' || provider === 'pi_compat') {

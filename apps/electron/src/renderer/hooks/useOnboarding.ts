@@ -97,6 +97,7 @@ export const BASE_SLUG_FOR_METHOD: Record<ApiSetupMethod, string> = {
   pi_chatgpt_oauth: 'chatgpt-plus',
   pi_copilot_oauth: 'github-copilot',
   pi_api_key: 'pi-api-key',
+  codex_native: 'chatgpt-codex-native',
 }
 
 /**
@@ -172,6 +173,7 @@ export function apiSetupMethodToConnectionSetup(
       }
     case 'pi_chatgpt_oauth':
     case 'pi_copilot_oauth':
+    case 'codex_native':
       return {
         slug,
         credential: options.credential,
@@ -573,6 +575,29 @@ export function useOnboarding({
         return
       }
 
+      // Native Codex (ChatGPT device sign-in for the bundled Codex runtime). The server creates the
+      // connection itself, so there is no credential to save here.
+      if (effectiveMethod === 'codex_native') {
+        const cleanup = window.electronAPI.onCodexDeviceCode((data) => {
+          setCopilotDeviceCode(data)
+        })
+        try {
+          const result = await window.electronAPI.startCodexOAuth()
+          if (!result.success) {
+            setState(s => ({ ...s, credentialStatus: 'error', errorMessage: result.error || 'Codex sign-in failed' }))
+            return
+          }
+          const test = await window.electronAPI.testLlmConnection(result.connectionSlug ?? 'chatgpt-codex-native')
+          setState(s => test.success
+            ? { ...s, credentialStatus: 'success', step: 'complete' }
+            : { ...s, credentialStatus: 'error', errorMessage: test.error || 'Codex is not ready on this server' })
+        } finally {
+          cleanup()
+          setCopilotDeviceCode(undefined)
+        }
+        return
+      }
+
       // Copilot OAuth (device flow — polls for token after user enters code on GitHub)
       if (effectiveMethod === 'pi_copilot_oauth') {
         const effectiveEditingSlug = connectionSlugOverride ?? editingSlug
@@ -641,6 +666,7 @@ export function useOnboarding({
     const CHOICE_TO_METHOD: Record<Exclude<ProviderChoice, 'local'>, ApiSetupMethod> = {
       claude: 'claude_oauth',
       chatgpt: 'pi_chatgpt_oauth',
+      codex_native: 'codex_native',
       copilot: 'pi_copilot_oauth',
       api_key: 'pi_api_key',
     }
@@ -661,7 +687,7 @@ export function useOnboarding({
     }))
 
     // OAuth methods start immediately
-    if (choice === 'claude' || choice === 'chatgpt' || choice === 'copilot') {
+    if (choice === 'claude' || choice === 'chatgpt' || choice === 'copilot' || choice === 'codex_native') {
       // Defer to next tick so state is updated before handleStartOAuth reads it
       setTimeout(() => handleStartOAuth(method), 0)
     }

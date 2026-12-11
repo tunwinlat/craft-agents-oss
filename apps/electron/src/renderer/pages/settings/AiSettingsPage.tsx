@@ -14,7 +14,8 @@ import { useTranslation } from 'react-i18next'
 import { Button, IconButton } from '@/components/ui/button'
 import { HeaderMenu } from '@/components/ui/HeaderMenu'
 import { routes } from '@/lib/navigate'
-import { X, MoreHorizontal, Pencil, Trash2, Star, ChevronDown, ChevronRight, CheckCircle2, AlertTriangle, RefreshCcw, Settings2, MessageSquareMore, Zap, Clock, Check, Plus } from 'lucide-react'
+import { isWebUI } from '@/lib/platform'
+import { X, MoreHorizontal, Pencil, Trash2, Star, ChevronDown, ChevronRight, CheckCircle2, AlertTriangle, RefreshCcw, Settings2, MessageSquareMore, Zap, Clock, Check, Plus, LogOut } from 'lucide-react'
 import type { CredentialHealthStatus, CredentialHealthIssue } from '../../../shared/types'
 import { Spinner, FullscreenOverlayBase, Tooltip, TooltipTrigger, TooltipContent, AnimatedCollapsibleContent } from '@craft-agent/ui'
 import { useSetAtom } from 'jotai'
@@ -270,6 +271,7 @@ function ConnectionRow({ connection, isLastConnection, onRenameClick, onDelete, 
     const provider = connection.providerType || connection.type
     const isSubscription = connection.authType === 'oauth'
     switch (provider) {
+      case 'codex': parts.push('ChatGPT Codex'); break
       case 'anthropic': parts.push(isSubscription ? 'Anthropic Subscription' : 'Anthropic API'); break
       case 'pi': {
         // Show upstream provider name for API key connections (e.g. "Google AI Studio")
@@ -370,7 +372,7 @@ function ConnectionRow({ connection, isLastConnection, onRenameClick, onDelete, 
               <span>{t("settings.ai.setAsDefault")}</span>
             </StyledDropdownMenuItem>
           )}
-          {connection.authType === 'oauth' ? (
+          {connection.providerType === 'codex' || connection.authType === 'oauth' ? (
             <StyledDropdownMenuItem onClick={() => runAfterMenuClose(onReauthenticate)}>
               <RefreshCcw className="h-3.5 w-3.5" />
               <span>{t("settings.ai.reAuthenticate")}</span>
@@ -388,6 +390,12 @@ function ConnectionRow({ connection, isLastConnection, onRenameClick, onDelete, 
             <CheckCircle2 className="h-3.5 w-3.5" />
             <span>{t("settings.ai.validateConnection")}</span>
           </StyledDropdownMenuItem>
+          {connection.providerType === 'codex' && (
+            <StyledDropdownMenuItem onClick={() => { void window.electronAPI.logoutCodex().then(() => onValidate()) }}>
+              <LogOut className="h-3.5 w-3.5" />
+              <span>Sign out of ChatGPT</span>
+            </StyledDropdownMenuItem>
+          )}
           {(() => {
             const currentBehavior = resolveMidStreamBehavior(connection)
             return (
@@ -1068,6 +1076,13 @@ export default function AiSettingsPage() {
   const handleReauthenticateConnection = useCallback((connection: LlmConnectionWithStatus) => {
     openApiSetup(connection.slug)
     apiSetupOnboarding.reset()
+
+    // Native Codex: sign out of the Codex profile, then run the ChatGPT device sign-in again.
+    if (connection.providerType === 'codex') {
+      void window.electronAPI.logoutCodex().catch(() => undefined)
+        .then(() => apiSetupOnboarding.handleStartOAuth('codex_native', connection.slug))
+      return
+    }
 
     if (connection.authType === 'oauth') {
       const method = connection.providerType === 'pi'

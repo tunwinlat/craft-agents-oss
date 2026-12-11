@@ -50,6 +50,7 @@ const providerDisplayNames: Record<string, string> = {
   openai: 'OpenAI',
   openai_compat: 'OpenAI',
   copilot: 'GitHub Copilot',
+  codex: 'Native Codex',
   deepseek: 'DeepSeek',
   kimi: 'Kimi',
   minimax: 'Minimax',
@@ -190,6 +191,7 @@ export function getProviderIcon(
       return providerIcons.anthropic
     case 'openai':
     case 'openai_compat':
+    case 'codex':
       return providerIcons.openai
     case 'copilot':
       return providerIcons.copilot

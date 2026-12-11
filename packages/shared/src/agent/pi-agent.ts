@@ -129,7 +129,7 @@ export const PI_BACKEND_SESSION_TOOL_NAMES = new Set<string>([
  * Receiver-side check: keyed on `err.code === 'X'`, never `instanceof CodedError` —
  * the transport reconstructs a plain `Error` with `.code` attached.
  */
-function mapBrowserToolErrorCode(code: string): string | null {
+export function mapBrowserToolErrorCode(code: string): string | null {
   switch (code) {
     case 'BROWSER_NO_CAPABLE_CLIENT':
     case 'CAPABILITY_UNAVAILABLE':

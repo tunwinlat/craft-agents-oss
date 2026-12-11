@@ -109,6 +109,7 @@ async function scanSessionDirectory(dirPath: string): Promise<import('@craft-age
 export const HANDLED_CHANNELS = [
   RPC_CHANNELS.sessions.GET,
   RPC_CHANNELS.sessions.GET_UNREAD_SUMMARY,
+  RPC_CHANNELS.sessions.GET_PROVIDER_USAGE,
   RPC_CHANNELS.sessions.MARK_ALL_READ,
   RPC_CHANNELS.sessions.CREATE,
   RPC_CHANNELS.sessions.DELETE,
@@ -178,6 +179,11 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
       log.error('GET_UNREAD_SUMMARY continuing after initialization failure:', error)
     }
     return sessionManager.getUnreadSummary()
+  })
+
+  server.handle(RPC_CHANNELS.sessions.GET_PROVIDER_USAGE, async (_ctx, sessionId: string) => {
+    if (typeof sessionId !== 'string' || !sessionId) return null
+    return sessionManager.getProviderUsage(sessionId)
   })
 
   server.handle(RPC_CHANNELS.sessions.MARK_ALL_READ, async (_ctx, workspaceId: string) => {

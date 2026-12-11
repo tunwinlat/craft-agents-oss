@@ -20,6 +20,8 @@ import {
   getModelsForProviderType,
 } from '@craft-agent/shared/config'
 import { MODEL_FETCHERS } from './registry'
+import { getNativeCodexHost, listNativeCodexModels } from '@craft-agent/shared/agent/codex'
+import { getModelById, NATIVE_CODEX_MODEL_ID } from '@craft-agent/shared/config'
 import { handlerLog } from './runtime'
 
 /** Copilot models are server-managed — refresh every 10 minutes to pick up policy changes. */
@@ -62,7 +64,7 @@ class ModelRefreshService {
 
   /**
    * Internal: actual refresh logic with fallback chain.
-   * Skips compat providers (not in fetcher map).
+   * Skips compat and native Codex providers (not in fetcher map).
    * Preserves user's defaultModel if still valid.
    * Updates connection.models in storage on success.
    */
@@ -73,7 +75,13 @@ class ModelRefreshService {
       return
     }
 
-    // Skip compat providers — users configure models manually
+    // Native Codex: the signed-in runtime reports the account's models.
+    if (connection.providerType === 'codex') {
+      await this.refreshNativeCodex(slug)
+      return
+    }
+
+    // Compat models are user-configured.
     if (isCompatProvider(connection.providerType)) {
       return
     }
@@ -150,6 +158,28 @@ class ModelRefreshService {
     })
   }
 
+  private async refreshNativeCodex(slug: string): Promise<void> {
+    const connection = getLlmConnection(slug)
+    const host = getNativeCodexHost()
+    if (!connection || !host) return
+    let listed
+    try {
+      listed = await listNativeCodexModels(host)
+    } catch (error) {
+      handlerLog.warn(`Model refresh [${slug}]: Codex model list failed: ${error instanceof Error ? error.message : error}`)
+      return
+    }
+    const auto = getModelById(NATIVE_CODEX_MODEL_ID)
+    const models: ModelDefinition[] = [...(auto ? [auto] : []), ...listed.map(m => m.definition)]
+    const stillValid = !!connection.defaultModel && models.some(m => m.id === connection.defaultModel)
+    handlerLog.info(`Model refresh [${slug}]: Codex models: ${models.map(m => m.id).join(', ')}`)
+    updateLlmConnection(slug, {
+      models,
+      ...(!stillValid && { defaultModel: NATIVE_CODEX_MODEL_ID }),
+      ...(/read-only/i.test(connection.name) && { name: connection.name.replace(/,?\s*read-only/i, '') }),
+    })
+  }
+
   /**
    * Start periodic refresh timers for all existing connections.
    * Also runs an immediate non-blocking fetch for each.
@@ -159,6 +189,12 @@ class ModelRefreshService {
     const connections = getLlmConnections()
 
     for (const conn of connections) {
+      if (conn.providerType === 'codex') {
+        this.refreshConnection(conn.slug).catch(err => {
+          handlerLog.warn(`Initial model refresh failed for ${conn.slug}: ${err instanceof Error ? err.message : err}`)
+        })
+        continue
+      }
       if (isCompatProvider(conn.providerType)) continue
 
       const providerType = conn.providerType as FetchableProvider

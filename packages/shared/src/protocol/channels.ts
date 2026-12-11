@@ -20,6 +20,8 @@ export const RPC_CHANNELS = {
   sessions: {
     GET: 'sessions:get',
     GET_UNREAD_SUMMARY: 'sessions:getUnreadSummary',
+    // Plan usage of the session's provider account (composer usage chip)
+    GET_PROVIDER_USAGE: 'sessions:getProviderUsage',
     MARK_ALL_READ: 'sessions:markAllRead',
     UNREAD_SUMMARY_CHANGED: 'sessions:unreadSummaryChanged',
     CREATE: 'sessions:create',
@@ -219,6 +221,14 @@ export const RPC_CHANNELS = {
     GET_AUTH_STATUS: 'copilot:getAuthStatus',
     LOGOUT: 'copilot:logout',
     DEVICE_CODE: 'copilot:deviceCode',
+  },
+  // Native Codex (ChatGPT sign-in for the bundled Codex runtime; device-code flow)
+  codex: {
+    START_OAUTH: 'codex:startOAuth',
+    CANCEL_OAUTH: 'codex:cancelOAuth',
+    GET_AUTH_STATUS: 'codex:getAuthStatus',
+    LOGOUT: 'codex:logout',
+    DEVICE_CODE: 'codex:deviceCode',
   },
   settings: {
     SETUP_LLM_CONNECTION: 'settings:setupLlmConnection',

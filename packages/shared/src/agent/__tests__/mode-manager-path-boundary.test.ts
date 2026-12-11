@@ -3,6 +3,9 @@ import { mkdtempSync, mkdirSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { shouldAllowToolInMode, extractBashWriteTarget } from '../../agent/mode-manager.ts';
+import { setPowerShellValidatorRoot } from '../powershell-validator.ts';
+
+setPowerShellValidatorRoot(new URL('../', import.meta.url).pathname);
 
 describe('mode-manager path containment for plans/data exceptions', () => {
   let base: string;

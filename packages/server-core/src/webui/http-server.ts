@@ -386,6 +386,7 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
       return Response.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
+
     // ── Serve SPA static files ──
     if (path !== '/') {
       const file = Bun.file(join(webuiDir, path))
@@ -409,7 +410,9 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
 
   return {
     fetch,
-    dispose: () => clearInterval(cleanupTimer),
+    dispose: () => {
+      clearInterval(cleanupTimer)
+    },
     setOAuthCallbackDeps: (deps: OAuthCallbackDeps) => {
       options.oauthCallbackDeps = deps
     },

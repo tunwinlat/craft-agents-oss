@@ -10,7 +10,7 @@
  *   2. switcher        — empty session AND multiple connections configured
  *                        (lets the user pick a different connection BEFORE
  *                        the first message locks the session to one)
- *   3. locked-single   — `pi_compat` connection with ≤1 model and no
+ *   3. locked-single   — fixed model (single-model `pi_compat`) and no
  *                        switcher available (mid-session, or only one
  *                        connection configured)
  *   4. flat            — fall-through: list models for the active connection
@@ -25,7 +25,7 @@ export type PickerMode = 'unavailable' | 'switcher' | 'locked-single' | 'flat'
 
 export interface PickerModeInput {
   connectionUnavailable: boolean
-  /** Non-null when the active connection is `pi_compat` with ≤1 model. */
+  /** Non-null when the active connection has a fixed model. */
   connectionDefaultModel: string | null
   /** True when the session has no messages yet. */
   isEmptySession: boolean
