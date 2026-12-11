@@ -36,7 +36,6 @@ export default defineConfig({
       input: {
         main: resolve(__dirname, 'src/index.html'),
         login: resolve(__dirname, 'src/login.html'),
-        nativeCodex: resolve(__dirname, 'src/native-codex.html'),
       },
       output: {
         // Login is served before authentication; /assets/* is not. Keep only its

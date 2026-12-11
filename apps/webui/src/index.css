@@ -14,7 +14,6 @@
 /* Scan our own web-specific components */
 @source "./components/**/*.{ts,tsx,jsx}";
 @source "./adapter/**/*.{ts,tsx}";
-@source "./native-codex/**/*.tsx";
 @source "./App.tsx";
 @source "./main.tsx";
 

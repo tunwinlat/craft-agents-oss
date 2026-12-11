@@ -131,7 +131,6 @@ describe('native Codex routing', () => {
   };
 
   it('uses only the native runtime, and fails closed when it is unavailable', async () => {
-    const oldFlag = process.env.CRAFT_NATIVE_CODEX_BETA;
     let openCount = 0;
     const hostRuntime = { appRootPath: process.cwd(), isPackaged: false };
     const create = () => createBackendFromResolvedContext({
@@ -145,7 +144,6 @@ describe('native Codex routing', () => {
     });
     try {
       // Availability follows the bundled runtime only (no feature flag).
-      delete process.env.CRAFT_NATIVE_CODEX_BETA;
       setNativeCodexHost(undefined);
       expect(isProviderAvailable('codex')).toBe(false);
       expect(create).toThrow('The Codex runtime is not available on this server.');
@@ -163,8 +161,6 @@ describe('native Codex routing', () => {
       })).toEqual({ success: false, error: 'Native Codex does not support API key connection tests.' });
       expect(openCount).toBe(0);
     } finally {
-      if (oldFlag === undefined) delete process.env.CRAFT_NATIVE_CODEX_BETA;
-      else process.env.CRAFT_NATIVE_CODEX_BETA = oldFlag;
       setNativeCodexHost(undefined);
     }
   });
@@ -198,7 +194,7 @@ describe('native Codex routing', () => {
       try { resolveBackendContext({ sessionConnectionSlug: 'deleted-native-slug', managedModel: 'codex/auto' }); }
       catch (error) { missing = error.message; }
       console.log(JSON.stringify({ routes: routes.map(({ provider, authType, resolvedModel }) => [provider, authType, resolvedModel]), unavailable, missing }));
-    `], { env: { ...process.env, CRAFT_CONFIG_DIR: configDir, CRAFT_NATIVE_CODEX_BETA: '0' } });
+    `], { env: { ...process.env, CRAFT_CONFIG_DIR: configDir } });
     expect(result.stderr.toString()).toBe('');
     expect(result.exitCode).toBe(0);
     expect(JSON.parse(result.stdout.toString())).toEqual({

@@ -363,7 +363,7 @@ export async function bootstrapServer<TSessionManager, THandlerDeps>(
   try {
     const codex = configureNativeCodex(CONFIG_DIR)
     if (codex.host) {
-      platform.logger.info(`[bootstrap] Native Codex ${codex.version ?? ''} ready (profile ${codex.host.profileDir})${codex.migratedFrom ? `, moved profile from ${codex.migratedFrom}` : ''}`)
+      platform.logger.info(`[bootstrap] Native Codex ${codex.version ?? ''} ready (profile ${codex.host.profileDir})`)
     } else {
       platform.logger.info(`[bootstrap] Native Codex unavailable: ${codex.reason}`)
     }

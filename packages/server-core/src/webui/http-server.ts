@@ -24,7 +24,6 @@ import { generateCallbackPage } from '@craft-agent/shared/auth'
 import type { PlatformServices } from '../runtime/platform'
 import type { IOAuthFlowStore } from '../handlers/oauth-flow-store-interface'
 import type { ISessionManager } from '../handlers/session-manager-interface'
-import { NATIVE_CODEX_APP_PATH, type NativeCodexPilot } from './native-codex-pilot'
 
 // ---------------------------------------------------------------------------
 // MIME types for static file serving
@@ -142,8 +141,6 @@ export interface WebuiHandlerOptions {
   logger: PlatformServices['logger']
   /** OAuth callback deps — when provided, enables /api/oauth/callback route. */
   oauthCallbackDeps?: OAuthCallbackDeps
-  /** Explicitly enabled only by the isolated native Codex staging launcher. */
-  nativeCodexPilot?: NativeCodexPilot
   /**
    * Trusted proxy IPs/CIDRs. When set, proxy headers (x-forwarded-for, x-forwarded-proto)
    * are only trusted from these sources. When empty/unset, proxy headers are ignored
@@ -358,7 +355,6 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
       }
       return Response.json({
         wsUrl: resolveWebSocketUrl(req, { publicWsUrl, wsProtocol, wsPort }),
-        ...(options.nativeCodexPilot?.hasBuiltApp && { nativeCodexPilot: true }),
       })
     }
 
@@ -384,22 +380,12 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
 
     if (!session) {
       const accept = req.headers.get('accept') ?? ''
-      if (options.nativeCodexPilot?.hasBuiltApp && req.method === 'GET' &&
-          (path === NATIVE_CODEX_APP_PATH || path === '/codex-pilot')) {
-        return Response.redirect(`/login?next=${NATIVE_CODEX_APP_PATH}`, 302)
-      }
       if (accept.includes('text/html') || path === '/' || path === '') {
         return Response.redirect('/login', 302)
       }
       return Response.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    if (options.nativeCodexPilot?.matches(path)) {
-      return options.nativeCodexPilot.handleAuthenticated(req)
-    }
-    if (path === NATIVE_CODEX_APP_PATH || path === '/codex-pilot' || path === '/api/codex-pilot') {
-      return new Response('Not Found', { status: 404 })
-    }
 
     // ── Serve SPA static files ──
     if (path !== '/') {
@@ -426,7 +412,6 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
     fetch,
     dispose: () => {
       clearInterval(cleanupTimer)
-      options.nativeCodexPilot?.dispose()
     },
     setOAuthCallbackDeps: (deps: OAuthCallbackDeps) => {
       options.oauthCallbackDeps = deps
