@@ -7,7 +7,7 @@
  * through the same permission pipeline as Pi. Permission modes map to Codex sandboxes:
  *   Explore     → read-only sandbox (network on); writes only to the plans/data folders (via approval)
  *   Ask/Guarded → workspace-write sandbox (network on); escalations go through Craft's permission prompt
- *   Execute     → danger-full-access, never asks (yolo)
+ *   Execute     → danger-full-access (yolo): Codex approval requests are answered by Craft at once
  * Mid-turn messages steer the running turn (turn/steer). Idle app-servers shut down and resume later.
  */
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -120,7 +120,9 @@ export function codexPolicy(mode: PermissionMode, roots: { plans?: string; data?
   approvalPolicy: 'on-request' | 'never';
 } {
   if (mode === 'allow-all') {
-    return { sandbox: 'danger-full-access', sandboxPolicy: { type: 'dangerFullAccess' }, approvalPolicy: 'never' };
+    // 'on-request', not 'never': Codex refuses rules-flagged commands (rm -f style) outright under
+    // 'never'. Here it asks, and Craft's Execute mode approves without prompting the user.
+    return { sandbox: 'danger-full-access', sandboxPolicy: { type: 'dangerFullAccess' }, approvalPolicy: 'on-request' };
   }
   if (mode === 'safe') {
     return { sandbox: 'read-only', sandboxPolicy: { type: 'readOnly', networkAccess: true }, approvalPolicy: 'on-request' };

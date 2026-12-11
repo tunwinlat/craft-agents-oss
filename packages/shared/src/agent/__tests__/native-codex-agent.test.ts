@@ -105,7 +105,7 @@ test('maps Craft modes to Codex sandboxes, with yolo for Execute', () => {
   expect(codexPolicy('safe', roots)).toEqual({ sandbox: 'read-only', sandboxPolicy: { type: 'readOnly', networkAccess: true }, approvalPolicy: 'on-request' });
   expect(codexPolicy('ask', roots).sandboxPolicy).toEqual({ type: 'workspaceWrite', writableRoots: ['/p', '/d'], networkAccess: true });
   expect(codexPolicy('guarded', roots).approvalPolicy).toBe('on-request');
-  expect(codexPolicy('allow-all', roots)).toEqual({ sandbox: 'danger-full-access', sandboxPolicy: { type: 'dangerFullAccess' }, approvalPolicy: 'never' });
+  expect(codexPolicy('allow-all', roots)).toEqual({ sandbox: 'danger-full-access', sandboxPolicy: { type: 'dangerFullAccess' }, approvalPolicy: 'on-request' });
   expect(['off', 'low', 'medium', 'high', 'xhigh', 'max'].map(level => codexEffort(level as never)))
     .toEqual(['low', 'low', 'medium', 'high', 'xhigh', 'max']);
   // Ultra passes through where supported and clamps down where it is not.
@@ -136,7 +136,7 @@ test('runs a full turn: tools, streamed text, Craft tool calls, usage, and threa
     // Craft's own server secrets are not inherited by Codex.
     expect(log[0]!.env).not.toContain('CRAFT_SERVER_TOKEN');
     const start = log.find(m => m.method === 'thread/start')!.params;
-    expect(start).toMatchObject({ cwd: join(dir, 'project'), sandbox: 'danger-full-access', approvalPolicy: 'never', model: 'gpt-6.2-sol', ephemeral: false });
+    expect(start).toMatchObject({ cwd: join(dir, 'project'), sandbox: 'danger-full-access', approvalPolicy: 'on-request', model: 'gpt-6.2-sol', ephemeral: false });
     expect(start.dynamicTools).toBeUndefined();
     expect(start.config.web_search).toBe('live');
     const craft = start.config.mcp_servers.craft;
@@ -162,7 +162,7 @@ test('runs a full turn: tools, streamed text, Craft tool calls, usage, and threa
     expect(replies.find(r => r.id === 2)!.result.tools.map((t: { name: string }) => t.name)).toContain('session__SubmitPlan');
     expect(replies.find(r => r.id === 3)!.result).toMatchObject({ isError: true });
     const turn = log.find(m => m.method === 'turn/start')!.params;
-    expect(turn).toMatchObject({ threadId: THREAD, effort: 'high', model: 'gpt-6.2-sol', sandboxPolicy: { type: 'dangerFullAccess' }, approvalPolicy: 'never' });
+    expect(turn).toMatchObject({ threadId: THREAD, effort: 'high', model: 'gpt-6.2-sol', sandboxPolicy: { type: 'dangerFullAccess' }, approvalPolicy: 'on-request' });
     expect(turn.input[0].text).toContain('list the files');
     const toolReply = log.find(m => m.id === 'tool-1')!;
     expect(toolReply.result.success).toBe(false);
@@ -222,6 +222,26 @@ test('steers a running turn with a mid-turn message', async () => {
     });
     expect(events.find(e => e.type === 'text_complete')).toMatchObject({ text: 'steered: also do X' });
     expect(agent.takePendingSteers()).toEqual([]);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('Codex approval requests for rm follow the session mode (Execute approves, Ask prompts, Explore blocks)', async () => {
+  const agent = agentFor();
+  const ask = (command: string) => (agent as unknown as { handleServerRequest(m: string, p: unknown): Promise<{ decision: string }> })
+    .handleServerRequest('item/commandExecution/requestApproval', { command, itemId: 'i', threadId: THREAD, turnId: TURN, startedAtMs: 1 });
+  const prompts: string[] = [];
+  agent.onPermissionRequest = req => { prompts.push(req.toolName); setTimeout(() => agent.respondToPermission(req.requestId, false), 0); };
+  try {
+    agent.setPermissionMode('allow-all');
+    expect(await ask("/usr/bin/zsh -lc 'rm -rf /tmp/some-dir'")).toEqual({ decision: 'accept' });
+    expect(prompts).toEqual([]); // yolo: no prompt
+    agent.setPermissionMode('ask');
+    expect(await ask("/usr/bin/zsh -lc 'rm -rf /tmp/some-dir'")).toEqual({ decision: 'decline' });
+    expect(prompts).toEqual(['Bash']); // asked the user, who declined
+    agent.setPermissionMode('safe');
+    expect(await ask("/usr/bin/zsh -lc 'rm -rf /tmp/some-dir'")).toEqual({ decision: 'decline' });
   } finally {
     agent.destroy();
   }
