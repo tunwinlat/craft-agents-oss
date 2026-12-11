@@ -1,4 +1,7 @@
 import { expect, test } from 'bun:test'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { createWebuiHandler } from '../http-server'
 import { createNativeCodexPilot } from '../native-codex-pilot'
 
@@ -69,4 +72,50 @@ test('pilot login requires Craft auth and same-origin POSTs; only the starter re
     expect(await (await post({ action: 'status', id: flow.id })).json()).toEqual({ status: 'connected', account: { plan: 'plus', workspace: null } })
     expect(await (await post({ action: 'disconnect' })).json()).toEqual({ account: null })
   } finally { web.dispose() }
+})
+
+test('only the rebuilt opt-in app is advertised, and chat waits for native sign-in', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'craft-native-web-pilot-test-'))
+  const page = join(dir, 'native-codex.html')
+  await Bun.write(page, '<title>Built native beta</title>')
+  const rpc = fakeRuntime()
+  let starts = 0
+  const pilot = createNativeCodexPilot({
+    publicOrigin: origin, builtPage: page, openClient: async () => rpc,
+    openTurn: async () => {
+      starts++
+      return { threadId: 'owned-root', async run() { return { status: 'completed' } }, close() {} }
+    },
+  })
+  const options = { webuiDir: dir, secret, wsProtocol: 'wss' as const, wsPort: 443,
+    logger: console as any, getHealthCheck: () => ({ status: 'ok' }), secureCookies: true }
+  const web = createWebuiHandler({ ...options, nativeCodexPilot: pilot })
+  const disabled = createWebuiHandler(options)
+  try {
+    const app = `${origin}/native-codex.html`
+    const absentCookie = await web.fetch(new Request(app))
+    expect(absentCookie.status).toBe(302)
+    expect(absentCookie.headers.get('location')).toBe('/login?next=/native-codex.html')
+    const auth = await web.fetch(new Request(`${origin}/api/auth`, { method: 'POST', body: JSON.stringify({ password: secret }) }))
+    const cookie = auth.headers.get('set-cookie')!.split(';')[0]!
+    const h = { cookie, origin, 'content-type': 'application/json' }
+    expect(await (await web.fetch(new Request(app, { headers: h }))).text()).toContain('Built native beta')
+    expect((await web.fetch(new Request(`${origin}/codex-pilot`, { headers: h }))).headers.get('location')).toBe('/native-codex.html')
+    const config = new Request(`${origin}/api/config`, { headers: h })
+    expect((await (await web.fetch(config)).json()).nativeCodexPilot).toBe(true)
+    expect((await (await disabled.fetch(config)).json()).nativeCodexPilot).toBeUndefined()
+    expect((await disabled.fetch(new Request(app, { headers: h }))).status).toBe(404)
+    const start = () => web.fetch(new Request(`${origin}/api/codex-pilot`, {
+      method: 'POST', headers: h, body: JSON.stringify({ action: 'chat-start', text: 'Summarize a synthetic fixture' }),
+    }))
+    expect((await start()).status).toBe(409)
+    expect(starts).toBe(0)
+    rpc.complete()
+    expect((await start()).status).toBe(200)
+    expect(starts).toBe(1)
+  } finally {
+    web.dispose()
+    disabled.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
 })
