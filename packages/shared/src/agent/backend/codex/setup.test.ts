@@ -29,6 +29,8 @@ test('uses the bundled runtime and a Craft-owned profile, moving the earlier pro
   // Bundled @openai/codex for this platform, with its helper directories on PATH.
   expect(result.host?.executable).toMatch(/@openai\/codex-[a-z0-9-]+\/vendor\/.+\/codex$/);
   expect(result.host?.enabledFeatures).toContain('mcp_tool_list_changed');
+  // rm -f style commands become approval requests (Craft answers by mode) instead of being refused.
+  expect(readFileSync(join(config, 'codex', 'rules', 'craft.rules'), 'utf8')).toContain('decision = "prompt"');
   expect(getNativeCodexHost()).toBe(result.host);
 
   // Second start: nothing left to move.
