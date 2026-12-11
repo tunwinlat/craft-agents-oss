@@ -95,3 +95,27 @@ export function claudeUsageToUsage(raw: unknown, now = Date.now()): ProviderUsag
     updatedAt: now,
   };
 }
+
+/**
+ * Claude Agent SDK `rate_limit_event.rate_limit_info` → ProviderUsage. Utilization there is a
+ * fraction (0.28 = 28%) and reset times are epoch seconds; `unifiedWindows` lists every window.
+ */
+export function claudeRateLimitEventToUsage(raw: unknown, now = Date.now()): ProviderUsage | null {
+  const info = raw && typeof raw === 'object' ? raw as Record<string, any> : undefined;
+  if (!info) return null;
+  const toPercent = (u: unknown) => {
+    const n = clampPercent(typeof u === 'number' && u <= 1 ? u * 100 : u);
+    return n === undefined ? undefined : Math.round(n * 10) / 10;
+  };
+  const windows: ProviderUsageWindow[] = [];
+  const unified = info.unifiedWindows && typeof info.unifiedWindows === 'object' ? info.unifiedWindows as Record<string, any> : {};
+  for (const [key, label] of CLAUDE_WINDOWS) {
+    const window = unified[key] ?? (info.rateLimitType === key ? { utilization: info.utilization, resetsAt: info.resetsAt, status: info.status } : undefined);
+    const used = toPercent(window?.utilization);
+    if (used === undefined) continue;
+    windows.push({ id: key, label, usedPercent: used, ...(typeof window.resetsAt === 'number' && { resetsAt: window.resetsAt * 1000 }) });
+  }
+  if (windows.length === 0) return null;
+  const rejected = info.status === 'rejected' || Object.values(unified).some(w => w?.status === 'rejected');
+  return { provider: 'anthropic', providerName: 'Claude', windows, limited: rejected, updatedAt: now };
+}

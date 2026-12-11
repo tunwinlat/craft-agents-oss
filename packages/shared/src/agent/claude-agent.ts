@@ -151,7 +151,7 @@ export type { LoadedSource } from '../sources/types.ts';
 // Re-exported for backwards compatibility with existing imports from claude-agent.ts
 import { AbortReason, type RecoveryMessage } from './core/index.ts';
 import type { PermissionRemember } from './core/permission-remember.ts';
-import { claudeUsageToUsage, type ProviderUsage } from './provider-usage.ts';
+import { claudeRateLimitEventToUsage, claudeUsageToUsage, type ProviderUsage } from './provider-usage.ts';
 export { AbortReason, type RecoveryMessage };
 
 /** File extensions that can be converted to readable text by CLI tools. */
@@ -635,6 +635,17 @@ export class ClaudeAgent extends BaseAgent {
    * turn sets it again as Craft passes it (with its 1M suffix).
    */
   private lastProviderUsage: ProviderUsage | null = null;
+  private sdkUsageUnavailable = false;
+
+  /**
+   * Plan usage from the SDK's `rate_limit_event` (sent with replies; carries every unified window).
+   * Works with Craft's OAuth token, which cannot read `/usage` (no profile scope).
+   */
+  private observeRateLimitEvent(message: unknown): void {
+    if ((message as { type?: string } | undefined)?.type !== 'rate_limit_event') return;
+    const usage = claudeRateLimitEventToUsage((message as { rate_limit_info?: unknown }).rate_limit_info);
+    if (usage) this.lastProviderUsage = usage;
+  }
 
   /**
    * Claude plan usage (5-hour / weekly windows) from the live query, as `/usage` shows it. Null for
@@ -642,14 +653,17 @@ export class ClaudeAgent extends BaseAgent {
    */
   async getProviderUsage(): Promise<ProviderUsage | null> {
     const live = this.currentQuery;
-    if (!live) return this.lastProviderUsage;
+    if (!live || this.sdkUsageUnavailable) return this.lastProviderUsage;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const response = await Promise.race([
         live.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }),
         new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), 10_000); }),
       ]);
-      if (response) this.lastProviderUsage = claudeUsageToUsage(response);
+      // Only with a profile-scoped login; Craft's OAuth token reports rate_limits_available=false.
+      const fromUsage = response ? claudeUsageToUsage(response) : null;
+      if (fromUsage) this.lastProviderUsage = fromUsage;
+      else if (response) this.sdkUsageUnavailable = true; // rely on rate_limit_event from now on
     } catch (error) {
       debug(`[usage] Could not read Claude plan usage: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
@@ -796,6 +810,7 @@ export class ClaudeAgent extends BaseAgent {
         while (true) {
           const { done, value } = await iterator.next();
           if (done) break;
+          this.observeRateLimitEvent(value);
           // A newer query took over: this one's leftover messages belong to no turn.
           if (this.persistentIterator !== iterator) continue;
           if (this.stoppedTurn) {

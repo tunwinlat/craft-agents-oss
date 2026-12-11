@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { claudeUsageToUsage, codexRateLimitsToUsage, usageWindowLabel } from '../provider-usage.ts';
+import { claudeRateLimitEventToUsage, claudeUsageToUsage, codexRateLimitsToUsage, usageWindowLabel } from '../provider-usage.ts';
 
 test('labels usage windows by length', () => {
   expect([300, 10080, 1440, 90, null].map(m => usageWindowLabel(m, 'Limit'))).toEqual(['5h', 'Week', '1d', '90m', 'Limit']);
@@ -29,4 +29,24 @@ test('maps Claude plan usage; API-key sessions have none', () => {
     ],
   });
   expect(claudeUsageToUsage({ rate_limits_available: false, rate_limits: null })).toBeNull();
+});
+
+test('maps the Claude rate_limit_event (live shape: fractions, epoch seconds, every window)', () => {
+  expect(claudeRateLimitEventToUsage({
+    status: 'allowed', resetsAt: 1796980200, rateLimitType: 'five_hour', overageStatus: 'rejected',
+    unifiedWindows: {
+      five_hour: { utilization: 0.28, resetsAt: 1796980200, status: 'allowed' },
+      seven_day: { utilization: 0.11, resetsAt: 1797246000, status: 'allowed' },
+    },
+  }, 1)).toEqual({
+    provider: 'anthropic', providerName: 'Claude', limited: false, updatedAt: 1,
+    windows: [
+      { id: 'five_hour', label: '5h', usedPercent: 28, resetsAt: 1796980200000 },
+      { id: 'seven_day', label: 'Week', usedPercent: 11, resetsAt: 1797246000000 },
+    ],
+  });
+  // Older events without unifiedWindows still give the window they describe.
+  expect(claudeRateLimitEventToUsage({ status: 'rejected', rateLimitType: 'seven_day', utilization: 1, resetsAt: 10 })?.windows)
+    .toEqual([{ id: 'seven_day', label: 'Week', usedPercent: 100, resetsAt: 10000 }]);
+  expect(claudeRateLimitEventToUsage({ status: 'rejected', rateLimitType: 'seven_day', utilization: 1 })?.limited).toBe(true);
 });
