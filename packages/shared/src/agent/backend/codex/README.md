@@ -1,6 +1,12 @@
 # Native Codex offline fixture turn runner
 
-This is a backend-only pilot. It is not registered with any Craft session, connection, login profile, or service. It must only run on private, synthetic fixtures; it cannot reach a model service or produce a real model answer in this configuration.
+The offline fixture runner is not registered with any Craft session, connection, login profile, or service. It must only run on private, synthetic fixtures; it cannot reach a model service or produce a real model answer in this configuration.
+
+## Craft session adapter
+
+`NativeCodexAgent` accepts only a host-injected opener. Import `setNativeCodexSessionRuntime` from `@craft-agent/shared/agent/codex` and supply `(options: { resumeThreadId?: string; workspaceRootPath: string; workingDirectory?: string }) => Promise<CodexReadOnlyTurn>`, or pass `undefined` to remove it. `isNativeCodexRuntimeConfigured()` checks only whether one is registered; for a workspace denial the opener can throw `NativeCodexWorkspaceUnavailableError`, which produces a fixed user-facing message. The host must independently authorize the workspace and attest the read-only policy. Neither fixture runner below is a general-workspace runtime.
+
+The adapter passes only the user text to `run` and forwards the bounded stream in one Craft session. No attachments, injected skills or host context, MCP/config, privilege elevation, branching, steering, or auxiliary model calls. A native thread ID is stored as `codex:<threadId>` through `onSdkSessionIdUpdate`; untagged SDK IDs are never resumed. The opener must resume an exact supplied ID or fail. The adapter verifies the returned ID and never retries resume as a new thread. An opener must finish within its own setup deadline: if Stop happens before it resolves, the adapter ends the chat without running the turn, closes any late handle, and does not admit overlapping opens on that agent while waiting.
 
 ## Caller contract
 

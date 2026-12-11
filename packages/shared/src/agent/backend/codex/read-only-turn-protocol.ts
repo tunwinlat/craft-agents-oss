@@ -52,6 +52,10 @@ export function isPilotThreadId(value: unknown): value is string {
   return typeof value === 'string' && THREAD_ID.test(value);
 }
 
+export function isBoundedCodexPrompt(text: unknown): text is string {
+  return typeof text === 'string' && text.length <= 64 * 1024 && !!text.trim();
+}
+
 function fixtureRoots(value: unknown): boolean {
   return Array.isArray(value) && value.length === 1 && value[0] === PILOT_CWD;
 }
@@ -153,7 +157,7 @@ class ReadOnlyTurn implements CodexReadOnlyTurn {
 
   async run(text: string, emit: Sink, signal?: AbortSignal): Promise<CodexReadOnlyTurnResult> {
     if (this.closed || this.settle) throw new Error('Codex fixture turn is not available');
-    if (typeof text !== 'string' || !text.trim() || text.length > 64 * 1024 || typeof emit !== 'function') {
+    if (!isBoundedCodexPrompt(text) || typeof emit !== 'function') {
       this.close();
       throw new Error('Codex fixture turn requires a bounded text prompt and event sink');
     }
