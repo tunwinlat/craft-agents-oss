@@ -2919,6 +2919,10 @@ export function updateLlmConnection(slug: string, updates: Partial<Omit<LlmConne
     oauthOrganizationUuid: updates.oauthOrganizationUuid !== undefined ? updates.oauthOrganizationUuid : existing.oauthOrganizationUuid,
     oauthOrganizationName: updates.oauthOrganizationName !== undefined ? updates.oauthOrganizationName : existing.oauthOrganizationName,
     oauthProfileVerifiedAt: updates.oauthProfileVerifiedAt !== undefined ? updates.oauthProfileVerifiedAt : existing.oauthProfileVerifiedAt,
+    // Media models (image/video) and their API. Kept unless the update names them, so a media
+    // dialog can clear them (undefined) while unrelated saves (lastUsedAt, the editor) leave them.
+    mediaModels: 'mediaModels' in updates ? updates.mediaModels : existing.mediaModels,
+    mediaApi: 'mediaApi' in updates ? updates.mediaApi : existing.mediaApi,
     // Timestamps
     lastUsedAt: updates.lastUsedAt !== undefined ? updates.lastUsedAt : existing.lastUsedAt,
   };
