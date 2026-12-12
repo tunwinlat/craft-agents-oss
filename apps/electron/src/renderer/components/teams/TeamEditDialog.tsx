@@ -47,6 +47,8 @@ export function TeamEditDialog({
   }), [team])
   const [draft, setDraft] = React.useState(initial)
   const [saving, setSaving] = React.useState(false)
+  // Portal the lead select into the dialog so it layers above the panel (see ProfileEditor)
+  const [selectPortal, setSelectPortal] = React.useState<HTMLDivElement | null>(null)
 
   React.useEffect(() => {
     if (open) setDraft(initial)
@@ -90,6 +92,7 @@ export function TeamEditDialog({
             {t('teams.editTeamDescription', 'The charter tells every profile the team\'s mission and how it works together.')}
           </DialogDescription>
         </DialogHeader>
+        <div ref={setSelectPortal} />
 
         <form
           id="team-edit-form"
@@ -126,7 +129,7 @@ export function TeamEditDialog({
             <Label className="text-label-sm font-medium text-secondary">{t('teams.lead', 'Team lead')}</Label>
             <Select value={draft.lead} onValueChange={(lead) => setDraft(d => ({ ...d, lead }))}>
               <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-              <SelectContent>
+              <SelectContent container={selectPortal}>
                 {team.profiles.map(p => (
                   <SelectItem key={p.id} value={p.id}>{p.icon ? `${p.icon} ` : ''}{p.name}</SelectItem>
                 ))}

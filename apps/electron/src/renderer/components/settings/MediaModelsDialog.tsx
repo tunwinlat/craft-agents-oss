@@ -49,6 +49,7 @@ const key = (m: MediaModelDefinition) => `${m.role}\u0000${m.id}`
  */
 export function MediaModelsDialog({ open, onOpenChange, connection, isDefaultMedia, onSaved }: MediaModelsDialogProps) {
   useRegisterModal(open, () => onOpenChange(false))
+  const [selectPortal, setSelectPortal] = useState<HTMLDivElement | null>(null)
   const [style, setStyle] = useState<MediaApiStyle>('openai')
   const [paths, setPaths] = useState<MediaApiPaths>({})
   const [showPaths, setShowPaths] = useState(false)
@@ -139,6 +140,7 @@ export function MediaModelsDialog({ open, onOpenChange, connection, isDefaultMed
             the chat model list is not affected.
           </DialogDescription>
         </DialogHeader>
+        <div ref={setSelectPortal} />
 
         <div className="flex flex-col gap-5 text-label">
           {/* API style */}
@@ -150,7 +152,7 @@ export function MediaModelsDialog({ open, onOpenChange, connection, isDefaultMed
               </div>
               <Select value={style} onValueChange={(v) => setStyle(v as MediaApiStyle)}>
                 <SelectTrigger className="w-[180px]"><SelectValue /></SelectTrigger>
-                <SelectContent>
+                <SelectContent container={selectPortal}>
                   <SelectItem value="venice">Venice</SelectItem>
                   <SelectItem value="openai">OpenAI compatible</SelectItem>
                 </SelectContent>
@@ -204,7 +206,7 @@ export function MediaModelsDialog({ open, onOpenChange, connection, isDefaultMed
                 onKeyDown={(e) => { if (e.key === 'Enter') addManual() }} className="flex-1" />
               <Select value={manualRole} onValueChange={(v) => setManualRole(v as MediaRole)}>
                 <SelectTrigger className="w-[170px]"><SelectValue /></SelectTrigger>
-                <SelectContent>
+                <SelectContent container={selectPortal}>
                   {MEDIA_ROLES.map(r => <SelectItem key={r} value={r}>{MEDIA_ROLE_LABELS[r]}</SelectItem>)}
                 </SelectContent>
               </Select>

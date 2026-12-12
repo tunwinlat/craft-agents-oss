@@ -126,6 +126,9 @@ export function ProfileEditor({
   const { t } = useTranslation()
   const isCreate = !profile
   const { info, loaded: setupLoaded } = useTeamSetupInfo(workspaceId, open)
+  // Radix Select portals to body (z-dropdown) which sits under the dialog (z-modal); render the
+  // list into a node inside the dialog so it layers above the panel. Callback ref → re-render on attach.
+  const [selectPortal, setSelectPortal] = React.useState<HTMLDivElement | null>(null)
   const original = React.useMemo(() => toDraft(profile), [profile])
   const [draft, setDraft] = React.useState<ProfileDraft>(original)
   const [saving, setSaving] = React.useState(false)
@@ -182,6 +185,8 @@ export function ProfileEditor({
                 : t('teams.editMemberDescription', 'Members take tasks from the lead.')}
           </DialogDescription>
         </DialogHeader>
+        {/* Portal target for in-dialog Select lists (keeps them above the dialog panel) */}
+        <div ref={setSelectPortal} />
 
         <form
           id="team-profile-form"
@@ -226,6 +231,7 @@ export function ProfileEditor({
 
           <ModelFields
             ready={setupLoaded}
+            portalContainer={selectPortal}
             info={info}
             llmConnection={draft.llmConnection}
             model={draft.model}
@@ -312,6 +318,7 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
 /** Connection → model → thinking level. Empty values mean "workspace / connection default". */
 function ModelFields({
   ready,
+  portalContainer,
   info,
   llmConnection,
   model,
@@ -325,6 +332,8 @@ function ModelFields({
   onChange: (patch: Partial<Pick<ProfileDraft, 'llmConnection' | 'model' | 'thinkingLevel'>>) => void
   /** Setup info loaded: until then the selects would reset a value missing from their (empty) options */
   ready: boolean
+  /** Node inside the dialog to portal the select lists into (so they layer above the panel) */
+  portalContainer: HTMLElement | null
 }) {
   const { t } = useTranslation()
   const selectedConnection = llmConnection
@@ -349,7 +358,7 @@ function ModelFields({
           }}
         >
           <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-          <SelectContent>
+          <SelectContent container={portalContainer}>
             <SelectItem value={DEFAULT}>{t('teams.workspaceDefault', 'Workspace default')}</SelectItem>
             {info.connections.map(c => (
               <SelectItem key={c.slug} value={c.slug}>
@@ -368,7 +377,7 @@ function ModelFields({
       <Field label={t('teams.model', 'Model')}>
         <Select value={model || DEFAULT} disabled={!ready} onValueChange={(value) => { if (value && ready) onChange({ model: value === DEFAULT ? '' : value }) }}>
           <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-          <SelectContent>
+          <SelectContent container={portalContainer}>
             <SelectItem value={DEFAULT}>
               {selectedConnection?.defaultModel
                 ? t('teams.defaultModelNamed', 'Default ({{model}})', { model: selectedConnection.defaultModel })
@@ -383,7 +392,7 @@ function ModelFields({
       <Field label={t('teams.thinking', 'Thinking')}>
         <Select value={thinkingLevel || DEFAULT} onValueChange={(value) => { if (value) onChange({ thinkingLevel: value === DEFAULT ? '' : value }) }}>
           <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-          <SelectContent>
+          <SelectContent container={portalContainer}>
             <SelectItem value={DEFAULT}>{t('teams.defaultThinking', 'Default')}</SelectItem>
             {THINKING_LEVELS.map(level => (
               <SelectItem key={level.id} value={level.id}>{t(level.nameKey)}</SelectItem>
