@@ -6,6 +6,7 @@
 import type { ThemeOverrides } from '../config/index'
 import type { LoadedSource } from '../sources/types'
 import type { LoadedSkill } from '../skills/types'
+import type { AgentTeam } from '../teams/types'
 import type { LoadedProject } from '../projects/types'
 import type { LoadedPage } from '../pages/types'
 import type { PrWatchSessionState } from './pr-watch'
@@ -31,6 +32,7 @@ export interface BroadcastEventMap {
   [RPC_CHANNELS.statuses.CHANGED]: [workspaceId: string]
   [RPC_CHANNELS.automations.CHANGED]: [workspaceId: string]
   [RPC_CHANNELS.skills.CHANGED]: [workspaceId: string, skills: LoadedSkill[]]
+  [RPC_CHANNELS.teams.CHANGED]: [workspaceId: string, teams: AgentTeam[]]
   [RPC_CHANNELS.projects.CHANGED]: [workspaceId: string, projects: LoadedProject[]]
   [RPC_CHANNELS.pages.CHANGED]: [workspaceId: string, pages: LoadedPage[]]
   // PR watcher: to the subscribing client only

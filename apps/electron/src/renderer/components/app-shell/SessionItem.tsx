@@ -22,6 +22,7 @@ import type { SessionMeta } from "@/atoms/sessions"
 import { messagingBindingsBySessionAtom } from "@/atoms/messaging"
 import { useAtomValue } from "jotai"
 import { extractLabelId } from "@craft-agent/shared/labels"
+import { TeamRoleBadge } from "@/components/teams/chat/TeamRoleBadge"
 
 /** Messaging bindings are labelled by platform name; the chip itself is neutral (labels are taxonomy, not status). */
 const PLATFORM_LABEL: Record<'telegram' | 'whatsapp', string> = {
@@ -298,8 +299,9 @@ export function SessionItem({
       subtitleLeading={subSessionToggle}
       subtitleTrailing={hasLabels && !needsAttention ? <SessionBadges item={item} hiddenLabels={inheritedLabels} /> : undefined}
       titleSuffix={
-        (projectName || hasMessagingBinding || item.codingMode) ? (
+        (projectName || hasMessagingBinding || item.codingMode || item.team) ? (
           <div className="flex items-center gap-1">
+            {item.team && <TeamRoleBadge workspaceId={item.workspaceId} binding={item.team} />}
             {item.codingMode && (
               <CodeXml className="size-3.5 shrink-0 text-tertiary" aria-label={t("chat.codingMode.label")} />
             )}

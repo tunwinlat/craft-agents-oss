@@ -1,0 +1,162 @@
+/**
+ * TeamEditDialog — edit a team's name, description, icon, lead and charter.
+ * Saves only the fields that changed (a cleared icon is sent as '' to remove it).
+ */
+
+import * as React from 'react'
+import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
+import type { AgentTeam, AgentTeamUpdate } from '@craft-agent/shared/teams/types'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Textarea } from '@/components/ui/textarea'
+import { Label } from '@/components/ui/label'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+
+export function TeamEditDialog({
+  open,
+  onOpenChange,
+  workspaceId,
+  team,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  workspaceId: string
+  team: AgentTeam
+}) {
+  const { t } = useTranslation()
+  const initial = React.useMemo(() => ({
+    name: team.name,
+    description: team.description ?? '',
+    icon: team.icon ?? '',
+    lead: team.lead,
+    charter: team.charter ?? '',
+  }), [team])
+  const [draft, setDraft] = React.useState(initial)
+  const [saving, setSaving] = React.useState(false)
+
+  React.useEffect(() => {
+    if (open) setDraft(initial)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open])
+
+  const canSave = draft.name.trim().length > 0 && !saving
+
+  const save = async () => {
+    if (!canSave) return
+    const update: AgentTeamUpdate = {}
+    if (draft.name.trim() !== initial.name) update.name = draft.name.trim()
+    if (draft.description.trim() !== initial.description) update.description = draft.description.trim()
+    if (draft.icon.trim() !== initial.icon) update.icon = draft.icon.trim()
+    if (draft.lead !== initial.lead) update.lead = draft.lead
+    if (draft.charter !== initial.charter) update.charter = draft.charter
+    if (Object.keys(update).length === 0) { onOpenChange(false); return }
+    setSaving(true)
+    try {
+      const result = await window.electronAPI.saveTeam(workspaceId, team.slug, update)
+      if (!result?.success) throw new Error(result?.error || t('teams.saveFailed', 'Could not save'))
+      toast.success(t('teams.teamSaved', 'Team saved'))
+      onOpenChange(false)
+    } catch (err) {
+      toast.error(t('teams.saveFailed', 'Could not save'), {
+        description: err instanceof Error ? err.message : String(err),
+      })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const leadIsKnown = team.profiles.some(p => p.id === draft.lead)
+
+  return (
+    <Dialog open={open} onOpenChange={(next) => { if (!saving) onOpenChange(next) }}>
+      <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col gap-0 p-0 sm:max-w-xl">
+        <DialogHeader className="px-5 pt-5 pb-3 text-left">
+          <DialogTitle>{t('teams.editTeamTitle', 'Edit team')}</DialogTitle>
+          <DialogDescription>
+            {t('teams.editTeamDescription', 'The charter tells every profile the team\'s mission and how it works together.')}
+          </DialogDescription>
+        </DialogHeader>
+
+        <form
+          id="team-edit-form"
+          className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 pb-5"
+          onSubmit={(e) => { e.preventDefault(); void save() }}
+        >
+          <div className="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-3">
+            <div className="space-y-1.5">
+              <Label className="text-label-sm font-medium text-secondary">{t('teams.icon', 'Icon')}</Label>
+              <Input
+                value={draft.icon}
+                onChange={(e) => setDraft(d => ({ ...d, icon: e.target.value }))}
+                placeholder="🛡️"
+                maxLength={8}
+                className="text-center"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-label-sm font-medium text-secondary">{t('teams.name', 'Name')}</Label>
+              <Input value={draft.name} onChange={(e) => setDraft(d => ({ ...d, name: e.target.value }))} />
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <Label className="text-label-sm font-medium text-secondary">{t('teams.description', 'Description')}</Label>
+            <Input
+              value={draft.description}
+              onChange={(e) => setDraft(d => ({ ...d, description: e.target.value }))}
+              placeholder={t('teams.teamDescriptionPlaceholder', 'What this team does')}
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <Label className="text-label-sm font-medium text-secondary">{t('teams.lead', 'Team lead')}</Label>
+            <Select value={draft.lead} onValueChange={(lead) => setDraft(d => ({ ...d, lead }))}>
+              <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {team.profiles.map(p => (
+                  <SelectItem key={p.id} value={p.id}>{p.icon ? `${p.icon} ` : ''}{p.name}</SelectItem>
+                ))}
+                {!leadIsKnown && draft.lead && (
+                  <SelectItem value={draft.lead}>{draft.lead} ({t('teams.missing', 'missing')})</SelectItem>
+                )}
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div className="space-y-1.5">
+            <Label className="text-label-sm font-medium text-secondary">{t('teams.charter', 'Charter')}</Label>
+            <Textarea
+              value={draft.charter}
+              onChange={(e) => setDraft(d => ({ ...d, charter: e.target.value }))}
+              placeholder={t('teams.charterPlaceholder', 'Mission, how the team works, hand-off norms…')}
+              className="min-h-40 max-h-[50dvh] font-mono text-label-sm md:text-label-sm"
+            />
+          </div>
+        </form>
+
+        <div className="flex justify-end gap-2 border-t border-separator px-5 py-3">
+          <Button type="button" variant="secondary" onClick={() => onOpenChange(false)} disabled={saving}>
+            {t('teams.cancel', 'Cancel')}
+          </Button>
+          <Button type="submit" form="team-edit-form" disabled={!canSave}>
+            {t('teams.save', 'Save')}
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}

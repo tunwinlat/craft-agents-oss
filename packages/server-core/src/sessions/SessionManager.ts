@@ -128,6 +128,13 @@ import { AutomationSystem, createPromptHistoryEntry, appendAutomationHistoryEntr
 import { buildBackendRuntimeSignature, buildRestartRequiredSignature, filterAttachmentsForModelInput } from './runtime-config'
 import { validateArchiveTarget } from './archive-guards'
 import { spawnedSessionOptions, spawnRequestError } from './spawn-options'
+import { loadTeams, validateTeam, getTeamSetupInfo } from '@craft-agent/shared/teams'
+import type { AgentTeam, SessionDelegation, SessionTeamBinding, TeamProfile } from '@craft-agent/shared/teams/types'
+import type { TeamsCapability, TeamDelegationReport, TeamDelegationStarted } from '@craft-agent/session-tools-core'
+import {
+  buildAssignmentMessage, buildChiefContext, buildProfileContext, buildReportMessage, delegationTitle, describeTeams,
+  formatTranscript, isDelegationStalled, leadOf, resolveProfile, resolveTeam, summarize, type SkillRef,
+} from './teams-runtime'
 import { planProjectMove, type ProjectChange, type ProjectMoveNode } from './project-move'
 import { runGit } from '../services/git'
 import { addTurnUsage, branchStartTotals, type BranchParent } from './turn-usage'
@@ -839,6 +846,13 @@ interface ManagedSession {
   mediaSelection?: MediaSelection
   // In the workspace's Private list (hidden elsewhere; the app asks for the workspace PIN)
   isPrivate?: boolean
+  // Agent Teams: the profile this session acts as, and delegation state when another session started it
+  team?: SessionTeamBinding
+  delegation?: SessionDelegation
+  // Agent Teams: fingerprint of the team context last sent (re-sent when it changes)
+  teamContextFingerprint?: string
+  // Agent Teams: the team context this turn carried (resent on an auth retry)
+  turnTeamContext?: string | null
   // Coding mode: lean coding prompt + session-tool profile (fixed once the session has messages)
   codingMode?: boolean
   // Coding mode: PRs pinned to this session (chat-header PR carousel; see pr_bind / pr_unbind)
@@ -2271,6 +2285,11 @@ export class SessionManager implements ISessionManager {
     sessionLog.info(`Setting up ConfigWatcher for workspace: ${workspaceId} (${workspaceRootPath})`)
 
     const callbacks: ConfigWatcherCallbacks = {
+      // Agent Teams: teams/ changed on disk (created by the popup agent or edited in settings)
+      onTeamsChange: (_watcherWorkspaceId, teams) => {
+        sessionLog.info(`Teams changed in ${workspaceRootPath} (${teams.length} teams)`)
+        this.eventSink?.(RPC_CHANNELS.teams.CHANGED, { to: 'workspace', workspaceId }, workspaceId, teams)
+      },
       onSourcesListChange: async (sources: LoadedSource[]) => {
         sessionLog.info(`Sources list changed in ${workspaceRootPath} (${sources.length} sources)`)
         this.broadcastSourcesChanged(workspaceId, sources)
@@ -2615,6 +2634,9 @@ export class SessionManager implements ISessionManager {
       // Load existing sessions from disk off the critical path. Fire-and-forget:
       // it settles sessionsGate (ready) on its own; list handlers await that.
       void this.loadSessionsFromDiskAsync()
+
+      // Agent Teams: report delegated work back to its parent; fail delegations that never report
+      this.startTeamsRuntime()
     } catch (error) {
       this.initGate.markFailed(error)
       // The background load never starts on a fast-path failure, so settle its
@@ -5403,6 +5425,7 @@ export class SessionManager implements ISessionManager {
 
           return { resolved: null, available }
         },
+        teamsFns: this.buildTeamsFns(managed),
         sendAgentMessageFn: (sessionId: string, message: string, attachments?: Array<{ path: string; name?: string }>) =>
           this.deliverAgentMessage(managed, sessionId, message, attachments),
         activateSourceInSessionFn: async (sourceSlug: string) => {
@@ -6744,6 +6767,11 @@ export class SessionManager implements ISessionManager {
     // Get workspace slug before deleting
     const workspaceRootPath = managed.workspace.rootPath
 
+    // Delegated work deleted before it delivered: its parent would otherwise wait for it forever
+    if (managed.delegation?.status === 'running') {
+      this.finishDelegation(managed, 'failed', 'its session was deleted')
+    }
+
     // If processing is in progress, force-abort via Query.close() and wait for cleanup
     if (managed.isProcessing && managed.agent) {
       managed.agent.forceAbort(AbortReason.UserStop)
@@ -7451,7 +7479,11 @@ export class SessionManager implements ISessionManager {
       if (suggestionHint) turnContext.push(suggestionHint)
       // A /compact turn takes no context: text around it would become compaction instructions (a
       // task's spec then goes with the next turn).
-      const sessionContext = isCompactCommand ? null : this.takeTaskSessionContext(managed, _isAuthRetry)
+      const sessionContext = isCompactCommand ? null : [
+        this.takeTeamContext(managed, _isAuthRetry),
+        this.takeTaskSessionContext(managed, _isAuthRetry),
+      ].filter(Boolean).join('\n\n') || null
+      if (!_isAuthRetry) this.markDelegationTurnStarted(managed)
       const chatOptions: ChatOptions = {
         ...(thinkingOverride ? { thinkingOverride } : {}),
         ...(sessionContext ? { sessionContext } : {}),
@@ -9046,10 +9078,398 @@ export class SessionManager implements ISessionManager {
     sessionLog.info(`Session ${sessionId}: ${isPrivate ? 'moved to Private' : 'moved out of Private'}`)
   }
 
-  /** Agent Teams: bind the session to a team's lead (null = chief). Implemented in the teams runtime. */
+  // ============================================
+  // Agent Teams
+  // ============================================
+
+  /**
+   * Bind a session to a team's lead (null = no team: the chief session). Only before the first
+   * message: the lead's connection, model, thinking level and sources are applied, and the
+   * connection locks with the first message.
+   */
   async setSessionTeam(sessionId: string, teamSlug: string | null): Promise<Session> {
-    void teamSlug
-    throw new Error(`setSessionTeam not implemented yet (session ${sessionId})`)
+    const managed = this.sessions.get(sessionId)
+    if (!managed) throw new Error(`Session ${sessionId} not found`)
+    await this.ensureMessagesLoaded(managed)
+    if (managed.messages.length > 0 || hasConversationStarted(managed)) {
+      throw new Error('The team is fixed once the conversation starts. Start a new session to talk to another team.')
+    }
+    if (!teamSlug) {
+      managed.team = undefined
+      managed.teamContextFingerprint = undefined
+      this.persistSession(managed)
+      this.sendEvent({ type: 'session_metadata_changed', sessionId, changes: { team: undefined } }, managed.workspace.id)
+      return managedToSession(managed)
+    }
+    const team = loadTeams(managed.workspace.rootPath).find(t => t.slug === teamSlug)
+    if (!team) throw new Error(`Team "${teamSlug}" not found`)
+    const lead = leadOf(team)
+    if (!lead) throw new Error(`Team "${team.name}" has no lead profile`)
+    await this.applyProfileSettings(managed, lead)
+    managed.team = { teamSlug: team.slug, profileId: lead.id }
+    managed.teamContextFingerprint = undefined
+    this.persistSession(managed)
+    this.sendEvent({ type: 'session_metadata_changed', sessionId, changes: {
+      team: managed.team, llmConnection: managed.llmConnection, model: managed.model,
+      thinkingLevel: managed.thinkingLevel, enabledSourceSlugs: managed.enabledSourceSlugs,
+    } }, managed.workspace.id)
+    sessionLog.info(`Session ${sessionId}: talking to ${lead.name} (${team.name})`)
+    return managedToSession(managed)
+  }
+
+  /** A profile's connection, model, thinking level and sources on a session that hasn't started. */
+  private async applyProfileSettings(managed: ManagedSession, profile: TeamProfile): Promise<void> {
+    const connection = profile.llmConnection ? getLlmConnection(profile.llmConnection) : null
+    if (connection && connection.slug !== managed.llmConnection) {
+      await this.setSessionConnection(managed.id, connection.slug)
+    }
+    if (profile.model && (connection || !profile.llmConnection)) {
+      await this.updateSessionModel(managed.id, managed.workspace.id, profile.model)
+    }
+    if (profile.thinkingLevel) this.setSessionThinkingLevel(managed.id, profile.thinkingLevel)
+    const sources = this.existingSourceSlugs(managed.workspace.rootPath, profile.sources)
+    if (sources.length > 0) await this.setSessionSources(managed.id, sources)
+  }
+
+  private existingSourceSlugs(workspaceRoot: string, slugs: string[] | undefined): string[] {
+    if (!slugs?.length) return []
+    try {
+      const known = new Set(loadWorkspaceSources(workspaceRoot).map(src => src.config.slug))
+      return slugs.filter(slug => known.has(slug))
+    } catch {
+      return []
+    }
+  }
+
+  private loadTeamsSafe(workspaceRoot: string): AgentTeam[] {
+    try {
+      return loadTeams(workspaceRoot)
+    } catch (e) {
+      sessionLog.warn('[teams] Could not load teams:', e)
+      return []
+    }
+  }
+
+  /**
+   * The team context a session sends with this turn: its profile (team sessions and delegated
+   * members) or, for a chief session in a workspace with teams, the list of teams. Sent once and
+   * again whenever it changes (`teamContextFingerprint`); an auth retry re-sends what the rejected
+   * attempt carried. `null` = nothing to send.
+   */
+  private takeTeamContext(managed: ManagedSession, authRetry?: boolean): string | null {
+    if (authRetry) return managed.turnTeamContext ?? null
+    managed.turnTeamContext = null
+    if (managed.hidden || managed.systemPromptPreset === 'mini') return null
+    const root = managed.workspace.rootPath
+    const teams = this.loadTeamsSafe(root)
+    let context: string | null = null
+    if (managed.team) {
+      const team = teams.find(t => t.slug === managed.team!.teamSlug)
+      const profile = team?.profiles.find(p => p.id === managed.team!.profileId)
+      if (team && profile) {
+        const parent = managed.delegation && managed.parentSessionId ? this.sessions.get(managed.parentSessionId) : undefined
+        context = buildProfileContext({
+          team,
+          profile,
+          skills: this.profileSkills(root, profile),
+          assignedBy: parent ? { sessionId: parent.id, name: parent.name ?? parent.id } : undefined,
+        })
+      }
+    } else if (teams.length > 0 && !managed.triggeredBy) {
+      context = buildChiefContext(teams)
+    }
+    if (!context) return null
+    const fingerprint = createHash('sha256').update(context).digest('hex').slice(0, 16)
+    if (managed.teamContextFingerprint === fingerprint) return null
+    managed.teamContextFingerprint = fingerprint
+    managed.turnTeamContext = context
+    this.persistSession(managed)
+    return context
+  }
+
+  private profileSkills(workspaceRoot: string, profile: TeamProfile): SkillRef[] {
+    if (!profile.skills.length) return []
+    try {
+      const wanted = new Set(profile.skills)
+      return loadAllSkills(workspaceRoot)
+        .filter(skill => wanted.has(skill.slug))
+        .map(skill => ({ slug: skill.slug, name: skill.metadata.name, description: skill.metadata.description, path: join(skill.path, 'SKILL.md') }))
+    } catch {
+      return []
+    }
+  }
+
+  /** The team tools for one session (list/assign/delegate/handover/check/read). */
+  private buildTeamsFns(managed: ManagedSession): TeamsCapability {
+    const root = () => managed.workspace.rootPath
+    return {
+      listTeams: async () => describeTeams(this.loadTeamsSafe(root())),
+      setupInfo: async () => JSON.stringify(getTeamSetupInfo(root()), null, 2),
+      validate: async (team) => validateTeam(root(), team),
+      assignTeam: async ({ team: ref, task, title, permissionMode }) => {
+        const team = resolveTeam(this.loadTeamsSafe(root()), ref)
+        if (!team) throw new Error(`No team matches "${ref}". Use list_teams to see the teams.`)
+        const lead = leadOf(team)
+        if (!lead) throw new Error(`Team "${team.name}" has no lead profile.`)
+        return this.startDelegation(managed, managed, { team, profile: lead, kind: 'team', task, title, permissionMode })
+      },
+      delegateToMember: async ({ member, task, title, permissionMode }) => {
+        if (!managed.team) throw new Error('delegate_to_member is for team sessions. Use assign_team to give work to a team.')
+        const team = this.loadTeamsSafe(root()).find(t => t.slug === managed.team!.teamSlug)
+        if (!team) throw new Error(`This session's team "${managed.team.teamSlug}" no longer exists.`)
+        const profile = resolveProfile(team, member)
+        if (!profile) throw new Error(`No member of ${team.name} matches "${member}". Members: ${team.profiles.filter(p => p.id !== managed.team!.profileId).map(p => `"${p.id}" (${p.role})`).join(', ')}`)
+        if (profile.id === managed.team.profileId) throw new Error('That is your own profile; do the work yourself or pick another member.')
+        return this.startDelegation(managed, managed, { team, profile, kind: 'member', task, title, permissionMode })
+      },
+      handoverToTeam: async ({ team: ref, task, summary, title, permissionMode }) => {
+        const team = resolveTeam(this.loadTeamsSafe(root()), ref)
+        if (!team) throw new Error(`No team matches "${ref}". Use list_teams to see the teams.`)
+        const lead = leadOf(team)
+        if (!lead) throw new Error(`Team "${team.name}" has no lead profile.`)
+        // The next team reports to whoever assigned this one (the chief), else to this session
+        const chief = managed.delegation && managed.parentSessionId ? this.sessions.get(managed.parentSessionId) : undefined
+        const started = await this.startDelegation(chief ?? managed, managed, { team, profile: lead, kind: 'handover', task, summary, title, permissionMode })
+        // Tell the chief right away, so the new team's result isn't a surprise
+        if (chief) {
+          const fromTeam = managed.team ? this.loadTeamsSafe(root()).find(t => t.slug === managed.team!.teamSlug) : undefined
+          const fromProfile = fromTeam?.profiles.find(p => p.id === managed.team!.profileId)
+          const notice = [
+            `[Team update — handed over] ${fromProfile ? `${fromProfile.name} (${fromProfile.role}, ${fromTeam!.name})` : `Session "${managed.name ?? managed.id}"`} handed the work you assigned over to ${started.teamName}: ${started.profileName} is now working on "${delegationTitle(title, task)}" in session ${started.sessionId}.`,
+            'Its result will be reported here like any assignment of yours; nothing to do until then.',
+          ].join('\n')
+          this.admitMessage(chief.id, notice).catch(error => sessionLog.warn(`[teams] Could not notify ${chief.id} of the handover:`, error))
+        }
+        return started
+      },
+      checkDelegations: async () => {
+        this.checkStalledDelegations()
+        return this.delegationReports(managed.id)
+      },
+      readSession: async ({ sessionId, limit }) => {
+        const target = this.sessions.get(sessionId)
+        if (!target || target.workspace.id !== managed.workspace.id) throw new Error(`Session ${sessionId} not found in this workspace.`)
+        if (target.isPrivate && !managed.isPrivate) throw new Error('That session is private and can only be read from inside the Private list.')
+        await this.ensureMessagesLoaded(target)
+        return formatTranscript(target.name ?? target.id, target.messages as never[], limit ?? 40)
+      },
+    }
+  }
+
+  /**
+   * Start a session acting as `profile`, as a sub-session of `parent`, and give it the task. Its
+   * results (and failures) are reported back to `parent` (see onDelegatedTurnEnded). `caller` is the
+   * session using the tool: its permission mode is the ceiling, except in Ask mode where a looser
+   * mode was approved by the user (pre-tool-use prompt).
+   */
+  private async startDelegation(
+    parent: ManagedSession,
+    caller: ManagedSession,
+    req: { team: AgentTeam; profile: TeamProfile; kind: SessionDelegation['kind']; task: string; title?: string; summary?: string; permissionMode?: string },
+  ): Promise<TeamDelegationStarted> {
+    const { team, profile } = req
+    const callerMode = getPermissionMode(caller.id)
+    const requested = parsePermissionMode(req.permissionMode ?? '') ?? undefined
+    let permissionMode: PermissionMode
+    let permissionNote: string | undefined
+    if (requested && callerMode === 'ask') {
+      permissionMode = requested
+    } else {
+      permissionMode = clampPermissionMode(requested ?? callerMode, callerMode)
+      if (requested && permissionMode !== requested) {
+        permissionNote = `Requested permission mode ${requested} was lowered to ${permissionMode} (yours). Only an Ask-mode session can ask the user for a looser one.`
+      }
+    }
+
+    const connection = profile.llmConnection ? getLlmConnection(profile.llmConnection) : null
+    const title = delegationTitle(req.title, req.task)
+    const now = Date.now()
+    const created = await this.createSession(parent.workspace.id, {
+      name: `${profile.name}: ${title}`,
+      ...(connection ? { llmConnection: connection.slug } : {}),
+      ...(profile.model && (connection || !profile.llmConnection) ? { model: profile.model } : {}),
+      thinkingLevel: profile.thinkingLevel ?? parent.thinkingLevel,
+      enabledSourceSlugs: this.existingSourceSlugs(parent.workspace.rootPath, profile.sources),
+      permissionMode,
+      workingDirectory: parent.workingDirectory,
+      parentSessionId: parent.id,
+      unattended: !isAttendedSession(parent) || undefined,
+    })
+    const child = this.sessions.get(created.id)
+    if (!child) throw new Error('The team session could not be created.')
+    child.team = { teamSlug: team.slug, profileId: profile.id }
+    child.delegation = { kind: req.kind, title, task: req.task, status: 'running', startedAt: now, updatedAt: now }
+    // Work started from a private session stays private
+    if (parent.isPrivate) child.isPrivate = true
+    this.persistSession(child)
+    this.sendEvent({ type: 'session_metadata_changed', sessionId: child.id, changes: {
+      team: child.team, delegation: child.delegation, ...(child.isPrivate ? { isPrivate: true } : {}),
+    } }, child.workspace.id)
+
+    const callerProfile = caller.team ? this.loadTeamsSafe(caller.workspace.rootPath).find(t => t.slug === caller.team!.teamSlug) : undefined
+    const message = buildAssignmentMessage({
+      kind: req.kind,
+      from: {
+        sessionId: parent.id,
+        name: caller.name ?? caller.id,
+        role: callerProfile?.profiles.find(p => p.id === caller.team!.profileId)?.role,
+        teamName: callerProfile?.name,
+      },
+      task: req.task,
+      summary: req.summary,
+    })
+    this.sendMessage(child.id, message).catch(error => {
+      sessionLog.error(`[teams] Could not start ${child.id}:`, error)
+      this.finishDelegation(child, 'failed', `it could not start: ${error instanceof Error ? error.message : String(error)}`)
+    })
+    sessionLog.info(`[teams] ${caller.id} → ${profile.name} (${team.name}) in ${child.id} [${req.kind}, ${permissionMode}]`)
+
+    return {
+      sessionId: child.id,
+      sessionName: child.name ?? child.id,
+      teamName: team.name,
+      profileName: profile.name,
+      role: profile.role,
+      model: child.model,
+      permissionMode,
+      ...(permissionNote ? { permissionNote } : {}),
+    }
+  }
+
+  /** Delegations started from a session, oldest first. */
+  private delegationReports(parentId: string): TeamDelegationReport[] {
+    const teams = new Map<string, AgentTeam[]>()
+    const reports: TeamDelegationReport[] = []
+    for (const child of this.sessions.values()) {
+      if (child.parentSessionId !== parentId || !child.delegation) continue
+      const root = child.workspace.rootPath
+      if (!teams.has(root)) teams.set(root, this.loadTeamsSafe(root))
+      const team = teams.get(root)!.find(t => t.slug === child.team?.teamSlug)
+      const profile = team?.profiles.find(p => p.id === child.team?.profileId)
+      reports.push({
+        sessionId: child.id,
+        title: child.delegation.title,
+        teamName: team?.name ?? child.team?.teamSlug ?? '',
+        profileName: profile?.name ?? child.team?.profileId ?? '',
+        role: profile?.role ?? '',
+        kind: child.delegation.kind,
+        status: child.delegation.status,
+        working: child.isProcessing,
+        startedAt: child.delegation.startedAt,
+        updatedAt: child.delegation.updatedAt,
+        ...(child.delegation.summary ? { summary: child.delegation.summary } : {}),
+      })
+    }
+    return reports.sort((a, b) => a.startedAt - b.startedAt)
+  }
+
+  private hasRunningDelegations(sessionId: string): boolean {
+    for (const child of this.sessions.values()) {
+      if (child.parentSessionId === sessionId && child.delegation?.status === 'running') return true
+    }
+    return false
+  }
+
+  /**
+   * A delegated session finished a turn: deliver its final message to the parent (which wakes it),
+   * or report the failure. A session still waiting on its own delegations (a lead whose members are
+   * working) or on background work isn't finished yet.
+   */
+  private onDelegatedTurnEnded(evt: SessionCompletionEvent): void {
+    const child = this.sessions.get(evt.sessionId)
+    if (!child?.delegation || !child.parentSessionId || child.delegation.status !== 'running') return
+    if (evt.backgroundWorkRunning) return
+    if (evt.reason === 'complete' && this.hasRunningDelegations(child.id)) {
+      child.delegation = { ...child.delegation, updatedAt: Date.now() }
+      this.persistSession(child)
+      return
+    }
+    // This turn's error, if it ended with one (after the last message it was sent)
+    const lastUserIndex = child.messages.map(m => m.role).lastIndexOf('user')
+    const turnError = child.messages.slice(lastUserIndex + 1).reverse().find(m => m.role === 'error')?.content
+    if (evt.reason === 'complete' && evt.finalText?.trim()) {
+      this.finishDelegation(child, 'delivered', evt.finalText)
+    } else if (evt.reason === 'complete') {
+      // A turn can "complete" with nothing but an error (an unknown model, an API failure)
+      this.finishDelegation(child, 'failed', summarize(turnError, 300) ?? 'it ended without producing a result')
+    } else if (evt.reason === 'interrupted') {
+      this.finishDelegation(child, 'stopped')
+    } else {
+      this.finishDelegation(child, 'failed', evt.reason === 'timeout' ? 'the turn timed out' : summarize(turnError, 300) ?? 'the session ended with an error')
+    }
+  }
+
+  /** Record how delegated work ended and tell the parent (unless it is gone). */
+  private finishDelegation(child: ManagedSession, outcome: 'delivered' | 'failed' | 'stopped', text?: string): void {
+    if (!child.delegation) return
+    child.delegation = {
+      ...child.delegation,
+      status: outcome,
+      updatedAt: Date.now(),
+      summary: outcome === 'delivered' ? summarize(text) : outcome === 'failed' ? `Failed: ${text ?? 'unknown reason'}` : 'Stopped',
+    }
+    this.persistSession(child)
+    this.sendEvent({ type: 'session_metadata_changed', sessionId: child.id, changes: { delegation: child.delegation } }, child.workspace.id)
+    const parent = child.parentSessionId ? this.sessions.get(child.parentSessionId) : undefined
+    if (!parent) return
+    const team = this.loadTeamsSafe(child.workspace.rootPath).find(t => t.slug === child.team?.teamSlug)
+    const profile = team?.profiles.find(p => p.id === child.team?.profileId)
+    const report = buildReportMessage({
+      sessionId: child.id,
+      sessionName: child.name ?? child.id,
+      profileName: profile?.name ?? child.team?.profileId ?? 'Team member',
+      role: profile?.role ?? 'team member',
+      teamName: team?.name ?? child.team?.teamSlug ?? 'team',
+      title: child.delegation.title,
+      outcome,
+      text,
+    })
+    sessionLog.info(`[teams] ${child.id} ${outcome} → reporting to ${parent.id}`)
+    this.admitMessage(parent.id, report).catch(error => {
+      sessionLog.warn(`[teams] Could not report ${child.id} to ${parent.id}:`, error)
+    })
+  }
+
+  /**
+   * Delegations still marked running whose session sits idle with nothing queued (and no running
+   * delegations of its own) — the completion that reports them never came: a crash, a server
+   * restart, a lost event. Fail them so their parent isn't left waiting forever.
+   */
+  private checkStalledDelegations(): void {
+    const now = Date.now()
+    for (const managed of this.sessions.values()) {
+      if (!managed.delegation || managed.delegation.status !== 'running') continue
+      if (this.hasRunningDelegations(managed.id)) continue
+      if (isDelegationStalled({ delegation: managed.delegation, isProcessing: managed.isProcessing, queuedMessages: managed.messageQueue.length, now })) {
+        this.finishDelegation(managed, 'failed', 'it stopped without delivering a result (no activity, nothing queued — e.g. a crash or a server restart)')
+      }
+    }
+  }
+
+  private teamsWatchdog: ReturnType<typeof setInterval> | null = null
+  private teamsCompletionUnsubscribe: (() => void) | null = null
+
+  /** Report-back on delegated turns, and the watchdog for delegations that never report. */
+  private startTeamsRuntime(): void {
+    if (this.teamsCompletionUnsubscribe) return
+    this.teamsCompletionUnsubscribe = this.onSessionComplete(evt => {
+      try { this.onDelegatedTurnEnded(evt) } catch (e) { sessionLog.error('[teams] report-back failed:', e) }
+    })
+    this.teamsWatchdog = setInterval(() => {
+      try { this.checkStalledDelegations() } catch (e) { sessionLog.error('[teams] watchdog failed:', e) }
+    }, 60_000)
+    ;(this.teamsWatchdog as { unref?: () => void }).unref?.()
+  }
+
+  /** Delegated work's session turned to a new turn: it is running again (its next result is reported). */
+  private markDelegationTurnStarted(managed: ManagedSession): void {
+    if (!managed.delegation) return
+    const wasRunning = managed.delegation.status === 'running'
+    managed.delegation = { ...managed.delegation, status: 'running', updatedAt: Date.now(), ...(wasRunning ? {} : { summary: undefined }) }
+    this.persistSession(managed)
+    if (!wasRunning) {
+      this.sendEvent({ type: 'session_metadata_changed', sessionId: managed.id, changes: { delegation: managed.delegation } }, managed.workspace.id)
+    }
   }
 
   /** Private sessions were turned off for a workspace: move its private sessions back. */

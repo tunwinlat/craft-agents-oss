@@ -22,6 +22,7 @@ import { handleConfigValidate } from './handlers/config-validate.ts';
 import { handleSkillValidate } from './handlers/skill-validate.ts';
 import { handleMermaidValidate } from './handlers/mermaid-validate.ts';
 import { handleEditImage, handleGenerateImage, handleGenerateVideo, handleListMediaModels } from './handlers/media.ts';
+import { handleAssignTeam, handleCheckDelegations, handleDelegateToMember, handleHandoverToTeam, handleListTeams, handleReadSession, handleTeamSetupInfo, handleTeamValidate } from './handlers/teams.ts';
 import { handleSourceTest } from './handlers/source-test.ts';
 import {
   handleSourceOAuthTrigger,
@@ -101,6 +102,39 @@ export const EditImageSchema = z.object({
   image: z.string().optional().describe('Absolute path of the image to edit (a generated image or an attachment). Omit to edit the most recent generated image.'),
   model: z.string().optional().describe('Image-edit model ID (see list_media_models)'),
   options: MediaOptionsSchema,
+});
+
+const TeamPermissionModeSchema = z.enum(['safe', 'ask', 'guarded', 'allow-all']).optional()
+  .describe('Permission mode for the team\'s session. Defaults to yours. Looser than yours is allowed only in Ask mode, where the user is asked to approve it; otherwise it is lowered to yours.');
+
+export const ListTeamsSchema = z.object({});
+export const TeamSetupInfoSchema = z.object({});
+export const TeamValidateSchema = z.object({
+  team: z.string().describe('Team slug (folder name under teams/)'),
+});
+export const AssignTeamSchema = z.object({
+  team: z.string().describe('Team slug or name (see list_teams)'),
+  task: z.string().describe('The assignment: goal, context, constraints, what to deliver. The team starts with only this, so include everything it needs.'),
+  title: z.string().optional().describe('Short title for the activity list (≤ 60 chars)'),
+  permissionMode: TeamPermissionModeSchema,
+});
+export const DelegateToMemberSchema = z.object({
+  member: z.string().describe('Profile id or name of a member of your team (see your team profile)'),
+  task: z.string().describe('The assignment: goal, context, inputs, expected deliverable. The member starts with only this.'),
+  title: z.string().optional().describe('Short title for the activity list (≤ 60 chars)'),
+  permissionMode: TeamPermissionModeSchema,
+});
+export const HandoverToTeamSchema = z.object({
+  team: z.string().describe('Team slug or name to hand the work to (see list_teams)'),
+  summary: z.string().describe('What has been done so far, decisions, files and where things are — everything the next team needs'),
+  task: z.string().describe('What the next team should do now'),
+  title: z.string().optional().describe('Short title for the activity list (≤ 60 chars)'),
+  permissionMode: TeamPermissionModeSchema,
+});
+export const CheckDelegationsSchema = z.object({});
+export const ReadSessionSchema = z.object({
+  sessionId: z.string().describe('Session id (from assign_team/delegate_to_member, check_delegations or list_sessions)'),
+  limit: z.number().int().min(1).max(200).optional().describe('How many of the latest messages to return (default 40)'),
 });
 
 export const GenerateVideoSchema = z.object({
@@ -462,6 +496,14 @@ Checks:
 The image is saved in the session's data folder; include the returned image-preview block in your reply so the user sees it.`,
   edit_image: `Edit an image with the user's image-edit model: pass the change as the prompt. Omit "image" to edit the most recent generated image (so "make it daytime" works right after generate_image), or pass the path of another image or attachment.
 Include the returned image-preview block in your reply.`,
+  list_teams: `List the workspace's agent teams: each team's lead and members with their roles, expertise and models. Use it before assign_team or handover_to_team.`,
+  team_setup_info: `What team profiles can use in this workspace: LLM connections with their model ids (and the workspace default), sources, and skills. Use it when creating or editing a team so profiles only reference things that exist.`,
+  team_validate: `Validate a team's files (teams/{slug}/TEAM.md and profiles/*.md): required fields, the lead, connections, models, sources and skills. Fix every error it reports.`,
+  assign_team: `Give a task to an agent team. Starts the team's lead in its own session (a sub-session of this one) with the task; the lead can involve its members. Returns immediately — the team's result arrives later as a message in this conversation and wakes you, and so does a failure. Several teams can work in parallel. Follow progress with check_delegations, steer with send_agent_message, read the team's conversation with read_session.`,
+  delegate_to_member: `(Team leads) Give a task to a member of your team. The member works in its own session (a sub-session of yours) with its own model, sources and skills. Returns immediately; the member's result arrives later as a message here and wakes you, and so does a failure. Delegate independent pieces in parallel; use check_delegations to see who is still working or has failed.`,
+  handover_to_team: `Hand the current work over to another agent team: starts that team's lead with your summary and the next task. The new team reports back to the session that assigned you (the chief) when there is one, otherwise to this session.`,
+  check_delegations: `Status of everything this session delegated (assign_team, delegate_to_member, handover_to_team): running, delivered, failed or stopped, whether it is working right now, and result or failure summaries. Use it when waiting on results, and to catch work that stopped without delivering — failed work will never report back, so retry or reassign it.`,
+  read_session: `Read another session's conversation (latest messages, final answers and tool steps in short form) — for example a team's session, or work to continue from. Private sessions can't be read from outside the Private list.`,
   generate_video: `Generate a video with the user's video models and wait until it is ready (usually 1–5 minutes). With "image" (a path, or "last" for the most recent generated image) it animates that image (image→video); without it, text→video. Describe motion and camera in the prompt; set duration etc. in options.
 Include the returned video-preview block in your reply.`,
   mermaid_validate: `Validate Mermaid diagram syntax before outputting.
@@ -841,6 +883,15 @@ export const SESSION_TOOL_DEFS: SessionToolDef[] = [
   { name: 'generate_image', description: TOOL_DESCRIPTIONS.generate_image, inputSchema: GenerateImageSchema, executionMode: 'registry', safeMode: 'block', handler: handleGenerateImage },
   { name: 'edit_image', description: TOOL_DESCRIPTIONS.edit_image, inputSchema: EditImageSchema, executionMode: 'registry', safeMode: 'block', handler: handleEditImage },
   { name: 'generate_video', description: TOOL_DESCRIPTIONS.generate_video, inputSchema: GenerateVideoSchema, executionMode: 'registry', safeMode: 'block', handler: handleGenerateVideo },
+  // Agent Teams
+  { name: 'list_teams', description: TOOL_DESCRIPTIONS.list_teams, inputSchema: ListTeamsSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, handler: handleListTeams },
+  { name: 'team_setup_info', description: TOOL_DESCRIPTIONS.team_setup_info, inputSchema: TeamSetupInfoSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, handler: handleTeamSetupInfo },
+  { name: 'team_validate', description: TOOL_DESCRIPTIONS.team_validate, inputSchema: TeamValidateSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, handler: handleTeamValidate },
+  { name: 'assign_team', description: TOOL_DESCRIPTIONS.assign_team, inputSchema: AssignTeamSchema, executionMode: 'registry', safeMode: 'block', handler: handleAssignTeam },
+  { name: 'delegate_to_member', description: TOOL_DESCRIPTIONS.delegate_to_member, inputSchema: DelegateToMemberSchema, executionMode: 'registry', safeMode: 'block', handler: handleDelegateToMember },
+  { name: 'handover_to_team', description: TOOL_DESCRIPTIONS.handover_to_team, inputSchema: HandoverToTeamSchema, executionMode: 'registry', safeMode: 'block', handler: handleHandoverToTeam },
+  { name: 'check_delegations', description: TOOL_DESCRIPTIONS.check_delegations, inputSchema: CheckDelegationsSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, handler: handleCheckDelegations },
+  { name: 'read_session', description: TOOL_DESCRIPTIONS.read_session, inputSchema: ReadSessionSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, handler: handleReadSession },
   { name: 'mermaid_validate', description: TOOL_DESCRIPTIONS.mermaid_validate, inputSchema: MermaidValidateSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, handler: handleMermaidValidate },
   { name: 'source_test', description: TOOL_DESCRIPTIONS.source_test, inputSchema: SourceTestSchema, executionMode: 'registry', safeMode: 'allow', handler: handleSourceTest },
   { name: 'source_oauth_trigger', description: TOOL_DESCRIPTIONS.source_oauth_trigger, inputSchema: SourceOAuthTriggerSchema, executionMode: 'registry', safeMode: 'block', handler: handleSourceOAuthTrigger },

@@ -1059,6 +1059,29 @@ export function shouldPromptInAskMode(
     };
   }
 
+  // --- Agent Teams: starting a team with a looser permission mode than Ask needs approval ---
+  const teamTool = /^mcp__session__(assign_team|delegate_to_member|handover_to_team)$/.exec(toolName)?.[1];
+  if (teamTool) {
+    const requested = input.permissionMode;
+    if (requested !== 'guarded' && requested !== 'allow-all') return null;
+    const rememberKey = `teams:escalate:${requested}`;
+    if (permissionManager.isCommandWhitelisted(rememberKey)) {
+      onDebug?.(`Auto-allowing ${teamTool} in ${requested} (previously approved)`);
+      return null;
+    }
+    const who = typeof input.team === 'string' ? `the ${input.team} team`
+      : typeof input.member === 'string' ? input.member : 'the team';
+    const modeName = requested === 'allow-all' ? 'Execute' : 'Guarded';
+    const task = typeof input.task === 'string' ? input.task : '';
+    return {
+      promptType: 'api_mutation',
+      description: `Start ${who} in ${modeName} mode: ${(typeof input.title === 'string' && input.title) || task.slice(0, 160)}`,
+      command: task.slice(0, 500),
+      reason: `${modeName} lets it run tools without asking you`,
+      remember: { kind: 'command', key: rememberKey },
+    };
+  }
+
   // --- File writes ---
   if (FILE_WRITE_TOOLS.has(toolName)) {
     const filePath = (input.file_path as string) || (input.notebook_path as string) || 'unknown';

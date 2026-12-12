@@ -23,6 +23,7 @@ import { registerProjectsHandlers } from './projects'
 import { registerPagesHandlers } from './pages'
 import { registerSkillsHandlers } from './skills'
 import { registerSourcesHandlers } from './sources'
+import { registerTeamsHandlers } from './teams'
 import { registerStatusesHandlers } from './statuses'
 import { registerSystemCoreHandlers } from './system'
 import { registerTasksHandlers } from './tasks'
@@ -53,6 +54,7 @@ export function registerCoreRpcHandlers(
   registerCodingReposHandlers(server, deps)
   registerSkillsHandlers(server, deps)
   registerSourcesHandlers(server, deps)
+  registerTeamsHandlers(server, deps)
   registerStatusesHandlers(server, deps)
   registerSystemCoreHandlers(server, deps)
   registerTasksHandlers(server, deps)
