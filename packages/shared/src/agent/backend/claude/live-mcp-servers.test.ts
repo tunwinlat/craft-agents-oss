@@ -51,6 +51,13 @@ describe('mcpServerSignature', () => {
     expect(signature('List open issues', { team: z.number() })).toBe(signature('List issues', { team: z.string() }))
   })
 
+  it('includes whether a tool is always loaded: flipping it replaces the live server', () => {
+    const signature = (alwaysLoad: boolean) =>
+      mcpServerSignature(createToolServer({ name: 'session', tools: [tool('assign_team', 'Assign', {}, done, alwaysLoad ? { alwaysLoad: true } : undefined)] }))
+    expect(signature(true)).not.toBe(signature(false))
+    expect(signature(false)).toBe(mcpServerSignature(server('session', ['assign_team'])))
+  })
+
   it('compares other in-process servers by name and process servers by config', () => {
     expect(mcpServerSignature(createSdkMcpServer({ name: 'plain', version: '1.0.0', tools: [] }))).toBe('')
     expect(mcpServerSignature({ type: 'http', url: 'https://example.com/mcp' })).toBe(JSON.stringify({ type: 'http', url: 'https://example.com/mcp' }))

@@ -53,6 +53,23 @@ describe('contexts', () => {
     expect(buildChiefContext([team])).toContain('Cyber Security (team: "cyber-security")')
     expect(describeTeams([])).toContain('no agent teams')
   })
+
+  it('the chief is told to prefer a fitting team over built-in subagents, in any field', () => {
+    const other: AgentTeam = { ...team, slug: 'marketing', name: 'Marketing', description: 'Campaigns and copy', lead: 'lead' }
+    const text = buildChiefContext([team, other])
+    expect(text).toContain('Marketing (team: "marketing") — Campaigns and copy')
+    expect(text).toContain('## Choosing who does the work')
+    expect(text).toContain('Prefer this over built-in subagent tools')
+    expect(text).toContain('say why in one line')
+    // Routing guidance must not be tied to any one team's domain.
+    const guidance = text.slice(text.indexOf('## Choosing who does the work'))
+    expect(guidance).not.toMatch(/security|software|code review|marketing/i)
+  })
+
+  it('a lead is told to prefer members over built-in subagents', () => {
+    const text = buildProfileContext({ team, profile: team.profiles[0]!, skills: [] })
+    expect(text).toContain('rather than to a built-in subagent tool')
+  })
 })
 
 describe('messages', () => {

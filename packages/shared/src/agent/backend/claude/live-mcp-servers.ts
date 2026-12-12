@@ -53,7 +53,8 @@ const stateByServer = new WeakMap<object, ToolServerState>();
  */
 export function createToolServer(options: ToolServerOptions): ToolServer {
   const state: ToolServerState = {
-    signature: (options.tools ?? []).map(tool => tool.name).sort().join('\n'),
+    // A tool's load mode is part of what the server serves: flipping it must replace the live server.
+    signature: (options.tools ?? []).map(tool => (tool._meta?.['anthropic/alwaysLoad'] ? `${tool.name}!` : tool.name)).sort().join('\n'),
     calls: 0,
     idle: new Set(),
   };

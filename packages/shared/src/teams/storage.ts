@@ -281,6 +281,17 @@ export function loadTeams(workspaceRoot: string): AgentTeam[] {
   return teams.sort((a, b) => a.name.localeCompare(b.name) || a.slug.localeCompare(b.slug));
 }
 
+/** Whether the workspace has at least one team folder with a TEAM.md. Cheap: parses nothing. */
+export function hasTeams(workspaceRoot: string): boolean {
+  const teamsDir = getTeamsDir(workspaceRoot);
+  try {
+    if (!existsSync(teamsDir)) return false;
+    return readdirSync(teamsDir).some(entry => isValidTeamSlug(entry) && existsSync(join(teamsDir, entry, TEAM_FILE)));
+  } catch {
+    return false;
+  }
+}
+
 export function teamExists(workspaceRoot: string, slug: string): boolean {
   if (!isValidTeamSlug(slug)) return false;
   return existsSync(getTeamDir(workspaceRoot, slug));

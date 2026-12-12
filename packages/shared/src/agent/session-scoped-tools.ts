@@ -22,6 +22,8 @@ import { DOC_REFS } from '../docs/index.ts';
 import { createClaudeContext } from './claude-context.ts';
 import { createToolServer, type ToolServer } from './backend/claude/live-mcp-servers.ts';
 import { basename } from 'node:path';
+import { hasTeams, loadTeam } from '../teams/storage.ts';
+import type { SessionTeamBinding } from '../teams/types.ts';
 
 // Import from session-tools-core: registry + schemas + base descriptions
 import {
@@ -166,7 +168,33 @@ function convertResult(result: ToolResult): { content: Array<{ type: 'text'; tex
 // ============================================================
 
 /** Profile inputs for the session tool set (see `getSessionToolDefs` in session-tools-core). */
-export type SessionToolProfileOptions = Pick<SessionToolFilterOptions, 'profile' | 'hasEnabledSources' | 'hasProject'>;
+export type SessionToolProfileOptions = Pick<SessionToolFilterOptions, 'profile' | 'hasEnabledSources' | 'hasProject'> & {
+  /**
+   * Session tools whose full schema is always in the prompt instead of being deferred behind tool
+   * search (see `preloadedTeamTools`). A tool that has to be looked up first loses out to built-in
+   * tools that are always loaded, so the tools a session is expected to reach for go here.
+   */
+  alwaysLoad?: readonly string[];
+};
+
+/**
+ * The team tools a session should have loaded up front: a chief session in a workspace with teams
+ * gets assign_team and check_delegations; a team lead gets delegate_to_member and check_delegations.
+ * Members and workspaces without teams get none (the tools stay available through tool search).
+ */
+export function preloadedTeamTools(
+  workspaceRootPath: string,
+  session?: { team?: SessionTeamBinding; triggeredBy?: unknown; hidden?: boolean } | null,
+): string[] {
+  if (session?.hidden) return [];
+  if (session?.team) {
+    const team = loadTeam(workspaceRootPath, session.team.teamSlug);
+    return team?.lead === session.team.profileId ? ['delegate_to_member', 'check_delegations'] : [];
+  }
+  // Automation-triggered sessions get no team context (SessionManager.takeTeamContext), so no preload either.
+  if (session?.triggeredBy) return [];
+  return hasTeams(workspaceRootPath) ? ['assign_team', 'check_delegations'] : [];
+}
 
 // Cache tools by session to avoid recreating them on every query.
 // We cache the tools array (expensive to build) but NOT the MCP server wrapper,
@@ -229,9 +257,12 @@ export function getSessionScopedTools(
 ): ToolServer {
   // A coding session's tool set depends on its profile inputs, so they are part of its key.
   // The default key is unchanged: the default tool set does not depend on them.
-  const cacheKey = profileOptions?.profile === 'coding'
+  const alwaysLoad = new Set(profileOptions?.alwaysLoad ?? []);
+  const baseKey = profileOptions?.profile === 'coding'
     ? `${sessionId}::${workspaceRootPath}::coding:${profileOptions.hasEnabledSources ? 1 : 0}:${profileOptions.hasProject ? 1 : 0}`
     : `${sessionId}::${workspaceRootPath}`;
+  // Which tools are preloaded changes the tool set (e.g. the first team is created mid-session).
+  const cacheKey = alwaysLoad.size > 0 ? `${baseKey}::load:${[...alwaysLoad].sort().join(',')}` : baseKey;
 
   // Return cached tools if available, but always create a fresh MCP server wrapper
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -265,7 +296,10 @@ export function getSessionScopedTools(
       return tool(name, TOOL_DESCRIPTIONS[name] || def.description, schema, async (args: any) => {
         const result = await def.handler!(ctx, args);
         return convertResult(result);
-      }, def.readOnly ? { annotations: { readOnlyHint: true } } : undefined);
+      }, def.readOnly || alwaysLoad.has(name) ? {
+        ...(def.readOnly ? { annotations: { readOnlyHint: true } } : {}),
+        ...(alwaysLoad.has(name) ? { alwaysLoad: true } : {}),
+      } : undefined);
     }
 
     // Ensure backend-mode tool wiring is in sync with core metadata.
