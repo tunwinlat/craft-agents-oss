@@ -75,6 +75,9 @@ import { CompactSessionListFilter } from "./CompactSessionListFilter"
 import type { ChatDisplayHandle } from "./ChatDisplay"
 import type { SidebarItem as SidebarNavItem } from "./LeftSidebar"
 import { SidebarPane } from "./SidebarPane"
+import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer"
+import { PanelHeaderCenterButton } from "@/components/ui/PanelHeaderCenterButton"
+import { PanelLeftRounded } from "../icons/PanelLeftRounded"
 import { SessionFilterMenu } from "./SessionFilterMenu"
 import { ShellResizeHandle } from "./ShellResizeHandle"
 import { useSession } from "@/hooks/useSession"
@@ -91,6 +94,7 @@ import { useSetAtom } from "jotai"
 import type { Session, Workspace, FileAttachment, PermissionRequest, LoadedSource, LoadedSkill, PermissionMode, SourceFilter, AutomationFilter } from "../../../shared/types"
 import { sessionMetaMapAtom, sendToWorkspaceAtom, type SessionMeta } from "@/atoms/sessions"
 import { privateEnabledWorkspacesAtom, privatePinPromptAtom, privateUnlockedWorkspacesAtom } from "@/atoms/private-sessions"
+import { compactLayoutAtom } from "@/atoms/layout"
 import { PrivatePinDialog } from "@/components/private/PrivatePinDialog"
 import { inPrimaryFilter, isPrivateSession, isAutomationRun } from "@/utils/session-buckets"
 import { sourcesAtom } from "@/atoms/sources"
@@ -2129,6 +2133,12 @@ function AppShellContent({
     switch (sessionFilter.kind) {
       case 'flagged':
         return t("sidebar.flagged")
+      case 'archived':
+        return t("sidebar.archived")
+      case 'automationRuns':
+        return t("sidebar.automationRuns")
+      case 'private':
+        return t("sidebar.private")
       case 'state': {
         const state = effectiveSessionStatuses.find(s => s.id === sessionFilter.stateId)
         return state ? t(`status.${state.id}`, state.label) : t("sidebar.allSessions")
@@ -2198,6 +2208,23 @@ function AppShellContent({
     })
   }, [sessionFilter, labelCounts, activeWorkspace?.id, handleLabelClick, isExpanded, toggleExpanded, openConfigureLabels, handleAddLabel, handleDeleteLabel])
 
+
+  // Compact (phone portrait) layout: the sidebar isn't on screen, so the navigator's header opens
+  // it as a left drawer. Navigating from the drawer closes it; expand/collapse chevrons don't.
+  const [compactSidebarOpen, setCompactSidebarOpen] = useState(false)
+  useEffect(() => { if (!isAutoCompact) setCompactSidebarOpen(false) }, [isAutoCompact])
+  const setCompactLayout = useSetAtom(compactLayoutAtom)
+  useEffect(() => { setCompactLayout(isAutoCompact) }, [isAutoCompact, setCompactLayout])
+  const compactSidebarRef = useRef<HTMLDivElement>(null)
+  const closeOnNavigate = useCallback((items: SidebarNavItem[]): SidebarNavItem[] => items.map(item => {
+    const link = item as SidebarNavItem & { onClick?: () => void; items?: SidebarNavItem[] }
+    if (!('onClick' in link) && !link.items) return item
+    return {
+      ...link,
+      ...(link.onClick && { onClick: () => { setCompactSidebarOpen(false); link.onClick!() } }),
+      ...(link.items && { items: closeOnNavigate(link.items) }),
+    } as SidebarNavItem
+  }), [])
 
   // Sidebar navigation (scrolls) and the pinned footer (Settings, What's New — always visible).
   const sidebarLinks: SidebarNavItem[] = [
@@ -2555,8 +2582,17 @@ function AppShellContent({
               className="h-full flex flex-col min-w-0 relative z-panel"
             >
             <PanelHeader
-              title={isSidebarVisible ? listTitle : undefined}
+              title={isSidebarVisible || isAutoCompact ? listTitle : undefined}
               compensateForStoplight={!isSidebarVisible}
+              // Compact: open the sidebar (All Sessions, Labels, Automation runs, Private, ...) as a drawer
+              leadingAction={isAutoCompact ? (
+                <PanelHeaderCenterButton
+                  icon={<PanelLeftRounded className="h-4 w-4" />}
+                  onClick={() => setCompactSidebarOpen(true)}
+                  tooltip={t("menu.toggleSidebar")}
+                  className="panel-header-back"
+                />
+              ) : undefined}
               badge={automationFilter?.automationType === 'scheduled' ? (
                 <Tooltip>
                   <TooltipTrigger asChild>
@@ -3060,6 +3096,27 @@ function AppShellContent({
 
       {/* Asks to update rtk when Token Optimization is on but the installed rtk corrupts output */}
       <RtkUpdatePrompt workspaceId={activeWorkspaceId} />
+
+      {/* Compact sidebar drawer */}
+      {isAutoCompact && (
+        <Drawer direction="left" open={compactSidebarOpen} onOpenChange={setCompactSidebarOpen}>
+          <DrawerContent className="p-0">
+            <DrawerTitle className="sr-only">{t("menu.toggleSidebar")}</DrawerTitle>
+            <SidebarPane
+              paneRef={compactSidebarRef}
+              focused={false}
+              onKeyDown={() => {}}
+              links={closeOnNavigate(sidebarLinks)}
+              footerLinks={closeOnNavigate(sidebarFooterLinks)}
+              getItemProps={getSidebarItemProps}
+              focusedItemId={null}
+              onNewSession={(openInNewWindow) => { setCompactSidebarOpen(false); handleNewChat(openInNewWindow) }}
+              newSessionLabel={t("session.newSession")}
+              newSessionHotkey={null}
+            />
+          </DrawerContent>
+        </Drawer>
+      )}
 
       {/* Private sessions PIN prompt (sidebar Private item, locked private session) */}
       {privatePinPrompt && (

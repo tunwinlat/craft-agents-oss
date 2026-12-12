@@ -39,6 +39,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { useAtomValue, useSetAtom, useStore } from 'jotai'
+import { compactLayoutAtom } from '@/atoms/layout'
 import { useSession } from '@/hooks/useSession'
 import { useLabels } from '@/hooks/useLabels'
 import { matchesLabelFilter } from '@craft-agent/shared/labels'
@@ -883,6 +884,13 @@ export function NavigationProvider({
       if (!parsed) {
         console.warn('[Navigation] Invalid route:', route)
         return
+      }
+
+      // Compact layout: choosing a list (sidebar drawer, back button) shows the list itself rather
+      // than auto-opening its first item, which would hide the list on a phone
+      if (parsed.type !== 'action' && !options?.newPanel && store.get(compactLayoutAtom)) {
+        options = { ...options, skipAutoSelect: true }
+        suppressAutoSelectRef.current = true
       }
 
       if (!isReady) {
