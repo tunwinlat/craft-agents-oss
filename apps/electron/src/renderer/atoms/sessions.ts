@@ -77,6 +77,10 @@ export interface SessionMeta {
   isArchived?: boolean
   /** Timestamp when session was archived (for retention policy) */
   archivedAt?: number
+  /** In the workspace's Private list (hidden elsewhere; opened with the workspace PIN) */
+  isPrivate?: boolean
+  /** Set when an automation created the session (listed under Automation runs) */
+  triggeredBy?: { automationName?: string; automationId?: string; event?: string; timestamp?: number; depth?: number }
   /** Workspace-scoped project id this session is bound to (undefined = unbound) */
   projectId?: string
   /** Parent session id — when set, this session is a subtask of the parent (undefined = top-level task) */

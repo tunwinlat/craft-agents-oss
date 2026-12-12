@@ -227,6 +227,7 @@ import type {
   ClaudeOAuthResult,
   UpdateInfo,
   WorkspaceSettings,
+  PrivatePinResult,
   PermissionModeState,
   BrowserInstanceInfo,
   DeepLinkNavigation,
@@ -497,6 +498,12 @@ export interface ElectronAPI {
   // Workspace Settings (per-workspace configuration)
   getWorkspaceSettings(workspaceId: string): Promise<WorkspaceSettings | null>
   updateWorkspaceSetting<K extends keyof WorkspaceSettings>(workspaceId: string, key: K, value: WorkspaceSettings[K]): Promise<void>
+  // Private sessions (PIN-guarded list per workspace)
+  enablePrivateSessions(workspaceId: string, pin: string): Promise<PrivatePinResult>
+  /** Needs the PIN; private sessions move back to the regular list. */
+  disablePrivateSessions(workspaceId: string, pin: string): Promise<PrivatePinResult & { moved?: number }>
+  unlockPrivateSessions(workspaceId: string, pin: string): Promise<PrivatePinResult>
+  changePrivateSessionsPin(workspaceId: string, pin: string, newPin: string): Promise<PrivatePinResult>
 
   // Folder dialog
   openFolderDialog(): Promise<string | null>
@@ -933,6 +940,10 @@ export type SessionFilter =
   | { kind: 'label'; labelId: string }
   | { kind: 'view'; viewId: string }
   | { kind: 'archived' }
+  /** Sessions created by automations (kept out of All Sessions) */
+  | { kind: 'automationRuns' }
+  /** The workspace's PIN-guarded Private list */
+  | { kind: 'private' }
 
 /**
  * Settings subpage options - re-exported from settings-registry (single source of truth)
@@ -1196,6 +1207,8 @@ export const parseNavigationStateKey = (key: string): NavigationState | null => 
     if (filterKey === 'allSessions') filter = { kind: 'allSessions' }
     else if (filterKey === 'flagged') filter = { kind: 'flagged' }
     else if (filterKey === 'archived') filter = { kind: 'archived' }
+    else if (filterKey === 'automationRuns') filter = { kind: 'automationRuns' }
+    else if (filterKey === 'private') filter = { kind: 'private' }
     else if (filterKey.startsWith('state:')) {
       const stateId = filterKey.slice(6)
       if (!stateId) return null

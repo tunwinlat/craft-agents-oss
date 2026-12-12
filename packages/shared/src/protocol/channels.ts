@@ -291,6 +291,13 @@ export const RPC_CHANNELS = {
     WRITE_IMAGE: 'workspace:writeImage',
     SETTINGS_GET: 'workspaceSettings:get',
     SETTINGS_UPDATE: 'workspaceSettings:update',
+    /** Private sessions: turn on with a new 6-digit PIN */
+    PRIVATE_ENABLE: 'workspacePrivate:enable',
+    /** Turn off (needs the PIN); private sessions move back to the regular list */
+    PRIVATE_DISABLE: 'workspacePrivate:disable',
+    /** Check the PIN to open the Private list */
+    PRIVATE_UNLOCK: 'workspacePrivate:unlock',
+    PRIVATE_CHANGE_PIN: 'workspacePrivate:changePin',
   },
   permissions: {
     GET_DEFAULTS: 'permissions:getDefaults',

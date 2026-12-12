@@ -225,11 +225,12 @@ export function useNotifications({
     // Don't show if server doesn't have GUI notification handlers
     if (!hasGuiChannels) return
 
-    // Get session title for notification
-    const title = session.name || 'New message'
+    // Get session title for notification (private sessions don't reveal their title or content)
+    const isPrivate = (session as { isPrivate?: boolean }).isPrivate === true
+    const title = isPrivate ? 'Private session' : session.name || 'New message'
 
     // Get message preview (truncate if needed)
-    let body = messagePreview || 'Craft Agent has a new message for you'
+    let body = isPrivate ? 'Craft Agent has a new message for you' : messagePreview || 'Craft Agent has a new message for you'
     if (body.length > 100) {
       body = body.substring(0, 97) + '...'
     }

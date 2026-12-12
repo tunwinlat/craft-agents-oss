@@ -837,6 +837,8 @@ interface ManagedSession {
   thinkingLevel?: ThinkingLevel
   // Media models picked in the chat's media picker, per role (always used for that role)
   mediaSelection?: MediaSelection
+  // In the workspace's Private list (hidden elsewhere; the app asks for the workspace PIN)
+  isPrivate?: boolean
   // Coding mode: lean coding prompt + session-tool profile (fixed once the session has messages)
   codingMode?: boolean
   // Coding mode: PRs pinned to this session (chat-header PR carousel; see pr_bind / pr_unbind)
@@ -5307,7 +5309,8 @@ export class SessionManager implements ISessionManager {
           const limit = Math.min(options?.limit ?? DEFAULT_LIMIT, MAX_LIMIT)
           const offset = options?.offset ?? 0
 
-          let sessions = this.getSessions(managed.workspace.id)
+          // Private sessions stay out of the agent's listing (only the session itself is exempt)
+          let sessions = this.getSessions(managed.workspace.id).filter(s => !s.isPrivate || s.id === managed.id)
 
           // Filter
           if (options?.status) {
@@ -9023,6 +9026,35 @@ export class SessionManager implements ISessionManager {
       // Persist to disk
       this.persistSession(managed)
     }
+  }
+
+  /**
+   * Move a session into the workspace's Private list, or back. Moving in needs Private sessions
+   * enabled for the workspace; neither direction needs the PIN (the PIN guards viewing).
+   */
+  async setSessionPrivate(sessionId: string, isPrivate: boolean): Promise<void> {
+    const managed = this.sessions.get(sessionId)
+    if (!managed) throw new Error(`Session ${sessionId} not found`)
+    if (isPrivate && !loadWorkspaceConfig(managed.workspace.rootPath)?.privateSessions) {
+      throw new Error('Private sessions are not enabled for this workspace. Turn them on in Workspace settings.')
+    }
+    if (!!managed.isPrivate === isPrivate) return
+    managed.isPrivate = isPrivate || undefined
+    this.persistSession(managed)
+    await this.flushSession(managed.id)
+    this.sendEvent({ type: 'session_metadata_changed', sessionId, changes: { isPrivate } }, managed.workspace.id)
+    sessionLog.info(`Session ${sessionId}: ${isPrivate ? 'moved to Private' : 'moved out of Private'}`)
+  }
+
+  /** Private sessions were turned off for a workspace: move its private sessions back. */
+  async clearPrivateSessions(workspaceId: string): Promise<number> {
+    let moved = 0
+    for (const managed of this.sessions.values()) {
+      if (managed.workspace.id !== workspaceId || !managed.isPrivate) continue
+      await this.setSessionPrivate(managed.id, false)
+      moved++
+    }
+    return moved
   }
 
   /** The chat's media picker: per role, the models set up and the current choice. */
