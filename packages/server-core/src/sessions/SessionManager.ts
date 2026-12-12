@@ -9046,6 +9046,12 @@ export class SessionManager implements ISessionManager {
     sessionLog.info(`Session ${sessionId}: ${isPrivate ? 'moved to Private' : 'moved out of Private'}`)
   }
 
+  /** Agent Teams: bind the session to a team's lead (null = chief). Implemented in the teams runtime. */
+  async setSessionTeam(sessionId: string, teamSlug: string | null): Promise<Session> {
+    void teamSlug
+    throw new Error(`setSessionTeam not implemented yet (session ${sessionId})`)
+  }
+
   /** Private sessions were turned off for a workspace: move its private sessions back. */
   async clearPrivateSessions(workspaceId: string): Promise<number> {
     let moved = 0

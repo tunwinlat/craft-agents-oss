@@ -18,6 +18,7 @@ import type {
 import type { PermissionMode } from '../agent/mode-types'
 import type { ThinkingLevel } from '../agent/thinking-levels'
 import type { MediaModelChoice, MediaRole, MediaSelection } from '../media/types'
+import type { SessionDelegation, SessionTeamBinding } from '../teams/types'
 import type { BoundPr, PrMonitorState } from './pr-watch'
 import type { CustomEndpointConfig } from '../config/llm-connections'
 import type {
@@ -81,6 +82,10 @@ export interface Session {
   mediaSelection?: MediaSelection
   /** In the workspace's Private list (hidden elsewhere; needs the PIN to view) */
   isPrivate?: boolean
+  /** Agent Teams: the profile this session acts as (a team's lead for a team session, or a member) */
+  team?: SessionTeamBinding
+  /** Agent Teams: set on a session started by another one through the team tools */
+  delegation?: SessionDelegation
   /** Set when an automation created the session (shown under Automation runs, not All Sessions) */
   triggeredBy?: { automationName?: string; automationId?: string; event?: string; timestamp?: number; depth?: number }
   /** Coding mode: lean coding prompt + session-tool profile (fixed once the session has messages) */
@@ -493,7 +498,7 @@ export type SessionEvent =
   | { type: 'name_changed'; sessionId: string; name?: string }
   | { type: 'session_model_changed'; sessionId: string; model: string | null }
   | { type: 'session_status_changed'; sessionId: string; sessionStatus: SessionStatus }
-  | { type: 'session_metadata_changed'; sessionId: string; changes: Partial<Pick<Session, 'taskNodeCount' | 'kanbanColumn' | 'taskDraft' | 'taskSlug' | 'projectId' | 'isPrivate'>> }
+  | { type: 'session_metadata_changed'; sessionId: string; changes: Partial<Pick<Session, 'taskNodeCount' | 'kanbanColumn' | 'taskDraft' | 'taskSlug' | 'projectId' | 'isPrivate' | 'team' | 'delegation' | 'llmConnection' | 'model' | 'thinkingLevel' | 'enabledSourceSlugs'>> }
   | { type: 'session_deleted'; sessionId: string }
   | { type: 'session_created'; sessionId: string }
   | { type: 'session_shared'; sessionId: string; sharedUrl: string }
@@ -544,6 +549,11 @@ export type SessionCommand =
   | { type: 'getMediaChoices' }
   /** Pick the media model for a role in this chat (`null` = automatic). Returns `MediaRoleChoices[]`. */
   | { type: 'setMediaModel'; role: MediaRole; choice: MediaModelChoice | null }
+  /**
+   * Agent Teams: talk to this team's lead in this session (null = no team, the chief session).
+   * Only before the first message (the lead's connection is applied). Returns the updated Session.
+   */
+  | { type: 'setTeam'; teamSlug: string | null }
   /** Move the session into the workspace's Private list, or back. Moving in needs Private enabled; no PIN either way. */
   | { type: 'setPrivate'; isPrivate: boolean }
   | { type: 'setCodingMode'; enabled: boolean }

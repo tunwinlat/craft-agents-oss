@@ -303,6 +303,18 @@ export const RPC_CHANNELS = {
     GET_DEFAULTS: 'permissions:getDefaults',
     DEFAULTS_CHANGED: 'permissions:defaultsChanged',
   },
+  /** Agent Teams (per workspace; see packages/shared/src/teams) */
+  teams: {
+    LIST: 'teams:list',
+    SETUP_INFO: 'teams:setupInfo',
+    SAVE_TEAM: 'teams:saveTeam',
+    DELETE_TEAM: 'teams:deleteTeam',
+    ADD_PROFILE: 'teams:addProfile',
+    SAVE_PROFILE: 'teams:saveProfile',
+    DELETE_PROFILE: 'teams:deleteProfile',
+    /** Push: a workspace's teams changed on disk (payload: workspaceId, AgentTeam[]) */
+    CHANGED: 'teams:changed',
+  },
   skills: {
     GET: 'skills:get',
     GET_FILES: 'skills:getFiles',

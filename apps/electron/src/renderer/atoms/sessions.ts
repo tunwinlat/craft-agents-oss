@@ -79,6 +79,10 @@ export interface SessionMeta {
   archivedAt?: number
   /** In the workspace's Private list (hidden elsewhere; opened with the workspace PIN) */
   isPrivate?: boolean
+  /** Agent Teams: the profile this session acts as (team lead or member) */
+  team?: import('@craft-agent/shared/teams/types').SessionTeamBinding
+  /** Agent Teams: set on a session started by another one through the team tools */
+  delegation?: import('@craft-agent/shared/teams/types').SessionDelegation
   /** Set when an automation created the session (listed under Automation runs) */
   triggeredBy?: { automationName?: string; automationId?: string; event?: string; timestamp?: number; depth?: number }
   /** Workspace-scoped project id this session is bound to (undefined = unbound) */

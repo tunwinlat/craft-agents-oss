@@ -411,6 +411,14 @@ export const REMOTE_ELIGIBLE_CHANNELS = new Set<string>([
   RPC_CHANNELS.permissions.DEFAULTS_CHANGED,
 
   // skills — skill content per-workspace (not openEditor/openFinder which are local OS)
+  RPC_CHANNELS.teams.LIST,
+  RPC_CHANNELS.teams.SETUP_INFO,
+  RPC_CHANNELS.teams.SAVE_TEAM,
+  RPC_CHANNELS.teams.DELETE_TEAM,
+  RPC_CHANNELS.teams.ADD_PROFILE,
+  RPC_CHANNELS.teams.SAVE_PROFILE,
+  RPC_CHANNELS.teams.DELETE_PROFILE,
+  RPC_CHANNELS.teams.CHANGED,
   RPC_CHANNELS.skills.GET,
   RPC_CHANNELS.skills.GET_FILES,
   RPC_CHANNELS.skills.DELETE,

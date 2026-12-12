@@ -30,6 +30,8 @@ export { PERMISSION_MODE_CONFIG } from '@craft-agent/shared/agent/modes';
 // Thinking level types
 import type { ThinkingLevel } from '@craft-agent/shared/agent/thinking-levels';
 import type { MediaRoleChoices } from '@craft-agent/shared/media/types';
+import type { AgentTeam, AgentTeamUpdate, TeamProfileUpdate, TeamSetupInfo } from '@craft-agent/shared/teams/types';
+export type { AgentTeam, AgentTeamUpdate, TeamProfile, TeamProfileUpdate, TeamSetupInfo, SessionDelegation, SessionTeamBinding } from '@craft-agent/shared/teams/types';
 export type { ThinkingLevel };
 export { THINKING_LEVELS, DEFAULT_THINKING_LEVEL } from '@craft-agent/shared/agent/thinking-levels';
 
@@ -286,7 +288,8 @@ export interface ElectronAPI {
   /** `undefined` from a server older than project families (it moved only `sessionId`). */
   sessionCommand(sessionId: string, command: Extract<SessionCommand, { type: 'setProjectId' | 'restoreProjectIds' }>): Promise<ProjectMoveResult | undefined>
   sessionCommand(sessionId: string, command: Extract<SessionCommand, { type: 'getMediaChoices' | 'setMediaModel' }>): Promise<MediaRoleChoices[]>
-  sessionCommand(sessionId: string, command: Exclude<SessionCommand, { type: 'markPendingPlanExecutionDispatched' | 'continueInNewSession' | 'setProjectId' | 'restoreProjectIds' | 'getMediaChoices' | 'setMediaModel' }>): Promise<void | ShareResult | RefreshTitleResult | { count: number }>
+  sessionCommand(sessionId: string, command: Extract<SessionCommand, { type: 'setTeam' }>): Promise<Session>
+  sessionCommand(sessionId: string, command: Exclude<SessionCommand, { type: 'markPendingPlanExecutionDispatched' | 'continueInNewSession' | 'setProjectId' | 'restoreProjectIds' | 'getMediaChoices' | 'setMediaModel' | 'setTeam' }>): Promise<void | ShareResult | RefreshTitleResult | { count: number }>
 
   // Server info (REMOTE_ELIGIBLE — returns data from whichever server owns the workspace)
   getServerHomeDir(): Promise<string>
@@ -553,6 +556,17 @@ export interface ElectronAPI {
   onDefaultPermissionsChanged(callback: () => void): () => void
 
   // Skills
+  // Agent Teams (per workspace)
+  listTeams(workspaceId: string): Promise<AgentTeam[]>
+  getTeamSetupInfo(workspaceId: string): Promise<TeamSetupInfo>
+  saveTeam(workspaceId: string, teamSlug: string, update: AgentTeamUpdate): Promise<{ success: boolean; error?: string }>
+  deleteTeam(workspaceId: string, teamSlug: string): Promise<{ success: boolean; error?: string }>
+  /** Creates profiles/{id}.md (id derived from name when omitted). */
+  addTeamProfile(workspaceId: string, teamSlug: string, profile: TeamProfileUpdate & { id?: string; name: string; role: string }): Promise<{ success: boolean; profileId?: string; error?: string }>
+  saveTeamProfile(workspaceId: string, teamSlug: string, profileId: string, update: TeamProfileUpdate): Promise<{ success: boolean; error?: string }>
+  /** The lead can't be deleted (make another profile the lead first). */
+  deleteTeamProfile(workspaceId: string, teamSlug: string, profileId: string): Promise<{ success: boolean; error?: string }>
+  onTeamsChanged(callback: (workspaceId: string, teams: AgentTeam[]) => void): () => void
   getSkills(workspaceId: string, workingDirectory?: string): Promise<LoadedSkill[]>
   getSkillFiles?(workspaceId: string, skillSlug: string): Promise<SkillFile[]>
   deleteSkill(workspaceId: string, skillSlug: string): Promise<void>

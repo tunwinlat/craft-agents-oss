@@ -13,6 +13,7 @@ import type { PermissionMode } from '../agent/mode-manager.ts';
 import type { ThinkingLevel } from '../agent/thinking-levels.ts';
 import type { BoundPr, PrMonitorState } from '../protocol/pr-watch.ts';
 import type { MediaSelection } from '../media/types.ts';
+import type { SessionDelegation, SessionTeamBinding } from '../teams/types.ts';
 import type { StoredAttachment, MessageRole, ToolStatus, AuthRequestType, AuthStatus, CredentialInputMode, StoredMessage, ContextUsageSnapshot } from '@craft-agent/core/types';
 
 /**
@@ -42,6 +43,8 @@ export const SESSION_PERSISTENT_FIELDS = [
   'mediaSelection',
   // In the workspace's Private list
   'isPrivate',
+  // Agent Teams: profile binding and delegation state
+  'team', 'delegation',
   // Coding mode (lean coding prompt + tool profile; fixed once the session has messages)
   'codingMode',
   // Coding mode: PRs pinned to this session (chat-header PR carousel; see protocol/pr-watch BoundPr)
@@ -178,6 +181,10 @@ export interface SessionConfig {
   mediaSelection?: MediaSelection;
   /** In the workspace's Private list: hidden elsewhere, opened with the workspace PIN. */
   isPrivate?: boolean;
+  /** Agent Teams: the profile this session acts as. */
+  team?: SessionTeamBinding;
+  /** Agent Teams: set on a session started by another one through the team tools. */
+  delegation?: SessionDelegation;
   /** Coding mode: lean coding system prompt and session-tool profile. Fixed once the session has messages. */
   codingMode?: boolean;
   /** Coding mode: PRs pinned to this session, shown in the chat-header PR carousel (pr_bind / pr_unbind). */
@@ -332,6 +339,10 @@ export interface SessionHeader {
   mediaSelection?: MediaSelection;
   /** In the workspace's Private list: hidden elsewhere, opened with the workspace PIN. */
   isPrivate?: boolean;
+  /** Agent Teams: the profile this session acts as. */
+  team?: SessionTeamBinding;
+  /** Agent Teams: set on a session started by another one through the team tools. */
+  delegation?: SessionDelegation;
   /** Coding mode: lean coding system prompt and session-tool profile. Fixed once the session has messages. */
   codingMode?: boolean;
   /** Coding mode: PRs pinned to this session, shown in the chat-header PR carousel (pr_bind / pr_unbind). */
@@ -457,6 +468,10 @@ export interface SessionMetadata {
   mediaSelection?: MediaSelection;
   /** In the workspace's Private list: hidden elsewhere, opened with the workspace PIN. */
   isPrivate?: boolean;
+  /** Agent Teams: the profile this session acts as. */
+  team?: SessionTeamBinding;
+  /** Agent Teams: set on a session started by another one through the team tools. */
+  delegation?: SessionDelegation;
   /** Coding mode: lean coding system prompt and session-tool profile. Fixed once the session has messages. */
   codingMode?: boolean;
   /** Coding mode: PRs pinned to this session, shown in the chat-header PR carousel (pr_bind / pr_unbind). */
