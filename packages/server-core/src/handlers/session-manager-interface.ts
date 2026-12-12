@@ -109,6 +109,8 @@ export interface ISessionManager {
   setSessionThinkingLevel(sessionId: string, level: ThinkingLevel): void
   setSessionCodingMode(sessionId: string, enabled: boolean): void
   setSessionPrivate(sessionId: string, isPrivate: boolean): Promise<void>
+  /** Agent Teams: bind the session to a team's lead (null = chief). Before the first message only. */
+  setSessionTeam(sessionId: string, teamSlug: string | null): Promise<import('@craft-agent/shared/protocol').Session>
   clearPrivateSessions(workspaceId: string): Promise<number>
   getSessionMediaChoices(sessionId: string): import('@craft-agent/shared/media').MediaRoleChoices[]
   setSessionMediaModel(sessionId: string, role: import('@craft-agent/shared/media').MediaRole, choice: import('@craft-agent/shared/media').MediaModelChoice | null): import('@craft-agent/shared/media').MediaRoleChoices[]

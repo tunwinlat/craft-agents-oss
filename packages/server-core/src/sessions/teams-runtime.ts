@@ -1,0 +1,254 @@
+/**
+ * Agent Teams — pure helpers for the session runtime: resolving teams/profiles, the context a
+ * session acting as a profile receives, assignment and report-back messages, transcripts, and the
+ * stall check that catches delegated work that ended without delivering anything.
+ *
+ * SessionManager owns the state (sessions, delegation records) and calls into these.
+ */
+import type { AgentTeam, SessionDelegation, TeamProfile } from '@craft-agent/shared/teams/types'
+
+export interface SkillRef {
+  slug: string
+  name: string
+  description: string
+  /** Absolute path of SKILL.md */
+  path: string
+}
+
+const norm = (s: string) => s.trim().toLowerCase()
+
+/** A team by slug or (case-insensitive) name. */
+export function resolveTeam(teams: AgentTeam[], ref: string): AgentTeam | undefined {
+  const r = norm(ref)
+  return teams.find(t => t.slug === r) ?? teams.find(t => norm(t.name) === r)
+    ?? teams.find(t => norm(t.name).includes(r) || r.includes(norm(t.name)))
+}
+
+/** A profile by id, name or role (case-insensitive). */
+export function resolveProfile(team: AgentTeam, ref: string): TeamProfile | undefined {
+  const r = norm(ref)
+  return team.profiles.find(p => p.id === r)
+    ?? team.profiles.find(p => norm(p.name) === r)
+    ?? team.profiles.find(p => norm(p.role) === r)
+    ?? team.profiles.find(p => norm(p.role).includes(r) || norm(p.name).includes(r))
+}
+
+export function leadOf(team: AgentTeam): TeamProfile | undefined {
+  return team.profiles.find(p => p.id === team.lead)
+}
+
+export function membersOf(team: AgentTeam): TeamProfile[] {
+  return team.profiles.filter(p => p.id !== team.lead)
+}
+
+function modelLabel(p: TeamProfile): string {
+  return p.model ? ` · ${p.model}` : ''
+}
+
+/** Text for list_teams. */
+export function describeTeams(teams: AgentTeam[]): string {
+  if (teams.length === 0) {
+    return 'This workspace has no agent teams yet. The user can create them in Settings → Agent Teams.'
+  }
+  return teams.map(team => {
+    const lead = leadOf(team)
+    return [
+      `${team.icon ? `${team.icon} ` : ''}${team.name} (team: "${team.slug}") — ${team.description}`,
+      lead ? `  Lead: ${lead.name} — ${lead.role}${modelLabel(lead)}` : '  Lead: (missing)',
+      ...membersOf(team).map(m => `  Member "${m.id}": ${m.name} — ${m.role}${m.description ? ` — ${m.description}` : ''}${modelLabel(m)}`),
+      ...(team.issues?.length ? [`  Issues: ${team.issues.join('; ')}`] : []),
+    ].join('\n')
+  }).join('\n\n')
+}
+
+export interface ProfileContextInput {
+  team: AgentTeam
+  profile: TeamProfile
+  /** Skills of the profile that exist in the workspace. */
+  skills: SkillRef[]
+  /** The session that assigned this one its work, when it was delegated. */
+  assignedBy?: { sessionId: string; name: string }
+}
+
+/** The context a session acting as a team profile receives (re-sent when it changes). */
+export function buildProfileContext({ team, profile, skills, assignedBy }: ProfileContextInput): string {
+  const isLead = profile.id === team.lead
+  const members = membersOf(team)
+  const lines: string[] = [
+    '<team_profile>',
+    `You are working as ${profile.icon ? `${profile.icon} ` : ''}**${profile.name}** — ${profile.role} — on the "${team.name}" team.`,
+    isLead
+      ? 'You lead this team: understand the request, plan the work, delegate pieces to your members, review what they deliver, and give the final, integrated answer yourself.'
+      : 'You are a member of this team. Do your assignment within your expertise and finish with a clear, self-contained result.',
+  ]
+  if (assignedBy) {
+    lines.push(`Your work was assigned by session "${assignedBy.name}" (id ${assignedBy.sessionId}). Each time you finish a turn, your final message is delivered to it automatically — make that message the deliverable (or a precise question if you are blocked). Don't send it with send_agent_message as well.`)
+  }
+  if (team.charter.trim()) lines.push('', '## Team charter', team.charter.trim())
+  if (profile.instructions.trim()) lines.push('', '## Your instructions', profile.instructions.trim())
+  if (skills.length) {
+    lines.push('', '## Your skills — read the SKILL.md before work it covers')
+    for (const s of skills) lines.push(`- ${s.name}: ${s.description} (${s.path})`)
+  }
+  if (isLead && members.length) {
+    lines.push('', '## Your team members (delegate_to_member with the member id)')
+    for (const m of members) lines.push(`- "${m.id}": ${m.name} — ${m.role}${m.description ? ` — ${m.description}` : ''}${modelLabel(m)}`)
+    lines.push(
+      '',
+      '## Working with your team',
+      '- delegate_to_member starts the member in its own session and returns at once. Its result arrives later as a message in this conversation and wakes you. Give independent pieces to several members in parallel.',
+      '- After delegating, end your turn (say what you are waiting for) unless you have other work to do. Don\'t poll in a loop.',
+      '- check_delegations shows who is still working and catches anyone who failed or stopped without delivering — failed work never reports back: retry it, give it to someone else, or do it yourself.',
+      '- send_agent_message steers or answers a member while it works; read_session reads a member\'s full conversation.',
+      '- Only present the final answer once the results you need have arrived. Do small things yourself rather than delegating them.',
+    )
+  }
+  lines.push('</team_profile>')
+  return lines.join('\n')
+}
+
+/** The context a chief session (no team) receives when the workspace has teams. */
+export function buildChiefContext(teams: AgentTeam[]): string {
+  return [
+    '<agent_teams>',
+    'This workspace has agent teams. You are the chief session: you can give work to teams and coordinate them.',
+    '',
+    describeTeams(teams),
+    '',
+    '- assign_team starts a team\'s lead in its own session and returns at once; the team\'s result arrives later as a message in this conversation and wakes you. Several teams can work in parallel.',
+    '- After assigning, end your turn (say what you are waiting for) unless you have other work to do. Don\'t poll in a loop.',
+    '- check_delegations shows progress and catches teams that failed or stopped without delivering — those never report back.',
+    '- send_agent_message steers a team while it works; read_session reads its conversation.',
+    '- Use a team when its expertise helps; do small things yourself.',
+    '</agent_teams>',
+  ].join('\n')
+}
+
+export interface AssignmentInput {
+  kind: SessionDelegation['kind']
+  from: { sessionId: string; name: string; role?: string; teamName?: string }
+  task: string
+  /** Handover: what the previous team did. */
+  summary?: string
+}
+
+/** The first message a delegated session receives. */
+export function buildAssignmentMessage({ kind, from, task, summary }: AssignmentInput): string {
+  const who = from.role ? `${from.role}${from.teamName ? ` (${from.teamName})` : ''}` : `session "${from.name}"`
+  const header = kind === 'member'
+    ? `[Assignment from your team lead — ${who}]`
+    : kind === 'handover'
+      ? `[Handover to your team from ${who}]`
+      : `[Assignment for your team from ${who}]`
+  return [
+    header,
+    `Your final message each turn is delivered to session ${from.sessionId} automatically.`,
+    '',
+    ...(summary ? ['## Work so far', summary.trim(), ''] : []),
+    '## Task',
+    task.trim(),
+  ].join('\n')
+}
+
+export function summarize(text: string | undefined, max = 400): string | undefined {
+  const t = text?.replace(/\s+\n/g, '\n').trim()
+  if (!t) return undefined
+  return t.length > max ? `${t.slice(0, max - 1).trimEnd()}…` : t
+}
+
+export interface ReportInput {
+  sessionId: string
+  sessionName: string
+  profileName: string
+  role: string
+  teamName: string
+  title: string
+  outcome: 'delivered' | 'failed' | 'stopped'
+  /** The final reply (delivered) or the failure reason. */
+  text?: string
+}
+
+/** Max characters of a result forwarded to the parent; the rest stays readable with read_session. */
+const MAX_REPORT_CHARS = 12_000
+
+/** The message a parent receives when delegated work finishes, fails or is stopped. */
+export function buildReportMessage(r: ReportInput): string {
+  const who = `${r.profileName} (${r.role}, ${r.teamName})`
+  if (r.outcome === 'delivered') {
+    const text = r.text?.trim() || '(It finished without a written result.)'
+    const body = text.length > MAX_REPORT_CHARS
+      ? `${text.slice(0, MAX_REPORT_CHARS)}\n\n[… truncated — read_session with sessionId "${r.sessionId}" for the rest]`
+      : text
+    return [
+      `[Team update — delivered] ${who} finished "${r.title}" (session ${r.sessionId}).`,
+      'Reply with send_agent_message to that session if it needs more work; otherwise continue.',
+      '',
+      '---',
+      '',
+      body,
+    ].join('\n')
+  }
+  if (r.outcome === 'stopped') {
+    return `[Team update — stopped] ${who} was stopped before finishing "${r.title}" (session ${r.sessionId}). Nothing more will come from it unless you message it again with send_agent_message; reassign or do the work yourself if it is still needed.`
+  }
+  return [
+    `[Team update — FAILED] ${who} did not deliver "${r.title}" (session ${r.sessionId}).`,
+    `Reason: ${r.text?.trim() || 'unknown'}`,
+    'It will not report back. Retry it (send_agent_message to that session or delegate again), give it to someone else, or do it yourself.',
+  ].join('\n')
+}
+
+export interface TranscriptMessage {
+  role: string
+  content?: string
+  isIntermediate?: boolean
+  toolName?: string
+  toolInput?: Record<string, unknown>
+  toolStatus?: string
+  hidden?: boolean
+}
+
+/** A readable transcript of a session's latest messages (read_session). */
+export function formatTranscript(name: string, messages: TranscriptMessage[], limit = 40): string {
+  const visible = messages.filter(m => !m.hidden && (m.role === 'user' || m.role === 'assistant' || m.role === 'plan' || m.role === 'tool' || m.role === 'error'))
+  const latest = visible.slice(-limit)
+  const lines = [`Session "${name}" — ${latest.length} of ${visible.length} messages (latest last):`, '']
+  for (const m of latest) {
+    if (m.role === 'tool') {
+      const input = m.toolInput ? JSON.stringify(m.toolInput) : ''
+      lines.push(`• tool ${m.toolName ?? ''}${input ? ` ${input.length > 160 ? `${input.slice(0, 160)}…` : input}` : ''}`)
+      continue
+    }
+    const text = (m.content ?? '').trim()
+    if (!text) continue
+    const label = m.role === 'user' ? 'USER' : m.role === 'error' ? 'ERROR' : m.isIntermediate ? 'assistant (working)' : m.role === 'plan' ? 'PLAN' : 'ASSISTANT'
+    const shown = m.isIntermediate && text.length > 400 ? `${text.slice(0, 400)}…` : text.length > 6000 ? `${text.slice(0, 6000)}…` : text
+    lines.push(`## ${label}`, shown, '')
+  }
+  return lines.join('\n')
+}
+
+export interface StallInput {
+  delegation: SessionDelegation
+  isProcessing: boolean
+  queuedMessages: number
+  now: number
+}
+
+/** How long a running delegation may sit idle (not processing, nothing queued) before it counts as failed. */
+export const STALL_GRACE_MS = 120_000
+
+/**
+ * True when a delegation still says "running" but its session is idle with nothing queued for
+ * longer than the grace period: the completion that would have reported it never came (crash,
+ * restart, lost event). Such work would otherwise leave its parent waiting forever.
+ */
+export function isDelegationStalled({ delegation, isProcessing, queuedMessages, now }: StallInput, graceMs = STALL_GRACE_MS): boolean {
+  return delegation.status === 'running' && !isProcessing && queuedMessages === 0 && now - delegation.updatedAt > graceMs
+}
+
+/** Title for the activity list from an explicit title or the task's first line. */
+export function delegationTitle(title: string | undefined, task: string): string {
+  const raw = (title?.trim() || task.trim().split('\n')[0] || 'Assignment').replace(/\s+/g, ' ')
+  return raw.length > 60 ? `${raw.slice(0, 59).trimEnd()}…` : raw
+}

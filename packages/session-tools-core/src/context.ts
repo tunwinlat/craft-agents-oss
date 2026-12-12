@@ -162,6 +162,50 @@ export interface MediaToolOutput {
   note?: string;
 }
 
+/** A session started by the team tools. */
+export interface TeamDelegationStarted {
+  sessionId: string;
+  sessionName: string;
+  teamName: string;
+  profileName: string;
+  role: string;
+  model?: string;
+  permissionMode: string;
+  /** Set when the requested permission mode was lowered to the caller's. */
+  permissionNote?: string;
+}
+
+/** One delegation of the calling session, for check_delegations. */
+export interface TeamDelegationReport {
+  sessionId: string;
+  title: string;
+  teamName: string;
+  profileName: string;
+  role: string;
+  kind: 'member' | 'team' | 'handover';
+  status: 'running' | 'delivered' | 'failed' | 'stopped';
+  /** The session is executing a turn right now. */
+  working: boolean;
+  startedAt: number;
+  updatedAt: number;
+  summary?: string;
+}
+
+/** Agent Teams tools (list/assign/delegate/handover/check/read), provided by the session manager. */
+export interface TeamsCapability {
+  /** Teams of the workspace, as text for the model. */
+  listTeams(): Promise<string>;
+  /** Connections/models, sources and skills a profile can use, as JSON text. */
+  setupInfo(): Promise<string>;
+  validate(team: string): Promise<{ valid: boolean; errors: string[]; warnings: string[] }>;
+  assignTeam(req: { team: string; task: string; title?: string; permissionMode?: string }): Promise<TeamDelegationStarted>;
+  delegateToMember(req: { member: string; task: string; title?: string; permissionMode?: string }): Promise<TeamDelegationStarted>;
+  handoverToTeam(req: { team: string; task: string; summary: string; title?: string; permissionMode?: string }): Promise<TeamDelegationStarted>;
+  checkDelegations(): Promise<TeamDelegationReport[]>;
+  /** Another session's conversation, as text. */
+  readSession(req: { sessionId: string; limit?: number }): Promise<string>;
+}
+
 export interface MediaToolRequest {
   prompt: string;
   model?: string;
@@ -232,6 +276,8 @@ export interface SessionToolContext {
 
   /** Image/video generation (generate_image, edit_image, generate_video). */
   media?: MediaCapability;
+  /** Agent Teams tools; absent where the host has no session manager. */
+  teams?: TeamsCapability;
 
   /**
    * Load a source config from the workspace.

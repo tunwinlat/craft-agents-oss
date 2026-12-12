@@ -12,6 +12,7 @@
  * - ~/.craft-agent/workspaces/{slug}/ - Workspace directory (recursive)
  *   - sources/{slug}/config.json, guide.md, permissions.json
  *   - skills/{slug}/SKILL.md, icon.*
+ *   - teams/{slug}/TEAM.md, profiles/*.md
  *   - sessions/{id}/session.jsonl (header metadata only)
  *   - permissions.json
  */
@@ -44,6 +45,8 @@ import { permissionsConfigCache, getAppPermissionsDir } from '../agent/permissio
 import { getWorkspacePath, getWorkspaceSourcesPath, getWorkspaceSkillsPath } from '../workspaces/storage.ts';
 import type { LoadedSkill } from '../skills/types.ts';
 import { loadWorkspacePages } from '../pages/storage.ts';
+import { loadTeams } from '../teams/storage.ts';
+import type { AgentTeam } from '../teams/types.ts';
 import { loadSkill, loadAllSkills, invalidateSkillsCache, skillNeedsIconDownload, downloadSkillIcon } from '../skills/storage.ts';
 import {
   loadStatusConfig,
@@ -161,6 +164,13 @@ export interface ConfigWatcherCallbacks {
    * data/ churn (sqlite, snapshot tmp files) is deliberately NOT watched.
    */
   onPagesListChange?: (pages: import('../pages/types.ts').LoadedPage[]) => void;
+
+  // Team callbacks
+  /**
+   * Called (debounced) when anything under teams/ changes — TEAM.md, profiles/*.md, or team
+   * folders added/removed. Receives the freshly loaded list of the workspace's teams.
+   */
+  onTeamsChange?: (workspaceId: string, teams: AgentTeam[]) => void;
 
   // Session callbacks
   /** Called when a session's JSONL header is modified externally (labels, name, flags, etc.) */
@@ -489,6 +499,16 @@ export class ConfigWatcher {
       const file = parts[2];
       if (parts.length === 2 || file === 'page.json') {
         this.debounce('pages-dir', () => this.handlePagesChange());
+      }
+      return;
+    }
+
+    // Teams changes: teams/{slug}/TEAM.md, teams/{slug}/profiles/*.md, folder add/remove.
+    // Coarse: reload the whole list once per debounce window. Ignore atomic-write temp files.
+    if (parts[0] === 'teams') {
+      const last = parts[parts.length - 1] ?? '';
+      if (!last.endsWith('.tmp')) {
+        this.debounce('teams', () => this.handleTeamsChange());
       }
       return;
     }
@@ -984,6 +1004,20 @@ export class ConfigWatcher {
       this.callbacks.onPagesListChange(pages);
     } catch (error) {
       debug('[ConfigWatcher] Failed to reload pages:', error);
+    }
+  }
+
+  /**
+   * Handle a teams change: reload all teams of the workspace and emit.
+   */
+  private handleTeamsChange(): void {
+    if (!this.callbacks.onTeamsChange) return;
+    try {
+      const teams = loadTeams(this.workspaceDir);
+      debug('[ConfigWatcher] teams changed:', this.workspaceId, `(${teams.length} teams)`);
+      this.callbacks.onTeamsChange(this.workspaceId, teams);
+    } catch (error) {
+      debug('[ConfigWatcher] Failed to reload teams:', error);
     }
   }
 

@@ -255,6 +255,15 @@ export const CHANNEL_MAP = {
   onSourcesChanged: listener(RPC_CHANNELS.sources.CHANGED),
 
   // Skills
+  // Agent Teams
+  listTeams: invoke(RPC_CHANNELS.teams.LIST),
+  getTeamSetupInfo: invoke(RPC_CHANNELS.teams.SETUP_INFO),
+  saveTeam: invoke(RPC_CHANNELS.teams.SAVE_TEAM),
+  deleteTeam: invoke(RPC_CHANNELS.teams.DELETE_TEAM),
+  addTeamProfile: invoke(RPC_CHANNELS.teams.ADD_PROFILE),
+  saveTeamProfile: invoke(RPC_CHANNELS.teams.SAVE_PROFILE),
+  deleteTeamProfile: invoke(RPC_CHANNELS.teams.DELETE_PROFILE),
+  onTeamsChanged: listener(RPC_CHANNELS.teams.CHANGED),
   getSkills: invoke(RPC_CHANNELS.skills.GET),
   getSkillFiles: invoke(RPC_CHANNELS.skills.GET_FILES),
   deleteSkill: invoke(RPC_CHANNELS.skills.DELETE),

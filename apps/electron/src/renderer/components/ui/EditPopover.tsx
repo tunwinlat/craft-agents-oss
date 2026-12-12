@@ -81,6 +81,8 @@ export type EditContextKey =
   | 'add-source-mcp'   // Filter-specific: user is viewing MCPs
   | 'add-source-local' // Filter-specific: user is viewing Local Folders
   | 'add-skill'
+  | 'add-team'
+  | 'add-team-member' // location is the team folder ({workspaceRoot}/teams/{slug})
   | 'edit-statuses'
   | 'edit-labels'
   | 'edit-auto-rules'
@@ -112,6 +114,12 @@ export interface EditConfig {
   model?: 'fast' | 'default'
   /** Optional system prompt preset for mini agent (e.g., 'mini' for focused edits) */
   systemPromptPreset?: 'default' | 'mini'
+  /**
+   * When true, the session uses the workspace's default model (no tier hint is sent, so the
+   * server resolves it exactly like a normal new chat). Overrides `model`; use for heavier work
+   * such as designing an agent team, where the 'fast' mini model isn't good enough.
+   */
+  useDefaultModel?: boolean
   /** When true, executes inline within the popover instead of opening a new window */
   inlineExecution?: boolean
 }
@@ -401,6 +409,60 @@ const EDIT_CONFIGS: Record<EditContextKey, (location: string) => EditConfig> = {
     overridePlaceholderKey: 'editPopover.placeholder.addSkill',
   }),
 
+
+  // Agent Teams: designing a team is real work, so these run on the workspace's default model.
+  'add-team': (location) => ({
+    context: {
+      label: 'Add Agent Team',
+      filePath: `${location}/teams/`, // location is the workspace root path
+      context:
+        'The user wants to create a new Agent Team in this workspace. A team is a team lead plus members, each an agent profile. ' +
+        'First read ~/.craft-agent/docs/teams.md for the file format, then call team_setup_info to see the LLM connections (and their models), sources and skills available. ' +
+        'Create teams/{slug}/TEAM.md (frontmatter: name, description, icon emoji, lead = the lead profile id; body = the team charter: mission, how the team works, hand-off norms) ' +
+        'and one teams/{slug}/profiles/{id}.md per profile (frontmatter: name, role, description, icon, optional llmConnection, model, thinkingLevel, sources, skills; body = the profile instructions). ' +
+        'Use a kebab-case slug for the team folder and kebab-case profile ids. Design a realistic team for the requested domain: one lead who plans and delegates, plus 3-6 members with distinct, complementary specialities and concrete, actionable instructions. ' +
+        'Only pick llmConnection/model values that team_setup_info returned (use a strong model for the lead and complex roles, a cheaper one for routine roles, or omit them to use the workspace default). ' +
+        'Only reference sources and skills that exist; never invent slugs. Do not create new sources or skills. ' +
+        'If the request is too vague to design a useful team, ask one short clarifying question first. ' +
+        'When the files are written, call team_validate with { team: "<slug>" } and fix every error it reports, then summarise the team (lead and members) in a few lines.',
+    },
+    example: 'Create a cyber security team',
+    overridePlaceholder: 'What kind of team do you need?',
+    displayLabelKey: 'teams.editPopover.addTeamLabel',
+    exampleKey: 'teams.editPopover.addTeamExample',
+    overridePlaceholderKey: 'teams.editPopover.addTeamPlaceholder',
+    systemPromptPreset: 'mini',
+    useDefaultModel: true,
+    inlineExecution: true,
+  }),
+
+  'add-team-member': (location) => {
+    // location is the team folder: {workspaceRoot}/teams/{slug}
+    const teamSlug = location.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || ''
+    return {
+      context: {
+        label: 'Add Team Member',
+        filePath: `${location}/profiles/`,
+        context:
+          `The user wants to add a member to the existing Agent Team "${teamSlug}" (folder ${location}). ` +
+          'First read ~/.craft-agent/docs/teams.md for the file format, then read the team\'s TEAM.md and existing profiles so the new member fits the team and does not duplicate a role. ' +
+          'Call team_setup_info to see the LLM connections (and their models), sources and skills available. ' +
+          'Create one new profiles/{id}.md with a new kebab-case id (more only if the user asks for several) with frontmatter name, role, description, icon and optional llmConnection, model, thinkingLevel, sources, skills, and the instructions as the body. ' +
+          'Only pick llmConnection/model values that team_setup_info returned and only reference sources and skills that exist. ' +
+          'Do not change the lead or other profiles unless the user asks; you may update the charter in TEAM.md if the new role changes how the team works. ' +
+          `When done, call team_validate with { team: "${teamSlug}" } and fix every error it reports, then confirm briefly.`,
+      },
+      example: 'Add a penetration tester',
+      overridePlaceholder: 'Who should join the team?',
+      displayLabelKey: 'teams.editPopover.addMemberLabel',
+      exampleKey: 'teams.editPopover.addMemberExample',
+      overridePlaceholderKey: 'teams.editPopover.addMemberPlaceholder',
+      systemPromptPreset: 'mini',
+      useDefaultModel: true,
+      inlineExecution: true,
+    }
+  },
+
   // Status configuration context
   'edit-statuses': (location) => ({
     context: {
@@ -581,9 +643,10 @@ export function getEditConfig(key: EditContextKey, location: string): EditConfig
   // context.label remains in English for agent prompts; displayLabel is used in UI
   return {
     ...config,
-    displayLabel: config.displayLabelKey ? i18n.t(config.displayLabelKey) : config.context.label,
-    example: config.exampleKey ? i18n.t(config.exampleKey) : config.example,
-    overridePlaceholder: config.overridePlaceholderKey ? i18n.t(config.overridePlaceholderKey) : config.overridePlaceholder,
+    // English strings are the fallback while a key is missing from the locale files
+    displayLabel: config.displayLabelKey ? i18n.t(config.displayLabelKey, { defaultValue: config.context.label }) : config.context.label,
+    example: config.exampleKey ? i18n.t(config.exampleKey, { defaultValue: config.example }) : config.example,
+    overridePlaceholder: config.overridePlaceholderKey ? i18n.t(config.overridePlaceholderKey, { defaultValue: config.overridePlaceholder }) : config.overridePlaceholder,
   }
 }
 
@@ -618,6 +681,8 @@ export interface EditPopoverProps {
   model?: 'fast' | 'default'
   /** System prompt preset for mini agent (e.g., 'mini' for focused edits) */
   systemPromptPreset?: 'default' | 'mini'
+  /** Use the workspace's default model instead of a tier hint (overrides `model`) */
+  useDefaultModel?: boolean
   /** Width of the popover (default: 320) */
   width?: number
   /** Additional className for the trigger */
@@ -723,6 +788,7 @@ export function EditPopover({
   workingDirectory = 'none', // Default to session folder for config edits
   model,
   systemPromptPreset,
+  useDefaultModel = false,
   width = 400, // Default 400px for compact chat embedding
   triggerClassName,
   side = 'bottom',
@@ -742,7 +808,8 @@ export function EditPopover({
 
   // Build placeholder: for inline execution use rotating array, otherwise build descriptive string
   // overridePlaceholder allows contexts like add-source/add-skill to say "add" instead of "change"
-  const placeholder = inlineExecution
+  // (Inline creation flows with their own prompt, e.g. add-team, keep it: "What kind of team do you need?")
+  const placeholder = inlineExecution && !overridePlaceholder
     ? COMPACT_PLACEHOLDER_KEYS.map(key => t(key))
     : (() => {
         const basePlaceholder = overridePlaceholder ?? t("editPopover.describePlaceholder")
@@ -967,7 +1034,8 @@ export function EditPopover({
     let sessionId = inlineSessionId
     if (!sessionId && workspace?.id) {
       const createOptions: CreateSessionOptions = {
-        model: model || 'fast',
+        // No model → the server picks the workspace default (same as a normal new chat)
+        model: useDefaultModel ? undefined : (model || 'fast'),
         systemPromptPreset: systemPromptPreset || 'mini',
         permissionMode,
         workingDirectory,
@@ -983,7 +1051,7 @@ export function EditPopover({
     if (sessionId) {
       onSendMessage(sessionId, prompt, undefined, undefined, badges)
     }
-  }, [context, displayLabel, inlineSessionId, workspace?.id, model, systemPromptPreset, permissionMode, workingDirectory, onCreateSession, onSendMessage])
+  }, [context, displayLabel, inlineSessionId, workspace?.id, model, useDefaultModel, systemPromptPreset, permissionMode, workingDirectory, onCreateSession, onSendMessage])
 
   // Legacy mode: navigates to chat in the same window
   const handleLegacySendMessage = useCallback((message: string) => {
@@ -992,14 +1060,14 @@ export function EditPopover({
     const encodedBadges = encodeURIComponent(JSON.stringify(badges))
 
     const workdirParam = workingDirectory ? `&workdir=${encodeURIComponent(workingDirectory)}` : ''
-    const modelParam = model ? `&model=${encodeURIComponent(model)}` : ''
+    const modelParam = model && !useDefaultModel ? `&model=${encodeURIComponent(model)}` : ''
     const systemPromptParam = systemPromptPreset ? `&systemPrompt=${encodeURIComponent(systemPromptPreset)}` : ''
     // Navigate in same window by omitting window=focused parameter
     const url = `craftagents://action/new-session?input=${encodedInput}&send=true&mode=${permissionMode}&badges=${encodedBadges}${workdirParam}${modelParam}${systemPromptParam}`
 
     window.electronAPI.openUrl(url)
     setOpen(false)
-  }, [context, displayLabel, workingDirectory, model, systemPromptPreset, permissionMode, setOpen])
+  }, [context, displayLabel, workingDirectory, model, useDefaultModel, systemPromptPreset, permissionMode, setOpen])
 
   return (
     <>

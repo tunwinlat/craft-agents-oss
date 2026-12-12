@@ -1,0 +1,169 @@
+import { describe, expect, it } from 'bun:test'
+import type { AgentTeam, SessionDelegation, TeamProfile } from '@craft-agent/shared/teams/types'
+import type { SessionMeta } from '@/atoms/sessions'
+import {
+  buildDelegationRows,
+  canChangeTeam,
+  canStopDelegation,
+  countDelegations,
+  delegationDisplayStatus,
+  formatAge,
+  formatDuration,
+  humanizeSlug,
+  resolveTeamBinding,
+  sameDelegationRows,
+  shouldShowTeamPicker,
+  summaryParts,
+  teamBadgeInfo,
+  teamLead,
+} from '../team-chat-helpers'
+
+function profile(id: string, extra: Partial<TeamProfile> = {}): TeamProfile {
+  return { id, name: humanizeSlug(id), role: `${id} role`, sources: [], skills: [], instructions: '', path: `/p/${id}.md`, ...extra }
+}
+
+const team: AgentTeam = {
+  slug: 'sec',
+  name: 'Cyber Security',
+  description: '',
+  icon: '🛡️',
+  lead: 'security-lead',
+  charter: '',
+  profiles: [profile('security-lead', { icon: '🧭', name: 'Security Lead' }), profile('pentester')],
+  path: '/teams/sec',
+}
+
+function delegation(extra: Partial<SessionDelegation> = {}): SessionDelegation {
+  return { kind: 'member', title: 'Task', task: 'Do it', status: 'running', startedAt: 1000, updatedAt: 1000, ...extra }
+}
+
+function meta(id: string, extra: Partial<SessionMeta> = {}): SessionMeta {
+  return { id, workspaceId: 'ws', ...extra }
+}
+
+describe('team binding lookup', () => {
+  it('resolves team, profile and lead flag', () => {
+    const r = resolveTeamBinding([team], { teamSlug: 'sec', profileId: 'security-lead' })
+    expect(r?.team?.name).toBe('Cyber Security')
+    expect(r?.profile?.name).toBe('Security Lead')
+    expect(r?.isLead).toBe(true)
+    expect(resolveTeamBinding([team], { teamSlug: 'sec', profileId: 'pentester' })?.isLead).toBe(false)
+    expect(resolveTeamBinding([team], undefined)).toBeUndefined()
+  })
+  it('falls back to readable slugs when the team is not loaded', () => {
+    expect(teamBadgeInfo([], { teamSlug: 'red-team', profileId: 'web-tester' })).toEqual({
+      icon: undefined, label: 'Web tester', teamName: 'Red team', role: undefined,
+    })
+    expect(teamBadgeInfo([team], { teamSlug: 'sec', profileId: 'security-lead' })).toEqual({
+      icon: '🧭', label: 'Security Lead', teamName: 'Cyber Security', role: 'security-lead role',
+    })
+    // A profile without an icon shows the team's
+    expect(teamBadgeInfo([team], { teamSlug: 'sec', profileId: 'pentester' }).icon).toBe('🛡️')
+  })
+  it('finds the lead, else the first profile', () => {
+    expect(teamLead(team)?.id).toBe('security-lead')
+    expect(teamLead({ ...team, lead: 'gone' })?.id).toBe('security-lead')
+    expect(teamLead({ ...team, profiles: [] })).toBeUndefined()
+  })
+})
+
+describe('team picker rules', () => {
+  it('allows changing only before the first message', () => {
+    expect(canChangeTeam(meta('a'))).toBe(true)
+    expect(canChangeTeam(meta('a', { messageCount: 0 }))).toBe(true)
+    expect(canChangeTeam(meta('a', { messageCount: 1 }))).toBe(false)
+    expect(canChangeTeam(meta('a', { isProcessing: true }))).toBe(false)
+    expect(canChangeTeam(meta('a', { lastMessageRole: 'user' }))).toBe(false)
+    expect(canChangeTeam(undefined)).toBe(false)
+  })
+  it('hides the picker when there are no teams and no binding', () => {
+    expect(shouldShowTeamPicker(0, undefined)).toBe(false)
+    expect(shouldShowTeamPicker(2, undefined)).toBe(true)
+    expect(shouldShowTeamPicker(0, { teamSlug: 'sec', profileId: 'x' })).toBe(true)
+  })
+})
+
+describe('buildDelegationRows', () => {
+  it('lists delegated children and their own delegations depth-first by start time', () => {
+    const sessions = [
+      meta('chief'),
+      meta('lead-b', { parentSessionId: 'chief', delegation: delegation({ kind: 'team', startedAt: 20 }) }),
+      meta('lead-a', { parentSessionId: 'chief', delegation: delegation({ kind: 'team', startedAt: 10 }) }),
+      meta('member-a1', { parentSessionId: 'lead-a', delegation: delegation({ startedAt: 15 }) }),
+      meta('plain-child', { parentSessionId: 'chief' }), // not delegated
+      meta('under-plain', { parentSessionId: 'plain-child', delegation: delegation() }), // not reached
+      meta('other', { parentSessionId: 'elsewhere', delegation: delegation() }),
+    ]
+    const rows = buildDelegationRows('chief', sessions)
+    expect(rows.map(r => [r.session.id, r.depth])).toEqual([
+      ['lead-a', 0],
+      ['member-a1', 1],
+      ['lead-b', 0],
+    ])
+  })
+  it('is empty without delegations and survives parent loops', () => {
+    expect(buildDelegationRows('x', [meta('x'), meta('y', { parentSessionId: 'x' })])).toEqual([])
+    const loop = [
+      meta('a', { parentSessionId: 'b', delegation: delegation() }),
+      meta('b', { parentSessionId: 'a', delegation: delegation() }),
+      meta('self', { parentSessionId: 'self', delegation: delegation() }),
+    ]
+    expect(buildDelegationRows('a', loop).map(r => r.session.id)).toEqual(['b'])
+    expect(buildDelegationRows('self', loop)).toEqual([])
+  })
+  it('compares rows by shown fields', () => {
+    const a = buildDelegationRows('p', [meta('c', { parentSessionId: 'p', delegation: delegation(), preview: 'x' })])
+    const b = buildDelegationRows('p', [meta('c', { parentSessionId: 'p', delegation: delegation(), preview: 'y' })])
+    const c = buildDelegationRows('p', [meta('c', { parentSessionId: 'p', delegation: delegation({ status: 'delivered' }) })])
+    const d = buildDelegationRows('p', [meta('c', { parentSessionId: 'p', delegation: delegation(), isProcessing: true })])
+    expect(sameDelegationRows(a, b)).toBe(true)
+    expect(sameDelegationRows(a, c)).toBe(false)
+    expect(sameDelegationRows(a, d)).toBe(false)
+    expect(sameDelegationRows(a, [])).toBe(false)
+  })
+})
+
+describe('delegation status', () => {
+  it('maps delegation status and processing to what the row shows', () => {
+    expect(delegationDisplayStatus({ delegation: delegation(), isProcessing: true })).toBe('working')
+    expect(delegationDisplayStatus({ delegation: delegation(), isProcessing: false })).toBe('waiting')
+    expect(delegationDisplayStatus({ delegation: delegation({ status: 'delivered' }) })).toBe('delivered')
+    expect(delegationDisplayStatus({ delegation: delegation({ status: 'delivered' }), isProcessing: true })).toBe('working')
+    expect(delegationDisplayStatus({ delegation: delegation({ status: 'failed' }) })).toBe('failed')
+    expect(delegationDisplayStatus({ delegation: delegation({ status: 'stopped' }) })).toBe('stopped')
+    expect(canStopDelegation({ delegation: delegation(), isProcessing: true })).toBe(true)
+    expect(canStopDelegation({ delegation: delegation(), isProcessing: false })).toBe(false)
+  })
+  it('counts and summarises', () => {
+    const rows = [
+      { delegation: delegation(), isProcessing: true },
+      { delegation: delegation() },
+      { delegation: delegation({ status: 'delivered' }) },
+      { delegation: delegation({ status: 'delivered' }) },
+      { delegation: delegation({ status: 'failed' }) },
+    ].map((s, i) => ({ session: { ...meta(`s${i}`), ...s }, depth: 0 }))
+    const counts = countDelegations(rows)
+    expect(counts).toEqual({ running: 2, done: 2, failed: 1, stopped: 0 })
+    expect(summaryParts(counts)).toEqual([
+      { key: 'running', count: 2 },
+      { key: 'done', count: 2 },
+      { key: 'failed', count: 1 },
+    ])
+  })
+})
+
+describe('time formatting', () => {
+  it('formats durations', () => {
+    expect(formatDuration(-5)).toBe('0s')
+    expect(formatDuration(12_400)).toBe('12s')
+    expect(formatDuration(245_000)).toBe('4m 05s')
+    expect(formatDuration(67 * 60_000)).toBe('1h 07m')
+    expect(formatDuration(51 * 3_600_000)).toBe('2d 3h')
+  })
+  it('formats ages', () => {
+    expect(formatAge(30_000)).toBeNull()
+    expect(formatAge(4 * 60_000)).toBe('4m')
+    expect(formatAge(3 * 3_600_000)).toBe('3h')
+    expect(formatAge(49 * 3_600_000)).toBe('2d')
+  })
+})

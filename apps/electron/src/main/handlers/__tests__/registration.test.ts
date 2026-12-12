@@ -111,6 +111,7 @@ async function getExpectedChannels(): Promise<Set<string>> {
     decisions,
     prWatch,
     codingRepos,
+    teams,
   ] = await Promise.all([
     import('@craft-agent/server-core/handlers/rpc/auth'),
     import('@craft-agent/server-core/handlers/rpc/automations'),
@@ -134,6 +135,7 @@ async function getExpectedChannels(): Promise<Set<string>> {
     import('@craft-agent/server-core/handlers/rpc/decisions'),
     import('@craft-agent/server-core/handlers/rpc/pr-watch'),
     import('@craft-agent/server-core/handlers/rpc/coding-repos'),
+    import('@craft-agent/server-core/handlers/rpc/teams'),
   ])
 
   // GUI handler channels (remain in electron)
@@ -154,6 +156,7 @@ async function getExpectedChannels(): Promise<Set<string>> {
     ...sessions.HANDLED_CHANNELS,
     ...coreSettings.HANDLED_CHANNELS,
     ...skills.HANDLED_CHANNELS,
+    ...teams.HANDLED_CHANNELS,
     ...sources.HANDLED_CHANNELS,
     ...statuses.HANDLED_CHANNELS,
     ...coreSystem.CORE_HANDLED_CHANNELS,

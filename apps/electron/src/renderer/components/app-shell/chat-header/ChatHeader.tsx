@@ -5,6 +5,8 @@
  * label chips · Info · Share · ⋯ · close. Session metadata lives here rather than in a badge row
  * above the composer.
  *
+ * Team picker (Agent Teams): left of the actions, in both layouts (icon-only + drawer when compact).
+ *
  * Compact shell: back · status glyph · title · ⋯. The drawer behind ⋯ also holds Session info and
  * Share, and the status glyph opens it on its Status pane. The panel's close button is dropped:
  * back closes the same panel.
@@ -32,6 +34,7 @@ import { ChatHeaderLabels } from './ChatHeaderLabels'
 import { ChatShareMenu } from './ChatShareMenu'
 import { CHAT_HEADER_CODING_MAX_LABELS } from './label-strip-layout'
 import { ChatHeaderPrChip } from './pr-watch/ChatHeaderPrChip'
+import { TeamPicker } from '@/components/teams/chat/TeamPicker'
 import { isPrWatchVisible, type PrEntry, type PrMergeMethod, type PrWatchState } from './pr-watch/pr-watch-state'
 import type { PrAutoFixView, PrAutoMergeChange, PrWatchNav } from '@/hooks/usePrWatch'
 
@@ -289,6 +292,8 @@ export const ChatHeader = React.memo(function ChatHeader({
   const moreLabel = t('session.actionsFor', { title })
   const actions = (
     <div className="flex items-center gap-1">
+      {/* Agent Teams: the session's team (chosen before the first message), hidden when the workspace has none */}
+      {item && <TeamPicker sessionId={sessionId} item={item} compact={compact} />}
       {isTaskOrchestrator && (
         <PanelHeaderCenterButton
           icon={<Pencil className="h-4 w-4" />}

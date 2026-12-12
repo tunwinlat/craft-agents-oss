@@ -384,6 +384,7 @@ const SETTINGS_ICONS: Record<SettingsSubpage, string> = {
   appearance: 'Palette',
   input: 'Keyboard',
   workspace: 'Building2',
+  teams: 'Users',
   permissions: 'ShieldCheck',
   labels: 'Tag',
   messaging: 'MessageSquare',
