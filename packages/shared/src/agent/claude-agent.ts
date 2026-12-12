@@ -44,6 +44,7 @@ import {
   registerSessionScopedToolCallbacks,
   unregisterSessionScopedToolCallbacks,
   getSessionScopedTools,
+  preloadedTeamTools,
   cleanupSessionScopedTools,
   type AuthRequest,
 } from './session-scoped-tools.ts';
@@ -1317,6 +1318,9 @@ export class ClaudeAgent extends BaseAgent {
           profile: this._agentProfile,
           hasEnabledSources: this.sourceManager.getIntendedSlugs().size > 0,
           hasProject: !!this.config.session?.projectId,
+          // Team tools the session is expected to reach for are loaded up front, on equal footing with
+          // the built-in subagent tools, instead of behind tool search.
+          alwaysLoad: preloadedTeamTools(this.workspaceRootPath, this.config.session),
         }),
         // Per-source proxy servers from centralized MCP pool (MCP + API sources)
         // Each source gets its own SDK server keyed by slug (e.g., 'linear', 'github', 'gmail')

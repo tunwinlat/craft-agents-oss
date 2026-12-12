@@ -10237,6 +10237,11 @@ export class SessionManager implements ISessionManager {
             statusType: 'compaction_complete',
           }
           managed.messages.push(compactionMessage)
+          // Team and task context are sent once (and again when they change). Compaction may
+          // summarize them away, so send them again with the next turn.
+          managed.teamContextFingerprint = undefined
+          managed.taskContextFingerprint = undefined
+          this.persistSession(managed)
 
           if (isManualCompactionComplete) {
             if (managed.pendingPlanExecution) managed.pendingPlanExecution.awaitingCompaction = false

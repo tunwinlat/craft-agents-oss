@@ -12,6 +12,7 @@ export {
   getProfilePath,
   loadTeam,
   loadTeams,
+  hasTeams,
   teamExists,
   saveTeam,
   deleteTeam,

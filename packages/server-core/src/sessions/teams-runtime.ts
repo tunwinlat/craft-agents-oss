@@ -100,6 +100,8 @@ export function buildProfileContext({ team, profile, skills, assignedBy }: Profi
       '- After delegating, end your turn (say what you are waiting for) unless you have other work to do. Don\'t poll in a loop.',
       '- check_delegations shows who is still working and catches anyone who failed or stopped without delivering — failed work never reports back: retry it, give it to someone else, or do it yourself.',
       '- send_agent_message steers or answers a member while it works; read_session reads a member\'s full conversation.',
+      '- When a piece of work fits a member\'s expertise, give it to that member with delegate_to_member rather than to a built-in subagent tool (such as Agent, Task or Workflow): members bring their own instructions, models, sources and skills. Keep built-in subagents for quick lookups and for work no member covers.',
+      '- Brief each member like a colleague who has not seen this conversation: goal, relevant context and constraints, what is already known or ruled out, and the deliverable you expect.',
       '- Only present the final answer once the results you need have arrived. Do small things yourself rather than delegating them.',
     )
   }
@@ -119,7 +121,14 @@ export function buildChiefContext(teams: AgentTeam[]): string {
     '- After assigning, end your turn (say what you are waiting for) unless you have other work to do. Don\'t poll in a loop.',
     '- check_delegations shows progress and catches teams that failed or stopped without delivering — those never report back.',
     '- send_agent_message steers a team while it works; read_session reads its conversation.',
-    '- Use a team when its expertise helps; do small things yourself.',
+    '',
+    '## Choosing who does the work',
+    '- Before starting a request, compare it with each team\'s description and its members\' roles. Judge by what the work actually needs, whatever the field, not by keywords.',
+    '- When a team fits and the work is substantial (several steps or areas, research, analysis, building, reviewing, or judgment its specialists are there for), give it to that team with assign_team. Prefer this over built-in subagent tools (such as Agent, Task or Workflow): a team brings its own instructions, models, sources and skills.',
+    '- When the work spans several teams, give each team its part (in parallel when the parts are independent, one after another when one needs another\'s result) and combine the results yourself.',
+    '- Do it yourself, or with built-in subagents, when the work is quick (a lookup, a short answer, a small edit), no team fits, the user asks you to do it yourself or how to do it, or it depends on this conversation in ways a brief cannot carry.',
+    '- If a team fits but you decide not to use it, say why in one line.',
+    '- The team sees only your brief: include the goal, relevant context and constraints from this conversation, what is already known or ruled out, and the deliverable you expect.',
     '</agent_teams>',
   ].join('\n')
 }
