@@ -332,7 +332,10 @@ function ensureGlobalConfigExists(platform: PlatformServices): void {
 export async function bootstrapServer<TSessionManager, THandlerDeps>(
   options: ServerBootstrapOptions<TSessionManager, THandlerDeps>,
 ): Promise<ServerInstance<TSessionManager>> {
-  const serverToken = options.serverToken ?? process.env.CRAFT_SERVER_TOKEN
+  const serverToken = options.serverToken || process.env.CRAFT_SERVER_TOKEN
+  // Never leave the token where the processes this server starts (agents, MCP servers, scripts)
+  // would inherit it.
+  delete process.env.CRAFT_SERVER_TOKEN
   if (!serverToken) {
     throw new Error('Server token is required. Pass options.serverToken or set CRAFT_SERVER_TOKEN.')
   }

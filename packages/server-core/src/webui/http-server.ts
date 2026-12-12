@@ -123,9 +123,12 @@ export interface OAuthCallbackDeps {
 export interface WebuiHandlerOptions {
   /** Path to built web UI dist/ directory. */
   webuiDir: string
-  /** Secret used to sign JWTs — typically CRAFT_SERVER_TOKEN. */
+  /**
+   * Secret used to sign session JWTs. Keep it distinct from the RPC bearer token (see
+   * `deriveWebuiSessionSecret`) and pass the login password separately.
+   */
   secret: string
-  /** Optional separate web UI password. Falls back to `secret` for verification. */
+  /** Web UI login password. Falls back to `secret` for verification when unset. */
   password?: string
   /** Explicit Secure-cookie override. When unset, infer from the request / proxy headers. */
   secureCookies?: boolean

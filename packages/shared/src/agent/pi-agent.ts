@@ -19,6 +19,7 @@ import type { AgentEvent } from '@craft-agent/core/types';
 import type { FileAttachment } from '../utils/files.ts';
 import { getProxyEnvVars } from '../config/proxy-env.ts';
 import { withStartupManagedAuthEnv } from '../config/llm-connections.ts';
+import { withoutCraftServerSecrets } from '../config/server-secrets.ts';
 
 import type {
   BackendConfig,
@@ -164,14 +165,15 @@ interface PendingEphemeralRequest<T> {
  * The Pi subprocess's environment. The Pi SDK authenticates from it, and its agent runs shell
  * commands with it, so it never carries a connection's credentials from process.env: the auth
  * variables Craft manages are at their startup values (the user's own). The session's own
- * values (a Bedrock connection's IAM keys) go in after that.
+ * values (a Bedrock connection's IAM keys) go in after that. Craft server secrets (the RPC token,
+ * the Web UI password) are never passed on.
  */
 export function buildPiSubprocessEnv(input: {
   envOverrides?: Record<string, string>;
   awsEnv: Record<string, string>;
   sessionDir?: string;
 }): NodeJS.ProcessEnv {
-  return {
+  return withoutCraftServerSecrets({
     ...withStartupManagedAuthEnv(process.env),
     ...getProxyEnvVars(),
     ...input.envOverrides,
@@ -180,7 +182,7 @@ export function buildPiSubprocessEnv(input: {
     ...(input.sessionDir ? { CRAFT_SESSION_DIR: input.sessionDir } : {}),
     // Propagate debug mode
     CRAFT_DEBUG: (process.argv.includes('--debug') || process.env.CRAFT_DEBUG === '1') ? '1' : '0',
-  };
+  });
 }
 
 /**
