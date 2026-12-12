@@ -17,7 +17,11 @@
 
 import * as React from 'react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { useAtomValue } from 'jotai'
+import { useAtomValue, useSetAtom } from 'jotai'
+import { Lock } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { privatePinPromptAtom, privateUnlockedWorkspacesAtom } from '@/atoms/private-sessions'
+import { navigate, routes } from '@/lib/navigate'
 import { useTranslation } from 'react-i18next'
 import { Panel } from './Panel'
 import { MultiSelectPanel } from './MultiSelectPanel'
@@ -99,6 +103,8 @@ export function MainContentPanel({
   const selectionCount = useSelectionCount()
   const { clearMultiSelect } = useSessionSelection()
   const sessionMetaMap = useAtomValue(sessionMetaMapAtom)
+  const privateUnlocked = useAtomValue(privateUnlockedWorkspacesAtom)
+  const setPrivatePinPrompt = useSetAtom(privatePinPromptAtom)
   const automations = useAtomValue(automationsAtom)
 
   // Execution history for the selected automation
@@ -431,6 +437,30 @@ export function MainContentPanel({
     }
 
     if (navState.details) {
+      // A private session opened from outside the unlocked Private list (a link, a notification)
+      const detailMeta = sessionMetaMap.get(navState.details.sessionId)
+      if (detailMeta?.isPrivate && !privateUnlocked.has(detailMeta.workspaceId)) {
+        const sessionId = navState.details.sessionId
+        return wrapWithStoplight(
+          <Panel variant="grow" className={className}>
+            <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+              <Lock className="size-6 text-tertiary" />
+              <div className="text-copy font-medium text-foreground">This session is private</div>
+              <p className="max-w-xs text-label text-secondary">Enter the workspace PIN to open it.</p>
+              <Button
+                variant="primary"
+                onClick={() => setPrivatePinPrompt({
+                  workspaceId: detailMeta.workspaceId,
+                  // Open it inside the Private list, which locks again when left
+                  onUnlocked: () => navigate(routes.view.private(sessionId)),
+                })}
+              >
+                Unlock
+              </Button>
+            </div>
+          </Panel>
+        )
+      }
       return wrapWithStoplight(
         <Panel variant="grow" className={className}>
           <ChatPage sessionId={navState.details.sessionId} />

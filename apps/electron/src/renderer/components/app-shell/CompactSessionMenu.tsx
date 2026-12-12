@@ -28,6 +28,8 @@ import { useTranslation } from 'react-i18next'
 import {
   Archive,
   ArchiveRestore,
+  Lock,
+  LockOpen,
   AppWindow,
   Check,
   ChevronLeft,
@@ -77,6 +79,7 @@ import { getFileManagerName } from '@/lib/platform'
 import { statusDisplayLabel } from '@/components/ui/session-status-menu'
 import { useMessagingConnect, type MessagingPlatform } from '@/components/messaging/MessagingSessionMenuItem'
 import { useSessionMenuActions } from '@/hooks/useSessionMenuActions'
+import { usePrivateSessionMove } from '@/hooks/usePrivateSessionMove'
 
 type View = 'root' | 'status' | 'labels' | 'share' | 'messaging'
 
@@ -184,6 +187,7 @@ export function CompactSessionMenu({
   const _hasUnread = hasUnreadMeta(item)
 
   const actions = useSessionMenuActions({ item, onLabelsChange })
+  const privateMove = usePrivateSessionMove(item)
 
   const flatLabelItems = React.useMemo(
     (): LabelMenuItem[] => createLabelMenuItems(labels),
@@ -269,6 +273,7 @@ export function CompactSessionMenu({
               onUnflag={closeAfter(onUnflag)}
               onArchive={closeAfter(onArchive)}
               onUnarchive={closeAfter(onUnarchive)}
+              privateMove={privateMove.canMove ? { isPrivate: privateMove.isPrivate, onMove: closeAfter(() => void privateMove.move()) } : undefined}
               onMarkUnread={closeAfter(onMarkUnread)}
               onRename={closeAfter(onRename)}
               onRefreshTitle={closeAfter(actions.refreshTitle)}
@@ -343,6 +348,8 @@ interface RootPaneProps {
   onUnflag?: () => void
   onArchive?: () => void
   onUnarchive?: () => void
+  /** Move to Private / out of Private (absent when Private sessions are off) */
+  privateMove?: { isPrivate: boolean; onMove?: () => void }
   onMarkUnread?: () => void
   onRename?: () => void
   onRefreshTitle?: () => void
@@ -375,6 +382,7 @@ function RootPane({
   onUnflag,
   onArchive,
   onUnarchive,
+  privateMove,
   onMarkUnread,
   onRename,
   onRefreshTitle,
@@ -450,6 +458,14 @@ function RootPane({
         <Row icon={<Archive className="h-4 w-4" />} label={t('sessionMenu.archive')} onTap={onArchive} />
       ) : (
         <Row icon={<ArchiveRestore className="h-4 w-4" />} label={t('sessionMenu.unarchive')} onTap={onUnarchive} />
+      )}
+
+      {privateMove && (
+        <Row
+          icon={privateMove.isPrivate ? <LockOpen className="h-4 w-4" /> : <Lock className="h-4 w-4" />}
+          label={privateMove.isPrivate ? t('sessionMenu.moveOutOfPrivate', 'Move out of Private') : t('sessionMenu.moveToPrivate', 'Move to Private')}
+          onTap={privateMove.onMove}
+        />
       )}
 
       {!hasUnread && hasMessages && (

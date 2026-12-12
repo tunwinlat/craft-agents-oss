@@ -30,6 +30,8 @@ import { PERMISSION_MODE_CONFIG, PERMISSION_MODE_ORDER } from '@craft-agent/shar
 import type { DetailsPageMeta } from '@/lib/navigation-registry'
 import { SourceAvatar } from '@/components/ui/source-avatar'
 import { toast } from 'sonner'
+import { PrivatePinDialog, type PrivatePinMode } from '@/components/private/PrivatePinDialog'
+import { WORKSPACE_SETTINGS_CHANGED_EVENT } from '@/context/AppShellContext'
 
 import {
   SettingsPage,
@@ -68,6 +70,9 @@ export default function WorkspaceSettingsPage() {
   const [workingDirectory, setWorkingDirectory] = useState('')
   const [localMcpEnabled, setLocalMcpEnabled] = useState(true)
   const [codingModeDefault, setCodingModeDefault] = useState(false)
+  // Private sessions: on when a PIN is set; the dialog sets, changes, or checks it
+  const [privateEnabled, setPrivateEnabled] = useState(false)
+  const [privatePinMode, setPrivatePinMode] = useState<PrivatePinMode | null>(null)
   const [isLoadingWorkspace, setIsLoadingWorkspace] = useState(true)
 
   // Default sources state
@@ -99,6 +104,7 @@ export default function WorkspaceSettingsPage() {
           setWorkingDirectory(settings.workingDirectory || '')
           setLocalMcpEnabled(settings.localMcpEnabled ?? true)
           setCodingModeDefault(settings.codingMode === true)
+          setPrivateEnabled(settings.privateSessionsEnabled === true)
           // Load cyclable permission modes from workspace settings
           if (settings.cyclablePermissionModes && settings.cyclablePermissionModes.length >= 2) {
             setEnabledModes(settings.cyclablePermissionModes)
@@ -288,6 +294,26 @@ export default function WorkspaceSettingsPage() {
     },
     [updateWorkspaceSetting]
   )
+
+  const handlePrivatePinSuccess = useCallback((result: { moved?: number }) => {
+    const mode = privatePinMode
+    setPrivatePinMode(null)
+    if (mode === 'set') {
+      setPrivateEnabled(true)
+      toast.success('Private sessions are on', { description: 'Use "Move to Private" in a session\'s menu.' })
+    } else if (mode === 'disable') {
+      setPrivateEnabled(false)
+      toast.success('Private sessions are off', {
+        description: result.moved ? `${result.moved} session${result.moved === 1 ? '' : 's'} moved back to the regular list.` : undefined,
+      })
+    } else if (mode === 'change') {
+      toast.success('PIN changed')
+    }
+    // The sidebar shows or hides the Private item
+    if (activeWorkspaceId) {
+      window.dispatchEvent(new CustomEvent(WORKSPACE_SETTINGS_CHANGED_EVENT, { detail: { workspaceId: activeWorkspaceId } }))
+    }
+  }, [privatePinMode, activeWorkspaceId])
 
   const handleLocalMcpEnabledChange = useCallback(
     async (enabled: boolean) => {
@@ -552,6 +578,42 @@ export default function WorkspaceSettingsPage() {
           />
         </SettingsCard>
       </SettingsSection>
+
+      {/* Private sessions */}
+      <SettingsSection title={t("settings.workspace.privateSection", "Private")}>
+        <SettingsCard>
+          <SettingsToggle
+            label={t("settings.workspace.privateSessions", "Private sessions")}
+            description={t(
+              "settings.workspace.privateSessionsDesc",
+              "Adds a Private list to the sidebar, opened with a 6-digit PIN. Private sessions are hidden from other lists, search and the agent's session listing. This hides them in the app; it doesn't encrypt them.",
+            )}
+            checked={privateEnabled}
+            // On: choose a PIN. Off: confirm with the PIN (sessions move back to the regular list).
+            onCheckedChange={(checked) => setPrivatePinMode(checked ? 'set' : 'disable')}
+          />
+          {privateEnabled && (
+            <SettingsRow
+              label={t("settings.workspace.privatePin", "PIN")}
+              description={t("settings.workspace.privatePinDesc", "Needed to open the Private list.")}
+              action={
+                <Button variant="secondary" size="md" onClick={() => setPrivatePinMode('change')}>
+                  {t("settings.workspace.changePin", "Change PIN")}
+                </Button>
+              }
+            />
+          )}
+        </SettingsCard>
+      </SettingsSection>
+      {activeWorkspaceId && privatePinMode && (
+        <PrivatePinDialog
+          open
+          mode={privatePinMode}
+          workspaceId={activeWorkspaceId}
+          onOpenChange={(open) => { if (!open) setPrivatePinMode(null) }}
+          onSuccess={handlePrivatePinSuccess}
+        />
+      )}
 
       <ServerDirectoryBrowser
         open={showWdBrowser}

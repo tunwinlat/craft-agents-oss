@@ -13,6 +13,7 @@
 
 import type { PermissionMode } from '../agent/mode-manager.ts';
 import type { ThinkingLevel } from '../agent/thinking-levels.ts';
+import type { PrivateSessionsConfig } from './private-pin.ts';
 
 /**
  * A user-defined prompt chip shown on the new-chat screen.
@@ -73,6 +74,12 @@ export interface WorkspaceConfig {
    * Capped at 3 chips.
    */
   chatStarters?: ChatStarter[];
+
+  /**
+   * Private sessions: present when enabled. Holds the hashed 6-digit PIN that unlocks the
+   * Private list (see private-pin.ts).
+   */
+  privateSessions?: PrivateSessionsConfig;
 
   createdAt: number;
   updatedAt: number;

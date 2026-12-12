@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { dirname } from 'path'
-import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
+import { RPC_CHANNELS, type PrivatePinResult } from '@craft-agent/shared/protocol'
 import { getPreferencesPath, getSessionDraft, setSessionDraft, deleteSessionDraft, getAllSessionDrafts, getWorkspaceByNameOrId, getDefaultThinkingLevel, setDefaultThinkingLevel } from '@craft-agent/shared/config'
 import { isValidThinkingLevel, normalizeThinkingLevel, THINKING_LEVEL_IDS } from '@craft-agent/shared/agent/thinking-levels'
 
@@ -14,6 +14,10 @@ import { isValidWorkingDirectory } from '../../utils/path-validation'
 export const HANDLED_CHANNELS = [
   RPC_CHANNELS.workspace.SETTINGS_GET,
   RPC_CHANNELS.workspace.SETTINGS_UPDATE,
+  RPC_CHANNELS.workspace.PRIVATE_ENABLE,
+  RPC_CHANNELS.workspace.PRIVATE_DISABLE,
+  RPC_CHANNELS.workspace.PRIVATE_UNLOCK,
+  RPC_CHANNELS.workspace.PRIVATE_CHANGE_PIN,
   RPC_CHANNELS.preferences.READ,
   RPC_CHANNELS.preferences.WRITE,
   RPC_CHANNELS.drafts.GET,
@@ -152,7 +156,62 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
       defaultLlmConnection: config?.defaults?.defaultLlmConnection,
       enabledSourceSlugs: config?.defaults?.enabledSourceSlugs ?? [],
       chatStarters: config?.chatStarters ?? [],
+      privateSessionsEnabled: !!config?.privateSessions,
     }
+  })
+
+  // ============================================================
+  // Private sessions (PIN-guarded list per workspace)
+  // ============================================================
+
+  const loadPrivate = async (workspaceId: string) => {
+    const workspace = getWorkspaceOrThrow(workspaceId)
+    const { loadWorkspaceConfig, saveWorkspaceConfig } = await import('@craft-agent/shared/workspaces')
+    const config = loadWorkspaceConfig(workspace.rootPath)
+    if (!config) throw new Error(`Failed to load workspace config: ${workspaceId}`)
+    return { workspace, config, save: () => saveWorkspaceConfig(workspace.rootPath, config) }
+  }
+
+  server.handle(RPC_CHANNELS.workspace.PRIVATE_ENABLE, async (_ctx, workspaceId: string, pin: string): Promise<PrivatePinResult> => {
+    const { hashPrivatePin, isValidPrivatePin } = await import('@craft-agent/shared/workspaces')
+    if (!isValidPrivatePin(pin)) return { ok: false, error: 'The PIN must be exactly 6 digits.' }
+    const { config, save } = await loadPrivate(workspaceId)
+    if (config.privateSessions) return { ok: false, error: 'Private sessions are already on. Change the PIN instead.' }
+    config.privateSessions = hashPrivatePin(pin)
+    save()
+    deps.platform.logger.info(`Private sessions enabled for workspace ${workspaceId}`)
+    return { ok: true }
+  })
+
+  server.handle(RPC_CHANNELS.workspace.PRIVATE_UNLOCK, async (_ctx, workspaceId: string, pin: string): Promise<PrivatePinResult> => {
+    const { checkPrivatePin } = await import('@craft-agent/shared/workspaces')
+    const { workspace, config } = await loadPrivate(workspaceId)
+    return checkPrivatePin(workspace.id, String(pin ?? ''), config.privateSessions)
+  })
+
+  server.handle(RPC_CHANNELS.workspace.PRIVATE_CHANGE_PIN, async (_ctx, workspaceId: string, pin: string, newPin: string): Promise<PrivatePinResult> => {
+    const { checkPrivatePin, hashPrivatePin, isValidPrivatePin } = await import('@craft-agent/shared/workspaces')
+    if (!isValidPrivatePin(newPin)) return { ok: false, error: 'The new PIN must be exactly 6 digits.' }
+    const { workspace, config, save } = await loadPrivate(workspaceId)
+    const check = checkPrivatePin(workspace.id, String(pin ?? ''), config.privateSessions)
+    if (!check.ok) return check
+    config.privateSessions = hashPrivatePin(newPin)
+    save()
+    deps.platform.logger.info(`Private sessions PIN changed for workspace ${workspaceId}`)
+    return { ok: true }
+  })
+
+  server.handle(RPC_CHANNELS.workspace.PRIVATE_DISABLE, async (_ctx, workspaceId: string, pin: string): Promise<PrivatePinResult & { moved?: number }> => {
+    const { checkPrivatePin } = await import('@craft-agent/shared/workspaces')
+    const { workspace, config, save } = await loadPrivate(workspaceId)
+    const check = checkPrivatePin(workspace.id, String(pin ?? ''), config.privateSessions)
+    if (!check.ok) return check
+    delete config.privateSessions
+    save()
+    // Nothing stays hidden behind a PIN that no longer exists
+    const moved = await deps.sessionManager.clearPrivateSessions(workspace.id)
+    deps.platform.logger.info(`Private sessions disabled for workspace ${workspaceId}; ${moved} session(s) moved back`)
+    return { ok: true, moved }
   })
 
   // Update a workspace setting

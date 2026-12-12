@@ -10,6 +10,7 @@ import { buildSessionFamilies, flatRow, flattenFamilies, type SessionFamily, typ
 import type { SessionMeta } from "@/atoms/sessions"
 import type { ViewConfig } from "@craft-agent/shared/views"
 import type { SessionFilter } from "@/contexts/NavigationContext"
+import { inPrimaryFilter, isPrivateSession } from "@/utils/session-buckets"
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -274,30 +275,30 @@ export function sessionMatchesCurrentFilter(
 
   if (!passesStatusFilter() || !passesLabelFilter()) return false
 
-  if (!currentFilter) return true
+  // Private sessions only ever match inside the Private list
+  if (!currentFilter) return !isPrivateSession(session)
+  if (!inPrimaryFilter(session, currentFilter.kind)) return false
 
   switch (currentFilter.kind) {
     case 'allSessions':
-      return session.isArchived !== true
+    case 'archived':
+    case 'automationRuns':
+    case 'private':
+      return true
 
     case 'flagged':
-      return session.isFlagged === true && session.isArchived !== true
-
-    case 'archived':
-      return session.isArchived === true
+      return session.isFlagged === true
 
     case 'state':
-      return (session.sessionStatus || 'todo') === currentFilter.stateId && session.isArchived !== true
+      return (session.sessionStatus || 'todo') === currentFilter.stateId
 
     case 'label': {
-      if (session.isArchived === true) return false
       // Shared predicate (descendant-aware + optional project scope) — keep in
       // sync with AppShell's filtered set by construction, not by copy.
       return matchesLabelFilter(session, currentFilter, labelConfigs ?? [])
     }
 
     case 'view':
-      if (session.isArchived === true) return false
       if (!evaluateViews) return true
       const matched = evaluateViews(session)
       if (currentFilter.viewId === '__all__') return matched.length > 0

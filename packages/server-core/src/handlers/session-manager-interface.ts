@@ -108,6 +108,8 @@ export interface ISessionManager {
   setSessionPermissionMode(sessionId: string, mode: PermissionMode): void
   setSessionThinkingLevel(sessionId: string, level: ThinkingLevel): void
   setSessionCodingMode(sessionId: string, enabled: boolean): void
+  setSessionPrivate(sessionId: string, isPrivate: boolean): Promise<void>
+  clearPrivateSessions(workspaceId: string): Promise<number>
   getSessionMediaChoices(sessionId: string): import('@craft-agent/shared/media').MediaRoleChoices[]
   setSessionMediaModel(sessionId: string, role: import('@craft-agent/shared/media').MediaRole, choice: import('@craft-agent/shared/media').MediaModelChoice | null): import('@craft-agent/shared/media').MediaRoleChoices[]
   continueSessionInNewSession(sessionId: string, codingMode: boolean): Promise<{ sessionId: string }>

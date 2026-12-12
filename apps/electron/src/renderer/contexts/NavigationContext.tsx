@@ -39,9 +39,11 @@ import {
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { useAtomValue, useSetAtom, useStore } from 'jotai'
+import { compactLayoutAtom } from '@/atoms/layout'
 import { useSession } from '@/hooks/useSession'
 import { useLabels } from '@/hooks/useLabels'
 import { matchesLabelFilter } from '@craft-agent/shared/labels'
+import { inPrimaryFilter } from '@/utils/session-buckets'
 import {
   parseRoute,
   parseRouteToNavigationState,
@@ -544,23 +546,24 @@ export function NavigationProvider({
       )
 
       return visibleSessions.filter((session) => {
+        // Private / automation-run / archived membership (shared with the list and search)
+        if (!inPrimaryFilter(session, filter.kind)) return false
         switch (filter.kind) {
           case 'allSessions':
-            return session.isArchived !== true
-          case 'flagged':
-            return session.isFlagged === true && session.isArchived !== true
           case 'archived':
-            return session.isArchived === true
+          case 'automationRuns':
+          case 'private':
+            return true
+          case 'flagged':
+            return session.isFlagged === true
           case 'state':
-            return session.sessionStatus === filter.stateId && session.isArchived !== true
+            return session.sessionStatus === filter.stateId
           case 'label': {
-            if (session.isArchived === true) return false
             // Shared predicate — descendant-aware and project-scoped, matching
             // exactly what the session list renders (auto-select must agree).
             return matchesLabelFilter(session, filter, labelConfigs)
           }
           case 'view':
-            if (session.isArchived === true) return false
             return true
           default:
             return false
@@ -734,9 +737,16 @@ export function NavigationProvider({
           if (parsed.params.label) {
             await window.electronAPI.sessionCommand(session.id, { type: 'setLabels', labels: [parsed.params.label] })
           }
+          // Started from the (unlocked) Private list: the new session is private too
+          const isPrivate = parsed.params.private === 'true'
+          if (isPrivate) {
+            updateSessionMeta(session.id, { isPrivate: true })
+            await window.electronAPI.sessionCommand(session.id, { type: 'setPrivate', isPrivate: true })
+          }
 
           // Determine navigation filter
           const filter: import('../../shared/types').SessionFilter =
+            isPrivate ? { kind: 'private' } :
             parsed.params.status ? { kind: 'state', stateId: parsed.params.status } :
             parsed.params.label ? { kind: 'label', labelId: parsed.params.label } :
             { kind: 'allSessions' }
@@ -874,6 +884,13 @@ export function NavigationProvider({
       if (!parsed) {
         console.warn('[Navigation] Invalid route:', route)
         return
+      }
+
+      // Compact layout: choosing a list (sidebar drawer, back button) shows the list itself rather
+      // than auto-opening its first item, which would hide the list on a phone
+      if (parsed.type !== 'action' && !options?.newPanel && store.get(compactLayoutAtom)) {
+        options = { ...options, skipAutoSelect: true }
+        suppressAutoSelectRef.current = true
       }
 
       if (!isReady) {
@@ -1227,6 +1244,12 @@ export function NavigationProvider({
         break
       case 'archived':
         navigate(routes.view.archived(sessionId))
+        break
+      case 'automationRuns':
+        navigate(routes.view.automationRuns(sessionId))
+        break
+      case 'private':
+        navigate(routes.view.private(sessionId))
         break
       case 'state':
         navigate(routes.view.state(filter.stateId, sessionId))

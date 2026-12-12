@@ -23,7 +23,9 @@ import { useTranslation } from 'react-i18next'
 import { useSetAtom } from 'jotai'
 import { cn } from '@/lib/utils'
 import { X, ChevronLeft } from 'lucide-react'
-import { parseRouteToNavigationState } from '../../../shared/route-parser'
+import { buildRouteFromNavigationState, parseRouteToNavigationState } from '../../../shared/route-parser'
+import { navigate } from '@/lib/navigate'
+import type { Route } from '../../../shared/routes'
 import { closePanelAtom, focusedPanelIdAtom, type PanelStackEntry } from '@/atoms/panel-stack'
 import { useAppShellContext, AppShellProvider } from '@/context/AppShellContext'
 import { PanelHeaderCenterButton } from '@/components/ui/PanelHeaderCenterButton'
@@ -102,20 +104,31 @@ export function PanelSlot({
     )
   }, [handleClose, t])
 
-  // Build back button for compact mode — closes the panel to reveal the session list.
+  // Back in compact mode: show the list this item was opened from (same filter — Private,
+  // Automation runs, a label…). Closing the panel instead would fall back to the default view
+  // (All Sessions). Panels without a list to return to still close.
+  const handleBackToList = useCallback(() => {
+    if (navState && 'details' in navState && navState.details) {
+      navigate(buildRouteFromNavigationState({ ...navState, details: null } as typeof navState) as Route)
+      return
+    }
+    handleClose()
+  }, [navState, handleClose])
+
+  // Build back button for compact mode — reveals the list.
   // Same PanelHeaderCenterButton style as X and share, just on the left side.
   const backButton = useMemo(() => {
     if (!isCompact) return undefined
     return (
       <PanelHeaderCenterButton
         icon={<ChevronLeft className="h-4 w-4" />}
-        onClick={handleClose}
+        onClick={handleBackToList}
         tooltip={t("common.backToList")}
         // Compact: the chevron's ink (not its box) sits on the 16px gutter (index.css .panel-header-back)
         className="panel-header-back"
       />
     )
-  }, [isCompact, handleClose, t])
+  }, [isCompact, handleBackToList, t])
 
   // Override AppShellContext so ChatPage/PanelHeader gets our per-panel close button,
   // back button (compact mode), isFocusedPanel for input field appearance, and the panel's id

@@ -79,6 +79,10 @@ export interface Session {
   thinkingLevel?: ThinkingLevel
   /** Media models picked in the chat's media picker, per role */
   mediaSelection?: MediaSelection
+  /** In the workspace's Private list (hidden elsewhere; needs the PIN to view) */
+  isPrivate?: boolean
+  /** Set when an automation created the session (shown under Automation runs, not All Sessions) */
+  triggeredBy?: { automationName?: string; automationId?: string; event?: string; timestamp?: number; depth?: number }
   /** Coding mode: lean coding prompt + session-tool profile (fixed once the session has messages) */
   codingMode?: boolean
   /** Coding mode: PRs pinned to this session (chat-header PR carousel; see pr_bind / pr_unbind) */
@@ -489,7 +493,7 @@ export type SessionEvent =
   | { type: 'name_changed'; sessionId: string; name?: string }
   | { type: 'session_model_changed'; sessionId: string; model: string | null }
   | { type: 'session_status_changed'; sessionId: string; sessionStatus: SessionStatus }
-  | { type: 'session_metadata_changed'; sessionId: string; changes: Partial<Pick<Session, 'taskNodeCount' | 'kanbanColumn' | 'taskDraft' | 'taskSlug' | 'projectId'>> }
+  | { type: 'session_metadata_changed'; sessionId: string; changes: Partial<Pick<Session, 'taskNodeCount' | 'kanbanColumn' | 'taskDraft' | 'taskSlug' | 'projectId' | 'isPrivate'>> }
   | { type: 'session_deleted'; sessionId: string }
   | { type: 'session_created'; sessionId: string }
   | { type: 'session_shared'; sessionId: string; sharedUrl: string }
@@ -540,6 +544,8 @@ export type SessionCommand =
   | { type: 'getMediaChoices' }
   /** Pick the media model for a role in this chat (`null` = automatic). Returns `MediaRoleChoices[]`. */
   | { type: 'setMediaModel'; role: MediaRole; choice: MediaModelChoice | null }
+  /** Move the session into the workspace's Private list, or back. Moving in needs Private enabled; no PIN either way. */
+  | { type: 'setPrivate'; isPrivate: boolean }
   | { type: 'setCodingMode'; enabled: boolean }
   /** Coding mode is fixed once a session has messages: continue in a new session with it switched. Returns `{ sessionId }`. */
   | { type: 'continueInNewSession'; codingMode: boolean }
@@ -875,7 +881,12 @@ export interface WorkspaceSettings {
   defaultLlmConnection?: string
   enabledSourceSlugs?: string[]
   chatStarters?: Array<{ label: string; prompt: string }>
+  /** Private sessions are on (a PIN is set). Read-only here: use the workspacePrivate:* channels. */
+  privateSessionsEnabled?: boolean
 }
+
+/** Result of a Private-sessions PIN check. */
+export type PrivatePinResult = { ok: true } | { ok: false; error: string; retryAfterMs?: number }
 
 // ---------------------------------------------------------------------------
 // Auth result types

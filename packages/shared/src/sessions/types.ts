@@ -40,6 +40,8 @@ export const SESSION_PERSISTENT_FIELDS = [
   'model', 'llmConnection', 'connectionLocked', 'thinkingLevel',
   // Media models picked in the chat's media picker, per role
   'mediaSelection',
+  // In the workspace's Private list
+  'isPrivate',
   // Coding mode (lean coding prompt + tool profile; fixed once the session has messages)
   'codingMode',
   // Coding mode: PRs pinned to this session (chat-header PR carousel; see protocol/pr-watch BoundPr)
@@ -174,6 +176,8 @@ export interface SessionConfig {
   thinkingLevel?: ThinkingLevel;
   /** Media models picked in the chat's media picker, per role (always used for that role). */
   mediaSelection?: MediaSelection;
+  /** In the workspace's Private list: hidden elsewhere, opened with the workspace PIN. */
+  isPrivate?: boolean;
   /** Coding mode: lean coding system prompt and session-tool profile. Fixed once the session has messages. */
   codingMode?: boolean;
   /** Coding mode: PRs pinned to this session, shown in the chat-header PR carousel (pr_bind / pr_unbind). */
@@ -326,6 +330,8 @@ export interface SessionHeader {
   thinkingLevel?: ThinkingLevel;
   /** Media models picked in the chat's media picker, per role (always used for that role). */
   mediaSelection?: MediaSelection;
+  /** In the workspace's Private list: hidden elsewhere, opened with the workspace PIN. */
+  isPrivate?: boolean;
   /** Coding mode: lean coding system prompt and session-tool profile. Fixed once the session has messages. */
   codingMode?: boolean;
   /** Coding mode: PRs pinned to this session, shown in the chat-header PR carousel (pr_bind / pr_unbind). */
@@ -449,6 +455,8 @@ export interface SessionMetadata {
   thinkingLevel?: ThinkingLevel;
   /** Media models picked in the chat's media picker, per role (always used for that role). */
   mediaSelection?: MediaSelection;
+  /** In the workspace's Private list: hidden elsewhere, opened with the workspace PIN. */
+  isPrivate?: boolean;
   /** Coding mode: lean coding system prompt and session-tool profile. Fixed once the session has messages. */
   codingMode?: boolean;
   /** Coding mode: PRs pinned to this session, shown in the chat-header PR carousel (pr_bind / pr_unbind). */

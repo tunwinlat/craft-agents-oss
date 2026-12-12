@@ -18,7 +18,8 @@ import { LeftSidebar, type SidebarItem } from "./LeftSidebar"
 
 interface SidebarPaneProps {
   paneRef: React.Ref<HTMLDivElement>
-  width: number
+  /** Fixed width; omitted it fills its container (the compact drawer) */
+  width?: number
   /** Sidebar is the active keyboard zone (roving tab stop) */
   focused: boolean
   onKeyDown: React.KeyboardEventHandler<HTMLDivElement>

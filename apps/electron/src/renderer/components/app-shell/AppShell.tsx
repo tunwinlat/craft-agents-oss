@@ -1,10 +1,11 @@
 import * as React from "react"
 import { useTranslation, Trans } from "react-i18next"
 import { useRef, useState, useEffect, useCallback, useMemo } from "react"
-import { useAtomValue, useStore } from "jotai"
+import { useAtom, useAtomValue, useStore } from "jotai"
 import { motion, AnimatePresence } from "motion/react"
 import {
   Archive,
+  Lock,
   Settings,
   ChevronRight,
   ChevronDown,
@@ -74,6 +75,9 @@ import { CompactSessionListFilter } from "./CompactSessionListFilter"
 import type { ChatDisplayHandle } from "./ChatDisplay"
 import type { SidebarItem as SidebarNavItem } from "./LeftSidebar"
 import { SidebarPane } from "./SidebarPane"
+import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer"
+import { PanelHeaderCenterButton } from "@/components/ui/PanelHeaderCenterButton"
+import { PanelLeftRounded } from "../icons/PanelLeftRounded"
 import { SessionFilterMenu } from "./SessionFilterMenu"
 import { ShellResizeHandle } from "./ShellResizeHandle"
 import { useSession } from "@/hooks/useSession"
@@ -89,6 +93,10 @@ import { getSessionTitle } from "@/utils/session"
 import { useSetAtom } from "jotai"
 import type { Session, Workspace, FileAttachment, PermissionRequest, LoadedSource, LoadedSkill, PermissionMode, SourceFilter, AutomationFilter } from "../../../shared/types"
 import { sessionMetaMapAtom, sendToWorkspaceAtom, type SessionMeta } from "@/atoms/sessions"
+import { privateEnabledWorkspacesAtom, privatePinPromptAtom, privateUnlockedWorkspacesAtom } from "@/atoms/private-sessions"
+import { compactLayoutAtom } from "@/atoms/layout"
+import { PrivatePinDialog } from "@/components/private/PrivatePinDialog"
+import { inPrimaryFilter, isPrivateSession, isAutomationRun } from "@/utils/session-buckets"
 import { sourcesAtom } from "@/atoms/sources"
 import { DECISION_SETTINGS_CHANGED_EVENT, guardedModeAvailableAtom } from "@/atoms/permission-modes"
 import { DEFAULT_PERMISSION_MODES } from "@craft-agent/shared/agent/modes"
@@ -356,6 +364,8 @@ function AppShellContent({
       case 'allSessions': return 'allSessions'
       case 'flagged': return 'flagged'
       case 'archived': return 'archived'
+      case 'automationRuns': return 'automationRuns'
+      case 'private': return 'private'
       case 'state': return `state:${sessionFilter.stateId}`
       case 'label': return `label:${sessionFilter.labelId}`
       case 'view': return `view:${sessionFilter.viewId}`
@@ -604,6 +614,19 @@ function AppShellContent({
   // Sources state (workspace-scoped)
   const [sources, setSources] = React.useState<LoadedSource[]>([])
   const [chatStarters, setChatStarters] = React.useState<Array<{ label: string; prompt: string }> | undefined>(undefined)
+  // Private sessions are on for the active workspace (a PIN is set); session menus read the atom
+  const [privateEnabled, setPrivateEnabled] = React.useState(false)
+  const setPrivateEnabledWorkspaces = useSetAtom(privateEnabledWorkspacesAtom)
+  React.useEffect(() => {
+    if (!activeWorkspaceId) return
+    setPrivateEnabledWorkspaces(prev => {
+      if (prev.has(activeWorkspaceId) === privateEnabled) return prev
+      const next = new Set(prev)
+      if (privateEnabled) next.add(activeWorkspaceId)
+      else next.delete(activeWorkspaceId)
+      return next
+    })
+  }, [activeWorkspaceId, privateEnabled, setPrivateEnabledWorkspaces])
   // Sync sources to atom for NavigationContext auto-selection
   const setSourcesAtom = useSetAtom(sourcesAtom)
   React.useEffect(() => {
@@ -687,6 +710,7 @@ function AppShellContent({
           setEnabledModes(settings.cyclablePermissionModes)
         }
         setChatStarters(settings.chatStarters && settings.chatStarters.length > 0 ? settings.chatStarters : undefined)
+        setPrivateEnabled(settings.privateSessionsEnabled === true)
       }
     }).catch((err) => {
       console.error('[Chat] Failed to load workspace settings:', err)
@@ -1178,10 +1202,24 @@ function AppShellContent({
     )
   }, [sessionMetaMap, activeWorkspaceId, remoteWorkspaceId])
 
-  // Active sessions exclude archived - use this for all counts and filters except archived view
+  // Active sessions exclude archived and private ones - use this for all counts and filters
+  // except the archived and private views. Automation runs are in here (Flagged, Labels and Views
+  // show them) but not in All Sessions or its status items (see session-buckets).
   const activeSessionMetas = useMemo(() => {
-    return workspaceSessionMetas.filter(s => !s.isArchived)
+    return workspaceSessionMetas.filter(s => !s.isArchived && !isPrivateSession(s))
   }, [workspaceSessionMetas])
+  const inboxSessionMetas = useMemo(() => activeSessionMetas.filter(s => !isAutomationRun(s)), [activeSessionMetas])
+  const automationRunMetas = useMemo(() => activeSessionMetas.filter(isAutomationRun), [activeSessionMetas])
+
+  // Private list: unlocked per workspace for this window, and locked again on leaving it
+  const privateUnlocked = useAtomValue(privateUnlockedWorkspacesAtom)
+  const setPrivateUnlocked = useSetAtom(privateUnlockedWorkspacesAtom)
+  const [privatePinPrompt, setPrivatePinPrompt] = useAtom(privatePinPromptAtom)
+  const isPrivateUnlocked = !!activeWorkspaceId && privateUnlocked.has(activeWorkspaceId)
+  const privateSessionMetas = useMemo(
+    () => (isPrivateUnlocked ? workspaceSessionMetas.filter(isPrivateSession) : []),
+    [workspaceSessionMetas, isPrivateUnlocked],
+  )
 
   const refreshWorkspaceUnreadMap = useCallback(async () => {
     try {
@@ -1226,7 +1264,7 @@ function AppShellContent({
   // Count sessions by todo state (scoped to workspace)
   const isMetaDone = (s: SessionMeta) => s.sessionStatus === 'done' || s.sessionStatus === 'cancelled'
   const flaggedCount = activeSessionMetas.filter(s => s.isFlagged).length
-  const archivedCount = workspaceSessionMetas.filter(s => s.isArchived).length
+  const archivedCount = workspaceSessionMetas.filter(s => inPrimaryFilter(s, 'archived')).length
 
   // Compute session counts per label (cumulative: parent includes descendants).
   // Flatten the tree for iteration, use the tree for descendant lookups.
@@ -1262,14 +1300,14 @@ function AppShellContent({
     for (const state of effectiveSessionStatuses) {
       counts[state.id] = 0
     }
-    // Count sessions
-    for (const s of activeSessionMetas) {
+    // Count sessions (automation runs have their own list)
+    for (const s of inboxSessionMetas) {
       const state = (s.sessionStatus || 'todo') as SessionStatusId
       // Increment count (initialize to 0 if status not in effectiveSessionStatuses yet)
       counts[state] = (counts[state] || 0) + 1
     }
     return counts
-  }, [activeSessionMetas, effectiveSessionStatuses])
+  }, [inboxSessionMetas, effectiveSessionStatuses])
 
   // Count sources by type for the Sources dropdown subcategories
   const sourceTypeCounts = useMemo(() => {
@@ -1305,19 +1343,26 @@ function AppShellContent({
 
     switch (sessionFilter.kind) {
       case 'allSessions':
-        // "All Sessions" - shows active (non-archived) sessions
-        result = activeSessionMetas
+        // "All Sessions" - active sessions, without automation runs (they have their own list)
+        result = inboxSessionMetas
+        break
+      case 'automationRuns':
+        result = automationRunMetas
+        break
+      case 'private':
+        // Empty until unlocked with the PIN
+        result = privateSessionMetas
         break
       case 'flagged':
         result = activeSessionMetas.filter(s => s.isFlagged)
         break
       case 'archived':
-        // Archived view shows only archived sessions
-        result = workspaceSessionMetas.filter(s => s.isArchived)
+        // Archived view shows only archived sessions (never private ones)
+        result = workspaceSessionMetas.filter(s => inPrimaryFilter(s, 'archived'))
         break
       case 'state':
-        // Filter by specific todo state (excludes archived)
-        result = activeSessionMetas.filter(s => (s.sessionStatus || 'todo') === sessionFilter.stateId)
+        // Filter by specific todo state (excludes archived and automation runs)
+        result = inboxSessionMetas.filter(s => (s.sessionStatus || 'todo') === sessionFilter.stateId)
         break
       case 'label': {
         // Shared predicate (handles '__all__', descendant labels, and the optional
@@ -1533,6 +1578,48 @@ function AppShellContent({
   const handleArchivedClick = useCallback(() => {
     navigate(routes.view.archived())
   }, [])
+
+  const handleAutomationRunsClick = useCallback(() => {
+    navigate(routes.view.automationRuns())
+  }, [])
+
+  // Set when the PIN prompt is cancelled on the Private route, so it isn't reopened before the
+  // navigation back to All Sessions lands
+  const privatePromptDismissedRef = useRef(false)
+
+  // Private: ask for the PIN first (each time the list is opened)
+  const handlePrivateClick = useCallback(() => {
+    if (!activeWorkspaceId) return
+    privatePromptDismissedRef.current = false
+    if (privateUnlocked.has(activeWorkspaceId)) {
+      navigate(routes.view.private())
+      return
+    }
+    setPrivatePinPrompt({ workspaceId: activeWorkspaceId, onUnlocked: () => navigate(routes.view.private()) })
+  }, [activeWorkspaceId, privateUnlocked, setPrivatePinPrompt])
+
+  // Leaving the Private list locks it again (on the transition away, so unlocking just before
+  // navigating in doesn't race with it)
+  const previousFilterKindRef = useRef(sessionFilter?.kind)
+  useEffect(() => {
+    const previous = previousFilterKindRef.current
+    previousFilterKindRef.current = sessionFilter?.kind
+    if (previous === 'private' && sessionFilter?.kind !== 'private') {
+      setPrivateUnlocked(new Set())
+      privatePromptDismissedRef.current = false
+    }
+  }, [sessionFilter?.kind, setPrivateUnlocked])
+
+  // Arriving at the Private list while locked (reload, link, back button): ask for the PIN, or
+  // leave when Private sessions are off
+  useEffect(() => {
+    if (sessionFilter?.kind !== 'private' || !activeWorkspaceId || isPrivateUnlocked || privatePinPrompt || privatePromptDismissedRef.current) return
+    if (!privateEnabled) {
+      navigate(routes.view.allSessions())
+      return
+    }
+    setPrivatePinPrompt({ workspaceId: activeWorkspaceId })
+  }, [sessionFilter?.kind, activeWorkspaceId, isPrivateUnlocked, privateEnabled, privatePinPrompt, setPrivatePinPrompt])
 
   // Handler for individual todo state views
   const handleSessionStatusClick = useCallback((stateId: SessionStatusId) => {
@@ -1792,16 +1879,18 @@ function AppShellContent({
 
     // Inherit sole-active filter into the new session when unambiguous.
     const inherited = resolveInheritedNewSessionParams()
+    // A new chat started in the unlocked Private list is private too
+    const inPrivate = sessionFilter?.kind === 'private' && isPrivateUnlocked
 
     // Delegate to NavigationContext which handles session creation
     navigate(
-      routes.action.newSession(inherited ?? undefined),
+      routes.action.newSession(inPrivate ? { ...(inherited ?? {}), private: true } : inherited ?? undefined),
       newPanel ? { newPanel: true, targetLaneId: 'main' } : undefined
     )
 
     // Focus the chat input after navigation completes
     setTimeout(() => focusZone('chat', { intent: 'programmatic' }), 50)
-  }, [activeWorkspace, focusZone, navigate, resolveInheritedNewSessionParams])
+  }, [activeWorkspace, focusZone, navigate, resolveInheritedNewSessionParams, sessionFilter?.kind, isPrivateUnlocked])
 
   // Create a brand new dedicated browser window and focus it.
   // Intentionally unbound: this action should always create a NEW window.
@@ -1881,6 +1970,10 @@ function AppShellContent({
     }
     flattenTree(labelTree)
 
+    // Automation runs and Private (after Labels)
+    result.push({ id: 'nav:automationRuns', type: 'nav', action: handleAutomationRunsClick })
+    if (privateEnabled) result.push({ id: 'nav:private', type: 'nav', action: handlePrivateClick })
+
     // 3. Sources, Skills, Projects, Pages, Automations, Settings (visual order)
     result.push({ id: 'nav:sources', type: 'nav', action: handleSourcesClick })
     result.push({ id: 'nav:skills', type: 'nav', action: handleSkillsClick })
@@ -1891,7 +1984,7 @@ function AppShellContent({
     result.push({ id: 'nav:whats-new', type: 'nav', action: handleWhatsNewClick })
 
     return result
-  }, [handleAllSessionsClick, handleFlaggedClick, handleArchivedClick, handleSessionStatusClick, effectiveSessionStatuses, handleLabelClick, labelConfigs, labelTree, viewConfigs, handleViewClick, handleSourcesClick, handleSkillsClick, handleProjectsClick, handlePagesClick, handleAutomationsClick, handleSettingsClick, handleWhatsNewClick])
+  }, [handleAllSessionsClick, handleFlaggedClick, handleArchivedClick, handleAutomationRunsClick, handlePrivateClick, privateEnabled, handleSessionStatusClick, effectiveSessionStatuses, handleLabelClick, labelConfigs, labelTree, viewConfigs, handleViewClick, handleSourcesClick, handleSkillsClick, handleProjectsClick, handlePagesClick, handleAutomationsClick, handleSettingsClick, handleWhatsNewClick])
 
   // Toggle folder expanded state
   const handleToggleFolder = React.useCallback((path: string) => {
@@ -2040,6 +2133,12 @@ function AppShellContent({
     switch (sessionFilter.kind) {
       case 'flagged':
         return t("sidebar.flagged")
+      case 'archived':
+        return t("sidebar.archived")
+      case 'automationRuns':
+        return t("sidebar.automationRuns")
+      case 'private':
+        return t("sidebar.private")
       case 'state': {
         const state = effectiveSessionStatuses.find(s => s.id === sessionFilter.stateId)
         return state ? t(`status.${state.id}`, state.label) : t("sidebar.allSessions")
@@ -2110,6 +2209,23 @@ function AppShellContent({
   }, [sessionFilter, labelCounts, activeWorkspace?.id, handleLabelClick, isExpanded, toggleExpanded, openConfigureLabels, handleAddLabel, handleDeleteLabel])
 
 
+  // Compact (phone portrait) layout: the sidebar isn't on screen, so the navigator's header opens
+  // it as a left drawer. Navigating from the drawer closes it; expand/collapse chevrons don't.
+  const [compactSidebarOpen, setCompactSidebarOpen] = useState(false)
+  useEffect(() => { if (!isAutoCompact) setCompactSidebarOpen(false) }, [isAutoCompact])
+  const setCompactLayout = useSetAtom(compactLayoutAtom)
+  useEffect(() => { setCompactLayout(isAutoCompact) }, [isAutoCompact, setCompactLayout])
+  const compactSidebarRef = useRef<HTMLDivElement>(null)
+  const closeOnNavigate = useCallback((items: SidebarNavItem[]): SidebarNavItem[] => items.map(item => {
+    const link = item as SidebarNavItem & { onClick?: () => void; items?: SidebarNavItem[] }
+    if (!('onClick' in link) && !link.items) return item
+    return {
+      ...link,
+      ...(link.onClick && { onClick: () => { setCompactSidebarOpen(false); link.onClick!() } }),
+      ...(link.items && { items: closeOnNavigate(link.items) }),
+    } as SidebarNavItem
+  }), [])
+
   // Sidebar navigation (scrolls) and the pinned footer (Settings, What's New — always visible).
   const sidebarLinks: SidebarNavItem[] = [
     // --- Sessions Section ---
@@ -2117,7 +2233,7 @@ function AppShellContent({
     {
       id: "nav:allSessions",
       title: t("sidebar.allSessions"),
-      label: String(workspaceSessionMetas.length),
+      label: String(inboxSessionMetas.length),
       icon: Inbox,
       variant: sessionFilter?.kind === 'allSessions' ? "default" : "ghost",
       onClick: handleAllSessionsClick,
@@ -2202,6 +2318,23 @@ function AppShellContent({
       },
       items: buildLabelSidebarItems(labelTree),
     },
+    // Automation runs: sessions created by automations, kept out of All Sessions
+    {
+      id: "nav:automationRuns",
+      title: t("sidebar.automationRuns", "Automation runs"),
+      label: automationRunMetas.length > 0 ? String(automationRunMetas.length) : undefined,
+      icon: Bot,
+      variant: sessionFilter?.kind === 'automationRuns' ? "default" : "ghost",
+      onClick: handleAutomationRunsClick,
+    },
+    // Private: PIN-guarded list (shown when enabled in Workspace settings); no count while locked
+    ...(privateEnabled ? [{
+      id: "nav:private",
+      title: t("sidebar.private", "Private"),
+      icon: Lock,
+      variant: (sessionFilter?.kind === 'private' ? "default" : "ghost") as "default" | "ghost",
+      onClick: handlePrivateClick,
+    }] : []),
     // --- Workspace section ---
     { id: "section:workspace", type: "section", title: t("sidebar.workspaceSection") },
     // --- Sources & Skills Section ---
@@ -2449,8 +2582,17 @@ function AppShellContent({
               className="h-full flex flex-col min-w-0 relative z-panel"
             >
             <PanelHeader
-              title={isSidebarVisible ? listTitle : undefined}
+              title={isSidebarVisible || isAutoCompact ? listTitle : undefined}
               compensateForStoplight={!isSidebarVisible}
+              // Compact: open the sidebar (All Sessions, Labels, Automation runs, Private, ...) as a drawer
+              leadingAction={isAutoCompact ? (
+                <PanelHeaderCenterButton
+                  icon={<PanelLeftRounded className="h-4 w-4" />}
+                  onClick={() => setCompactSidebarOpen(true)}
+                  tooltip={t("menu.toggleSidebar")}
+                  className="panel-header-back"
+                />
+              ) : undefined}
               badge={automationFilter?.automationType === 'scheduled' ? (
                 <Tooltip>
                   <TooltipTrigger asChild>
@@ -2954,6 +3096,51 @@ function AppShellContent({
 
       {/* Asks to update rtk when Token Optimization is on but the installed rtk corrupts output */}
       <RtkUpdatePrompt workspaceId={activeWorkspaceId} />
+
+      {/* Compact sidebar drawer */}
+      {isAutoCompact && (
+        <Drawer direction="left" open={compactSidebarOpen} onOpenChange={setCompactSidebarOpen}>
+          <DrawerContent className="p-0">
+            <DrawerTitle className="sr-only">{t("menu.toggleSidebar")}</DrawerTitle>
+            <SidebarPane
+              paneRef={compactSidebarRef}
+              focused={false}
+              onKeyDown={() => {}}
+              links={closeOnNavigate(sidebarLinks)}
+              footerLinks={closeOnNavigate(sidebarFooterLinks)}
+              getItemProps={getSidebarItemProps}
+              focusedItemId={null}
+              onNewSession={(openInNewWindow) => { setCompactSidebarOpen(false); handleNewChat(openInNewWindow) }}
+              newSessionLabel={t("session.newSession")}
+              newSessionHotkey={null}
+            />
+          </DrawerContent>
+        </Drawer>
+      )}
+
+      {/* Private sessions PIN prompt (sidebar Private item, locked private session) */}
+      {privatePinPrompt && (
+        <PrivatePinDialog
+          open
+          mode="unlock"
+          workspaceId={privatePinPrompt.workspaceId}
+          onOpenChange={(open) => {
+            if (open) return
+            setPrivatePinPrompt(null)
+            // Cancelled while on the locked Private list: go back to All Sessions
+            if (sessionFilter?.kind === 'private' && !privateUnlocked.has(privatePinPrompt.workspaceId)) {
+              privatePromptDismissedRef.current = true
+              navigate(routes.view.allSessions())
+            }
+          }}
+          onSuccess={() => {
+            const prompt = privatePinPrompt
+            setPrivateUnlocked(prev => new Set(prev).add(prompt.workspaceId))
+            setPrivatePinPrompt(null)
+            prompt.onUnlocked?.()
+          }}
+        />
+      )}
     </AppShellProvider>
   )
 }

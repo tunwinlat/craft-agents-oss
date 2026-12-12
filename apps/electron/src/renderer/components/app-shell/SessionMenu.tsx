@@ -17,6 +17,8 @@ import { useTranslation } from "react-i18next"
 import {
   Archive,
   ArchiveRestore,
+  Lock,
+  LockOpen,
   Trash2,
   Pencil,
   Flag,
@@ -43,6 +45,7 @@ import { getSessionStatus, hasUnreadMeta, hasMessagesMeta } from '@/utils/sessio
 import { MessagingSessionMenuItem } from '@/components/messaging/MessagingSessionMenuItem'
 import { SendCraftyHereMenuItem } from '@/components/crafty/SendCraftyHereMenuItem'
 import { useSessionMenuActions } from '@/hooks/useSessionMenuActions'
+import { usePrivateSessionMove } from '@/hooks/usePrivateSessionMove'
 
 import { ProjectMenuItems, type SessionMenuProjectOption } from './ProjectMenuItems'
 export type { SessionMenuProjectOption } from './ProjectMenuItems'
@@ -109,6 +112,7 @@ export function SessionMenu({
   const _hasUnread = hasUnreadMeta(item)
 
   const actions = useSessionMenuActions({ item, onLabelsChange })
+  const privateMove = usePrivateSessionMove(item)
 
   // Get menu components from context (works with both DropdownMenu and ContextMenu)
   const { MenuItem, Separator, Sub, SubTrigger, SubContent } = useMenuComponents()
@@ -242,6 +246,14 @@ export function SessionMenu({
         <MenuItem onClick={onUnarchive}>
           <ArchiveRestore className="h-3.5 w-3.5" />
           <span className="flex-1">{t("sessionMenu.unarchive")}</span>
+        </MenuItem>
+      )}
+
+      {/* Private: move in (no PIN) or back to the regular list */}
+      {privateMove.canMove && (
+        <MenuItem onClick={() => void privateMove.move()}>
+          {privateMove.isPrivate ? <LockOpen className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
+          <span className="flex-1">{privateMove.isPrivate ? t("sessionMenu.moveOutOfPrivate", "Move out of Private") : t("sessionMenu.moveToPrivate", "Move to Private")}</span>
         </MenuItem>
       )}
 

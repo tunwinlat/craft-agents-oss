@@ -375,6 +375,9 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
           throw new Error(`Invalid thinking level: ${command.level}. Valid values: ${VALID_THINKING_LEVELS_LIST}`)
         }
         return sessionManager.setSessionThinkingLevel(sessionId, command.level)
+      case 'setPrivate':
+        if (typeof command.isPrivate !== 'boolean') throw new Error('setPrivate expects isPrivate: boolean')
+        return sessionManager.setSessionPrivate(sessionId, command.isPrivate)
       case 'getMediaChoices':
         return sessionManager.getSessionMediaChoices(sessionId)
       case 'setMediaModel':

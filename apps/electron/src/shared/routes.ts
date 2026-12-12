@@ -46,8 +46,8 @@ export const routes = {
      * @param label - Optional label ID to apply to the new session
      * @param project - Optional project id to bind the new session to
      */
-    newSession: (params?: { input?: string; name?: string; send?: boolean; status?: string; label?: string; project?: string }) =>
-      `action/new-session${toQueryString(params ? { ...params, send: params.send ? 'true' : undefined } : undefined)}` as const,
+    newSession: (params?: { input?: string; name?: string; send?: boolean; status?: string; label?: string; project?: string; private?: boolean }) =>
+      `action/new-session${toQueryString(params ? { ...params, send: params.send ? 'true' : undefined, private: params.private ? 'true' : undefined } : undefined)}` as const,
 
     /** Rename a session */
     renameSession: (sessionId: string, name: string) =>
@@ -104,6 +104,14 @@ export const routes = {
     /** Archived view (sessions navigator, archived filter) */
     archived: (sessionId?: string) =>
       sessionId ? `archived/session/${sessionId}` as const : 'archived' as const,
+
+    /** Automation runs view (sessions created by automations) */
+    automationRuns: (sessionId?: string) =>
+      sessionId ? `automationRuns/session/${sessionId}` as const : 'automationRuns' as const,
+
+    /** Private view (PIN-guarded private sessions) */
+    private: (sessionId?: string) =>
+      sessionId ? `private/session/${sessionId}` as const : 'private' as const,
 
     /** Todo state filter view (sessions navigator, state filter) */
     state: (stateId: string, sessionId?: string) =>
