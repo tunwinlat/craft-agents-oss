@@ -91,7 +91,26 @@ const CustomEndpointSchema = z.object({
   maxTokens: z.number().int().positive().optional(),
 });
 
+const MediaModelSchema = z.object({
+  id: z.string().min(1),
+  role: z.enum(['image', 'image-edit', 'text-to-video', 'image-to-video']),
+  name: z.string().optional(),
+  defaults: z.record(z.string(), z.unknown()).optional(),
+});
+
+const MediaApiSchema = z.object({
+  style: z.enum(['venice', 'openai']),
+  paths: z.object({
+    imageGeneration: z.string().optional(),
+    imageEdit: z.string().optional(),
+    videoCreate: z.string().optional(),
+    videoRetrieve: z.string().optional(),
+  }).optional(),
+});
+
 const LlmConnectionSchema = z.object({
+  mediaModels: z.array(MediaModelSchema).optional(),
+  mediaApi: MediaApiSchema.optional(),
   slug: z.string().min(1),
   name: z.string().min(1),
   providerType: LlmProviderTypeSchema,
@@ -122,6 +141,7 @@ export const StoredConfigSchema = z.object({
   activeSessionId: z.string().nullable(),
   llmConnections: z.array(LlmConnectionSchema).optional(),
   defaultLlmConnection: z.string().optional(),
+  defaultMediaConnection: z.string().optional(),
   defaultThinkingLevel: z.enum([...THINKING_LEVEL_IDS, 'think'] as [string, ...string[]]).transform(v => v === 'think' ? 'medium' : v).optional(),
   // Note: tokenDisplay, showCost, cumulativeUsage, defaultPermissionMode removed
   // Permission mode and cyclable modes are now per-workspace in workspace config.json

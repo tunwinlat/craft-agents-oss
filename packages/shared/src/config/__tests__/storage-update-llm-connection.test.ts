@@ -159,3 +159,21 @@ describe('updateLlmConnection – Anthropic OAuth identity (issue #838)', () => 
     expect(conn.oauthProfileVerifiedAt).toBe(identity.oauthProfileVerifiedAt)
   })
 })
+
+describe('updateLlmConnection – media models', () => {
+  const mediaModels = [{ id: 'z-image-turbo', role: 'image' }, { id: 'wan-i2v', role: 'image-to-video' }]
+  const mediaApi = { style: 'venice' }
+
+  it('saves media models and their API', () => {
+    const { runUpdate, readConnection } = setup([makeConnection()])
+    expect(runUpdate('custom-compat', { mediaModels, mediaApi })).toBe(true)
+    expect(readConnection('custom-compat')).toMatchObject({ mediaModels, mediaApi })
+  })
+
+  it('keeps media models across unrelated updates (lastUsedAt, the connection editor)', () => {
+    const { runUpdate, readConnection } = setup([makeConnection({ mediaModels, mediaApi })])
+    expect(runUpdate('custom-compat', { lastUsedAt: Date.now() })).toBe(true)
+    expect(runUpdate('custom-compat', { name: 'Venice', models: ['m1'] })).toBe(true)
+    expect(readConnection('custom-compat')).toMatchObject({ name: 'Venice', mediaModels, mediaApi })
+  })
+})

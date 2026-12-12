@@ -63,6 +63,7 @@ export interface StoredConfig {
   // LLM Connections (authoritative source for auth and model config)
   llmConnections?: LlmConnection[];
   defaultLlmConnection?: string;  // Slug of default connection for new sessions
+  defaultMediaConnection?: string;  // Connection whose media models media tools use when the session's own has none
   defaultThinkingLevel?: ThinkingLevel;  // App-level default thinking level for new sessions
 
   workspaces: Workspace[];
@@ -2918,6 +2919,10 @@ export function updateLlmConnection(slug: string, updates: Partial<Omit<LlmConne
     oauthOrganizationUuid: updates.oauthOrganizationUuid !== undefined ? updates.oauthOrganizationUuid : existing.oauthOrganizationUuid,
     oauthOrganizationName: updates.oauthOrganizationName !== undefined ? updates.oauthOrganizationName : existing.oauthOrganizationName,
     oauthProfileVerifiedAt: updates.oauthProfileVerifiedAt !== undefined ? updates.oauthProfileVerifiedAt : existing.oauthProfileVerifiedAt,
+    // Media models (image/video) and their API. Kept unless the update names them, so a media
+    // dialog can clear them (undefined) while unrelated saves (lastUsedAt, the editor) leave them.
+    mediaModels: 'mediaModels' in updates ? updates.mediaModels : existing.mediaModels,
+    mediaApi: 'mediaApi' in updates ? updates.mediaApi : existing.mediaApi,
     // Timestamps
     lastUsedAt: updates.lastUsedAt !== undefined ? updates.lastUsedAt : existing.lastUsedAt,
   };

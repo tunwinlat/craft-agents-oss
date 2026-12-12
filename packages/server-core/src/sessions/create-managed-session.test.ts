@@ -21,7 +21,7 @@ describe('createManagedSession', () => {
   it('drops invalid thinking levels instead of leaking them into runtime state', () => {
     const managed = createManagedSession({
       id: 'session_invalid',
-      thinkingLevel: 'ultra' as any,
+      thinkingLevel: 'turbo' as any,
     }, workspace as any)
 
     expect(managed.thinkingLevel).toBeUndefined()

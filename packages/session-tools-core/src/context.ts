@@ -148,6 +148,37 @@ export interface ValidatorInterface {
  * - Claude: createClaudeContext() with direct access to Electron internals
  * - Codex: createCodexContext() with callback IPC and limited capabilities
  */
+/** A generated image or video, as the media tools report it. */
+export interface MediaToolOutput {
+  path: string;
+  kind: 'image' | 'video';
+  model: string;
+  connectionName: string;
+  /** The image this was made from (edits, image→video). */
+  source?: string;
+  /** The model came from the chat's media picker (the user's choice). */
+  chosenInChat?: boolean;
+  /** Something to pass on, e.g. that the picker overrode the requested model. */
+  note?: string;
+}
+
+export interface MediaToolRequest {
+  prompt: string;
+  model?: string;
+  /** Input image path ('last' / omitted = the most recent generated image). */
+  image?: string;
+  options?: Record<string, unknown>;
+}
+
+/** Image/video generation on the user's provider connections (injected by the backend). */
+export interface MediaCapability {
+  describe(): string;
+  generateImage(req: MediaToolRequest): Promise<MediaToolOutput>;
+  editImage(req: MediaToolRequest): Promise<MediaToolOutput>;
+  /** Text→video, or image→video when `image` is set. Waits until the video is ready. */
+  generateVideo(req: MediaToolRequest): Promise<MediaToolOutput>;
+}
+
 export interface SessionToolContext {
   // ============================================================
   // Session Info
@@ -198,6 +229,9 @@ export interface SessionToolContext {
    * Only available in Claude (has keychain access).
    */
   credentialManager?: CredentialManagerInterface;
+
+  /** Image/video generation (generate_image, edit_image, generate_video). */
+  media?: MediaCapability;
 
   /**
    * Load a source config from the workspace.
@@ -858,6 +892,8 @@ export interface SessionInfo {
   parentSessionId?: string;
   llmConnection?: string;
   model?: string;
+  /** Media models the user picked for this chat, per role (see the media tools). */
+  mediaSelection?: Partial<Record<string, { connection: string; model: string }>>;
   isActive: boolean;
   /** The task the session belongs to (its own session, or a subtask's) */
   task?: SessionTaskInfo;

@@ -29,6 +29,7 @@ export { PERMISSION_MODE_CONFIG } from '@craft-agent/shared/agent/modes';
 
 // Thinking level types
 import type { ThinkingLevel } from '@craft-agent/shared/agent/thinking-levels';
+import type { MediaRoleChoices } from '@craft-agent/shared/media/types';
 export type { ThinkingLevel };
 export { THINKING_LEVELS, DEFAULT_THINKING_LEVEL } from '@craft-agent/shared/agent/thinking-levels';
 
@@ -283,7 +284,8 @@ export interface ElectronAPI {
   sessionCommand(sessionId: string, command: Extract<SessionCommand, { type: 'continueInNewSession' }>): Promise<{ sessionId: string }>
   /** `undefined` from a server older than project families (it moved only `sessionId`). */
   sessionCommand(sessionId: string, command: Extract<SessionCommand, { type: 'setProjectId' | 'restoreProjectIds' }>): Promise<ProjectMoveResult | undefined>
-  sessionCommand(sessionId: string, command: Exclude<SessionCommand, { type: 'markPendingPlanExecutionDispatched' | 'continueInNewSession' | 'setProjectId' | 'restoreProjectIds' }>): Promise<void | ShareResult | RefreshTitleResult | { count: number }>
+  sessionCommand(sessionId: string, command: Extract<SessionCommand, { type: 'getMediaChoices' | 'setMediaModel' }>): Promise<MediaRoleChoices[]>
+  sessionCommand(sessionId: string, command: Exclude<SessionCommand, { type: 'markPendingPlanExecutionDispatched' | 'continueInNewSession' | 'setProjectId' | 'restoreProjectIds' | 'getMediaChoices' | 'setMediaModel' }>): Promise<void | ShareResult | RefreshTitleResult | { count: number }>
 
   // Server info (REMOTE_ELIGIBLE — returns data from whichever server owns the workspace)
   getServerHomeDir(): Promise<string>
@@ -733,6 +735,11 @@ export interface ElectronAPI {
   deleteLlmConnection(slug: string): Promise<{ success: boolean; error?: string }>
   testLlmConnection(slug: string): Promise<{ success: boolean; error?: string }>
   setDefaultLlmConnection(slug: string): Promise<{ success: boolean; error?: string }>
+  // Image/video models on a connection
+  setConnectionMedia(slug: string, media: { mediaModels?: import('@craft-agent/shared/media').MediaModelDefinition[]; mediaApi?: import('@craft-agent/shared/media').MediaApiConfig }): Promise<{ success: boolean; error?: string }>
+  discoverConnectionMedia(slug: string, mediaApi?: import('@craft-agent/shared/media').MediaApiConfig): Promise<{ success: boolean; models?: import('@craft-agent/shared/media').MediaModelDefinition[]; error?: string }>
+  getDefaultMediaConnection(): Promise<string | null>
+  setDefaultMediaConnection(slug: string | null): Promise<{ success: boolean }>
   getDefaultThinkingLevel(): Promise<ThinkingLevel>
   setDefaultThinkingLevel(level: ThinkingLevel): Promise<{ success: boolean; error?: string }>
   /** Claude auto-compact window in tokens; null = the SDK default (the model's full window) */

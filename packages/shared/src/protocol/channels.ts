@@ -206,6 +206,11 @@ export const RPC_CHANNELS = {
     SET_DEFAULT: 'LLM_Connection:setDefault',
     SET_WORKSPACE_DEFAULT: 'LLM_Connection:setWorkspaceDefault',
     REFRESH_MODELS: 'LLM_Connection:refreshModels',
+    // Image/video models on a connection
+    SET_MEDIA: 'LLM_Connection:setMedia',
+    DISCOVER_MEDIA: 'LLM_Connection:discoverMedia',
+    GET_DEFAULT_MEDIA: 'LLM_Connection:getDefaultMedia',
+    SET_DEFAULT_MEDIA: 'LLM_Connection:setDefaultMedia',
     CHANGED: 'LLM_Connection:changed',
   },
   chatgpt: {

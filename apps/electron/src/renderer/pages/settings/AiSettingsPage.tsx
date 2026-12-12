@@ -15,7 +15,7 @@ import { Button, IconButton } from '@/components/ui/button'
 import { HeaderMenu } from '@/components/ui/HeaderMenu'
 import { routes } from '@/lib/navigate'
 import { isWebUI } from '@/lib/platform'
-import { X, MoreHorizontal, Pencil, Trash2, Star, ChevronDown, ChevronRight, CheckCircle2, AlertTriangle, RefreshCcw, Settings2, MessageSquareMore, Zap, Clock, Check, Plus, LogOut } from 'lucide-react'
+import { X, MoreHorizontal, Pencil, Trash2, Star, ChevronDown, ChevronRight, CheckCircle2, AlertTriangle, RefreshCcw, Settings2, MessageSquareMore, Zap, Clock, Check, Plus, LogOut, Image as ImageIcon } from 'lucide-react'
 import type { CredentialHealthStatus, CredentialHealthIssue } from '../../../shared/types'
 import { Spinner, FullscreenOverlayBase, Tooltip, TooltipTrigger, TooltipContent, AnimatedCollapsibleContent } from '@craft-agent/ui'
 import { useSetAtom } from 'jotai'
@@ -55,6 +55,7 @@ import { RtkUpdateDialog, type RtkStatusInfo } from '@/components/RtkUpdateDialo
 import { useWorkspaceIcon } from '@/hooks/useWorkspaceIcon'
 import { OnboardingWizard, type ApiSetupMethod } from '@/components/onboarding'
 import { RenameDialog } from '@/components/ui/rename-dialog'
+import { MediaModelsDialog } from '@/components/settings/MediaModelsDialog'
 import { useAppShellContext, WORKSPACE_SETTINGS_CHANGED_EVENT } from '@/context/AppShellContext'
 import { RichTextInput, type RichTextInputHandle } from '@/components/ui/rich-text-input'
 import { InlineMentionMenu, useInlineMention, type MentionItem } from '@/components/ui/mention-menu'
@@ -228,13 +229,17 @@ interface ConnectionRowProps {
   onReauthenticate: () => void
   onEdit: () => void
   onSetMidStreamBehavior: (behavior: MidStreamBehavior) => void
+  /** Open the image/video models dialog (connections with an API base URL). */
+  onEditMedia?: () => void
+  /** This connection is the default media provider. */
+  isDefaultMedia?: boolean
   validationState: ValidationState
   validationError?: string
   /** True when another connection signs in to the same Anthropic account, unless known to use another organization (issue #838) */
   isDuplicateAccount?: boolean
 }
 
-function ConnectionRow({ connection, isLastConnection, onRenameClick, onDelete, onSetDefault, onValidate, onReauthenticate, onEdit, onSetMidStreamBehavior, validationState, validationError, isDuplicateAccount }: ConnectionRowProps) {
+function ConnectionRow({ connection, isLastConnection, onRenameClick, onDelete, onSetDefault, onValidate, onReauthenticate, onEdit, onSetMidStreamBehavior, onEditMedia, isDefaultMedia, validationState, validationError, isDuplicateAccount }: ConnectionRowProps) {
   const { t } = useTranslation()
   const [menuOpen, setMenuOpen] = useState(false)
   const [piBaseUrl, setPiBaseUrl] = useState<string | undefined>(undefined)
@@ -310,6 +315,10 @@ function ConnectionRow({ connection, isLastConnection, onRenameClick, onDelete, 
       }
     }
 
+    // Image/video models
+    const mediaCount = connection.mediaModels?.length ?? 0
+    if (mediaCount > 0) parts.push(`${mediaCount} media model${mediaCount === 1 ? '' : 's'}${isDefaultMedia ? ' (default media)' : ''}`)
+
     // Auth status
     if (!connection.isAuthenticated) parts.push(t("settings.ai.notAuthenticated"))
 
@@ -381,6 +390,12 @@ function ConnectionRow({ connection, isLastConnection, onRenameClick, onDelete, 
             <StyledDropdownMenuItem onClick={() => runAfterMenuClose(onEdit)}>
               <Settings2 className="h-3.5 w-3.5" />
               <span>{t("common.edit")}</span>
+            </StyledDropdownMenuItem>
+          )}
+          {onEditMedia && (
+            <StyledDropdownMenuItem onClick={() => runAfterMenuClose(onEditMedia)}>
+              <ImageIcon className="h-3.5 w-3.5" />
+              <span>Media models…</span>
             </StyledDropdownMenuItem>
           )}
           <StyledDropdownMenuItem
@@ -945,6 +960,13 @@ export default function AiSettingsPage() {
 
   // Rename dialog state
   const [renameDialogOpen, setRenameDialogOpen] = useState(false)
+  // Image/video models dialog + default media provider
+  const [mediaDialogSlug, setMediaDialogSlug] = useState<string | null>(null)
+  const [defaultMediaSlug, setDefaultMediaSlug] = useState<string | null>(null)
+  const loadDefaultMedia = useCallback(async () => {
+    try { setDefaultMediaSlug(await window.electronAPI.getDefaultMediaConnection()) } catch { /* older server */ }
+  }, [])
+  useEffect(() => { void loadDefaultMedia() }, [loadDefaultMedia])
   const [renamingConnection, setRenamingConnection] = useState<{ slug: string; name: string } | null>(null)
   const [renameValue, setRenameValue] = useState('')
 
@@ -1685,6 +1707,8 @@ export default function AiSettingsPage() {
                 onReauthenticate={() => handleReauthenticateConnection(conn)}
                 onEdit={() => handleEditConnection(conn)}
                 onSetMidStreamBehavior={(behavior) => handleSetMidStreamBehavior(conn, behavior)}
+                onEditMedia={conn.baseUrl ? () => setMediaDialogSlug(conn.slug) : undefined}
+                isDefaultMedia={defaultMediaSlug === conn.slug}
                 validationState={validationStates[conn.slug]?.state || 'idle'}
                 validationError={validationStates[conn.slug]?.error}
                 isDuplicateAccount={duplicateAnthropicConnectionSlugs.has(conn.slug)}
@@ -2060,6 +2084,13 @@ export default function AiSettingsPage() {
       </FullscreenOverlayBase>
 
       {/* Rename Connection Dialog */}
+      <MediaModelsDialog
+        open={mediaDialogSlug !== null}
+        onOpenChange={(open) => { if (!open) setMediaDialogSlug(null) }}
+        connection={llmConnections.find(c => c.slug === mediaDialogSlug) ?? null}
+        isDefaultMedia={!!mediaDialogSlug && defaultMediaSlug === mediaDialogSlug}
+        onSaved={() => { refreshLlmConnections?.(); void loadDefaultMedia() }}
+      />
       <RenameDialog
         open={renameDialogOpen}
         onOpenChange={setRenameDialogOpen}

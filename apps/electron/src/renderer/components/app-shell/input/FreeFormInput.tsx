@@ -67,6 +67,7 @@ import { useModelPickerState } from './useModelPickerState'
 import { useModelVisionToggle } from './useModelVisionToggle'
 import { ComposerSourcesChip } from './ComposerSourcesChip'
 import { ComposerCodingChip } from './ComposerCodingChip'
+import { MediaModelChip } from './MediaModelChip'
 import { CraftyComposerChip } from '@/components/crafty/CraftyComposerChip'
 import { useDirectoryPicker } from '@/hooks/useDirectoryPicker'
 import { ServerDirectoryBrowser } from '@/components/ServerDirectoryBrowser'
@@ -1753,6 +1754,9 @@ export function FreeFormInput({
               workspaceSetup={codingWorkspaceSetup}
             />
           )}
+
+          {/* Media models for this chat (image / edit / video), when any connection has them */}
+          <MediaModelChip sessionId={sessionId} compact={compactMode} disabled={disabled} refreshKey={llmConnections} />
 
           {/* Crafty chip — only in the session Crafty sends to (macOS) */}
           <CraftyComposerChip sessionId={sessionId} workspaceId={workspaceId} />

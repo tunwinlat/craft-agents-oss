@@ -14,6 +14,7 @@ import { MarkdownDatatableBlock } from './MarkdownDatatableBlock'
 import { MarkdownSpreadsheetBlock } from './MarkdownSpreadsheetBlock'
 import { MarkdownHtmlBlock } from './MarkdownHtmlBlock'
 import { MarkdownImageBlock } from './MarkdownImageBlock'
+import { MarkdownVideoBlock } from './MarkdownVideoBlock'
 import { MarkdownLatexBlock } from './MarkdownLatexBlock'
 import { MarkdownPdfBlock } from './MarkdownPdfBlock'
 import { MarkdownDocBlock } from './MarkdownDocBlock'
@@ -37,6 +38,7 @@ export type DisablablePreviewBlock =
   | 'html-preview'
   | 'pdf-preview'
   | 'image-preview'
+  | 'video-preview'
 
 /**
  * Render modes for markdown content:
@@ -302,6 +304,10 @@ function createComponents(
           if (match?.[1] === 'image-preview' && isPreviewEnabled('image-preview')) {
             return wrapBlock('image-preview', code, <MarkdownImageBlock code={code} className="my-2" />, props.node?.position)
           }
+          // Video preview blocks → inline video player (generated videos, local clips)
+          if (match?.[1] === 'video-preview' && isPreviewEnabled('video-preview')) {
+            return wrapBlock('video-preview', code, <MarkdownVideoBlock code={code} className="my-2" />, props.node?.position)
+          }
           // Markdown preview blocks → inline rendered .md file
           if (match?.[1] === 'markdown-preview' && isPreviewEnabled('markdown-preview')) {
             return wrapBlock(
@@ -439,6 +445,10 @@ function createComponents(
         // Image preview blocks → inline image with expand to full viewer
         if (match?.[1] === 'image-preview' && isPreviewEnabled('image-preview')) {
           return wrapBlock('image-preview', code, <MarkdownImageBlock code={code} className="my-2" />, props.node?.position)
+        }
+        // Video preview blocks → inline video player
+        if (match?.[1] === 'video-preview' && isPreviewEnabled('video-preview')) {
+          return wrapBlock('video-preview', code, <MarkdownVideoBlock code={code} className="my-2" />, props.node?.position)
         }
         // Markdown preview blocks → inline rendered .md file
         if (match?.[1] === 'markdown-preview' && isPreviewEnabled('markdown-preview')) {

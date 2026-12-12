@@ -1,3 +1,4 @@
+import type { MediaApiConfig, MediaModelDefinition } from '../media/types.ts';
 /**
  * LLM Connections
  *
@@ -143,6 +144,13 @@ export type MidStreamBehavior = 'steer' | 'queue';
  * Stored in config.llmConnections array.
  */
 export interface LlmConnection {
+  /**
+   * Image/video models on this connection, each with its role (generation, edit, text→video,
+   * image→video). Kept apart from `models`, which lists chat models only.
+   */
+  mediaModels?: MediaModelDefinition[];
+  /** Media API style and endpoint paths; inferred from the base URL when absent. */
+  mediaApi?: MediaApiConfig;
   /** URL-safe identifier (e.g., 'anthropic-api', 'ollama-local') */
   slug: string;
 

@@ -105,6 +105,7 @@ import { getToolIconsDir, getMiniModel } from '@craft-agent/shared/config'
 import { getDefaultSummarizationModel } from '@craft-agent/shared/config/models'
 import type { SummarizeCallback } from '@craft-agent/shared/sources'
 import { type ThinkingLevel, DEFAULT_THINKING_LEVEL, normalizeThinkingLevel } from '@craft-agent/shared/agent/thinking-levels'
+import { MEDIA_ROLES, mediaChoices, sanitizeMediaSelection, type MediaModelChoice, type MediaRole, type MediaRoleChoices, type MediaSelection } from '@craft-agent/shared/media'
 import { evaluateAutoLabels, autoLabelMatchToEntry, newAutoLabelEntries, type AutoLabelMatch } from '@craft-agent/shared/labels/auto'
 import { evaluateSemanticLabelsForMessage } from '../decisions/semantic-labels'
 import { classifyTurnOutcome, TURN_OUTCOME_ATTENTION_STATUS } from '../decisions/turn-outcome'
@@ -834,6 +835,8 @@ interface ManagedSession {
   connectionLocked?: boolean
   // Thinking level for this session ('off', 'think', 'max')
   thinkingLevel?: ThinkingLevel
+  // Media models picked in the chat's media picker, per role (always used for that role)
+  mediaSelection?: MediaSelection
   // Coding mode: lean coding prompt + session-tool profile (fixed once the session has messages)
   codingMode?: boolean
   // Coding mode: PRs pinned to this session (chat-header PR carousel; see pr_bind / pr_unbind)
@@ -5293,6 +5296,7 @@ export class SessionManager implements ISessionManager {
             parentSessionId: session.parentSessionId,
             llmConnection: session.llmConnection,
             model: session.model,
+            mediaSelection: session.mediaSelection,
             isActive: session.agent != null,
             task: this.taskInfoForSession(session),
           }
@@ -9019,6 +9023,37 @@ export class SessionManager implements ISessionManager {
       // Persist to disk
       this.persistSession(managed)
     }
+  }
+
+  /** The chat's media picker: per role, the models set up and the current choice. */
+  getSessionMediaChoices(sessionId: string): MediaRoleChoices[] {
+    const managed = this.sessions.get(sessionId)
+    if (!managed) throw new Error(`Session ${sessionId} not found`)
+    return mediaChoices(managed.llmConnection, managed.mediaSelection)
+  }
+
+  /**
+   * Pick the media model for a role in this chat (`null` = automatic). The media tools always use
+   * a picked model for its role, so paid generation runs on the model the user chose.
+   */
+  setSessionMediaModel(sessionId: string, role: MediaRole, choice: MediaModelChoice | null): MediaRoleChoices[] {
+    const managed = this.sessions.get(sessionId)
+    if (!managed) throw new Error(`Session ${sessionId} not found`)
+    if (!MEDIA_ROLES.includes(role)) throw new Error(`Unknown media role: ${String(role)}`)
+    const next: Record<string, MediaModelChoice> = { ...(managed.mediaSelection ?? {}) }
+    if (choice) {
+      const available = mediaChoices(managed.llmConnection, managed.mediaSelection)
+        .find(r => r.role === role)?.options
+        .some(o => o.connection === choice.connection && o.model === choice.model)
+      if (!available) throw new Error(`${choice.model} is not set up for ${role} on ${choice.connection}`)
+      next[role] = { connection: choice.connection, model: choice.model }
+    } else {
+      delete next[role]
+    }
+    managed.mediaSelection = sanitizeMediaSelection(next)
+    sessionLog.info(`Session ${sessionId}: media model for ${role} set to ${choice ? `${choice.connection}/${choice.model}` : 'automatic'}`)
+    this.persistSession(managed)
+    return mediaChoices(managed.llmConnection, managed.mediaSelection)
   }
 
   /**
