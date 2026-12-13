@@ -452,14 +452,21 @@ export default function App() {
       const snapshot = await window.electronAPI.getPendingPermissions()
       // A newer fetch (or a workspace switch) supersedes this one
       if (seq !== pendingPermissionsFetchSeqRef.current || !Array.isArray(snapshot)) return
-      setPendingPermissions(prev => applyPendingPermissionsSnapshot(prev, snapshot, journal))
+      // Private locked for this window by now: hold back its prompts even if the server answered
+      // before it handled the lock (AppShell sends PRIVATE_LOCK without waiting for it)
+      const privateLocked = !isPrivateUnlockedFor(store.get(privateUnlockedWorkspacesAtom), store.get(windowWorkspaceIdAtom))
+      const metaMap = store.get(sessionMetaMapAtom)
+      const visible = privateLocked
+        ? snapshot.filter(request => metaMap.get(request?.sessionId)?.isPrivate !== true)
+        : snapshot
+      setPendingPermissions(prev => applyPendingPermissionsSnapshot(prev, visible, journal))
     } catch (error) {
       // A server older than #23 has no such channel: keep the prompts learned from events
       rendererLog.warn('[App] Could not load pending permission prompts:', { reason, error })
     } finally {
       pendingPermissionsJournalsRef.current.delete(journal)
     }
-  }, [])
+  }, [store])
   const privateUnlockedWorkspaces = useAtomValue(privateUnlockedWorkspacesAtom)
   const windowPrivateUnlocked = isPrivateUnlockedFor(privateUnlockedWorkspaces, windowWorkspaceId)
   useEffect(() => {

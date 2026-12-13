@@ -81,12 +81,39 @@ describe('applyPendingPermissionsSnapshot (#23)', () => {
     expect(applyPendingPermissionsSnapshot(current, [prompt('a'), prompt('b')])).toBe(current)
   })
 
+  it('keeps the order of the prompts already held (the dialog shows the first one)', () => {
+    // The server orders by when a prompt was raised, clients by when it was sent (after risk badges)
+    const current = new Map([['s1', [prompt('a'), prompt('b')]]])
+    const next = applyPendingPermissionsSnapshot(current, [prompt('b'), prompt('a')])
+    expect(next).toBe(current)
+    expect(ids(next)).toEqual({ s1: ['a', 'b'] })
+  })
+
+  it('puts prompts it did not hold after the held ones, and drops answered ones in place', () => {
+    const current = new Map([['s1', [prompt('a'), prompt('gone'), prompt('c')]]])
+    const next = applyPendingPermissionsSnapshot(current, [prompt('new'), prompt('c'), prompt('a')])
+    expect(ids(next)).toEqual({ s1: ['a', 'c', 'new'] })
+  })
+
+  it("takes the snapshot's copy of a held prompt when the queues change", () => {
+    const current = new Map([['s1', [prompt('a')]]])
+    const fresh = { ...prompt('a'), description: 'with risks' }
+    const next = applyPendingPermissionsSnapshot(current, [fresh, prompt('b')])
+    expect(ids(next)).toEqual({ s1: ['a', 'b'] })
+    expect(next.get('s1')![0]).toBe(fresh)
+  })
+
+  it('keeps the held map across sessions when only the server order differs', () => {
+    const current = new Map([['s1', [prompt('a')]], ['s2', [prompt('b', 's2')]]])
+    expect(applyPendingPermissionsSnapshot(current, [prompt('b', 's2'), prompt('a')])).toBe(current)
+  })
+
   it('keeps a prompt asked live during the fetch that the snapshot missed', () => {
     const journal = createPendingPermissionsJournal()
     journal.requestIds.add('late')
     const current = new Map([['s1', [prompt('late')]]])
     const next = applyPendingPermissionsSnapshot(current, [prompt('a')], journal)
-    expect(ids(next)).toEqual({ s1: ['a', 'late'] })
+    expect(ids(next)).toEqual({ s1: ['late', 'a'] })
   })
 
   it('does not bring back a prompt answered during the fetch', () => {

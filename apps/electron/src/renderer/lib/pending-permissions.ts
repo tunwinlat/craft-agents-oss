@@ -56,12 +56,25 @@ export function createPendingPermissionsJournal(): PendingPermissionsJournal {
  * heard of shows. What changed live during the fetch wins over the snapshot (see the journal): a prompt
  * asked meanwhile stays, one answered meanwhile doesn't come back, nor do prompts of a session that
  * completed meanwhile. One entry per `requestId`. The same map comes back when nothing changes.
+ *
+ * Prompts already held keep their order, and new ones go after them: the dialog shows a session's
+ * first prompt, and the server's order (when the prompt was raised) can differ from the order
+ * clients were sent them in (when its risk badges were ready). Reordering would swap the prompt on
+ * screen under the user's click.
  */
 export function applyPendingPermissionsSnapshot(
   current: Map<string, PermissionRequest[]>,
   snapshot: readonly PermissionRequest[],
   journal: PendingPermissionsJournal = createPendingPermissionsJournal(),
 ): Map<string, PermissionRequest[]> {
+  // Still pending per the snapshot, unless changed live during the fetch
+  const pending = new Map<string, PermissionRequest>()
+  for (const request of snapshot) {
+    if (!request?.sessionId || !request.requestId) continue
+    if (journal.requestIds.has(request.requestId) || journal.completedSessionIds.has(request.sessionId)) continue
+    if (!pending.has(request.requestId)) pending.set(request.requestId, request)
+  }
+
   const next = new Map<string, PermissionRequest[]>()
   const seen = new Set<string>()
   const add = (sessionId: string, request: PermissionRequest) => {
@@ -70,17 +83,19 @@ export function applyPendingPermissionsSnapshot(
     next.set(sessionId, [...(next.get(sessionId) ?? []), request])
   }
 
-  for (const request of snapshot) {
-    if (!request?.sessionId || !request.requestId) continue
-    if (journal.requestIds.has(request.requestId) || journal.completedSessionIds.has(request.sessionId)) continue
-    add(request.sessionId, request)
-  }
-  // Prompts that arrived live during the fetch (answered ones are no longer in `current`)
+  // Held prompts first, in their order: those still pending (the snapshot's copy), and those
+  // that arrived live during the fetch (answered ones are no longer in `current`)
   for (const [sessionId, queue] of current) {
     for (const request of queue) {
       if (journal.requestIds.has(request.requestId)) add(sessionId, request)
+      else {
+        const fresh = pending.get(request.requestId)
+        if (fresh) add(sessionId, fresh)
+      }
     }
   }
+  // Then the ones this client didn't hold, in the server's order
+  for (const request of pending.values()) add(request.sessionId, request)
 
   return sameRequestIds(current, next) ? current : next
 }
