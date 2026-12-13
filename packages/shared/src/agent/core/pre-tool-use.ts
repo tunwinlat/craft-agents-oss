@@ -52,10 +52,9 @@ import { parsePermissionMode, PERMISSION_MODE_ORDER } from '../mode-types.ts';
 import type { PrerequisiteCheckResult } from './prerequisite-manager.ts';
 import { getBashRememberKey, getFileWriteRememberKey, getNetworkCommandHosts, type PermissionRemember } from './permission-remember.ts';
 import { rewriteBashWithRtk } from './rtk-rewrite.ts';
-import { getProtectedReadPaths } from './protected-paths.ts';
-import { findProtectedRead } from './protected-reads.ts';
-import { resolveConfigDir } from '../../config/paths.ts';
-import { nativeCodexProfileDir } from '../backend/codex/setup.ts';
+import { currentProtectedReadPaths } from './current-protected-paths.ts';
+import { findProtectedRead, type ProtectedReadHit } from './protected-reads.ts';
+import { getSessionPath } from '../../sessions/storage.ts';
 
 // ============================================================
 // TYPES
@@ -658,18 +657,18 @@ export interface PreToolUseInput {
   onDebug?: (message: string) => void;
 }
 
-/**
- * What agent commands must not read (`protected-paths.ts`): Craft's config dir secrets, the Native
- * Codex profile and the server's systemd credentials. Recomputed per check, so new config entries
- * and a changed `CRAFT_CONFIG_DIR`/`CRAFT_CODEX_HOME` apply at once (a directory listing).
- */
-function currentProtectedReadPaths(): string[] {
-  const configDir = resolveConfigDir();
-  return getProtectedReadPaths({
-    configDir,
-    codexHome: nativeCodexProfileDir(configDir),
-    credentialsDir: process.env.CREDENTIALS_DIRECTORY,
-  });
+/** Why a protected read is stopped, in words for the agent and the user. */
+function describeProtectedRead(hit: ProtectedReadHit): string {
+  switch (hit.reason) {
+    case 'working-directory':
+      return `This searches ${hit.path} recursively, and that folder contains Craft's private settings or credentials. Narrow the search to a specific project folder (pass that path instead of a parent folder or the home folder).`;
+    case 'unresolvable':
+      return `Craft cannot tell which files this reads (${hit.path}: a previous directory, popd, /proc/self or a similar indirection), so it is treated as reading Craft's private settings or credentials. Use plain absolute paths.`;
+    case 'too-complex':
+      return 'This is too long or complex for Craft to check for reads of its private settings or credentials. Split it into smaller commands.';
+    default:
+      return `This reads ${hit.path}, which holds Craft's private settings or credentials.`;
+  }
 }
 
 /** A file change that removes or relocates a file, beyond writing its content. */
@@ -798,30 +797,35 @@ export function runPreToolUseChecks(ctx: PreToolUseInput): PreToolUseCheckResult
   // Ask and Guarded always prompt (never remembered, never left to the decision model). Execute
   // runs everything without prompts by definition and is not checked here: for Codex, the
   // sandbox's deny-read is the guarantee in every mode.
+  // Session tools that read files in the server (call_llm attachments, ...) are checked here,
+  // before call_llm's intercept below.
   if (effectivePermissionMode !== 'allow-all') {
-    const protectedPath = findProtectedRead(toolName, input, {
+    const hit = findProtectedRead(toolName, input, {
       protectedPaths: currentProtectedReadPaths(),
       cwd: workingDirectory ?? workspaceRootPath,
+      sessionDir: getSessionPath(workspaceRootPath, sessionId),
     });
-    if (protectedPath) {
-      onDebug?.(`Protected read: ${toolName} reaches ${protectedPath}`);
+    if (hit) {
+      onDebug?.(`Protected read (${hit.reason}): ${toolName} → ${hit.path}`);
+      const why = describeProtectedRead(hit);
       if (effectivePermissionMode === 'safe') {
         return {
           type: 'block',
           reason: withPermissionModeContext(
-            `This reads ${protectedPath}, which holds Craft's private settings or credentials. Explore mode does not read it. Ask the user to switch to Ask mode if it is really needed.`,
+            `${why} Explore mode does not run it. If it is really needed, ask the user to switch to Ask mode.`,
             sessionId, effectivePermissionMode,
           ),
         };
       }
       const shell = toolName === 'Bash' || toolName === 'Monitor';
-      const command = shell && typeof input.command === 'string' ? input.command : protectedPath;
+      const command = shell && typeof input.command === 'string' ? input.command : hit.path;
+      const label = hit.reason === 'too-complex' ? 'too complex to check' : hit.reason === 'unresolvable' ? 'reads unknown files' : `reads protected ${hit.path}`;
       return {
         type: 'prompt',
         promptType: shell ? 'bash' : 'file_write',
-        description: shell ? `Execute: ${command} · reads protected ${protectedPath}` : `${toolName}: ${protectedPath} · protected`,
+        description: shell ? `Execute: ${command} · ${label}` : `${toolName}: ${hit.path} · ${hit.reason === 'protected' ? 'protected' : label}`,
         command,
-        reason: 'Reads Craft\'s private settings, credentials or the Codex sign-in',
+        reason: why,
       };
     }
   }

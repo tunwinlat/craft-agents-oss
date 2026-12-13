@@ -10,8 +10,9 @@
  * without a code change. Well-known secret names are listed even before they exist. Each path is
  * returned in its literal and its real (symlink-resolved) form.
  */
-import { readdirSync, realpathSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { readdirSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { resolvePhysical, resolvePhysicalPath, type PathCache } from './physical-path.ts';
 
 /** Top-level config-dir entries agents may read: workspaces (sessions, skills, sources), docs, UI config. */
 export const CONFIG_DIR_READABLE_ENTRIES: readonly string[] = Object.freeze([
@@ -32,23 +33,13 @@ export interface ProtectedReadPathsInput {
   credentialsDir?: string;
 }
 
-function realOrUndefined(path: string): string | undefined {
-  try { return realpathSync(path); } catch { return undefined; }
-}
-
-/** `path`, resolved through the real path of its nearest existing ancestor (the rest appended as is). */
+/**
+ * `path` as the kernel resolves it: segment by segment on disk, so `..` goes to the real parent
+ * of a symlink and a dangling symlink is followed (`physical-path.ts`). The part that does not
+ * exist is appended as written.
+ */
 export function resolveThroughExistingAncestor(path: string): string {
-  const absolute = resolve(path);
-  let current = absolute;
-  const rest: string[] = [];
-  for (;;) {
-    const real = realOrUndefined(current);
-    if (real !== undefined) return rest.length ? join(real, ...rest.reverse()) : real;
-    const parent = dirname(current);
-    if (parent === current) return absolute;
-    rest.push(current.slice(parent.length).replace(/^[\\/]+/, ''));
-    current = parent;
-  }
+  return resolvePhysicalPath(path);
 }
 
 /**
@@ -99,11 +90,16 @@ function isWithin(path: string, root: string, caseInsensitive: boolean): boolean
 export function isProtectedReadPath(
   path: string,
   protectedPaths: readonly string[],
-  options: { cwd?: string; platform?: NodeJS.Platform } = {},
+  options: { cwd?: string; platform?: NodeJS.Platform; cache?: PathCache } = {},
 ): boolean {
   const platform = options.platform ?? process.platform;
   const caseInsensitive = platform === 'darwin' || platform === 'win32';
-  const literal = resolve(options.cwd ?? process.cwd(), path);
-  const real = resolveThroughExistingAncestor(literal);
-  return protectedPaths.some(root => isWithin(literal, root, caseInsensitive) || isWithin(real, root, caseInsensitive));
+  const cwd = options.cwd ?? process.cwd();
+  const literal = resolve(cwd, path);
+  // Resolved on disk before `..` is applied: `/proc/self/cwd/../../x` and `<link>/../x` go where
+  // the kernel goes. A per-process path (`/proc/self/...`, `/dev/fd/...`) describes the server,
+  // not the agent's shell, so it cannot be judged: treated as protected.
+  const physical = resolvePhysical(path, { cwd, cache: options.cache });
+  if (physical.opaque) return true;
+  return protectedPaths.some(root => isWithin(literal, root, caseInsensitive) || isWithin(physical.path, root, caseInsensitive));
 }

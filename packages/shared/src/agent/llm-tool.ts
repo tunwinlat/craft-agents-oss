@@ -25,6 +25,7 @@ type ToolResult = {
 import { readFile } from 'fs/promises';
 import { existsSync, statSync } from 'fs';
 import path from 'node:path';
+import { isAgentReadOfProtectedPath } from './core/current-protected-paths.ts';
 import { getModelById, getDefaultSummarizationModel, MODEL_REGISTRY } from '../config/models.ts';
 
 // ============================================================================
@@ -356,6 +357,12 @@ export async function processAttachment(
   // --- Validate path exists and is a file ---
   if (!filePath || typeof filePath !== 'string') {
     return { type: 'error', message: `Attachment ${index + 1}: Invalid path (got ${typeof filePath})` };
+  }
+
+  // Craft reads attachments in its own process, outside any agent sandbox: never one of its
+  // private files (credentials, settings, the Codex sign-in), whatever the permission mode (#20).
+  if (isAgentReadOfProtectedPath(filePath, basePath)) {
+    return { type: 'error', message: `Attachment ${index + 1}: "${safeFilename}" is one of Craft's private files (settings or credentials) and cannot be attached.` };
   }
 
   if (!existsSync(filePath)) {

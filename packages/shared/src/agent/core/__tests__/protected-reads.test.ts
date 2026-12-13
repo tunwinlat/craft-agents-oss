@@ -104,7 +104,7 @@ describe('findProtectedRead: shell commands', () => {
     const stateConfig = join(home, '.local', 'state', 'craft-agents-ws03', 'server');
     mkdirSync(join(stateConfig, 'codex'), { recursive: true });
     const protectedPaths = getProtectedReadPaths({ configDir: stateConfig, codexHome: join(stateConfig, 'codex') });
-    expect(bash('cat ~/.local/state/*/server/codex/*', { protectedPaths })).toBe(join(stateConfig, 'codex'));
+    expect(bash('cat ~/.local/state/*/server/codex/*', { protectedPaths })).toEqual({ reason: 'protected', path: join(stateConfig, 'codex') });
     expect(bash('cat ~/.local/state/craft-agents-*/server/credentials.enc', { protectedPaths })).not.toBeNull();
   });
 
