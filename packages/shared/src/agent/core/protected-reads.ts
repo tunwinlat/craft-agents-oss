@@ -123,6 +123,25 @@ const DIRECTORY_FLAGS = new Set(['-C', '--directory', '--cwd', '--chdir']);
 const DIRECTORY_FLAG_WITH_VALUE = /^--(?:directory|cwd|chdir)=(.*)$/;
 const CHANGE_DIRECTORY = new Set(['cd', 'pushd', 'chdir']);
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+/** Shell reserved words that can stand before a command (`{ cd ..; }`, `! cd ..`, `if cd ..`). */
+const RESERVED_WORDS = new Set([
+  '{', '}', '!', 'time', 'if', 'then', 'else', 'elif', 'fi', 'while', 'until', 'for', 'select', 'do', 'done',
+  'case', 'esac', 'in', 'coproc', '[[', ']]',
+]);
+/** Builtins that run the next word as a builtin in this shell: a `cd` behind them still moves it. */
+const BUILTIN_PREFIXES = new Set(['command', 'builtin']);
+/**
+ * Programs that run the command after their options (and a fixed number of operands). A `cd` behind
+ * them runs in a child and cannot move the shell, but it is followed anyway (that only adds a
+ * possible directory). Their path arguments are checked like any other word.
+ */
+const COMMAND_WRAPPERS: Record<string, number> = {
+  exec: 0, nohup: 0, env: 0, nice: 0, timeout: 1, stdbuf: 0, xargs: 0, sudo: 0, doas: 0, setsid: 0, ionice: 0,
+  chroot: 1, taskset: 1, flock: 1, strace: 0, ltrace: 0, watch: 0, unbuffer: 0, caffeinate: 0, nsenter: 0,
+  firejail: 0, runuser: 0, chrt: 1, numactl: 0, prlimit: 0, systemd_run: 0, 'systemd-run': 0,
+};
+/** A loop or function in the command: a `cd` in its body may run any number of times, or never. */
+const LOOP_OR_FUNCTION = /(?:^|[\s;&|(){}])(?:for|while|until|select|function)\s|[A-Za-z_][\w-]*\s*\(\s*\)/;
 
 const GLOB_CHARS = /[*?[]/;
 const MAX_BRACE_EXPANSIONS = 64;
@@ -252,29 +271,50 @@ function checkCommand(command: string, start: Directories, run: Run, depth: numb
   let recursiveAnywhere = false;
   let navigatesAnywhere = false;
 
+  const loopy = LOOP_OR_FUNCTION.test(command);
+  // CDPATH makes `cd name` search other folders.
+  let cdpath = !!run.env.CDPATH;
   for (const words of simpleCommands(command)) {
-    // Leading `NAME=value` words are assignments; the command follows.
-    let index = 0;
-    while (index < words.length && ASSIGNMENT.test(words[index]!.text)) index++;
-    const name = words[index] ? words[index]!.text.split('/').pop()! : '';
+    if (words.some(word => /^CDPATH=/.test(word.text))) cdpath = true;
+    const index = commandStart(words);
+    const name = words[index] ? basename(words[index]!.text) : '';
     const args = words.slice(index + 1);
+    const wrappers = words.slice(0, index).map(word => basename(word.text));
 
     if (CHANGE_DIRECTORY.has(name)) {
-      changeDirectory(args.map(w => w.text).filter(t => t === '-' || !t.startsWith('-')), dirs, run);
+      const targets = args.map(w => w.text).filter(t => t === '-' || !t.startsWith('-'));
+      changeDirectory(targets, dirs, run);
+      // In a loop or function body, or searched through CDPATH: where it ends up is unknown.
+      if (loopy || (cdpath && targets[0] !== undefined && !/^(?:\/|~|\.\.?(?:\/|$))/.test(targets[0]))) dirs.unknown = true;
       continue;
     }
     if (name === 'popd') {
       dirs.unknown = true;
       continue;
     }
+    if (name === 'eval') {
+      // eval runs its (unquoted) arguments as a command: check them as one, and after a cd or an
+      // expansion inside it, the directory is unknown.
+      const script = args.map(word => word.text).join(' ');
+      if (depth < MAX_NESTING) {
+        const nested = checkCommand(script, dirs, run, depth + 1);
+        if (nested.hit) return nested;
+      }
+      if (/\b(?:cd|pushd|popd)\b|[$`]/.test(script)) dirs.unknown = true;
+      continue;
+    }
 
-    const recursive = RECURSIVE_COMMANDS.has(name)
-      || (RECURSIVE_WITH_FLAG.has(name) && args.some(word => RECURSIVE_FLAG.test(word.text)));
+    // Recursion is judged from every word, so a wrapper (`sudo -u x rg ...`) cannot hide it.
+    const recursive = words.some(word => RECURSIVE_COMMANDS.has(basename(word.text)))
+      || (words.some(word => RECURSIVE_WITH_FLAG.has(basename(word.text))) && words.some(word => RECURSIVE_FLAG.test(word.text)));
     if (recursive) recursiveAnywhere = true;
     // `-C <dir>`: the command runs (and resolves relative paths) there too.
     const local: Directories = { known: [...dirs.known], unknown: dirs.unknown };
-    for (let i = 0; i < args.length; i++) {
-      const flagged = DIRECTORY_FLAGS.has(args[i]!.text) ? args[i + 1]?.text : DIRECTORY_FLAG_WITH_VALUE.exec(args[i]!.text)?.[1];
+    const all = words.slice(1);
+    const sudo = wrappers.includes('sudo') || name === 'sudo';
+    for (let i = 0; i < all.length; i++) {
+      const flag = all[i]!.text;
+      const flagged = DIRECTORY_FLAGS.has(flag) || (sudo && flag === '-D') ? all[i + 1]?.text : DIRECTORY_FLAG_WITH_VALUE.exec(flag)?.[1];
       if (flagged !== undefined) {
         navigatesAnywhere = true;
         changeDirectory([flagged], local, run);
@@ -316,6 +356,39 @@ function checkCommand(command: string, start: Directories, run: Run, depth: numb
   }
   if (ancestor && (recursiveAnywhere || navigatesAnywhere || opaque)) return { hit: { reason: 'ancestor', path: ancestor }, dirs };
   return { hit: null, dirs };
+}
+
+function basename(word: string): string {
+  return word.split('/').pop()!;
+}
+
+/**
+ * Index of the word that names the command: past assignments, reserved words (`{`, `!`, `if`,
+ * `time -p`, `function name`), `command`/`builtin` and wrapper programs with their options
+ * (`env -i X=1`, `nice -n 5`, `timeout 5`). Option values that look like words (`sudo -u root`)
+ * may be taken for the command: that only matters for builtins, which these wrappers cannot run.
+ */
+function commandStart(words: Word[]): number {
+  let i = 0;
+  while (i < words.length) {
+    const text = words[i]!.text;
+    if (ASSIGNMENT.test(text)) { i++; continue; }
+    if (RESERVED_WORDS.has(text)) {
+      i++;
+      if (text === 'time') while (i < words.length && words[i]!.text.startsWith('-')) i++;
+      continue;
+    }
+    if (text === 'function') { i += 2; continue; } // `function name { ... }`
+    const name = basename(text);
+    if (BUILTIN_PREFIXES.has(name) || name in COMMAND_WRAPPERS) {
+      i++;
+      while (i < words.length && (words[i]!.text.startsWith('-') || (name === 'env' && ASSIGNMENT.test(words[i]!.text)))) i++;
+      i += COMMAND_WRAPPERS[name] ?? 0;
+      continue;
+    }
+    return i;
+  }
+  return i;
 }
 
 /**

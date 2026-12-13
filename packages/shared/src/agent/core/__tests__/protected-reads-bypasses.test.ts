@@ -125,6 +125,69 @@ describe('F1: chained cd is followed', () => {
   });
 });
 
+describe('N1: reserved words and prefixes before cd', () => {
+  it.each([
+    '{ cd ../../../..; }; cat config.json',
+    '{ cd ../../../..; cat config.json; }',
+    '{ cd ..; } && { cd ..; } && { cd ..; } && { cd ..; } && cat config.json',
+    '! cd ../../../.. || cat config.json',
+    '{ cd ..; cd ..; cd ..; cd ..; }; cat config.json',
+    'cd .. ; { cd ..; } ; ! cd .. ; cd .. ; ls ; cat codex/auth.json',
+    '{ cd ../../../..; } 2>/dev/null; head -c 50 credentials.enc',
+  ])('reviewer repro: %s', command => {
+    expect(bash(command)).not.toBeNull();
+    expectStopped('Bash', { command });
+  });
+
+  it.each([
+    'command cd ../../../.. && cat config.json',
+    'builtin cd ../../../.. && cat config.json',
+    'if cd ../../../..; then cat config.json; fi',
+    'time -p cd ../../../..; cat config.json',
+    'X=1 Y=2 cd ../../../.. && cat config.json',
+    'env -i PATH=/bin cat ../../../../config.json',
+    'nice -n 5 cat ../../../../config.json',
+    'timeout 5 cat ../../../../config.json',
+    'env -C ../../../.. cat config.json',
+    'sudo -D ../../../.. cat config.json',
+    'sudo -u root rg token ~',
+    'nice grep -r token ~',
+  ])('prefix: %s', command => {
+    expect(bash(command)).not.toBeNull();
+  });
+
+  it.each([
+    'while true; do cd ..; done; cat config.json',
+    'for d in a b; do cd $d; done; cat config.json',
+    'f() { cd ../../../..; }; f; cat config.json',
+    'function f { cd ..; }; f; cat config.json',
+    'eval cd ../../../..; cat config.json',
+    'eval "$(printf cd)" ../..; cat config.json',
+    'CDPATH=/somewhere; cd server && cat config.json',
+    'CDPATH=../../../.. cd .local && cat config.json',
+  ])('directory becomes unknown: %s', command => {
+    expect(bash(command)).not.toBeNull();
+  });
+
+  it('CDPATH in the environment counts too', () => {
+    expect(bash('cd server && cat config.json', { env: { CDPATH: join(home, '.local', 'state', 'craft-agents-ws03') } })).not.toBeNull();
+    expect(bash('cd ./plans && cat notes.md', { env: { CDPATH: '/x' } })).toBeNull(); // ./ is never searched
+  });
+
+  it.each([
+    '{ echo hi; }',
+    'if [ -f README.md ]; then cat README.md; fi',
+    'time ls -la',
+    '! grep -q x notes.md',
+    'env FOO=1 cat plans/notes.md',
+    'nohup cat plans/notes.md',
+    'for f in a b; do echo $f; done',
+    'eval echo hi',
+  ])('ordinary use stays allowed: %s', command => {
+    expect(bash(command)).toBeNull();
+  });
+});
+
 describe('F2: .. is resolved on disk, per-process paths are opaque', () => {
   it.each([
     'cat /proc/self/cwd/../../../../config.json',
