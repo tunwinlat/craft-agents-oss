@@ -112,6 +112,18 @@ export interface SessionDelegation {
    * interrupted is re-sent at startup (exactly once).
    */
   reportPending?: boolean;
+  /**
+   * Its report is recorded on the parent without starting a turn, for this reason: it was stopped
+   * because the work it was part of was stopped or handed over (a cascade). Persisted with the stop,
+   * so a report re-sent after a restart is held back exactly like at runtime.
+   */
+  deferReport?: string;
+  /**
+   * Set with `delivered` when this session handed its work over to another team (handover_to_team):
+   * the team's name. Reports reaching it then are recorded without a turn, so it never sends a
+   * second report to its own parent. Cleared when it runs again.
+   */
+  handedOverTo?: string;
 }
 
 /** For the creation popup and the editor: what profiles can use. */

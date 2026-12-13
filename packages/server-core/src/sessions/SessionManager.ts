@@ -9372,13 +9372,17 @@ export class SessionManager implements ISessionManager {
               summary: `Handed over to ${started.teamName}: ${started.profileName} (session ${started.sessionId})`,
               backgroundWorkPending: undefined,
               reportPending: undefined,
+              handedOverTo: started.teamName,
             }
             this.persistSession(managed)
+            // On disk before its members are stopped: a member report recovered after a crash finds
+            // this session handed over and records the report without waking it
+            await this.flushSession(managed.id)
             this.sendEvent({ type: 'session_metadata_changed', sessionId: managed.id, changes: { delegation: managed.delegation } }, managed.workspace.id)
           }
           // Its own members' work moved to the new team too: stop them, without their stop reports
           // waking this session into a second report to the chief. (The new team reports to the
-          // chief, so it is not among these.)
+          // chief, so it is not among these.) Each stop persists `deferReport` with it.
           const handedOver = `the work was handed over to ${started.teamName}`
           this.stopDelegatedDescendants(managed.id, handedOver, handedOver)
           // The chief learns of the handover with the new team's report: recorded now, no turn
@@ -9576,6 +9580,8 @@ export class SessionManager implements ISessionManager {
       backgroundWorkPending: undefined,
       // Persisted before the report is handed over; cleared once it has been (resendPendingReports)
       reportPending: hasParent || undefined,
+      // A cascade stop: written with the stop, so a re-send after a restart is held back too
+      deferReport: opts.deferReason,
     }
     this.persistSession(child)
     this.sendEvent({ type: 'session_metadata_changed', sessionId: child.id, changes: { delegation: child.delegation } }, child.workspace.id)
@@ -9628,7 +9634,7 @@ export class SessionManager implements ISessionManager {
         this.clearReportPending(child)
         return
       }
-      report = { outcome: delegation.status, title: delegation.title, text: await this.recoverReportText(child), finishedAt: delegation.updatedAt }
+      report = { outcome: delegation.status, title: delegation.title, text: await this.recoverReportText(child), finishedAt: delegation.updatedAt, deferReason: delegation.deferReport }
     }
     const team = this.loadTeamsSafe(child.workspace.rootPath).find(t => t.slug === child.team?.teamSlug)
     const profile = team?.profiles.find(p => p.id === child.team?.profileId)
@@ -9676,14 +9682,17 @@ export class SessionManager implements ISessionManager {
 
   /**
    * Why a report must not start a turn on `parent` (null = it may): the user stopped or archived
-   * it, or its own assignment was stopped or failed. Such a parent is not working on this anymore;
-   * waking it only produces a second, conflicting report.
+   * it, its own assignment was stopped or failed, or it handed its work over to another team. Such a
+   * parent is not working on this anymore; waking it only produces a second, conflicting report.
    */
   private reportDeferral(parent: ManagedSession): string | null {
     if (parent.isArchived) return 'this session is archived'
     if (parent.stoppedByUser) return 'this session was stopped'
     if (parent.delegation?.status === 'stopped') return 'this session\'s own assignment was stopped'
     if (parent.delegation?.status === 'failed') return 'this session\'s own assignment failed'
+    if (parent.delegation?.status === 'delivered' && parent.delegation.handedOverTo) {
+      return `this session handed its work over to ${parent.delegation.handedOverTo}`
+    }
     return null
   }
 
@@ -9909,7 +9918,7 @@ export class SessionManager implements ISessionManager {
       status: 'running',
       updatedAt: Date.now(),
       backgroundWorkPending: undefined,
-      ...(wasRunning ? {} : { summary: undefined }),
+      ...(wasRunning ? {} : { summary: undefined, handedOverTo: undefined, deferReport: undefined }),
     }
     this.persistSession(managed)
     if (!wasRunning) {
