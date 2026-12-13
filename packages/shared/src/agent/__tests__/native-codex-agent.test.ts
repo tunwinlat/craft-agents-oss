@@ -1536,3 +1536,103 @@ test('#18 L3: a failed turn/start keeps the new thread, and /compact after a fai
     gone.destroy();
   }
 });
+
+test('#20: every thread hides CODEX_HOME from the commands Codex runs (start, resume, completions)', async () => {
+  const exclude = { shell_environment_policy: { exclude: ['CODEX_HOME'] } };
+  const agent = agentFor();
+  agent.setPermissionMode('ask');
+  try {
+    await collectEvents(agent.chat('QUICK'));
+    await agent.releaseClientForAuthChange();
+    await collectEvents(agent.chat('QUICK'));
+    await agent.runMiniCompletion('QUICK title');
+    const log = messages();
+    const starts = log.filter(m => m.method === 'thread/start');
+    expect(starts.length).toBe(2); // the session thread and the ephemeral completion
+    expect(starts.find(m => m.params.ephemeral === false)!.params.config).toMatchObject(exclude);
+    const ephemeral = starts.find(m => m.params.ephemeral === true)!.params;
+    expect(ephemeral.config).toMatchObject(exclude);
+    // F2: completions never run a command unchecked (this client refuses every approval request).
+    expect(ephemeral).toMatchObject({ approvalPolicy: 'untrusted', sandbox: 'read-only' });
+    expect(log.find(m => m.method === 'thread/resume')!.params.config).toMatchObject(exclude);
+    // The app-server itself still runs on the profile.
+    expect(clientStarts().every(s => s.env.includes('CODEX_HOME'))).toBe(true);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#20: a sign-in change closes an idle app-server; the next message starts a fresh one and resumes', async () => {
+  const agent = agentFor();
+  agent.setPermissionMode('ask');
+  try {
+    await collectEvents(agent.chat('QUICK'));
+    const first = (agent as unknown as { client?: { isClosed: boolean } }).client!;
+    expect(first.isClosed).toBe(false);
+    await agent.releaseClientForAuthChange();
+    expect(first.isClosed).toBe(true);
+    expect((agent as unknown as { client?: unknown }).client).toBeUndefined();
+    await agent.releaseClientForAuthChange(); // nothing running: a no-op
+
+    await collectEvents(agent.chat('QUICK'));
+    expect(clientStarts().length).toBe(2);
+    expect(messages().filter(m => m.method === 'thread/resume').at(-1)!.params).toMatchObject({ threadId: THREAD });
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#20: a sign-in change mid-turn stops the turn with a notice instead of hanging', async () => {
+  const agent = agentFor();
+  agent.setPermissionMode('ask');
+  try {
+    const events: Array<Record<string, any>> = [];
+    const run = (async () => { for await (const e of agent.chat('WAIT_FOR_STEER')) events.push(e as never); })();
+    await waitFor(() => agent.canSteerNow());
+    expect(agent.isProcessing()).toBe(true);
+    await agent.releaseClientForAuthChange();
+    await run;
+    expect(events.filter(e => e.type === 'info')).toEqual([{
+      type: 'info',
+      message: 'The ChatGPT sign-in for Codex changed, so Craft stopped this turn. Send a message to continue with the current sign-in.',
+    }]);
+    expect(events.at(-1)!.type).toBe('complete');
+    expect(agent.isProcessing()).toBe(false);
+    expect((agent as unknown as { client?: unknown }).client).toBeUndefined();
+
+    await collectEvents(agent.chat('QUICK'));
+    expect(clientStarts().length).toBe(2);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#20: an app-server that was starting during a sign-in change is aborted and never adopted', async () => {
+  const agent = agentFor();
+  agent.setPermissionMode('ask');
+  try {
+    const run = collectEvents(agent.chat('QUICK'));
+    await waitFor(() => !!(agent as unknown as { clientStarting?: unknown }).clientStarting);
+    await agent.releaseClientForAuthChange();
+    await run;
+    expect((agent as unknown as { client?: unknown }).client).toBeUndefined();
+    expect(agent.isProcessing()).toBe(false);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#20 F2: a completion thread refuses every command approval (untrusted, no handler)', async () => {
+  const agent = agentFor();
+  try {
+    await agent.runMiniCompletion(`APPROVALS:${JSON.stringify([{ command: `cat ${join(profile, 'auth.json')}` }])}`);
+    const log = messages();
+    expect(log.find(m => m.method === 'thread/start')!.params).toMatchObject({ ephemeral: true, approvalPolicy: 'untrusted' });
+    const answer = log.find(m => m.id === 'approve-0')!;
+    expect(answer.result).toBeUndefined();
+    // startCodexSessionClient's default handler refuses every server request.
+    expect(answer.error).toMatchObject({ message: 'Not supported in this context' });
+  } finally {
+    agent.destroy();
+  }
+});

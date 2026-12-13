@@ -28,6 +28,18 @@ export interface CodexEnvOptions {
   tmpDir?: string;
 }
 
+/**
+ * Config every Craft thread passes on thread/start, thread/resume and thread/fork (`config`).
+ *
+ * `shell_environment_policy.exclude` (Codex 0.177.1) drops CODEX_HOME from the environment of the
+ * commands Codex runs, so a command can't find the profile (and its auth.json) through the
+ * environment. The app-server itself still needs CODEX_HOME (buildCodexEnv). This hides the path;
+ * it does not deny reads (see the Native Codex README).
+ */
+export const NATIVE_CODEX_THREAD_CONFIG: Readonly<{ shell_environment_policy: { exclude: readonly string[] } }> = Object.freeze({
+  shell_environment_policy: Object.freeze({ exclude: Object.freeze(['CODEX_HOME']) }),
+});
+
 export function buildCodexEnv(host: NativeCodexHost, source: NodeJS.ProcessEnv = process.env, opts: CodexEnvOptions = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(source)) {

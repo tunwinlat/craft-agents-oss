@@ -5,7 +5,7 @@ export {
   setNativeCodexHost, type NativeCodexHost,
 } from './session-runtime.ts';
 export {
-  buildCodexEnv, listNativeCodexModels, NATIVE_CODEX_MODEL_PREFIX, readNativeCodexUsage, startCodexSessionClient, toNativeCodexModel,
+  buildCodexEnv, listNativeCodexModels, NATIVE_CODEX_MODEL_PREFIX, NATIVE_CODEX_THREAD_CONFIG, readNativeCodexUsage, startCodexSessionClient, toNativeCodexModel,
   type NativeCodexModelInfo,
 } from './session-client.ts';
 export { resolveCodexRuntime, type ResolvedCodexRuntime } from './runtime-resolver.ts';

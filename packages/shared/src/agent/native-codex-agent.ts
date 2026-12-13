@@ -45,7 +45,7 @@ import { CodexRpcError } from './backend/codex/app-server-client.ts';
 import { CRAFT_CALL_TOOL, CodexTurnEventMapper, fromCodexToolName, tokenTotals, type CodexTokenTotals } from './backend/codex/event-mapper.ts';
 import { CRAFT_MCP_BRIDGE_PATH, CRAFT_MCP_SECRET_ENV, CRAFT_MCP_SERVER_NAME, CraftCodexMcpServer, defaultCraftMcpRuntimeDirs, fromCraftMcpToolName, toCraftMcpToolName } from './backend/codex/mcp-server.ts';
 import { unwrapShellCommand } from './backend/codex/command-unwrap.ts';
-import { NATIVE_CODEX_MODEL_PREFIX, readNativeCodexUsage, startCodexSessionClient } from './backend/codex/session-client.ts';
+import { NATIVE_CODEX_MODEL_PREFIX, NATIVE_CODEX_THREAD_CONFIG, readNativeCodexUsage, startCodexSessionClient } from './backend/codex/session-client.ts';
 import { enforceCraftRules } from './backend/codex/setup.ts';
 import { codexRateLimitsToUsage, type ProviderUsage } from './provider-usage.ts';
 import { hasMediaModels } from '../media/service.ts';
@@ -493,6 +493,38 @@ export class NativeCodexAgent extends BaseAgent {
     this.removeClientTmpDir();
   }
 
+  /**
+   * The ChatGPT sign-in changed (sign-out, or sign-in to an account): the app-server holds the old
+   * tokens in memory and could write refreshed ones back to auth.json. Stop a running turn (with a
+   * notice) and close the app-server; resolves once its process has exited. The next message starts
+   * a fresh app-server with the current credentials, and the thread resumes.
+   */
+  async releaseClientForAuthChange(): Promise<void> {
+    // An app-server still starting may have read the old credentials. closeClient() aborts that
+    // start; wait for it to settle so its process has exited too, then drop anything started since.
+    const starting = this.clientStarting;
+    await this.dropClientForAuthChange();
+    if (!starting) return;
+    await starting.catch(() => undefined);
+    await this.dropClientForAuthChange();
+  }
+
+  private async dropClientForAuthChange(): Promise<void> {
+    const active = this.active;
+    if (active && !active.settled) {
+      active.events.enqueue({
+        type: 'info',
+        message: 'The ChatGPT sign-in for Codex changed, so Craft stopped this turn. Send a message to continue with the current sign-in.',
+      });
+      active.stopped = true;
+    }
+    const client = this.client;
+    // closeClient() detaches the client first (its onClose no longer settles the turn): settle here.
+    this.closeClient();
+    if (active && !active.settled) this.settle(active);
+    await client?.closeAndWait().catch(() => undefined);
+  }
+
   private removeClientTmpDir(): void {
     if (this.clientTmpDir) rmSync(this.clientTmpDir, { recursive: true, force: true });
     this.clientTmpDir = undefined;
@@ -688,7 +720,10 @@ export class NativeCodexAgent extends BaseAgent {
     // A fresh bridge token per request (a failed resume must not leave its token to thread/start).
     const common = async () => ({
       cwd, approvalPolicy: policy.approvalPolicy, sandbox: policy.sandbox, developerInstructions,
-      config: { ...await this.craftMcpConfig(client), projects: { [cwd]: untrusted, [realPath(cwd)]: untrusted } },
+      config: {
+        ...NATIVE_CODEX_THREAD_CONFIG, ...await this.craftMcpConfig(client),
+        projects: { [cwd]: untrusted, [realPath(cwd)]: untrusted },
+      },
     });
 
     // Branch: fork the parent's thread at the branch point.
@@ -1553,11 +1588,15 @@ export class NativeCodexAgent extends BaseAgent {
     const client = await startCodexSessionClient(host, tmpdir(), undefined, { restricted: true });
     try {
       const model = this.modelSlug(request.model?.startsWith(NATIVE_CODEX_MODEL_PREFIX) ? request.model : this._model);
+      // `untrusted`, never `never`: the model can still call Codex's shell tool here, and under
+      // `never` its commands (a read of the Codex profile included) would run without any check.
+      // Under `untrusted` every command needs an approval, and this client refuses them all.
       const started = object(await client.request('thread/start', {
-        cwd: tmpdir(), ephemeral: true, approvalPolicy: 'never', sandbox: 'read-only',
+        cwd: tmpdir(), ephemeral: true, approvalPolicy: 'untrusted', sandbox: 'read-only',
         ...(model && { model }),
         ...(request.systemPrompt && { developerInstructions: request.systemPrompt }),
         dynamicTools: [],
+        config: NATIVE_CODEX_THREAD_CONFIG,
       }, 60_000));
       const threadId = object(started?.thread)?.id;
       if (typeof threadId !== 'string') throw new Error('Codex did not start a completion thread.');

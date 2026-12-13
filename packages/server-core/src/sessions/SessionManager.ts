@@ -2751,6 +2751,16 @@ export class SessionManager implements ISessionManager {
     })))
   }
 
+  async releaseNativeCodexClients(): Promise<void> {
+    // Every agent that can hold Codex credentials, whatever connection the session is on now.
+    const agents = [...this.sessions.values()]
+      .map(managed => managed.agent)
+      .filter((agent): agent is AgentInstance => !!agent?.releaseClientForAuthChange)
+    await Promise.all(agents.map(agent => agent.releaseClientForAuthChange!().catch(error => {
+      sessionLog.warn('Releasing a Native Codex app-server after a sign-in change failed:', error)
+    })))
+  }
+
   async initialize(): Promise<void> {
     // Large tool results (decision model, toggle `largeResults`): the process-wide filter keeps the
     // parts the agent's intent needs instead of a summary; it no-ops while the toggle is off.
