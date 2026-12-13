@@ -96,7 +96,7 @@ import { redactBrowserPasswordFills } from '@craft-agent/shared/agent'
 import { restoreFiles } from '@craft-agent/shared/utils/bundle-files'
 import { getCredentialManager } from '@craft-agent/shared/credentials'
 import { CraftMcpClient, McpClientPool, McpPoolServer } from '@craft-agent/shared/mcp'
-import { type Session, type SessionEvent, type FileAttachment, type SendMessageOptions, type UnreadSummary, type RemoteSessionTransferPayload, type ImportRemoteSessionTransferResult, type BackgroundTaskOutput, type StopBackgroundTaskResult, type BoundPr, type PrMonitorState, type ProjectMoveEntry, type ProjectMoveResult, type SessionProjectState, RPC_CHANNELS, generateMessageId } from '@craft-agent/shared/protocol'
+import { type Session, type SessionEvent, type FileAttachment, type SendMessageOptions, type UnreadSummary, type RemoteSessionTransferPayload, type ImportRemoteSessionTransferResult, type BackgroundTaskOutput, type StopBackgroundTaskResult, type BoundPr, type PrMonitorState, type ProjectMoveEntry, type ProjectMoveResult, type SessionProjectState, type PermissionRequest, RPC_CHANNELS, generateMessageId } from '@craft-agent/shared/protocol'
 import { launchOutputFile, readBackgroundTaskOutput } from './background-task-output'
 import { messageToStored, storedToMessage, withoutRetractedMessages, type Message, type StoredAttachment, type ToolDisplayMeta, type TokenUsage } from '@craft-agent/core/types'
 import { formatPathsToRelative, formatToolInputPaths, perf, encodeIconToDataUrlAsync, getEmojiIcon, resetSummarizationClient, resolveToolIcon, readFileAttachment, selectSpreadMessages, normalizePath, mapWithConcurrency } from '@craft-agent/shared/utils'
@@ -1450,6 +1450,12 @@ export class SessionManager implements ISessionManager {
     sessionId: string
     type?: 'bash' | 'file_write' | 'mcp_mutation' | 'api_mutation' | 'admin_approval'
     commandHash?: string
+    /**
+     * The prompt as clients were sent it (`permission_request`), with the agent and stop epoch it
+     * was asked in; unset until it is shown (risk badges may still be computing). Lets a client that
+     * (re)loads get it again, see getPendingPermissionPrompts (#23).
+     */
+    shown?: { request: PermissionRequest; agent: WeakRef<object> | null; stopEpoch: number }
   }> = new Map()
   // Privileged approval binding + audit logger
   private privilegedExecutionBroker = new PrivilegedExecutionBroker(sessionLog)
@@ -2303,6 +2309,40 @@ export class SessionManager implements ISessionManager {
    */
   private emitPermissionResolved(managed: ManagedSession, requestId: string, allowed: boolean): void {
     this.sendEvent({ type: 'permission_resolved', sessionId: managed.id, requestId, allowed }, managed.workspace.id)
+  }
+
+  /**
+   * The permission prompts of a workspace still waiting for an answer, as clients were sent them
+   * (`permission_request`), oldest first. A client that (re)loads or reconnects replaces its prompts
+   * with these (#23): it only hears of prompts through live events, so one already pending before a
+   * reload stayed hidden, and one answered while it was disconnected stayed shown.
+   *
+   * Left out: prompts of other workspaces, prompts not shown yet (risk badges still computing), and
+   * prompts whose session was stopped, deleted or had its agent rebuilt since (the agent that asked
+   * no longer waits on them). Callers filter private sessions per viewer (`isPrivate`).
+   */
+  getPendingPermissionPrompts(workspaceId: string): Array<{ request: PermissionRequest; workspaceId: string; isPrivate: boolean }> {
+    const prompts: Array<{ request: PermissionRequest; workspaceId: string; isPrivate: boolean }> = []
+    for (const meta of this.pendingPermissionRequests.values()) {
+      if (!meta.shown) continue
+      const managed = this.sessions.get(meta.sessionId)
+      if (!managed || managed.workspace.id !== workspaceId) continue
+      if (!managed.agent || meta.shown.agent?.deref() !== managed.agent) continue
+      if ((managed.stopEpoch ?? 0) !== meta.shown.stopEpoch) continue
+      prompts.push({ request: meta.shown.request, workspaceId, isPrivate: managed.isPrivate === true })
+    }
+    return prompts
+  }
+
+  /** Keep a pending prompt as clients are sent it, for getPendingPermissionPrompts. */
+  private recordShownPermissionPrompt(managed: ManagedSession, prompt: PermissionRequest): void {
+    const meta = this.pendingPermissionRequests.get(prompt.requestId)
+    if (!meta || meta.sessionId !== managed.id) return
+    meta.shown = {
+      request: prompt,
+      agent: managed.agent ? new WeakRef(managed.agent) : null,
+      stopEpoch: managed.stopEpoch ?? 0,
+    }
   }
 
   private clearPendingPermissionRequestsForSession(sessionId: string): void {
@@ -4994,16 +5034,14 @@ export class SessionManager implements ISessionManager {
         }
 
         const emitPrompt = (risks?: PermissionRisk[] | null) => {
-          this.sendEvent({
-            type: 'permission_request',
+          const prompt: PermissionRequest = {
+            ...request,
+            ...brokerMetadata,
+            ...(risks && risks.length > 0 ? { risks } : {}),
             sessionId: managed.id,
-            request: {
-              ...request,
-              ...brokerMetadata,
-              ...(risks && risks.length > 0 ? { risks } : {}),
-              sessionId: managed.id,
-            }
-          }, managed.workspace.id)
+          }
+          this.recordShownPermissionPrompt(managed, prompt)
+          this.sendEvent({ type: 'permission_request', sessionId: managed.id, request: prompt }, managed.workspace.id)
         }
 
         // Admin prompts already explain reason and impact; everything else may get risk badges

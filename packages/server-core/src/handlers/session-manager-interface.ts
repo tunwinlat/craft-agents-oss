@@ -18,6 +18,7 @@ import type {
   FileAttachment,
   SendMessageOptions,
   PermissionResponseOptions,
+  PermissionRequest,
   CredentialResponse,
   PermissionModeState,
   UnreadSummary,
@@ -224,6 +225,12 @@ export interface ISessionManager {
    * Answer a pending permission prompt. False when it isn't pending (already answered elsewhere)
    * or the agent is gone. A delivered answer is announced to every client as `permission_resolved`.
    */
+  /**
+   * The workspace's permission prompts still waiting for an answer, as `permission_request` sent
+   * them; `isPrivate` lets the caller hold back a private session's prompts from a locked viewer.
+   */
+  getPendingPermissionPrompts(workspaceId: string): Array<{ request: PermissionRequest; workspaceId: string; isPrivate: boolean }>
+
   respondToPermission(
     sessionId: string,
     requestId: string,

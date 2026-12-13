@@ -129,6 +129,7 @@ export const HANDLED_CHANNELS = [
   RPC_CHANNELS.sessions.GET_BACKGROUND_TASK_OUTPUT,
   RPC_CHANNELS.sessions.STOP_BACKGROUND_TASK,
   RPC_CHANNELS.sessions.RESPOND_TO_PERMISSION,
+  RPC_CHANNELS.sessions.GET_PENDING_PERMISSIONS,
   RPC_CHANNELS.sessions.RESPOND_TO_CREDENTIAL,
   RPC_CHANNELS.sessions.COMMAND,
   RPC_CHANNELS.sessions.GET_PENDING_PLAN_EXECUTION,
@@ -207,6 +208,27 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
     })
 
     return sessions
+  })
+
+  // The permission prompts still pending in the caller's workspace (#23). A client learns of prompts
+  // only through `permission_request` / `permission_resolved` events, so on load and on reconnect it
+  // replaces its prompts with these: one already pending before a reload shows again, and one answered
+  // while it was disconnected goes away. Scoped like the event push: the connection's workspace only
+  // (none resolved → nothing). A private session's prompts are held back from a connection that hasn't
+  // unlocked Private, as its `permission_request` events are (private-events.ts); checking doesn't
+  // slide the unlock's TTL, since this isn't a call a person makes.
+  server.handle(RPC_CHANNELS.sessions.GET_PENDING_PERMISSIONS, async (ctx) => {
+    try {
+      await sessionManager.waitForSessionsLoaded()
+    } catch (error) {
+      log.error('GET_PENDING_PERMISSIONS continuing after initialization failure:', error)
+    }
+    const workspaceId = ctx.workspaceId
+      ?? (ctx.webContentsId != null ? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId) : undefined)
+    if (!workspaceId) return []
+    return sessionManager.getPendingPermissionPrompts(workspaceId)
+      .filter(prompt => canSeeSession(ctx, prompt, privateUnlocks))
+      .map(prompt => prompt.request)
   })
 
   // Get unread summary across all workspaces
