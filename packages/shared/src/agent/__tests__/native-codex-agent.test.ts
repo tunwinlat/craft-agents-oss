@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -7,7 +7,7 @@ import { CONFIG_DIR } from '../../config/paths.ts';
 import { cleanupModeState, setGuardedModeActiveResolver } from '../mode-manager.ts';
 import type { GuardedModeCall, GuardedModeCheck } from '../core/guarded-mode.ts';
 import { permissionsConfigCache } from '../permissions-config.ts';
-import { codexEffort, codexPermissionProfiles, codexPolicy, codexTurnPermissions, describeAdditionalPermissions, fileChangeChecks, NativeCodexAgent, parseCodexFileChanges, setNativeCodexHost } from '../native-codex-agent.ts';
+import { codexEffort, codexPermissionProfiles, codexPolicy, codexTurnPermissions, describeAdditionalPermissions, fileChangeChecks, NativeCodexAgent, parseCodexFileChanges, sandboxDenyPaths, setNativeCodexHost } from '../native-codex-agent.ts';
 import { CRAFT_CODEX_RULES } from '../backend/codex/setup.ts';
 import { beginNativeCodexAuthChange, liveNativeCodexClientCount } from '../backend/codex/auth-change.ts';
 import { CodexTurnEventMapper } from '../backend/codex/event-mapper.ts';
@@ -1952,6 +1952,61 @@ test('#20 F3: a sign-in change closes a running completion app-server and waits 
     expect(liveNativeCodexClientCount()).toBe(0);
     await expect(completion).rejects.toThrow('Codex runtime closed.');
   } finally {
+    agent.destroy();
+  }
+});
+
+test('#20 S1: a deny entry that is a symlink reaches the sandbox only as its target (bwrap cannot mount on a symlink)', () => {
+  const root = realpathSync(dir);
+  mkdirSync(join(root, 'elsewhere', 'real-profile'), { recursive: true });
+  writeFileSync(join(root, 'elsewhere', 'config.json'), 'dummy');
+  const fileLink = join(root, 'config.json.link');
+  symlinkSync(join(root, 'elsewhere', 'config.json'), fileLink);
+  const dirLink = join(root, 'profile-link');
+  symlinkSync(join(root, 'elsewhere', 'real-profile'), dirLink);
+  const dangling = join(root, 'dangling-link');
+  symlinkSync(join(root, 'elsewhere', 'not-there'), dangling);
+  const plain = join(root, 'elsewhere', 'config.json');
+  const missing = join(root, 'missing', 'credentials.enc');
+  const viaLinkedAncestor = join(dirLink, 'auth.json'); // not itself a link: bwrap takes it
+  expect(sandboxDenyPaths([fileLink, dirLink, dangling, plain, missing, viaLinkedAncestor])).toEqual([
+    join(root, 'elsewhere', 'config.json'),
+    join(root, 'elsewhere', 'real-profile'),
+    join(root, 'elsewhere', 'not-there'),
+    missing,
+    viaLinkedAncestor,
+  ]);
+  const fs = codexPermissionProfiles({ protectedPaths: [fileLink, dirLink] })['craft-workspace']!.filesystem as Record<string, string>;
+  expect(fs[fileLink]).toBeUndefined();
+  expect(fs[dirLink]).toBeUndefined();
+  expect(fs[join(root, 'elsewhere', 'config.json')]).toBe('deny');
+  expect(fs[join(root, 'elsewhere', 'real-profile')]).toBe('deny');
+});
+
+test('#20 S1: symlinked config entries and a symlinked credentials dir never reach the thread config as links', async () => {
+  const root = realpathSync(dir);
+  mkdirSync(join(root, 'elsewhere', 'creds'), { recursive: true });
+  writeFileSync(join(root, 'elsewhere', 'config.json'), 'dummy');
+  symlinkSync(join(root, 'elsewhere', 'config.json'), join(root, 'config', 'config.json'));
+  const credsLink = join(root, 'creds-link');
+  symlinkSync(join(root, 'elsewhere', 'creds'), credsLink);
+  const saved = process.env.CREDENTIALS_DIRECTORY;
+  process.env.CREDENTIALS_DIRECTORY = credsLink;
+  const agent = agentFor();
+  agent.setPermissionMode('ask');
+  try {
+    await collectEvents(agent.chat('QUICK'));
+    const profiles = messages().find(m => m.method === 'thread/start')!.params.config.permissions;
+    for (const id of ['craft-explore', 'craft-workspace']) {
+      const fs = profiles[id].filesystem as Record<string, string>;
+      expect(fs[join(root, 'config', 'config.json')]).toBeUndefined();
+      expect(fs[credsLink]).toBeUndefined();
+      expect(fs[join(root, 'elsewhere', 'config.json')]).toBe('deny');
+      expect(fs[join(root, 'elsewhere', 'creds')]).toBe('deny');
+    }
+  } finally {
+    if (saved === undefined) delete process.env.CREDENTIALS_DIRECTORY;
+    else process.env.CREDENTIALS_DIRECTORY = saved;
     agent.destroy();
   }
 });

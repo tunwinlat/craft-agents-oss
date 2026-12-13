@@ -25,9 +25,9 @@
  * Craft's checks at once and to Codex's sandbox from the next turn, with a notice either way.
  * Mid-turn messages steer the running turn (turn/steer). Idle app-servers shut down and resume later.
  */
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { isAbsolute, join, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import type { AgentEvent } from '@craft-agent/core/types';
 import {
   SESSION_TOOL_REGISTRY,
@@ -222,7 +222,7 @@ export interface CodexPolicyRoots {
  * /tmp and the shared $TMPDIR are never writable: Codex's TMPDIR is a private per-runtime dir.
  */
 export function codexPermissionProfiles(roots: CodexPolicyRoots): Record<string, Json> {
-  const deny = Object.fromEntries((roots.protectedPaths ?? []).map(path => [path, 'deny']));
+  const deny = Object.fromEntries(sandboxDenyPaths(roots.protectedPaths ?? []).map(path => [path, 'deny']));
   const write = (paths: Array<string | undefined>) =>
     Object.fromEntries(paths.filter((p): p is string => !!p && isAbsolute(p)).map(path => [path, 'write']));
   return {
@@ -257,6 +257,39 @@ export const CODEX_EXPLORE_APPROVAL_POLICY = Object.freeze({
 });
 
 export type CodexApprovalPolicy = 'untrusted' | 'on-request' | typeof CODEX_EXPLORE_APPROVAL_POLICY;
+
+/**
+ * Deny entries as the sandbox can take them. bubblewrap aborts every command (`Can't mount on
+ * symlink destination`) when a deny path is itself a symlink, so such an entry is replaced by the
+ * path it points to: a config-dir entry, a CODEX_HOME or a credentials dir given as a symlink.
+ * Denying the target covers reads through the link too. A dangling link is denied at its
+ * would-be target. Paths that only pass through a symlinked ancestor, or don't exist, are fine as
+ * they are. Craft's own checks keep both forms (getProtectedReadPaths).
+ */
+export function sandboxDenyPaths(paths: readonly string[]): string[] {
+  const out = new Set<string>();
+  for (const path of paths) {
+    let isLink = false;
+    try { isLink = lstatSync(path).isSymbolicLink(); } catch { /* missing: deny as is */ }
+    if (!isLink) {
+      out.add(path);
+      continue;
+    }
+    let target: string | undefined;
+    try {
+      target = realpathSync(path);
+    } catch {
+      // Dangling (or a loop): deny where the link points, if that is an absolute path.
+      try { target = resolve(dirname(path), readlinkSync(path)); } catch { target = undefined; }
+    }
+    if (target && isAbsolute(target)) {
+      let targetIsLink = false;
+      try { targetIsLink = lstatSync(target).isSymbolicLink(); } catch { /* missing target: fine */ }
+      if (!targetIsLink) out.add(target);
+    }
+  }
+  return [...out];
+}
 
 /**
  * Craft permission mode → Codex permission profile and approval policy (per turn).
