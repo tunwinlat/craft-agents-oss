@@ -424,6 +424,41 @@ describe('delegation lifecycle (#23)', () => {
       expect(plain.stoppedByUser).toBeUndefined()
     })
 
+    // reportDeferral also covers a parent whose OWN assignment ended, with neither the archived nor
+    // the stoppedByUser flag set (e.g. a lead the watchdog failed, or one stopped by its chief)
+    for (const status of ['stopped', 'failed'] as const) {
+      it(`a report to a lead whose own assignment ${status} is recorded without a turn`, async () => {
+        const chief = session('chief')
+        const lead = session('lead', { parent: chief, team: ['field-research', 'pi'], delegation: { kind: 'team', status } })
+        const member = session('member', { parent: lead, team: ['field-research', 'ecologist'] })
+        expect(lead.isArchived).toBeFalsy()
+        expect(lead.stoppedByUser).toBeUndefined()
+
+        ;(sm as any).finishDelegation(member, 'delivered', 'plot survey done')
+        await settle()
+
+        expect(member.delegation!.status).toBe('delivered')
+        expect(reportsTo(lead.id)).toHaveLength(0)
+        expect(lead.deferredTeamReports).toHaveLength(1)
+        expect(lead.deferredTeamReports![0]).toContain('plot survey done')
+        expect(member.delegation!.reportPending).toBeUndefined()
+        // The lead's own state is untouched by the report
+        expect(lead.delegation!.status).toBe(status)
+      })
+    }
+
+    it('a report to a lead whose assignment is still running is delivered as a turn', async () => {
+      const chief = session('chief')
+      const lead = session('lead', { parent: chief, team: ['field-research', 'pi'], delegation: { kind: 'team' } })
+      const member = session('member', { parent: lead, team: ['field-research', 'ecologist'] })
+
+      ;(sm as any).finishDelegation(member, 'delivered', 'plot survey done')
+      await settle()
+
+      expect(reportsTo(lead.id)).toHaveLength(1)
+      expect(lead.deferredTeamReports ?? []).toHaveLength(0)
+    })
+
     it('a user message clears the stop marker', async () => {
       const chief = session('chief')
       chief.stoppedByUser = true
