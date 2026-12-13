@@ -7,7 +7,7 @@ import { CONFIG_DIR } from '../../config/paths.ts';
 import { cleanupModeState, setGuardedModeActiveResolver } from '../mode-manager.ts';
 import type { GuardedModeCall, GuardedModeCheck } from '../core/guarded-mode.ts';
 import { permissionsConfigCache } from '../permissions-config.ts';
-import { codexEffort, codexPermissionProfiles, codexPolicy, codexTurnPermissions, describeAdditionalPermissions, fileChangeChecks, NativeCodexAgent, parseCodexFileChanges, sandboxDenyPaths, serviceSocketDenyPaths, setNativeCodexHost } from '../native-codex-agent.ts';
+import { codexEffort, codexPermissionProfiles, codexPolicy, codexTurnPermissions, describeAdditionalPermissions, fileChangeChecks, NativeCodexAgent, parseCodexFileChanges, sandboxDenyPaths, serviceSocketDenyPaths, setNativeCodexHost, desktopCredentialDenyPaths, X11_SOCKET_DIR } from '../native-codex-agent.ts';
 import { CRAFT_CODEX_RULES } from '../backend/codex/setup.ts';
 import { beginNativeCodexAuthChange, liveNativeCodexClientCount } from '../backend/codex/auth-change.ts';
 import { CodexTurnEventMapper } from '../backend/codex/event-mapper.ts';
@@ -769,10 +769,11 @@ test('D9: Craft judges the script inside the login-shell wrapper', async () => {
   const qaForm = `/usr/bin/zsh -lc "grep -rn \\"it's\\" . && cat 'a b.txt'"`;
   const hidden = shellWrap('ls *(e:"rm -rf x":)'); // zsh glob qualifier: never unwrapped
   try {
-    // Explore: read-only scripts run (every command escalates under `untrusted`, ls included).
+    // Explore: Codex asks nothing there (granular); a request is a leftover of an Ask turn and is
+    // declined, read-only or not (#20 R5).
     agent.setPermissionMode('safe');
     expect((await approvalTurn(agent, [{ command: shellWrap('ls -la') }, { command: shellWrap('git status') }, { command: qaForm }, { command: hidden }])).decisions)
-      .toEqual(['accept', 'accept', 'accept', 'decline']);
+      .toEqual(['decline', 'decline', 'decline', 'decline']);
     expect(prompts).toEqual([]);
 
     // Ask: read-only scripts don't prompt; the prompt shows the unwrapped script, or the full command.
@@ -1003,7 +1004,7 @@ test('#20: an escalated read of Craft secrets is declined in Explore and asked a
   try {
     agent.setPermissionMode('safe');
     expect((await approvalTurn(agent, [{ command: shellWrap(`cat ${secret}`) }, { command: shellWrap('cat README.md') }])).decisions)
-      .toEqual(['decline', 'accept']);
+      .toEqual(['decline', 'decline']); // Explore declines every command approval (#20 R5)
     expect(prompts).toEqual([]);
     agent.setPermissionMode('ask');
     rmSync(join(profile, 'log.jsonl'));
@@ -1116,7 +1117,7 @@ test('D12: permission requests, stdin writes, and Explore sandbox widening are d
     }
     agent.setPermissionMode('safe');
     expect(await request('item/commandExecution/requestApproval', { kind: 'command', environmentId: null, command: shellWrap('ls'), additionalPermissions: extra })).toEqual({ decision: 'decline' });
-    expect(await request('item/commandExecution/requestApproval', { kind: 'command', environmentId: null, command: shellWrap('ls') })).toEqual({ decision: 'accept' });
+    expect(await request('item/commandExecution/requestApproval', { kind: 'command', environmentId: null, command: shellWrap('ls') })).toEqual({ decision: 'decline' });
     expect(prompts).toEqual([]);
 
     agent.setPermissionMode('allow-all');
@@ -1969,13 +1970,13 @@ test('#20 S1: a deny entry that is a symlink reaches the sandbox only as its tar
   const plain = join(root, 'elsewhere', 'config.json');
   const missing = join(root, 'missing', 'credentials.enc');
   const viaLinkedAncestor = join(dirLink, 'auth.json'); // not itself a link: bwrap takes it
-  expect(sandboxDenyPaths([fileLink, dirLink, dangling, plain, missing, viaLinkedAncestor])).toEqual([
+  expect(sandboxDenyPaths([fileLink, dirLink, dangling, plain, missing, viaLinkedAncestor]).sort()).toEqual([
     join(root, 'elsewhere', 'config.json'),
     join(root, 'elsewhere', 'real-profile'),
     join(root, 'elsewhere', 'not-there'),
     missing,
     viaLinkedAncestor,
-  ]);
+  ].sort());
   const fs = codexPermissionProfiles({ protectedPaths: [fileLink, dirLink] })['craft-workspace']!.filesystem as Record<string, string>;
   expect(fs[fileLink]).toBeUndefined();
   expect(fs[dirLink]).toBeUndefined();
@@ -2011,7 +2012,7 @@ test('#20 S1: symlinked config entries and a symlinked credentials dir never rea
   }
 });
 
-test('#20 S2: Ask/Guarded deny the Docker socket and the user runtime dir by real path; Explore needs no entries', async () => {
+test('#20 S2: both profiles deny the Docker socket and the user runtime dir by real path', async () => {
   const sockets = serviceSocketDenyPaths(4242, { XDG_RUNTIME_DIR: '/x/runtime' });
   expect(sockets).toContain('/run/docker.sock');
   expect(sockets).toContain('/run/user/4242'); // need not exist (headless boot without lingering)
@@ -2021,7 +2022,8 @@ test('#20 S2: Ask/Guarded deny the Docker socket and the user runtime dir by rea
 
   const profiles = codexPermissionProfiles({ cwd: '/w', serviceSockets: ['/run/docker.sock', '/run/user/4242'], protectedPaths: ['/cfg/codex'] });
   expect(profiles['craft-workspace']!.filesystem).toMatchObject({ '/run/docker.sock': 'deny', '/run/user/4242': 'deny', '/cfg/codex': 'deny', '/w': 'write' });
-  expect((profiles['craft-explore']!.filesystem as Record<string, string>)['/run/user/4242']).toBeUndefined();
+  // Explore denies them too (it can't connect anyway, but can't list the runtime dir either).
+  expect(profiles['craft-explore']!.filesystem).toMatchObject({ '/run/docker.sock': 'deny', '/run/user/4242': 'deny' });
 
   // The session's threads carry this user's entries in craft-workspace.
   const agent = agentFor();
@@ -2032,7 +2034,90 @@ test('#20 S2: Ask/Guarded deny the Docker socket and the user runtime dir by rea
     const uid = process.getuid!();
     expect(config['craft-workspace'].filesystem[`/run/user/${uid}`] ?? config['craft-workspace'].filesystem[realpathSync(`/run/user/${uid}`)]).toBe('deny');
     expect(config['craft-workspace'].filesystem['/run/docker.sock']).toBe('deny');
-    expect(config['craft-explore'].filesystem['/run/docker.sock']).toBeUndefined();
+    expect(config['craft-explore'].filesystem['/run/docker.sock']).toBe('deny');
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#20 R5: after a mid-turn switch from Ask to Explore, leftover command approvals are declined, escalated or not', async () => {
+  const agent = agentFor();
+  agent.setPermissionMode('ask');
+  const prompts: string[] = [];
+  agent.onPermissionRequest = req => { prompts.push(req.command ?? req.toolName); setTimeout(() => agent.respondToPermission(req.requestId, true), 0); };
+  const request = (params: Record<string, unknown>) =>
+    (agent as unknown as { handleServerRequest(m: string, p: unknown): Promise<unknown> }).handleServerRequest(
+      'item/commandExecution/requestApproval', { threadId: THREAD, turnId: TURN, itemId: 'i', startedAtMs: 1, kind: 'command', environmentId: null, ...params });
+  try {
+    // An Ask turn is running (untrusted + craft-workspace).
+    const run = collectEvents(agent.chat('WAIT_FOR_STEER'));
+    await waitFor(() => agent.canSteerNow());
+    // In Ask a read-only command is approved without a prompt...
+    expect(await request({ command: shellWrap('ls -la') })).toEqual({ decision: 'accept' });
+    // ...but once the session is in Explore, the same request (an escalation looks identical, only
+    // `reason` differs) is never approved: the turn still runs under untrusted + craft-workspace.
+    agent.setPermissionMode('safe');
+    expect(await request({ command: shellWrap('ls -la') })).toEqual({ decision: 'decline' });
+    expect(await request({ command: shellWrap('touch ~/x'), reason: 'need to write a file' })).toEqual({ decision: 'decline' });
+    expect(prompts).toEqual([]);
+    expect(agent.redirect('finish')).toBe(true);
+    await run;
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#20 R4: a symlink whose target contains other deny entries or a writable root is not given to the sandbox', () => {
+  const root = realpathSync(dir);
+  const cfg = join(root, 'cfgx');
+  mkdirSync(join(cfg, 'codex'), { recursive: true });
+  writeFileSync(join(cfg, 'credentials.enc'), 'dummy');
+  const toConfigDir = join(cfg, 'loop-link');   // → the config dir itself: would nest every other deny
+  symlinkSync(cfg, toConfigDir);
+  const toHome = join(cfg, 'home-link');        // → an ancestor of the writable cwd
+  symlinkSync(root, toHome);
+  const toFile = join(cfg, 'ok-link');          // → a plain file elsewhere: still replaced by its target
+  writeFileSync(join(root, 'target.json'), 'dummy');
+  symlinkSync(join(root, 'target.json'), toFile);
+  const cwd = join(root, 'project');
+  const warnings: string[] = [];
+  const paths = sandboxDenyPaths(
+    // cfg and root also arrive as plain entries: getProtectedReadPaths adds every link's real form.
+    [join(cfg, 'codex'), join(cfg, 'credentials.enc'), toConfigDir, cfg, toHome, root, toFile],
+    { keepClearOf: [cwd], warn: m => warnings.push(m) },
+  );
+  expect(paths.sort()).toEqual([join(cfg, 'codex'), join(cfg, 'credentials.enc'), join(root, 'target.json')].sort());
+  expect(warnings).toHaveLength(2);
+  expect(warnings.join('\n')).toContain(`target of the symlink ${toConfigDir}`);
+  expect(warnings.join('\n')).toContain(`target of the symlink ${toHome}`);
+  // In the profiles: neither target appears, the cwd stays writable.
+  const fs = codexPermissionProfiles({ cwd, protectedPaths: [join(cfg, 'credentials.enc'), toConfigDir, toHome] })['craft-workspace']!.filesystem as Record<string, string>;
+  expect(fs[cfg]).toBeUndefined();
+  expect(fs[root]).toBeUndefined();
+  expect(fs[cwd]).toBe('write');
+  expect(fs[join(cfg, 'credentials.enc')]).toBe('deny');
+});
+
+test('#20 X11: X11/ICE cookies are denied in both profiles; the X11 socket dir in Ask/Guarded only', async () => {
+  expect(desktopCredentialDenyPaths('/h', {})).toEqual(['/h/.Xauthority', '/h/.ICEauthority']);
+  expect(desktopCredentialDenyPaths('/h', { XAUTHORITY: '/run/user/1/gdm/Xauthority' })).toEqual(['/h/.Xauthority', '/h/.ICEauthority', '/run/user/1/gdm/Xauthority']);
+  expect(desktopCredentialDenyPaths('/h', { XAUTHORITY: 'relative' })).toEqual(['/h/.Xauthority', '/h/.ICEauthority']);
+
+  const agent = agentFor();
+  agent.setPermissionMode('ask');
+  try {
+    await collectEvents(agent.chat('QUICK'));
+    const config = messages().find(m => m.method === 'thread/start')!.params.config.permissions;
+    const home = homedir();
+    for (const id of ['craft-explore', 'craft-workspace']) {
+      const fs = config[id].filesystem as Record<string, string>;
+      const xauth = join(home, '.Xauthority');
+      expect(fs[xauth] ?? (existsSync(xauth) ? fs[realpathSync(xauth)] : undefined)).toBe('deny');
+      expect(fs[join(home, '.ICEauthority')] ?? fs[realpathSync(join(home, '.ICEauthority'))]).toBe('deny');
+    }
+    expect(config['craft-workspace'].filesystem[X11_SOCKET_DIR]).toBe('deny');
+    expect(config['craft-explore'].filesystem[X11_SOCKET_DIR]).toBeUndefined();
+    expect(config['craft-explore'].filesystem['/tmp']).toBeUndefined(); // /tmp itself untouched
   } finally {
     agent.destroy();
   }

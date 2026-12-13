@@ -213,17 +213,36 @@ export interface CodexPolicyRoots {
   tmp?: string;
   /** Never readable or writable by commands (getProtectedReadPaths), in literal and real form. */
   protectedPaths?: readonly string[];
-  /** Ask/Guarded only: sockets of more-privileged services, denied (serviceSocketDenyPaths). */
+  /** Sockets of more-privileged services, denied in both profiles (serviceSocketDenyPaths). */
   serviceSockets?: readonly string[];
+  /** Desktop session credentials (X11/ICE cookies), denied in both profiles. */
+  desktopSecrets?: readonly string[];
+  /** Ask/Guarded only: the X11 socket dir (Explore has no network, so connect() fails anyway). */
+  x11Sockets?: readonly string[];
+}
+
+/** The X11 server's socket dir. bubblewrap accepts the entry whether or not the dir exists. */
+export const X11_SOCKET_DIR = '/tmp/.X11-unix';
+
+/**
+ * Desktop session cookies: `~/.Xauthority` (or `$XAUTHORITY` as the server sees it) and
+ * `~/.ICEauthority`. Denied in every sandboxed mode so the X11 cookie never reaches the model.
+ * Partial hardening only: the X server also trusts the uid itself (`SI:localuser`) and listens on
+ * an abstract socket, which stays reachable while network is on (see the README).
+ */
+export function desktopCredentialDenyPaths(home: string = homedir(), env: NodeJS.ProcessEnv = process.env): string[] {
+  const paths = new Set<string>([join(home, '.Xauthority'), join(home, '.ICEauthority')]);
+  if (env.XAUTHORITY && isAbsolute(env.XAUTHORITY)) paths.add(env.XAUTHORITY);
+  return [...paths];
 }
 
 /**
  * Unix sockets that let an approved Ask/Guarded command act outside the sandbox: the Docker daemon
  * (`docker run -v <profile>:/x …` reads anything) and the user's runtime dir (`systemd-run --user`
  * through the session bus or systemd's private socket, rootless docker/podman, ssh-agent,
- * gpg-agent). Denied by real path in `craft-workspace`: bubblewrap aborts on a deny entry under
- * the symlinked /var/run. Paths that don't exist (a headless boot without lingering) are fine.
- * Explore needs none of this: its sandbox has no network, so connect() is refused.
+ * gpg-agent). Denied by real path: bubblewrap aborts on a deny entry under the symlinked /var/run.
+ * Paths that don't exist (a headless boot without lingering) are fine. Explore can't connect()
+ * anyway (no network) but denies them too, so it can't list the runtime dir either.
  */
 export function serviceSocketDenyPaths(
   uid: number | undefined = process.getuid?.(),
@@ -248,20 +267,23 @@ export function serviceSocketDenyPaths(
  * /tmp and the shared $TMPDIR are never writable: Codex's TMPDIR is a private per-runtime dir.
  */
 export function codexPermissionProfiles(roots: CodexPolicyRoots): Record<string, Json> {
-  const deny = Object.fromEntries(sandboxDenyPaths(roots.protectedPaths ?? []).map(path => [path, 'deny']));
-  const write = (paths: Array<string | undefined>) =>
-    Object.fromEntries(paths.filter((p): p is string => !!p && isAbsolute(p)).map(path => [path, 'write']));
+  const writable = (paths: Array<string | undefined>) => paths.filter((p): p is string => !!p && isAbsolute(p));
+  const exploreWrites = writable([roots.plans, roots.data, roots.tmp]);
+  const workspaceWrites = writable([roots.cwd, roots.plans, roots.data, roots.tmp]);
+  const common = [...roots.protectedPaths ?? [], ...roots.serviceSockets ?? [], ...roots.desktopSecrets ?? []];
+  const filesystem = (writes: string[], deny: readonly string[]) => ({
+    ':root': 'read',
+    ...Object.fromEntries(writes.map(path => [path, 'write'])),
+    // Deny last: a protected path that is also a writable root stays denied.
+    ...Object.fromEntries(sandboxDenyPaths(deny, { keepClearOf: writes }).map(path => [path, 'deny'])),
+  });
   return {
     [CODEX_EXPLORE_PROFILE]: {
-      filesystem: { ':root': 'read', ...write([roots.plans, roots.data, roots.tmp]), ...deny },
+      filesystem: filesystem(exploreWrites, common),
       network: { enabled: false },
     },
     [CODEX_WORKSPACE_PROFILE]: {
-      filesystem: {
-        ':root': 'read', ...write([roots.cwd, roots.plans, roots.data, roots.tmp]),
-        ...Object.fromEntries(sandboxDenyPaths(roots.serviceSockets ?? []).map(path => [path, 'deny'])),
-        ...deny,
-      },
+      filesystem: filesystem(workspaceWrites, [...common, ...roots.x11Sockets ?? []]),
       network: { enabled: true },
     },
   };
@@ -295,9 +317,18 @@ export type CodexApprovalPolicy = 'untrusted' | 'on-request' | typeof CODEX_EXPL
  * Denying the target covers reads through the link too. A dangling link is denied at its
  * would-be target. Paths that only pass through a symlinked ancestor, or don't exist, are fine as
  * they are. Craft's own checks keep both forms (getProtectedReadPaths).
+ *
+ * A link target that contains another deny entry or a writable root (or is one) is skipped and
+ * logged: nested deny entries make bubblewrap abort every command ("Can't create file … Read-only
+ * file system"), and denying a writable root would take the session's own folders away. Such a
+ * link (e.g. a config-dir entry pointing at the home dir) stays in Craft's own check list.
  */
-export function sandboxDenyPaths(paths: readonly string[]): string[] {
+export function sandboxDenyPaths(
+  paths: readonly string[],
+  options: { keepClearOf?: readonly string[]; warn?: (message: string) => void } = {},
+): string[] {
   const out = new Set<string>();
+  const targets = new Map<string, string>(); // link target → the link it came from
   for (const path of paths) {
     let isLink = false;
     try { isLink = lstatSync(path).isSymbolicLink(); } catch { /* missing: deny as is */ }
@@ -315,10 +346,31 @@ export function sandboxDenyPaths(paths: readonly string[]): string[] {
     if (target && isAbsolute(target)) {
       let targetIsLink = false;
       try { targetIsLink = lstatSync(target).isSymbolicLink(); } catch { /* missing target: fine */ }
-      if (!targetIsLink) out.add(target);
+      if (!targetIsLink) targets.set(target, path);
     }
   }
+  // A link's target may also be in the list already as a plain entry (getProtectedReadPaths adds
+  // the real form of every path), so check it wherever it came from.
+  const within = (child: string, parent: string) => child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
+  const all = new Set([...out, ...targets.keys()]);
+  for (const [target, link] of targets) {
+    const nests = [...all].some(other => other !== target && within(other, target));
+    const coversWritable = (options.keepClearOf ?? []).some(root => within(root, target));
+    if (nests || coversWritable) {
+      out.delete(target);
+      warnOnce(options.warn, `[native-codex] Not denying ${target} (target of the symlink ${link}) in the Codex sandbox: it contains ${nests ? 'other protected paths' : 'a writable root'}. Craft's own checks still cover ${link}.`);
+      continue;
+    }
+    out.add(target);
+  }
   return [...out];
+}
+
+const warnedSandboxSkips = new Set<string>();
+function warnOnce(warn: ((message: string) => void) | undefined, message: string): void {
+  if (warnedSandboxSkips.has(message)) return;
+  warnedSandboxSkips.add(message);
+  (warn ?? (m => console.warn(m)))(message);
 }
 
 /**
@@ -884,6 +936,8 @@ export class NativeCodexAgent extends BaseAgent {
       tmp: this.clientTmpDir,
       protectedPaths: codexProtectedPaths(),
       serviceSockets: serviceSocketDenyPaths(),
+      desktopSecrets: desktopCredentialDenyPaths(),
+      x11Sockets: [X11_SOCKET_DIR],
     });
   }
 
@@ -1626,8 +1680,13 @@ export class NativeCodexAgent extends BaseAgent {
         const mode = this.permissionManager.getPermissionMode();
         // Input to a running terminal can't be judged as a command.
         if (params.kind === 'writeStdin' && mode !== 'allow-all') return { decision: 'decline' };
-        // Explore never widens the sandbox.
-        if (mode === 'safe' && params.additionalPermissions != null) return { decision: 'decline' };
+        // Explore never approves a command. Its turns run under CODEX_EXPLORE_APPROVAL_POLICY, where
+        // Codex asks nothing, so a request here is a leftover of a turn that started in Ask/Guarded
+        // (`untrusted`, craft-workspace) before a mid-turn switch. Approving it, even a read-only
+        // one the validator allows, could also approve a `require_escalated` request that looks
+        // the same and lift the write limit. (File changes are still checked per path below: every
+        // path must pass Explore's plans-folder rule, so they can't widen anything.)
+        if (mode === 'safe') return { decision: 'decline' };
         const command = typeof params.command === 'string' ? params.command : '';
         // Craft judges the script inside `<shell> -lc '…'`; ambiguous input stays wrapped (and is
         // refused in Explore, shown in full in Ask).
