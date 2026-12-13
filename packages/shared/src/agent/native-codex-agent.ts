@@ -322,6 +322,9 @@ export type CodexApprovalPolicy = 'untrusted' | 'on-request' | typeof CODEX_EXPL
  * logged: nested deny entries make bubblewrap abort every command ("Can't create file … Read-only
  * file system"), and denying a writable root would take the session's own folders away. Such a
  * link (e.g. a config-dir entry pointing at the home dir) stays in Craft's own check list.
+ *
+ * Any other nesting (plain entries too, e.g. a desktop's $XAUTHORITY inside the denied
+ * /run/user/<uid>) keeps only the outermost entry: the parent already denies the child.
  */
 export function sandboxDenyPaths(
   paths: readonly string[],
@@ -363,7 +366,8 @@ export function sandboxDenyPaths(
     }
     out.add(target);
   }
-  return [...out];
+  const kept = [...out];
+  return kept.filter(path => !kept.some(other => other !== path && within(path, other)));
 }
 
 const warnedSandboxSkips = new Set<string>();

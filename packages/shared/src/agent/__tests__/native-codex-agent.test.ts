@@ -2122,3 +2122,28 @@ test('#20 X11: X11/ICE cookies are denied in both profiles; the X11 socket dir i
     agent.destroy();
   }
 });
+
+test('#20 nested denies: an entry inside another deny entry is dropped (bubblewrap aborts on nesting); the parent covers it', () => {
+  // Plain entries that don't exist on this host (as /run/user/<uid> on a headless boot).
+  expect(sandboxDenyPaths(['/run/user/1000', '/run/user/1000/xauth_abc'])).toEqual(['/run/user/1000']);
+  expect(sandboxDenyPaths(['/run/user/1000/xauth_abc', '/run/user/1000'])).toEqual(['/run/user/1000']);
+  expect(sandboxDenyPaths(['/cfg/codex', '/cfg/codex/auth.json', '/cfg/credentials.enc', '/cfg/codex2'])).toEqual(['/cfg/codex', '/cfg/credentials.enc', '/cfg/codex2']);
+  // Real entries, and a symlink-derived child inside a denied parent.
+  const root = realpathSync(dir);
+  const parent = join(root, 'denied');
+  mkdirSync(join(parent, 'inner'), { recursive: true });
+  const link = join(root, 'link-to-inner');
+  symlinkSync(join(parent, 'inner'), link);
+  expect(sandboxDenyPaths([parent, link])).toEqual([parent]);
+  // In the profiles: a desktop's $XAUTHORITY inside the denied runtime dir leaves only the dir.
+  const profiles = codexPermissionProfiles({
+    cwd: '/w', serviceSockets: ['/run/user/1000'],
+    desktopSecrets: desktopCredentialDenyPaths('/h', { XAUTHORITY: '/run/user/1000/.mutter-Xwaylandauth.ABC' }),
+  });
+  for (const id of ['craft-explore', 'craft-workspace']) {
+    const fs = profiles[id]!.filesystem as Record<string, string>;
+    expect(fs['/run/user/1000']).toBe('deny');
+    expect(fs['/run/user/1000/.mutter-Xwaylandauth.ABC']).toBeUndefined();
+    expect(fs['/h/.Xauthority']).toBe('deny');
+  }
+});
