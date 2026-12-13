@@ -7,7 +7,7 @@ import { CONFIG_DIR } from '../../config/paths.ts';
 import { cleanupModeState, setGuardedModeActiveResolver } from '../mode-manager.ts';
 import type { GuardedModeCall, GuardedModeCheck } from '../core/guarded-mode.ts';
 import { permissionsConfigCache } from '../permissions-config.ts';
-import { codexEffort, codexPolicy, describeAdditionalPermissions, NativeCodexAgent, setNativeCodexHost } from '../native-codex-agent.ts';
+import { codexEffort, codexPolicy, describeAdditionalPermissions, fileChangeChecks, NativeCodexAgent, parseCodexFileChanges, setNativeCodexHost } from '../native-codex-agent.ts';
 import { CRAFT_CODEX_RULES } from '../backend/codex/setup.ts';
 import { hasMediaModels } from '../../media/service.ts';
 import { getSessionDataPath, getSessionPath, getSessionPlansPath } from '../../sessions/storage.ts';
@@ -74,8 +74,10 @@ createInterface({ input: process.stdin }).on('line', line => {
     requests.forEach((r, i) => {
       const base = { threadId: THREAD, turnId: TURN, itemId: 'item-' + i, startedAtMs: 1 };
       if (r.path || r.changes) {
-        const changes = (r.changes ?? [{ path: r.path }]).map(c => ({ path: c.path, kind: c.move_path ? { type: 'update', move_path: c.move_path } : { type: 'add' }, diff: 'x' }));
+        const change = c => ({ path: c.path, kind: 'kind' in c ? c.kind : c.move_path ? { type: 'update', move_path: c.move_path } : { type: 'add' }, diff: 'x' });
+        const changes = (r.changes ?? [{ path: r.path }]).map(change);
         send({ method: 'item/started', params: { threadId: THREAD, turnId: TURN, item: { type: 'fileChange', id: 'item-' + i, status: 'inProgress', changes } } });
+        if (r.patch) send({ method: 'item/fileChange/patchUpdated', params: { threadId: THREAD, turnId: TURN, itemId: 'item-' + i, changes: r.patch.map(change) } });
         send({ id: 'approve-' + i, method: 'item/fileChange/requestApproval', params: { ...base, ...(r.grantRoot && { grantRoot: r.grantRoot }) } });
       } else {
         send({ id: 'approve-' + i, method: 'item/commandExecution/requestApproval', params: { ...base, kind: r.kind ?? 'command', environmentId: null, command: r.command, cwd: process.cwd(), ...(r.additionalPermissions && { additionalPermissions: r.additionalPermissions }) } });
@@ -423,7 +425,8 @@ const RISKY_COMMANDS = [
 ];
 
 /** Run one fake Codex turn that escalates each request; return Craft's decisions in order. */
-type ApprovalSpec = { command?: string; kind?: string; additionalPermissions?: object; path?: string; changes?: Array<{ path: string; move_path?: string }>; grantRoot?: string };
+type ChangeSpec = { path: string; move_path?: string; kind?: unknown };
+type ApprovalSpec = { command?: string; kind?: string; additionalPermissions?: object; path?: string; changes?: ChangeSpec[]; patch?: ChangeSpec[]; grantRoot?: string };
 async function approvalTurn(agent: NativeCodexAgent, requests: ApprovalSpec[]) {
   const events = await collectEvents(agent.chat(`APPROVALS:${JSON.stringify(requests)}`));
   const log = messages();
@@ -720,7 +723,7 @@ test('D10: file changes authorize every path and rename target; relative paths a
       { changes: [{ path: planFile, move_path: projectFile }] }, // the rename target is asked about
       { path: projectFile, grantRoot: join(dir, 'project') }, // root grant: declined without a prompt
     ])).decisions).toEqual(['accept', 'decline']);
-    expect(prompts).toEqual(['Write', 'Write']); // source and rename target
+    expect(prompts).toEqual(['Edit', 'Write']); // source and rename target
 
     agent.setPermissionMode('allow-all');
     rmSync(join(profile, 'log.jsonl'));
@@ -728,7 +731,146 @@ test('D10: file changes authorize every path and rename target; relative paths a
       { path: projectFile, grantRoot: join(dir, 'project') },
       { changes: [{ path: 'relative.txt' }] }, // relative paths are declined in every mode
     ])).decisions).toEqual(['accept', 'decline']);
-    expect(prompts).toEqual(['Write', 'Write']);
+    expect(prompts).toEqual(['Edit', 'Write']);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#17: file changes are parsed with their kind; malformed or unknown kinds parse to null', () => {
+  expect(parseCodexFileChanges([
+    { path: '/a', kind: { type: 'add' }, diff: '' },
+    { path: '/b', kind: { type: 'delete' }, diff: '' },
+    { path: '/c', kind: { type: 'update', move_path: null }, diff: '' },
+    { path: '/d', kind: { type: 'update', move_path: '/e' }, diff: '' },
+    { path: '/f', kind: { type: 'update', movePath: '/g' }, diff: '' },
+    { path: '/h', kind: { type: 'update', move_path: '/h' }, diff: '' }, // a move onto itself is an update
+    { path: '/i', kind: 'delete' },
+  ])).toEqual([
+    { kind: 'add', path: '/a' },
+    { kind: 'delete', path: '/b' },
+    { kind: 'update', path: '/c' },
+    { kind: 'update', path: '/d', movePath: '/e' },
+    { kind: 'update', path: '/f', movePath: '/g' },
+    { kind: 'update', path: '/h' },
+    { kind: 'delete', path: '/i' },
+  ]);
+  expect(parseCodexFileChanges([])).toEqual([]);
+  for (const bad of [
+    { path: '/a', kind: { type: 'rename', to: '/b' } }, // unknown kind
+    { path: '/a', kind: {} }, // kind without a type
+    { path: '/a' }, // no kind
+    { kind: { type: 'add' } }, // no path
+    { path: '/a', kind: { type: 'delete', move_path: '/b' } }, // a move on a non-update
+    { path: '/a', kind: { type: 'update', move_path: 42 } },
+    { path: '/a', kind: { type: 'update', move_path: '' } }, // empty destination
+    { path: '/a', kind: { type: 'update', movePath: '' } },
+    { path: '/a', kind: { type: 'update', move_path: '/b', movePath: '/c' } }, // two different destinations
+    'nope',
+  ]) {
+    expect(parseCodexFileChanges([{ path: '/ok', kind: { type: 'add' } }, bad])).toBeNull();
+  }
+  expect(parseCodexFileChanges(undefined)).toBeNull();
+  // The same destination under both spellings is fine.
+  expect(parseCodexFileChanges([{ path: '/a', kind: { type: 'update', move_path: '/b', movePath: '/b' } }]))
+    .toEqual([{ kind: 'update', path: '/a', movePath: '/b' }]);
+});
+
+test('#17: each change kind maps to its own check: update/move source Edit, destination and add Write, delete Edit with a note', () => {
+  expect(fileChangeChecks([
+    { kind: 'add', path: '/new' },
+    { kind: 'update', path: '/same' },
+    { kind: 'update', path: '/src', movePath: '/dst' },
+    { kind: 'delete', path: '/gone' },
+    { kind: 'update', path: '/same' }, // repeated checks collapse
+  ])).toEqual([
+    { toolName: 'Write', path: '/new' },
+    { toolName: 'Edit', path: '/same' },
+    { toolName: 'Edit', path: '/src', note: 'Codex moves this file to /dst' },
+    { toolName: 'Write', path: '/dst', note: 'Codex moves /src here' },
+    { toolName: 'Edit', path: '/gone', note: 'Codex deletes this file' },
+  ]);
+  expect(fileChangeChecks([])).toBeNull();
+  expect(fileChangeChecks([{ kind: 'update', path: '/src', movePath: 'relative' }])).toBeNull();
+  expect(fileChangeChecks([{ kind: 'delete', path: 'relative' }])).toBeNull();
+  // `..` is resolved in both the checked path and the prompt note.
+  expect(fileChangeChecks([{ kind: 'update', path: '/s/plans/./a.md', movePath: '/s/plans/../../home/u/.bashrc' }])).toEqual([
+    { toolName: 'Edit', path: '/s/plans/a.md', note: 'Codex moves this file to /home/u/.bashrc' },
+    { toolName: 'Write', path: '/home/u/.bashrc', note: 'Codex moves /s/plans/a.md here' },
+  ]);
+  expect(fileChangeChecks([{ kind: 'delete', path: '/s/plans/../x' }])).toEqual([{ toolName: 'Edit', path: '/s/x', note: 'Codex deletes this file' }]);
+});
+
+test('#17: move destinations and deletes are authorized; unknown kinds are declined in every mode', async () => {
+  const agent = agentFor();
+  const prompts: Array<{ toolName: string; description: string }> = [];
+  const bashrc = join(homedir(), '.bashrc'); // only authorized here; the fake server writes nothing
+  // The user approves everything except a write to the shell profile.
+  agent.onPermissionRequest = req => {
+    prompts.push({ toolName: req.toolName, description: req.description });
+    setTimeout(() => agent.respondToPermission(req.requestId, req.command !== bashrc), 0);
+  };
+  const plans = getSessionPlansPath(join(dir, 'workspace'), SESSION);
+  mkdirSync(plans, { recursive: true });
+  const planFile = join(plans, 'notes.md');
+  const projectFile = join(dir, 'project', 'old.txt');
+  try {
+    // Explore: a move out of plans, or a delete outside plans/data, is declined; inside plans it is fine.
+    agent.setPermissionMode('safe');
+    expect((await approvalTurn(agent, [
+      { changes: [{ path: planFile, move_path: bashrc }] },
+      { changes: [{ path: planFile, kind: { type: 'update', movePath: bashrc } }] }, // camelCase too
+      { changes: [{ path: planFile, kind: { type: 'delete' } }] },
+      { changes: [{ path: projectFile, kind: { type: 'delete' } }] },
+      { changes: [{ path: planFile, kind: { type: 'update', move_path: null } }] },
+      { changes: [{ path: planFile, kind: { type: 'chmod' } }] },
+      { changes: [{ path: planFile }, { path: planFile, kind: null }] }, // one change without a kind
+    ])).decisions).toEqual(['decline', 'decline', 'accept', 'decline', 'accept', 'decline', 'decline']);
+    expect(prompts).toEqual([]);
+
+    // Ask: the destination and the delete are spelled out in the prompt.
+    agent.setPermissionMode('ask');
+    rmSync(join(profile, 'log.jsonl'));
+    expect((await approvalTurn(agent, [
+      { changes: [{ path: planFile, move_path: bashrc }] },
+      { changes: [{ path: projectFile, kind: { type: 'delete' } }] },
+      { changes: [{ path: planFile, kind: { type: 'chmod' } }] }, // unknown: declined without a prompt
+    ])).decisions).toEqual(['decline', 'accept', 'decline']);
+    // Approvals run concurrently, so only the order within one change is fixed.
+    expect(prompts).toHaveLength(3);
+    expect(prompts).toEqual(expect.arrayContaining([
+      { toolName: 'Edit', description: `Edit: ${planFile} · Codex moves this file to ${bashrc}` },
+      { toolName: 'Write', description: `Write: ${bashrc} · Codex moves ${planFile} here` },
+      { toolName: 'Edit', description: `Edit: ${projectFile} · Codex deletes this file` },
+    ]));
+    expect(prompts.findIndex(p => p.toolName === 'Edit' && p.description.includes('moves this file')))
+      .toBeLessThan(prompts.findIndex(p => p.toolName === 'Write'));
+
+    // Execute accepts known changes but still declines what it cannot recognize.
+    agent.setPermissionMode('allow-all');
+    rmSync(join(profile, 'log.jsonl'));
+    expect((await approvalTurn(agent, [
+      { changes: [{ path: planFile, move_path: bashrc }] },
+      { changes: [{ path: planFile, kind: { type: 'chmod' } }] },
+    ])).decisions).toEqual(['accept', 'decline']);
+    expect(prompts.length).toBe(3);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#17: a patch revised after it started is checked for what it touches before and after', async () => {
+  const agent = agentFor();
+  const plans = getSessionPlansPath(join(dir, 'workspace'), SESSION);
+  mkdirSync(plans, { recursive: true });
+  const planFile = join(plans, 'notes.md');
+  try {
+    agent.setPermissionMode('safe');
+    expect((await approvalTurn(agent, [
+      { changes: [{ path: planFile }], patch: [{ path: planFile, move_path: join(homedir(), '.bashrc') }] },
+      { changes: [{ path: planFile }], patch: [{ path: planFile, kind: { type: 'chmod' } }] },
+      { changes: [{ path: planFile }], patch: [{ path: join(plans, 'more.md') }] },
+    ])).decisions).toEqual(['decline', 'decline', 'accept']);
   } finally {
     agent.destroy();
   }

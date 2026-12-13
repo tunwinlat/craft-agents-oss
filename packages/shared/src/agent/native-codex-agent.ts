@@ -194,6 +194,66 @@ export function describeAdditionalPermissions(raw: unknown): string | undefined 
   return `Also requests ${parts.join('; ')}`;
 }
 
+/** One entry of a Codex `fileChange` item (app-server `FileUpdateChange`). */
+export interface CodexFileChange {
+  kind: 'add' | 'delete' | 'update';
+  path: string;
+  /** Rename destination of an `update` (`kind.move_path`). */
+  movePath?: string;
+}
+
+/**
+ * Parse a `fileChange` item's `changes` (`{path, kind: {type: 'add'} | {type: 'delete'} |
+ * {type: 'update', move_path}}`). Returns `null` when anything is malformed (missing path,
+ * missing or unknown kind, a move on a non-update), so the approval is declined.
+ */
+export function parseCodexFileChanges(raw: unknown): CodexFileChange[] | null {
+  if (!Array.isArray(raw)) return null;
+  const changes: CodexFileChange[] = [];
+  for (const entry of raw) {
+    const change = object(entry);
+    const kindObj = object(change?.kind);
+    const kind = typeof change?.kind === 'string' ? change.kind : kindObj?.type;
+    const path = change?.path;
+    if (typeof path !== 'string' || !path || (kind !== 'add' && kind !== 'delete' && kind !== 'update')) return null;
+    const snake = kindObj?.move_path;
+    const camel = kindObj?.movePath;
+    // Two different destinations are ambiguous: which one Codex applies is unknown.
+    if (snake != null && camel != null && snake !== camel) return null;
+    const move = snake ?? camel;
+    if (move != null && (typeof move !== 'string' || !move || kind !== 'update')) return null;
+    changes.push({ kind, path, ...(typeof move === 'string' && move !== path && { movePath: move }) });
+  }
+  return changes;
+}
+
+/** One Craft authorization a file change needs; `note` is added to the prompt. */
+export interface FileChangeCheck { toolName: 'Edit' | 'Write'; path: string; note?: string }
+
+/**
+ * The Craft checks that approve a set of file changes: the source of an update or move as
+ * `Edit`, a move destination and a new file as `Write`, a delete as `Edit` with a note saying
+ * the file is deleted. Paths are resolved (`..` removed). `null` (decline) when there is nothing
+ * to check or a path is relative.
+ */
+export function fileChangeChecks(changes: CodexFileChange[]): FileChangeCheck[] | null {
+  if (changes.length === 0 || changes.some(c => !isAbsolute(c.path) || (c.movePath !== undefined && !isAbsolute(c.movePath)))) return null;
+  // Checked and shown normalized, so `<plans>/../../home/u/.bashrc` reads as what it is.
+  const checks = changes.flatMap((c): FileChangeCheck[] => {
+    const path = resolve(c.path);
+    if (c.kind === 'add') return [{ toolName: 'Write', path }];
+    if (c.kind === 'delete') return [{ toolName: 'Edit', path, note: 'Codex deletes this file' }];
+    if (c.movePath === undefined) return [{ toolName: 'Edit', path }];
+    const dest = resolve(c.movePath);
+    return [
+      { toolName: 'Edit', path, note: `Codex moves this file to ${dest}` },
+      { toolName: 'Write', path: dest, note: `Codex moves ${path} here` },
+    ];
+  });
+  const keys = checks.map(c => JSON.stringify(c));
+  return checks.filter((_, i) => keys.indexOf(keys[i]!) === i);
+}
+
 function realPath(path: string): string {
   try { return realpathSync(path); } catch { return resolve(path); }
 }
@@ -219,8 +279,8 @@ export class NativeCodexAgent extends BaseAgent {
   private active?: ActiveTurn;
   private destroyed = false;
   private readonly pendingPermissions = new Map<string, PendingPermission>();
-  /** fileChange item id → paths, captured from notifications for approval checks. */
-  private readonly fileChangePaths = new Map<string, string[]>();
+  /** fileChange item id → its changes (`null`: malformed), captured from notifications for approval checks. */
+  private readonly fileChanges = new Map<string, CodexFileChange[] | null>();
   private sessionToolContext: SessionToolContext | null = null;
   private lastTotals?: CodexTokenTotals;
   private permissionCounter = 0;
@@ -859,14 +919,17 @@ export class NativeCodexAgent extends BaseAgent {
     // Track file-change paths for approval checks and shell reads for source/skill prerequisites.
     const item = object(p?.item);
     if (method === 'item/started' && item?.type === 'fileChange' && typeof item.id === 'string') {
-      // Every touched path, including a rename's destination (kind.move_path).
-      const paths = (Array.isArray(item.changes) ? item.changes : [])
-        .flatMap(c => [object(c)?.path, object(object(c)?.kind)?.move_path])
-        .filter((x): x is string => typeof x === 'string');
-      this.fileChangePaths.set(item.id, paths);
+      // Every change with its kind, including a rename's destination (kind.move_path).
+      this.fileChanges.set(item.id, parseCodexFileChanges(item.changes));
+    }
+    if (method === 'item/fileChange/patchUpdated' && typeof p?.itemId === 'string' && this.fileChanges.has(p.itemId)) {
+      // A patch revised after it started: check what it touched before and after.
+      const before = this.fileChanges.get(p.itemId);
+      const update = parseCodexFileChanges(p.changes);
+      this.fileChanges.set(p.itemId, before && update ? [...before, ...update] : null);
     }
     if (method === 'item/completed' && item?.type === 'fileChange' && typeof item.id === 'string') {
-      this.fileChangePaths.delete(item.id);
+      this.fileChanges.delete(item.id);
     }
     if (method === 'item/started' && item?.type === 'commandExecution') this.trackCommandReads(item);
     if (method === 'thread/tokenUsage/updated' && p?.threadId === this.threadId) {
@@ -1060,10 +1123,12 @@ export class NativeCodexAgent extends BaseAgent {
           return { decision: 'decline' };
         }
         // The request carries no paths; they come from the item/started notification before it.
-        const paths = this.fileChangePaths.get(String(params.itemId)) ?? [];
-        if (paths.length === 0 || paths.some(path => !isAbsolute(path))) return { decision: 'decline' };
-        for (const path of paths) {
-          const auth = await this.authorize(existsSync(path) ? 'Edit' : 'Write', { file_path: path }, { escalation: true });
+        // Every source, move destination and delete is checked; anything unrecognized is declined.
+        const changes = this.fileChanges.get(String(params.itemId));
+        const checks = changes ? fileChangeChecks(changes) : null;
+        if (!checks) return { decision: 'decline' };
+        for (const check of checks) {
+          const auth = await this.authorize(check.toolName, { file_path: check.path }, { escalation: true, ...(check.note && { promptNote: check.note }) });
           if (!auth.ok) return { decision: 'decline' };
         }
         return { decision: 'accept' };
