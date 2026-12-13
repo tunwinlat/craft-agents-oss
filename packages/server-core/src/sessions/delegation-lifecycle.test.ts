@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setPermissionMode } from '@craft-agent/shared/agent'
+import { getSessionPath as getSessionStoragePath, pickSessionFields } from '@craft-agent/shared/sessions'
 import type { AgentTeam, SessionDelegation } from '@craft-agent/shared/teams/types'
 import { SessionManager, createManagedSession, type SessionCompletionEvent } from './SessionManager.ts'
 
@@ -110,6 +111,7 @@ describe('delegation lifecycle (#23)', () => {
   const turnEnded = (evt: Partial<SessionCompletionEvent> & { sessionId: string }) =>
     (sm as any).onDelegatedTurnEnded({ workspaceId: 'ws-test', reason: 'complete', fromUser: true, ...evt })
   const reportsTo = (id: string) => admitted.filter(a => a.sessionId === id)
+  const deferredFile = (m: Managed) => join(getSessionStoragePath(tmpRoot, m.id), 'deferred-team-reports.json')
 
   describe('watchdog and background work', () => {
     it('a turn that ends with background work running stays running and is marked as waiting', async () => {
@@ -392,7 +394,8 @@ describe('delegation lifecycle (#23)', () => {
       const context = (sm as any).takeDeferredTeamReports(chief) as string
       expect(context).toContain('[Team update — stopped]')
       expect(context).toContain('late analysis')
-      expect(chief.deferredTeamReports).toBeUndefined()
+      expect(chief.deferredTeamReports).toEqual([])
+      expect(existsSync(deferredFile(chief))).toBe(false)
       // ...an auth retry of that turn carries them again, the next turn doesn't
       expect((sm as any).takeDeferredTeamReports(chief, true)).toBe(context)
       expect((sm as any).takeDeferredTeamReports(chief)).toBeNull()
@@ -464,6 +467,61 @@ describe('delegation lifecycle (#23)', () => {
       expect(reportsTo(chief.id)).toHaveLength(1)
       expect(reportsTo(chief.id)[0]!.message).toContain('Lab Chemist')
       expect(reportsTo(chief.id)[0]!.message).toContain('analysis complete')
+    })
+  })
+
+  describe('handover with members still working', () => {
+    it('stops the caller\'s members without waking it; the chief still gets one report, from the new team', async () => {
+      const chief = session('chief')
+      const teamA = session('team-a', { parent: chief, team: ['field-research', 'pi'], delegation: { kind: 'team' } })
+      const member = session('member', { parent: teamA, team: ['field-research', 'ecologist'], processing: true })
+      const s = sm as any
+      const started = await s.buildTeamsFns(teamA).handoverToTeam({ team: 'lab', task: 'analyse the samples', summary: 'samples collected' })
+      await settle()
+      const teamB = s.sessions.get(started.sessionId) as Managed
+
+      expect(member.delegation!.status).toBe('stopped')
+      expect(member.delegation!.summary).toBe('Stopped: the work was handed over to Lab Analysis')
+      expect(cancelled).toContainEqual({ sessionId: member.id, origin: 'cascade' })
+      expect(teamB.delegation!.status).toBe('running') // the new team reports to the chief: not stopped
+      // The member's stop report is recorded on team A without a turn
+      expect(reportsTo(teamA.id)).toHaveLength(0)
+      expect(teamA.deferredTeamReports).toHaveLength(1)
+
+      // The member's turn ends, team A's turn ends: nothing reaches the chief
+      turnEnded({ sessionId: member.id, reason: 'interrupted' })
+      turnEnded({ sessionId: teamA.id, finalText: 'partial field notes' })
+      await settle()
+      expect(reportsTo(chief.id)).toHaveLength(0)
+      expect(reportsTo(teamA.id)).toHaveLength(0)
+
+      turnEnded({ sessionId: teamB.id, finalText: 'analysis complete' })
+      await settle()
+      expect(reportsTo(chief.id)).toHaveLength(1)
+      expect(reportsTo(chief.id)[0]!.message).toContain('Lab Chemist')
+    })
+  })
+
+  describe('deferred reports storage', () => {
+    it('live in the session folder, survive a reload, and never ride in the session header or metadata', async () => {
+      const chief = session('chief')
+      chief.isArchived = true
+      const member = session('member', { parent: chief, team: ['field-research', 'ecologist'] })
+      ;(sm as any).finishDelegation(member, 'delivered', 'the full survey')
+      await settle()
+
+      expect(JSON.parse(readFileSync(deferredFile(chief), 'utf-8'))).toHaveLength(1)
+      expect('deferredTeamReports' in pickSessionFields(chief)).toBe(false)
+      const listed = sm.getSessions().find(x => x.id === chief.id)!
+      expect('deferredTeamReports' in listed).toBe(false)
+      expect(JSON.stringify(listed)).not.toContain('the full survey')
+
+      // A reload (new in-memory session, cache empty) reads them back
+      const reloaded = createManagedSession({ id: chief.id, name: chief.id }, workspace() as never, { messagesLoaded: true })
+      ;(sm as any).sessions.set(chief.id, reloaded)
+      const context = (sm as any).takeDeferredTeamReports(reloaded) as string
+      expect(context).toContain('the full survey')
+      expect(existsSync(deferredFile(chief))).toBe(false)
     })
   })
 

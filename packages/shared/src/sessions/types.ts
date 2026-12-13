@@ -44,7 +44,7 @@ export const SESSION_PERSISTENT_FIELDS = [
   // In the workspace's Private list
   'isPrivate',
   // Agent Teams: profile binding and delegation state
-  'team', 'delegation', 'teamContextFingerprint', 'deferredTeamReports',
+  'team', 'delegation', 'teamContextFingerprint',
   // Coding mode (lean coding prompt + tool profile; fixed once the session has messages)
   'codingMode',
   // Coding mode: PRs pinned to this session (chat-header PR carousel; see protocol/pr-watch BoundPr)
@@ -187,11 +187,6 @@ export interface SessionConfig {
   delegation?: SessionDelegation;
   /** Agent Teams: fingerprint of the team context last sent to the agent. */
   teamContextFingerprint?: string;
-  /**
-   * Agent Teams: team reports and notices recorded without starting a turn (the session was stopped,
-   * archived, its own assignment had ended, or a handover notice). Passed to the agent with its next turn.
-   */
-  deferredTeamReports?: string[];
   /** Coding mode: lean coding system prompt and session-tool profile. Fixed once the session has messages. */
   codingMode?: boolean;
   /** Coding mode: PRs pinned to this session, shown in the chat-header PR carousel (pr_bind / pr_unbind). */
@@ -352,11 +347,6 @@ export interface SessionHeader {
   delegation?: SessionDelegation;
   /** Agent Teams: fingerprint of the team context last sent to the agent. */
   teamContextFingerprint?: string;
-  /**
-   * Agent Teams: team reports and notices recorded without starting a turn (the session was stopped,
-   * archived, its own assignment had ended, or a handover notice). Passed to the agent with its next turn.
-   */
-  deferredTeamReports?: string[];
   /** Coding mode: lean coding system prompt and session-tool profile. Fixed once the session has messages. */
   codingMode?: boolean;
   /** Coding mode: PRs pinned to this session, shown in the chat-header PR carousel (pr_bind / pr_unbind). */
@@ -488,11 +478,6 @@ export interface SessionMetadata {
   delegation?: SessionDelegation;
   /** Agent Teams: fingerprint of the team context last sent to the agent. */
   teamContextFingerprint?: string;
-  /**
-   * Agent Teams: team reports and notices recorded without starting a turn (the session was stopped,
-   * archived, its own assignment had ended, or a handover notice). Passed to the agent with its next turn.
-   */
-  deferredTeamReports?: string[];
   /** Coding mode: lean coding system prompt and session-tool profile. Fixed once the session has messages. */
   codingMode?: boolean;
   /** Coding mode: PRs pinned to this session, shown in the chat-header PR carousel (pr_bind / pr_unbind). */

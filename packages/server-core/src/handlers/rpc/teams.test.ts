@@ -1,0 +1,55 @@
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
+import { saveTeam } from '@craft-agent/shared/teams'
+import type { HandlerFn, RpcServer } from '../../transport/types'
+import type { HandlerDeps } from '../handler-deps'
+import { registerTeamsHandlers } from './teams'
+
+// #23: deleting a team stops its sessions that are still working (SessionManager.stopTeamSessions).
+describe('teams:deleteTeam', () => {
+  let root: string
+  let stopCalls: Array<[string, string]>
+  let deleteTeam: HandlerFn
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'rpc-teams-'))
+    stopCalls = []
+    const handlers = new Map<string, HandlerFn>()
+    const server = {
+      handle(channel: string, handler: HandlerFn) { handlers.set(channel, handler) },
+      push() {},
+      async invokeClient() { return undefined },
+      hasClientCapability() { return false },
+      findClientsWithCapability() { return [] },
+    } as unknown as RpcServer
+    const deps = {
+      platform: { logger: { info() {}, warn() {}, error() {}, debug() {} } },
+      sessionManager: { stopTeamSessions: (workspaceId: string, teamSlug: string) => { stopCalls.push([workspaceId, teamSlug]); return 1 } },
+    } as unknown as HandlerDeps
+    // Hermetic: a workspace lookup of our own, never the config
+    registerTeamsHandlers(server, deps, id => (id === 'ws-1' ? { id: 'ws-1', rootPath: root } : null))
+    deleteTeam = handlers.get(RPC_CHANNELS.teams.DELETE_TEAM)!
+  })
+
+  afterEach(() => rmSync(root, { recursive: true, force: true }))
+
+  const ctx = { clientId: 'c1', workspaceId: 'ws-1', webContentsId: 1 } as never
+
+  it('stops the deleted team\'s sessions after the team is deleted', async () => {
+    saveTeam(root, 'field-research', { name: 'Field Research' })
+    const result = await deleteTeam(ctx, 'ws-1', 'field-research')
+
+    expect(result).toEqual({ success: true })
+    expect(existsSync(join(root, 'teams', 'field-research'))).toBe(false)
+    expect(stopCalls).toEqual([['ws-1', 'field-research']])
+  })
+
+  it('stops nothing when the delete fails (unknown team or workspace)', async () => {
+    expect((await deleteTeam(ctx, 'ws-1', 'no-such-team') as { success: boolean }).success).toBe(false)
+    expect((await deleteTeam(ctx, 'ws-unknown', 'field-research') as { success: boolean }).success).toBe(false)
+    expect(stopCalls).toEqual([])
+  })
+})
