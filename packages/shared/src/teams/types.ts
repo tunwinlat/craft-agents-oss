@@ -100,6 +100,18 @@ export interface SessionDelegation {
   updatedAt: number;
   /** Short result or failure summary (first part of the final reply, or the error). */
   summary?: string;
+  /**
+   * The last turn ended while background agents/workflows it launched were still running: the
+   * result comes with the turn their completion starts. Status stays `running`; the watchdog
+   * leaves the session alone while that work runs.
+   */
+  backgroundWorkPending?: boolean;
+  /**
+   * The outcome (status/summary) is recorded but the report to the parent is not handed over yet.
+   * Persisted before the parent's message is admitted and cleared after, so a report a crash
+   * interrupted is re-sent at startup (exactly once).
+   */
+  reportPending?: boolean;
 }
 
 /** For the creation popup and the editor: what profiles can use. */

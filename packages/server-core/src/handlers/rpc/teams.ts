@@ -74,8 +74,15 @@ export function registerTeamsHandlers(server: RpcServer, deps: HandlerDeps): voi
   server.handle(RPC_CHANNELS.teams.SAVE_TEAM, async (_ctx, workspaceId: string, teamSlug: string, update: AgentTeamUpdate) =>
     mutate('TEAMS_SAVE_TEAM', workspaceId, (root, t) => t.saveTeam(root, teamSlug, update ?? {})))
 
-  server.handle(RPC_CHANNELS.teams.DELETE_TEAM, async (_ctx, workspaceId: string, teamSlug: string) =>
-    mutate('TEAMS_DELETE_TEAM', workspaceId, (root, t) => t.deleteTeam(root, teamSlug)))
+  server.handle(RPC_CHANNELS.teams.DELETE_TEAM, async (_ctx, workspaceId: string, teamSlug: string) => {
+    const result = await mutate('TEAMS_DELETE_TEAM', workspaceId, (root, t) => t.deleteTeam(root, teamSlug))
+    // Its sessions still working would otherwise run on, and report, for a team that is gone (#23)
+    if (result.success) {
+      const workspace = getWorkspaceByNameOrId(workspaceId)
+      if (workspace) deps.sessionManager.stopTeamSessions(workspace.id, teamSlug)
+    }
+    return result
+  })
 
   server.handle(
     RPC_CHANNELS.teams.ADD_PROFILE,
