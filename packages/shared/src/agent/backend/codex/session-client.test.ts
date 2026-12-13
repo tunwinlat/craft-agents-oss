@@ -1,0 +1,32 @@
+import { expect, test } from 'bun:test';
+import { buildCodexEnv } from './session-client.ts';
+
+const host = { executable: '/x/codex', profileDir: '/p/codex', pathDirs: ['/x'], disabledFeatures: [] };
+const source = {
+  HOME: '/home/u', PATH: '/usr/bin', TMPDIR: '/tmp', LANG: 'C.UTF-8', LC_ALL: 'C', SHELL: '/usr/bin/zsh', HTTPS_PROXY: 'http://proxy:3128',
+  XDG_CONFIG_HOME: '/home/u/.config', GIT_SSH_COMMAND: 'ssh -i key', GIT_DIR: '/repo/.git', DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0',
+  SSH_AUTH_SOCK: '/run/user/1/agent', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1/bus', XDG_RUNTIME_DIR: '/run/user/1',
+  CRAFT_SERVER_TOKEN: 'secret',
+};
+const desktop = ['SSH_AUTH_SOCK', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR', 'DISPLAY', 'WAYLAND_DISPLAY', 'GIT_SSH_COMMAND', 'GIT_DIR'];
+
+test('standard env keeps agent sockets and git settings; Craft secrets never pass', () => {
+  const standard = buildCodexEnv(host, source);
+  for (const key of desktop) expect(standard[key]).toBe(source[key as keyof typeof source]);
+  expect(standard).toMatchObject({ TMPDIR: '/tmp', CODEX_HOME: '/p/codex', PATH: '/x:/usr/bin', HOME: '/home/u' });
+  expect(standard.CRAFT_SERVER_TOKEN).toBeUndefined();
+});
+
+test('restricted env is an allowlist: no ssh-agent, session bus, runtime dir, display, or GIT_*', () => {
+  const restricted = buildCodexEnv(host, source, { restricted: true, tmpDir: '/tmp/craft-codex-abc' });
+  for (const key of desktop) expect(restricted[key]).toBeUndefined();
+  expect(restricted.CRAFT_SERVER_TOKEN).toBeUndefined();
+  expect(restricted).toEqual({
+    LANG: 'C.UTF-8', LC_ALL: 'C', SHELL: '/usr/bin/zsh', HTTPS_PROXY: 'http://proxy:3128', XDG_CONFIG_HOME: '/home/u/.config',
+    TMPDIR: '/tmp/craft-codex-abc', HOME: '/home/u', CODEX_HOME: '/p/codex', PATH: '/x:/usr/bin',
+  });
+  // Without a private dir the inherited TMPDIR is not passed either.
+  expect(buildCodexEnv(host, source, { restricted: true }).TMPDIR).toBeUndefined();
+  // A private TMPDIR overrides the inherited one in the standard profile too.
+  expect(buildCodexEnv(host, source, { tmpDir: '/tmp/craft-codex-def' }).TMPDIR).toBe('/tmp/craft-codex-def');
+});
