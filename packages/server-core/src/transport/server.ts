@@ -103,8 +103,17 @@ export interface WsRpcServerOptions {
   maxClients?: number
   /** Called when a client completes handshake. */
   onClientConnected?: (info: { clientId: string; webContentsId: number | null; workspaceId: string | null; capabilities: string[] }) => void
-  /** Called when a client disconnects. */
+  /** Called when a client disconnects (also on a transient drop it may reconnect from). */
   onClientDisconnected?: (clientId: string) => void
+  /**
+   * Called once a disconnected client can no longer reconnect under the same clientId: its
+   * reconnect window (DISCONNECTED_CLIENT_TTL_MS) ran out or it was evicted from the retained set.
+   * Not called when it reconnects in time. Use it for per-connection state that should survive a
+   * network blip (e.g. the Private unlock).
+   */
+  onClientGone?: (clientId: string) => void
+  /** How long a disconnected client may reconnect under its clientId. Default: DISCONNECTED_CLIENT_TTL_MS */
+  reconnectWindowMs?: number
   /**
    * Optional HTTP request handler for non-WebSocket requests.
    * When provided, regular HTTP requests to the server's port are
@@ -148,6 +157,8 @@ export class WsRpcServer implements RpcServer {
   private readonly maxClients: number
   private readonly onClientConnected: WsRpcServerOptions['onClientConnected']
   private readonly onClientDisconnected: WsRpcServerOptions['onClientDisconnected']
+  private readonly onClientGone: WsRpcServerOptions['onClientGone']
+  private readonly reconnectWindowMs: number
   private readonly httpHandler: WsRpcServerOptions['httpHandler']
 
   constructor(opts?: WsRpcServerOptions) {
@@ -162,6 +173,8 @@ export class WsRpcServer implements RpcServer {
     this.maxClients = opts?.maxClients ?? 50
     this.onClientConnected = opts?.onClientConnected
     this.onClientDisconnected = opts?.onClientDisconnected
+    this.onClientGone = opts?.onClientGone
+    this.reconnectWindowMs = opts?.reconnectWindowMs ?? DISCONNECTED_CLIENT_TTL_MS
     this.httpHandler = opts?.httpHandler
   }
 
@@ -727,8 +740,11 @@ export class WsRpcServer implements RpcServer {
 
       // Retain buffer for potential reconnect
       const timer = setTimeout(() => {
+        // Only if this entry is still the retained one (a reconnect removes it and clears the timer)
+        if (this.disconnectedClients.get(client.id)?.timer !== timer) return
         this.disconnectedClients.delete(client.id)
-      }, DISCONNECTED_CLIENT_TTL_MS)
+        this.notifyClientGone(client.id)
+      }, this.reconnectWindowMs)
       this.disconnectedClients.set(client.id, { client, timer })
 
       // Cap disconnectedClients to prevent unbounded growth
@@ -738,6 +754,7 @@ export class WsRpcServer implements RpcServer {
           const oldest = this.disconnectedClients.get(oldestKey)
           if (oldest) clearTimeout(oldest.timer)
           this.disconnectedClients.delete(oldestKey)
+          this.notifyClientGone(oldestKey)
         }
       }
 
@@ -749,6 +766,14 @@ export class WsRpcServer implements RpcServer {
       client.alive = true
       client.missedPongs = 0
     })
+  }
+
+  private notifyClientGone(clientId: string): void {
+    try {
+      this.onClientGone?.(clientId)
+    } catch (error) {
+      transportLog.warn('onClientGone hook failed', { clientId, error: error instanceof Error ? error.message : String(error) })
+    }
   }
 
   /** Assign a per-client seq, retain the event for replay, and optionally send it immediately. */

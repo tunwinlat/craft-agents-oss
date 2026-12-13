@@ -82,6 +82,13 @@ export interface Session {
   mediaSelection?: MediaSelection
   /** In the workspace's Private list (hidden elsewhere; needs the PIN to view) */
   isPrivate?: boolean
+  /**
+   * Set by the server only on a redacted private session: this connection has not unlocked Private
+   * for the session's workspace, so the name, preview and every other content-derived field were
+   * removed (only id, workspace, list mechanics and `isPrivate: true` remain). Never set on full
+   * data. After unlocking, refetch (`sessions:get` / `sessions:getMetadata`) for the real fields.
+   */
+  privateLocked?: boolean
   /** Agent Teams: the profile this session acts as (a team's lead for a team session, or a member) */
   team?: SessionTeamBinding
   /** Agent Teams: set on a session started by another one through the team tools */

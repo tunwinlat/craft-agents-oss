@@ -9,6 +9,7 @@ import { CONFIG_DIR } from '@craft-agent/shared/config/paths'
 import { configureNativeCodex } from '@craft-agent/shared/agent/codex'
 import { setBundledAssetsRoot } from '@craft-agent/shared/utils'
 import { WsRpcServer, type WsRpcTlsOptions } from '../transport/server'
+import { privateUnlocks } from '../sessions/private-access'
 import type { EventSink, RpcServer } from '../transport/types'
 import { createHeadlessPlatform } from '../runtime/platform-headless'
 import type { PlatformServices } from '../runtime/platform'
@@ -407,6 +408,11 @@ export async function bootstrapServer<TSessionManager, THandlerDeps>(
           // Cleanup hook failures must not break the transport.
         }
       }
+    },
+    // The Private unlock survives a transient reconnect (same clientId) and ends once the client
+    // is gone for good, i.e. its reconnect window ran out
+    onClientGone: (clientId) => {
+      privateUnlocks.forgetClient(clientId)
     },
   })
 

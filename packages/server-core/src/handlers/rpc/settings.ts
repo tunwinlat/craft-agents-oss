@@ -10,6 +10,7 @@ import type { RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
 import { requestClientOpenFileDialog } from '@craft-agent/server-core/transport'
 import { isValidWorkingDirectory } from '../../utils/path-validation'
+import { assertCanSeeSession, canSeeSession, privateLockedError, privateUnlocks as defaultPrivateUnlocks, sessionsLoaded } from '../../sessions/private-access'
 
 export const HANDLED_CHANNELS = [
   RPC_CHANNELS.workspace.SETTINGS_GET,
@@ -57,6 +58,19 @@ export const HANDLED_CHANNELS = [
 ] as const
 
 export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): void {
+  const privateUnlocks = deps.privateUnlocks ?? defaultPrivateUnlocks
+  /** PRIVATE_LOCKED unless this connection may see the session (no-op for a non-private or unknown one). */
+  const guardSession = (ctx: { clientId: string }, sessionId: string) =>
+    assertCanSeeSession(ctx, deps.sessionManager.getSessionSnapshot(sessionId), privateUnlocks)
+  /**
+   * Drafts live outside the session map (drafts.json), so their guard waits for the map to load
+   * (an unknown session would otherwise pass as non-private) and fails closed if it couldn't.
+   */
+  const guardDraft = async (ctx: { clientId: string }, sessionId: string) => {
+    if (!(await sessionsLoaded(deps.sessionManager))) throw privateLockedError()
+    guardSession(ctx, sessionId)
+  }
+
   // ============================================================
   // Settings - Default Thinking Level (App-Level)
   // ============================================================
@@ -184,14 +198,23 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
     return { ok: true }
   })
 
-  server.handle(RPC_CHANNELS.workspace.PRIVATE_UNLOCK, async (_ctx, workspaceId: string, pin: string): Promise<PrivatePinResult> => {
+  // The right PIN unlocks Private for this connection only (a window / web tab), with a sliding TTL.
+  // The unlock is keyed by the workspace's id as stored, whatever name/id form the caller used.
+  server.handle(RPC_CHANNELS.workspace.PRIVATE_UNLOCK, async (ctx, workspaceId: string, pin: string): Promise<PrivatePinResult> => {
     const { checkPrivatePin } = await import('@craft-agent/shared/workspaces')
     const { workspace, config } = await loadPrivate(workspaceId)
-    return checkPrivatePin(workspace.id, String(pin ?? ''), config.privateSessions)
+    const result = checkPrivatePin(workspace.id, String(pin ?? ''), config.privateSessions)
+    if (result.ok) privateUnlocks.unlock(ctx.clientId, workspace.id)
+    return result
   })
 
-  // Contract stub: the server-side unlock state lands with #14
-  server.handle(RPC_CHANNELS.workspace.PRIVATE_LOCK, async (_ctx, _workspaceId: string): Promise<void> => {})
+  // Lock Private again for this connection. Idempotent; an unknown workspace locks nothing.
+  server.handle(RPC_CHANNELS.workspace.PRIVATE_LOCK, async (ctx, workspaceId: string): Promise<void> => {
+    if (typeof workspaceId !== 'string' || !workspaceId) return
+    privateUnlocks.lock(ctx.clientId, workspaceId)
+    const workspace = getWorkspaceByNameOrId(workspaceId)
+    if (workspace && workspace.id !== workspaceId) privateUnlocks.lock(ctx.clientId, workspace.id)
+  })
 
   server.handle(RPC_CHANNELS.workspace.PRIVATE_CHANGE_PIN, async (_ctx, workspaceId: string, pin: string, newPin: string): Promise<PrivatePinResult> => {
     const { checkPrivatePin, hashPrivatePin, isValidPrivatePin } = await import('@craft-agent/shared/workspaces')
@@ -201,6 +224,8 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
     if (!check.ok) return check
     config.privateSessions = hashPrivatePin(newPin)
     save()
+    // Unlocks made with the old PIN end, on every connection (this one included)
+    privateUnlocks.lockWorkspace(workspace.id)
     deps.platform.logger.info(`Private sessions PIN changed for workspace ${workspaceId}`)
     return { ok: true }
   })
@@ -212,6 +237,7 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
     if (!check.ok) return check
     delete config.privateSessions
     save()
+    privateUnlocks.lockWorkspace(workspace.id)
     // Nothing stays hidden behind a PIN that no longer exists
     const moved = await deps.sessionManager.clearPrivateSessions(workspace.id)
     deps.platform.logger.info(`Private sessions disabled for workspace ${workspaceId}; ${moved} session(s) moved back`)
@@ -309,12 +335,14 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
   // ============================================================
 
   // Get draft for a session (text + attachment refs)
-  server.handle(RPC_CHANNELS.drafts.GET, async (_ctx, sessionId: string) => {
+  server.handle(RPC_CHANNELS.drafts.GET, async (ctx, sessionId: string) => {
+    await guardDraft(ctx, sessionId)
     return getSessionDraft(sessionId)
   })
 
   // Set draft for a session (empty drafts are cleared)
-  server.handle(RPC_CHANNELS.drafts.SET, async (_ctx, sessionId: string, draft: import('@craft-agent/shared/config').SessionDraft) => {
+  server.handle(RPC_CHANNELS.drafts.SET, async (ctx, sessionId: string, draft: import('@craft-agent/shared/config').SessionDraft) => {
+    await guardDraft(ctx, sessionId)
     setSessionDraft(sessionId, draft)
   })
 
@@ -324,8 +352,18 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
   })
 
   // Get all drafts (for loading on app start)
-  server.handle(RPC_CHANNELS.drafts.GET_ALL, async () => {
-    return getAllSessionDrafts()
+  // Drafts of private sessions this connection hasn't unlocked are left out
+  server.handle(RPC_CHANNELS.drafts.GET_ALL, async (ctx) => {
+    // Called at app start, often before the session map is loaded: wait, or return nothing
+    if (!(await sessionsLoaded(deps.sessionManager))) return {}
+    const drafts = getAllSessionDrafts()
+    const visible: typeof drafts = {}
+    for (const [sessionId, draft] of Object.entries(drafts)) {
+      const session = deps.sessionManager.getSessionSnapshot(sessionId)
+      if (session && !canSeeSession(ctx, session, privateUnlocks)) continue
+      visible[sessionId] = draft
+    }
+    return visible
   })
 
   // ============================================================

@@ -5,6 +5,7 @@
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import type { RpcServer } from '../../transport/types'
 import type { HandlerDeps } from '../handler-deps'
+import { assertCanSeeSession, privateUnlocks as defaultPrivateUnlocks } from '../../sessions/private-access'
 import type {
   MessagingBindingAccessMode,
   MessagingPendingRejectReason,
@@ -72,6 +73,8 @@ export function registerMessagingHandlers(server: RpcServer, deps: HandlerDeps):
 
   server.handle(RPC_CHANNELS.messaging.GENERATE_CODE, async (ctx, sessionId: string, platform: string) => {
     if (!ctx.workspaceId) throw new Error('Missing workspaceId')
+    // Pairing routes the session's replies to a chat app: a private one needs Private unlocked
+    assertCanSeeSession(ctx, deps.sessionManager.getSessionSnapshot(sessionId), deps.privateUnlocks ?? defaultPrivateUnlocks)
     return registry.generatePairingCode(ctx.workspaceId, sessionId, platform)
   })
 

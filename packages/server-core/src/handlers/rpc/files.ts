@@ -14,6 +14,16 @@ import { MarkItDown } from 'markitdown-js'
 import type { RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
 import { requestClientOpenFileDialog } from '@craft-agent/server-core/transport'
+import {
+  assertCanSeeSession,
+  assertPathReadable,
+  canonicalPath,
+  foldPath,
+  isInsideAnyFolder,
+  isPrivateLockedError,
+  lockedFoldersFor,
+  privateUnlocks as defaultPrivateUnlocks,
+} from '../../sessions/private-access'
 
 export const HANDLED_CHANNELS = [
   RPC_CHANNELS.file.READ,
@@ -30,14 +40,21 @@ export const HANDLED_CHANNELS = [
 ] as const
 
 export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): void {
+  const privateUnlocks = deps.privateUnlocks ?? defaultPrivateUnlocks
+  /** PRIVATE_LOCKED when the path is inside a private session's folder this connection hasn't unlocked. */
+  const guardPath = (ctx: { clientId: string }, path: string) =>
+    assertPathReadable(ctx, path, deps.sessionManager, privateUnlocks)
+
   // Read a file (with path validation to prevent traversal attacks)
   server.handle(RPC_CHANNELS.file.READ, async (ctx, path: string) => {
     try {
       const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
       const safePath = await validateFilePath(path, getWorkspaceAllowedDirs(workspaceId))
+      await guardPath(ctx, safePath)
       const content = await readFile(safePath, 'utf-8')
       return content
     } catch (error) {
+      if (isPrivateLockedError(error)) throw error
       const message = error instanceof Error ? error.message : 'Unknown error'
       // ENOENT is expected for optional config files (e.g. automations.json)
       if (error instanceof Error && 'code' in error && (error as NodeJS.ErrnoException).code === 'ENOENT') {
@@ -55,6 +72,7 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
     try {
       const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
       const safePath = await validateFilePath(path, getWorkspaceAllowedDirs(workspaceId))
+      await guardPath(ctx, safePath)
       const buffer = await readFile(safePath)
       const ext = safePath.split('.').pop()?.toLowerCase() ?? ''
 
@@ -75,6 +93,7 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
       const base64 = buffer.toString('base64')
       return `data:${mime};base64,${base64}`
     } catch (error) {
+      if (isPrivateLockedError(error)) throw error
       const message = error instanceof Error ? error.message : 'Unknown error'
       deps.platform.logger.error('readFileDataUrl error:', message)
       throw new Error(`Failed to read file as data URL: ${message}`)
@@ -87,6 +106,7 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
     try {
       const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
       const safePath = await validateFilePath(path, getWorkspaceAllowedDirs(workspaceId))
+      await guardPath(ctx, safePath)
       const size = Number.isFinite(maxSize) ? Math.max(16, Math.min(256, Math.floor(maxSize))) : 64
       const preview = await deps.platform.imageProcessor.process(safePath, {
         resize: { width: size, height: size },
@@ -95,6 +115,7 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
       })
       return `data:image/png;base64,${preview.toString('base64')}`
     } catch (error) {
+      if (isPrivateLockedError(error)) throw error
       const message = error instanceof Error ? error.message : 'Unknown error'
       deps.platform.logger.error('readFilePreviewDataUrl error:', message)
       throw new Error(`Failed to read file preview: ${message}`)
@@ -107,10 +128,12 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
     try {
       const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
       const safePath = await validateFilePath(path, getWorkspaceAllowedDirs(workspaceId))
+      await guardPath(ctx, safePath)
       const buffer = await readFile(safePath)
       // Return as Uint8Array (serializes to ArrayBuffer over IPC)
       return new Uint8Array(buffer)
     } catch (error) {
+      if (isPrivateLockedError(error)) throw error
       const message = error instanceof Error ? error.message : 'Unknown error'
       deps.platform.logger.error('readFileBinary error:', message)
       throw new Error(`Failed to read file as binary: ${message}`)
@@ -137,6 +160,7 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
     try {
       const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
       const safePath = await validateFilePath(path, getWorkspaceAllowedDirs(workspaceId))
+      await guardPath(ctx, safePath)
       // Use shared utility that handles file type detection, encoding, etc.
       const attachment = await readFileAttachment(safePath)
       if (!attachment) return null
@@ -156,6 +180,7 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
 
       return attachment
     } catch (error) {
+      if (isPrivateLockedError(error)) throw error
       const message = error instanceof Error ? error.message : 'Unknown error'
       deps.platform.logger.error('readFileAttachment error:', message)
       return null
@@ -168,9 +193,10 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
   // NOT exposed to agent code — no equivalent MCP tool. Kept separate from readFileAttachment
   // on purpose to preserve the agent-facing read's narrow trust boundary.
   const USER_ATTACHMENT_MAX_BYTES = 50 * 1024 * 1024
-  server.handle(RPC_CHANNELS.file.READ_USER_ATTACHMENT, async (_ctx, path: string) => {
+  server.handle(RPC_CHANNELS.file.READ_USER_ATTACHMENT, async (ctx, path: string) => {
     try {
       if (!path || typeof path !== 'string' || !isAbsolute(path)) return null
+      await guardPath(ctx, path)
       const info = await stat(path).catch(() => null)
       if (!info || !info.isFile()) return null
       if (info.size > USER_ATTACHMENT_MAX_BYTES) {
@@ -236,6 +262,8 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
       // SECURITY: Validate sessionId to prevent path traversal attacks
       // This must happen before using sessionId in any file path operations
       validateSessionId(sessionId)
+      // Attaching to a private session needs Private unlocked on this connection
+      assertCanSeeSession(ctx, deps.sessionManager.getSessionSnapshot(sessionId), privateUnlocks)
 
       // Create attachments directory if it doesn't exist
       const attachmentsDir = getSessionAttachmentsPath(workspaceRootPath, sessionId)
@@ -462,9 +490,15 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
   // Parallel BFS walk that skips ignored directories BEFORE entering them,
   // avoiding reading node_modules/etc. contents entirely. Uses withFileTypes
   // to get entry types without separate stat calls.
-  server.handle(RPC_CHANNELS.fs.SEARCH, async (_ctx, basePath: string, query: string) => {
+  server.handle(RPC_CHANNELS.fs.SEARCH, async (ctx, basePath: string, query: string) => {
     deps.platform.logger.info('[FS_SEARCH] called:', basePath, query)
     const MAX_RESULTS = 50
+    // Never list (or walk into) private session folders this connection hasn't unlocked
+    const lockedFolders = await lockedFoldersFor(ctx, deps.sessionManager, privateUnlocks)
+    const canonicalBase = lockedFolders.length > 0 && typeof basePath === 'string' && basePath ? canonicalPath(basePath) : ''
+    const isLocked = (relativePath: string) =>
+      lockedFolders.length > 0 && isInsideAnyFolder(foldPath(join(canonicalBase, relativePath)), lockedFolders)
+    if (lockedFolders.length > 0 && isInsideAnyFolder(canonicalBase, lockedFolders)) return []
 
     // Directories to never recurse into
     const SKIP_DIRS = new Set([
@@ -507,6 +541,7 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
             if (name.startsWith('.') || SKIP_DIRS.has(name)) continue
 
             const relativePath = relDir ? `${relDir}/${name}` : name
+            if (isLocked(relativePath)) continue
             const isDir = entry.isDirectory()
 
             // Queue subdirectories for next BFS level
@@ -547,7 +582,7 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
 
   // List directories in a given path (for remote directory browsing).
   // Returns only directories (not files) — this is a folder picker.
-  server.handle(RPC_CHANNELS.fs.LIST_DIRECTORY, async (_ctx, dirPath: string) => {
+  server.handle(RPC_CHANNELS.fs.LIST_DIRECTORY, async (ctx, dirPath: string) => {
     // Resolve ~ to server's home directory (thin clients don't know the server's home)
     if (dirPath === '~' || dirPath.startsWith('~/')) {
       dirPath = dirPath === '~' ? homedir() : join(homedir(), dirPath.slice(2))
@@ -561,6 +596,7 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
 
     // Normalize (collapses .. segments, trailing slashes, etc.)
     const resolved = resolve(dirPath)
+    await guardPath(ctx, resolved)
 
     // Read entries, filter to directories
     const raw = await readdir(resolved, { withFileTypes: true })

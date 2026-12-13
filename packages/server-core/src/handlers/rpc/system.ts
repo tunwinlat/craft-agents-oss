@@ -9,6 +9,7 @@ import { isUsableGitBashPath, validateGitBashPath } from '@craft-agent/server-co
 import { validateFilePath, getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
 import type { RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
+import { assertPathReadable, isPrivateLockedError, privateUnlocks as defaultPrivateUnlocks } from '../../sessions/private-access'
 import { runGit } from '../../services/git'
 import {
   requestClientOpenExternal,
@@ -328,9 +329,11 @@ export function registerSystemCoreHandlers(server: RpcServer, deps: HandlerDeps)
       const expanded = path.startsWith('~') ? path.replace(/^~/, homedir()) : path
       const absolutePath = resolve(expanded)
       const safePath = await validateFilePath(absolutePath, getWorkspaceAllowedDirs(ctx.workspaceId))
+      await assertPathReadable(ctx, safePath, deps.sessionManager, deps.privateUnlocks ?? defaultPrivateUnlocks)
       const result = await requestClientOpenPath(server, ctx.clientId, safePath)
       if (result.error) throw new Error(result.error)
     } catch (error) {
+      if (isPrivateLockedError(error)) throw error
       const message = error instanceof Error ? error.message : 'Unknown error'
       deps.platform.logger.error('openFile error:', message)
       throw new Error(`Failed to open file: ${message}`)
@@ -343,8 +346,10 @@ export function registerSystemCoreHandlers(server: RpcServer, deps: HandlerDeps)
       const expanded = path.startsWith('~') ? path.replace(/^~/, homedir()) : path
       const absolutePath = resolve(expanded)
       const safePath = await validateFilePath(absolutePath, getWorkspaceAllowedDirs(ctx.workspaceId))
+      await assertPathReadable(ctx, safePath, deps.sessionManager, deps.privateUnlocks ?? defaultPrivateUnlocks)
       await requestClientShowInFolder(server, ctx.clientId, safePath)
     } catch (error) {
+      if (isPrivateLockedError(error)) throw error
       const message = error instanceof Error ? error.message : 'Unknown error'
       deps.platform.logger.error('showInFolder error:', message)
       throw new Error(`Failed to show in folder: ${message}`)

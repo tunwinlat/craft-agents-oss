@@ -48,6 +48,7 @@ import type { HandlerDeps } from '../handler-deps'
 import type { ISessionManager } from '../session-manager-interface'
 import { TaskRunner, createTaskFromSpec, finishTaskOrchestrator } from '../../tasks'
 import { buildTaskVerdictDecider } from '../../decisions/task-verdict'
+import { assertCanSeeSession, privateUnlocks as defaultPrivateUnlocks } from '../../sessions/private-access'
 import { buildNodeOutcomeClassifier } from '../../decisions/turn-outcome'
 import { buildRepairScopePicker } from '../../decisions/task-repairs'
 
@@ -189,8 +190,12 @@ export function registerTasksHandlers(server: RpcServer, deps: HandlerDeps): voi
   })
 
   // tasks:create — write task.yaml + create the orchestrator parent session.
-  server.handle(RPC_CHANNELS.tasks.CREATE, async (_ctx, workspaceId: string, req: TaskCreateRequest): Promise<TaskCreateResult> => {
+  server.handle(RPC_CHANNELS.tasks.CREATE, async (ctx, workspaceId: string, req: TaskCreateRequest): Promise<TaskCreateResult> => {
     const ws = workspaceOrThrow(workspaceId)
+    // Binding an existing session renames and drives it: a private one needs Private unlocked
+    if (req?.attachToExistingSession) {
+      assertCanSeeSession(ctx, deps.sessionManager.getSessionSnapshot(req.attachToExistingSession), deps.privateUnlocks ?? defaultPrivateUnlocks)
+    }
     const parsed = parseTaskYaml(req.yaml)
     const validation = toValidationDto(parsed)
     if (!parsed.valid || !parsed.spec) {

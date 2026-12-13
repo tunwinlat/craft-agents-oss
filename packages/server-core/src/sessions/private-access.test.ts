@@ -1,0 +1,200 @@
+import { afterEach, describe, expect, it } from 'bun:test'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { Session } from '@craft-agent/shared/protocol'
+import {
+  PRIVATE_LOCKED_MESSAGE,
+  PRIVATE_UNLOCK_TTL_MS,
+  PrivateUnlockStore,
+  assertCanSeeSession,
+  canSeeSession,
+  isPathInLockedPrivateSession,
+  redactPrivateSession,
+  sessionForViewer,
+} from './private-access'
+
+function clockedStore() {
+  let now = 1_000_000
+  const store = new PrivateUnlockStore(() => now)
+  return { store, advance: (ms: number) => { now += ms } }
+}
+
+const A = { clientId: 'conn-a' }
+const B = { clientId: 'conn-b' }
+const privateSession = { isPrivate: true, workspaceId: 'ws-1' }
+const publicSession = { isPrivate: false, workspaceId: 'ws-1' }
+
+describe('PrivateUnlockStore', () => {
+  it('unlocks one connection for one workspace, with a 30 minute TTL', () => {
+    const { store, advance } = clockedStore()
+    expect(PRIVATE_UNLOCK_TTL_MS).toBe(30 * 60_000)
+    store.unlock('conn-a', 'ws-1')
+    expect(store.isUnlocked('conn-a', 'ws-1')).toBe(true)
+    expect(store.isUnlocked('conn-b', 'ws-1')).toBe(false)
+    expect(store.isUnlocked('conn-a', 'ws-2')).toBe(false)
+    advance(PRIVATE_UNLOCK_TTL_MS - 1)
+    expect(store.isUnlocked('conn-a', 'ws-1')).toBe(true)
+    advance(1)
+    // Expired entries never grant access, and are dropped on read
+    expect(store.isUnlocked('conn-a', 'ws-1')).toBe(false)
+    expect(store.size()).toBe(0)
+  })
+
+  it('slides the TTL on use, but touching never unlocks', () => {
+    const { store, advance } = clockedStore()
+    store.touch('conn-a', 'ws-1')
+    expect(store.isUnlocked('conn-a', 'ws-1')).toBe(false)
+    store.unlock('conn-a', 'ws-1')
+    advance(20 * 60_000)
+    store.touch('conn-a', 'ws-1')
+    advance(20 * 60_000)
+    expect(store.isUnlocked('conn-a', 'ws-1')).toBe(true)
+    advance(PRIVATE_UNLOCK_TTL_MS)
+    store.touch('conn-a', 'ws-1')
+    expect(store.isUnlocked('conn-a', 'ws-1')).toBe(false)
+  })
+
+  it('lock clears only that connection and workspace', () => {
+    const { store } = clockedStore()
+    store.unlock('conn-a', 'ws-1')
+    store.unlock('conn-a', 'ws-2')
+    store.unlock('conn-b', 'ws-1')
+    store.lock('conn-a', 'ws-1')
+    expect(store.isUnlocked('conn-a', 'ws-1')).toBe(false)
+    expect(store.isUnlocked('conn-a', 'ws-2')).toBe(true)
+    expect(store.isUnlocked('conn-b', 'ws-1')).toBe(true)
+  })
+
+  it('lockWorkspace clears every connection of that workspace only (PIN change, Private off)', () => {
+    const { store } = clockedStore()
+    store.unlock('conn-a', 'ws-1')
+    store.unlock('conn-b', 'ws-1')
+    store.unlock('conn-b', 'ws-2')
+    store.lockWorkspace('ws-1')
+    expect(store.isUnlocked('conn-a', 'ws-1')).toBe(false)
+    expect(store.isUnlocked('conn-b', 'ws-1')).toBe(false)
+    expect(store.isUnlocked('conn-b', 'ws-2')).toBe(true)
+  })
+
+  it('forgetClient drops a gone connection; sweep drops expired entries', () => {
+    const { store, advance } = clockedStore()
+    store.unlock('conn-a', 'ws-1')
+    store.forgetClient('conn-a')
+    expect(store.isUnlocked('conn-a', 'ws-1')).toBe(false)
+    store.unlock('conn-b', 'ws-1')
+    advance(PRIVATE_UNLOCK_TTL_MS)
+    store.sweep()
+    expect(store.size()).toBe(0)
+  })
+})
+
+describe('canSeeSession / assertCanSeeSession', () => {
+  it('a non-private session is visible to everyone; a private one only to an unlocked connection', () => {
+    const { store } = clockedStore()
+    expect(canSeeSession(A, publicSession, store)).toBe(true)
+    expect(canSeeSession(A, privateSession, store)).toBe(false)
+    store.unlock('conn-a', 'ws-1')
+    expect(canSeeSession(A, privateSession, store)).toBe(true)
+    expect(canSeeSession(B, privateSession, store)).toBe(false)
+    // An unlock for another workspace doesn't apply
+    expect(canSeeSession(A, { isPrivate: true, workspaceId: 'ws-2' }, store)).toBe(false)
+  })
+
+  it('refuses with code PRIVATE_LOCKED and the token at the start of the message', () => {
+    const { store } = clockedStore()
+    let caught: unknown
+    try { assertCanSeeSession(A, privateSession, store) } catch (e) { caught = e }
+    expect((caught as { code?: string }).code).toBe('PRIVATE_LOCKED')
+    expect((caught as Error).message).toBe(PRIVATE_LOCKED_MESSAGE)
+    expect(PRIVATE_LOCKED_MESSAGE).toMatch(/^PRIVATE_LOCKED\b/)
+    // Unknown and non-private sessions pass
+    expect(() => assertCanSeeSession(A, null, store)).not.toThrow()
+    expect(() => assertCanSeeSession(A, publicSession, store)).not.toThrow()
+  })
+
+  it('a successful private access slides the TTL', () => {
+    const { store, advance } = clockedStore()
+    store.unlock('conn-a', 'ws-1')
+    advance(25 * 60_000)
+    assertCanSeeSession(A, privateSession, store)
+    advance(25 * 60_000)
+    expect(() => assertCanSeeSession(A, privateSession, store)).not.toThrow()
+  })
+})
+
+/** A private session with every field filled, content-derived ones carrying a marker. */
+function fullPrivateSession(): Session & Record<string, unknown> {
+  return {
+    id: 'sess-1', workspaceId: 'ws-1', workspaceName: 'Work', lastMessageAt: 42, createdAt: 7,
+    messages: [{ id: 'm', role: 'user', content: 'SECRET message', timestamp: 1 } as never],
+    isProcessing: true, isPrivate: true, hasUnread: true, hidden: false, isArchived: true, archivedAt: 9,
+    parentSessionId: 'parent-1',
+    name: 'SECRET name', preview: 'SECRET preview', sharedUrl: 'https://SECRET', sharedId: 'SECRET-share',
+    labels: ['client::SECRET'], workingDirectory: '/home/u/SECRET', sessionFolderPath: '/ws/sessions/SECRET',
+    model: 'SECRET-model', llmConnection: 'SECRET-conn', currentStatus: { message: 'SECRET status' },
+    lastMessageRole: 'assistant', lastFinalMessageId: 'SECRET-msg', tokenUsage: { inputTokens: 1 } as never,
+    messageCount: 12, team: { slug: 'SECRET' } as never, delegation: { task: 'SECRET' } as never,
+    triggeredBy: { automationName: 'SECRET' }, boundPrs: [{ id: 'SECRET' }] as never, enabledSourceSlugs: ['SECRET'],
+    sessionStatus: 'SECRET-status', isFlagged: true, projectId: 'SECRET-project', kanbanColumn: 'SECRET-col',
+    taskSlug: 'SECRET-task', branchFromSessionId: 'SECRET-branch',
+    // Fields managedToSession spreads in beyond the DTO
+    transferredSessionSummary: 'SECRET summary', pendingPlanExecution: { planPath: '/SECRET', draftInputSnapshot: 'SECRET' },
+    sdkSessionId: 'SECRET-sdk', workspaceRootPath: '/SECRET-root',
+  }
+}
+
+describe('redactPrivateSession', () => {
+  it('keeps identity and list mechanics, removes everything content-derived, marks privateLocked', () => {
+    const redacted = redactPrivateSession(fullPrivateSession())
+    expect(JSON.stringify(redacted)).not.toContain('SECRET')
+    expect(redacted).toEqual({
+      id: 'sess-1', workspaceId: 'ws-1', workspaceName: 'Work', lastMessageAt: 42, createdAt: 7,
+      messages: [], isProcessing: true, isPrivate: true, privateLocked: true,
+      hasUnread: true, hidden: false, isArchived: true, archivedAt: 9, parentSessionId: 'parent-1',
+    } as Session)
+  })
+
+  it('sessionForViewer returns full data (no privateLocked) once unlocked, redacted while locked', () => {
+    const { store } = clockedStore()
+    const session = fullPrivateSession()
+    expect(sessionForViewer(A, session, store).privateLocked).toBe(true)
+    store.unlock('conn-a', 'ws-1')
+    expect(sessionForViewer(A, session, store)).toBe(session)
+    expect(sessionForViewer(A, session, store).privateLocked).toBeUndefined()
+    expect(sessionForViewer(B, session, store).name).toBeUndefined()
+    expect(sessionForViewer(B, null, store)).toBeNull()
+    const pub = { ...session, isPrivate: false }
+    expect(sessionForViewer(B, pub, store)).toBe(pub)
+  })
+})
+
+describe('isPathInLockedPrivateSession', () => {
+  const dirs: string[] = []
+  afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }) })
+
+  it('covers files in the folder, symlinks into it, not a sibling with the same prefix; not once unlocked', () => {
+    const root = mkdtempSync(join(tmpdir(), 'private-path-'))
+    dirs.push(root)
+    const folder = join(root, 'sessions', 'abc')
+    mkdirSync(join(folder, 'attachments'), { recursive: true })
+    mkdirSync(join(root, 'sessions', 'abc-other'), { recursive: true })
+    writeFileSync(join(folder, 'session.jsonl'), 'x')
+    writeFileSync(join(folder, 'attachments', 'a.png'), 'x')
+    symlinkSync(join(folder, 'session.jsonl'), join(root, 'link.jsonl'))
+    const sessions = [{ isPrivate: true, workspaceId: 'ws-1', sessionFolderPath: folder }]
+    const { store } = clockedStore()
+
+    expect(isPathInLockedPrivateSession(A, join(folder, 'session.jsonl'), sessions, store)).toBe(true)
+    expect(isPathInLockedPrivateSession(A, join(folder, 'attachments', 'a.png'), sessions, store)).toBe(true)
+    expect(isPathInLockedPrivateSession(A, folder, sessions, store)).toBe(true)
+    expect(isPathInLockedPrivateSession(A, join(root, 'link.jsonl'), sessions, store)).toBe(true)
+    expect(isPathInLockedPrivateSession(A, join(folder, 'attachments', '..', 'session.jsonl'), sessions, store)).toBe(true)
+    expect(isPathInLockedPrivateSession(A, join(root, 'sessions', 'abc-other', 'x'), sessions, store)).toBe(false)
+    expect(isPathInLockedPrivateSession(A, join(root, 'sessions'), sessions, store)).toBe(false)
+
+    store.unlock('conn-a', 'ws-1')
+    expect(isPathInLockedPrivateSession(A, join(folder, 'session.jsonl'), sessions, store)).toBe(false)
+    expect(isPathInLockedPrivateSession(B, join(folder, 'session.jsonl'), sessions, store)).toBe(true)
+  })
+})
