@@ -59,8 +59,10 @@ describe('contexts', () => {
     const text = buildChiefContext([team, other])
     expect(text).toContain('Marketing (team: "marketing") — Campaigns and copy')
     expect(text).toContain('## Choosing who does the work')
-    expect(text).toContain('Prefer this over built-in subagent tools')
-    expect(text).toContain('say why in one line')
+    expect(text).toContain('A fitting team is the default')
+    expect(text).toContain('rather than doing it yourself or with built-in subagent tools')
+    expect(text).toContain('not a reason to skip a fitting team')
+    expect(text).toContain('tell the user in your first reply, before starting the work')
     // Routing guidance must not be tied to any one team's domain.
     const guidance = text.slice(text.indexOf('## Choosing who does the work'))
     expect(guidance).not.toMatch(/security|software|code review|marketing/i)
