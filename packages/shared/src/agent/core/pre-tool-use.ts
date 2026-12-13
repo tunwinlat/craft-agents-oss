@@ -52,6 +52,10 @@ import { parsePermissionMode, PERMISSION_MODE_ORDER } from '../mode-types.ts';
 import type { PrerequisiteCheckResult } from './prerequisite-manager.ts';
 import { getBashRememberKey, getFileWriteRememberKey, getNetworkCommandHosts, type PermissionRemember } from './permission-remember.ts';
 import { rewriteBashWithRtk } from './rtk-rewrite.ts';
+import { getProtectedReadPaths } from './protected-paths.ts';
+import { findProtectedRead } from './protected-reads.ts';
+import { resolveConfigDir } from '../../config/paths.ts';
+import { nativeCodexProfileDir } from '../backend/codex/setup.ts';
 
 // ============================================================
 // TYPES
@@ -654,6 +658,20 @@ export interface PreToolUseInput {
   onDebug?: (message: string) => void;
 }
 
+/**
+ * What agent commands must not read (`protected-paths.ts`): Craft's config dir secrets, the Native
+ * Codex profile and the server's systemd credentials. Recomputed per check, so new config entries
+ * and a changed `CRAFT_CONFIG_DIR`/`CRAFT_CODEX_HOME` apply at once (a directory listing).
+ */
+function currentProtectedReadPaths(): string[] {
+  const configDir = resolveConfigDir();
+  return getProtectedReadPaths({
+    configDir,
+    codexHome: nativeCodexProfileDir(configDir),
+    credentialsDir: process.env.CREDENTIALS_DIRECTORY,
+  });
+}
+
 /** A file change that removes or relocates a file, beyond writing its content. */
 export type FileOperation =
   | { kind: 'delete' }
@@ -769,6 +787,43 @@ export function runPreToolUseChecks(ctx: PreToolUseInput): PreToolUseCheckResult
       `[ModeSync] sessionId=${sessionId} incomingMode=${permissionMode} effectiveMode=${effectivePermissionMode} ` +
       `modeVersion=${diagnostics.modeVersion} changedBy=${diagnostics.lastChangedBy} changedAt=${diagnostics.lastChangedAt}`
     );
+  }
+
+  // ============================================================
+  // 0. PROTECTED READS (#20)
+  // ============================================================
+  // Commands and read tools must not read Craft's secrets or the Codex profile without the user
+  // seeing it, even when they are otherwise auto-allowed (read-only `cat`/`grep` patterns, which
+  // live in the user's own permissions/default.json, or a remembered command). Explore denies;
+  // Ask and Guarded always prompt (never remembered, never left to the decision model). Execute
+  // runs everything without prompts by definition and is not checked here: for Codex, the
+  // sandbox's deny-read is the guarantee in every mode.
+  if (effectivePermissionMode !== 'allow-all') {
+    const protectedPath = findProtectedRead(toolName, input, {
+      protectedPaths: currentProtectedReadPaths(),
+      cwd: workingDirectory ?? workspaceRootPath,
+    });
+    if (protectedPath) {
+      onDebug?.(`Protected read: ${toolName} reaches ${protectedPath}`);
+      if (effectivePermissionMode === 'safe') {
+        return {
+          type: 'block',
+          reason: withPermissionModeContext(
+            `This reads ${protectedPath}, which holds Craft's private settings or credentials. Explore mode does not read it. Ask the user to switch to Ask mode if it is really needed.`,
+            sessionId, effectivePermissionMode,
+          ),
+        };
+      }
+      const shell = toolName === 'Bash' || toolName === 'Monitor';
+      const command = shell && typeof input.command === 'string' ? input.command : protectedPath;
+      return {
+        type: 'prompt',
+        promptType: shell ? 'bash' : 'file_write',
+        description: shell ? `Execute: ${command} · reads protected ${protectedPath}` : `${toolName}: ${protectedPath} · protected`,
+        command,
+        reason: 'Reads Craft\'s private settings, credentials or the Codex sign-in',
+      };
+    }
   }
 
   // ============================================================

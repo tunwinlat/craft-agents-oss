@@ -993,6 +993,25 @@ test('#17: "Always Allow" on an edit never covers a delete, and a declined patch
   }
 });
 
+test('#20: an escalated read of Craft secrets is declined in Explore and asked about in Ask, even for cat', async () => {
+  const agent = agentFor();
+  const prompts: string[] = [];
+  agent.onPermissionRequest = req => { prompts.push(req.description); setTimeout(() => agent.respondToPermission(req.requestId, false), 0); };
+  const secret = join(dir, 'config', 'credentials.enc');
+  try {
+    agent.setPermissionMode('safe');
+    expect((await approvalTurn(agent, [{ command: shellWrap(`cat ${secret}`) }, { command: shellWrap('cat README.md') }])).decisions)
+      .toEqual(['decline', 'accept']);
+    expect(prompts).toEqual([]);
+    agent.setPermissionMode('ask');
+    rmSync(join(profile, 'log.jsonl'));
+    expect((await approvalTurn(agent, [{ command: shellWrap(`cat ${secret}`) }])).decisions).toEqual(['decline']);
+    expect(prompts).toEqual([`Execute: cat ${secret} · reads protected ${secret}`]);
+  } finally {
+    agent.destroy();
+  }
+});
+
 test('#17: a patch revised after it started is checked for what it touches before and after', async () => {
   const agent = agentFor();
   const plans = getSessionPlansPath(join(dir, 'workspace'), SESSION);
