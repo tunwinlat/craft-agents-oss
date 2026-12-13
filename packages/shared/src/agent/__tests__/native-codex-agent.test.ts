@@ -7,7 +7,7 @@ import { CONFIG_DIR } from '../../config/paths.ts';
 import { cleanupModeState, setGuardedModeActiveResolver } from '../mode-manager.ts';
 import type { GuardedModeCall, GuardedModeCheck } from '../core/guarded-mode.ts';
 import { permissionsConfigCache } from '../permissions-config.ts';
-import { codexEffort, codexPolicy, describeAdditionalPermissions, fileChangeChecks, NativeCodexAgent, parseCodexFileChanges, setNativeCodexHost } from '../native-codex-agent.ts';
+import { codexEffort, codexPermissionProfiles, codexPolicy, codexTurnPermissions, describeAdditionalPermissions, fileChangeChecks, NativeCodexAgent, parseCodexFileChanges, setNativeCodexHost } from '../native-codex-agent.ts';
 import { CRAFT_CODEX_RULES } from '../backend/codex/setup.ts';
 import { CodexTurnEventMapper } from '../backend/codex/event-mapper.ts';
 import { EventQueue } from '../backend/event-queue.ts';
@@ -47,7 +47,10 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (method === 'initialize') return flag('slow-init') ? setTimeout(() => send({ id, result: {} }), 5000) : send({ id, result: {} });
   if (method === 'model/list' && flag('slow-model-list')) return setTimeout(() => send({ id, result: { data: [] } }), 400);
   if (method === 'thread/resume' && msg.params.threadId === GONE) return setTimeout(() => send({ id, error: { code: -32600, message: 'no rollout found' } }), flag('slow-thread') ? 300 : 0);
-  if ((method === 'thread/start' || method === 'thread/resume') && flag('slow-thread')) return setTimeout(() => send({ id, result: { thread: { id: THREAD } } }), 300);
+  // Like Codex 0.177.1: thread responses report the permission profile they applied.
+  // 'legacy-sandbox': as if a config.toml sandbox_mode won over the profile (Codex then reports none).
+  const profile = { activePermissionProfile: msg.params?.permissions && !flag('legacy-sandbox') ? { id: msg.params.permissions, extends: null } : null };
+  if ((method === 'thread/start' || method === 'thread/resume') && flag('slow-thread')) return setTimeout(() => send({ id, result: { thread: { id: THREAD }, ...profile } }), 300);
   if (method === 'thread/compact/start') {
     send({ id, result: {} });
     send({ method: 'turn/started', params: { threadId: msg.params.threadId, turn: { id: 'compact-turn', status: 'inProgress' } } });
@@ -92,8 +95,8 @@ createInterface({ input: process.stdin }).on('line', line => {
     done();
     return send({ id, error: { code: -32600, message: 'no active turn to steer' } });
   }
-  if (method === 'thread/start' || method === 'thread/resume') return send({ id, result: { thread: { id: THREAD } } });
-  if (method === 'thread/fork') return send({ id, result: { thread: { id: FORK } } });
+  if (method === 'thread/start' || method === 'thread/resume') return send({ id, result: { thread: { id: THREAD }, ...profile } });
+  if (method === 'thread/fork') return send({ id, result: { thread: { id: FORK }, ...profile } });
   if (id === 'tool-1') {
     // Craft answered our dynamic tool call: finish the turn.
     const n = (m, p) => send({ method: m, params: { threadId: THREAD, turnId: TURN, ...p } });
@@ -231,20 +234,29 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-test('maps Craft modes to Codex sandboxes: untrusted approvals outside Execute, yolo for Execute', () => {
-  const roots = { plans: '/p', data: '/d', tmp: '/t' };
-  // Explore: read-only, no network; everything beyond Codex's safe read-only commands escalates.
-  expect(codexPolicy('safe', roots)).toEqual({ sandbox: 'read-only', sandboxPolicy: { type: 'readOnly', networkAccess: false }, approvalPolicy: 'untrusted' });
-  // Ask/Guarded: writable plans/data/private TMPDIR only (never /tmp); every edit and command escalates.
-  const workspaceWrite: ReturnType<typeof codexPolicy> = {
-    sandbox: 'workspace-write',
-    sandboxPolicy: { type: 'workspaceWrite', writableRoots: ['/p', '/d', '/t'], networkAccess: true, excludeTmpdirEnvVar: true, excludeSlashTmp: true },
-    approvalPolicy: 'untrusted',
-  };
-  expect(codexPolicy('ask', roots)).toEqual(workspaceWrite);
-  expect(codexPolicy('guarded', roots)).toEqual(workspaceWrite);
-  expect(codexPolicy('ask', { plans: '/p' }).sandboxPolicy.writableRoots).toEqual(['/p']);
-  expect(codexPolicy('allow-all', roots)).toEqual({ sandbox: 'danger-full-access', sandboxPolicy: { type: 'dangerFullAccess' }, approvalPolicy: 'on-request' });
+test('maps Craft modes to Codex permission profiles: untrusted approvals outside Execute, yolo for Execute', () => {
+  expect(codexPolicy('safe')).toEqual({ permissions: 'craft-explore', approvalPolicy: 'untrusted' });
+  expect(codexPolicy('ask')).toEqual({ permissions: 'craft-workspace', approvalPolicy: 'untrusted' });
+  expect(codexPolicy('guarded')).toEqual(codexPolicy('ask'));
+  expect(codexPolicy('allow-all')).toEqual({ permissions: ':danger-full-access', approvalPolicy: 'on-request' });
+  // Turns select the thread's profile; Execute uses dangerFullAccess (see codexTurnPermissions).
+  expect(codexTurnPermissions(codexPolicy('ask'))).toEqual({ approvalPolicy: 'untrusted', permissions: 'craft-workspace' });
+  expect(codexTurnPermissions(codexPolicy('allow-all'))).toEqual({ approvalPolicy: 'on-request', sandboxPolicy: { type: 'dangerFullAccess' } });
+
+  const profiles = codexPermissionProfiles({ cwd: '/w', plans: '/p', data: '/d', tmp: '/t', protectedPaths: ['/cfg/codex', '/cfg/credentials.enc', '/p/secret'] });
+  // Explore: read-only except plans/data/private TMPDIR, no network, secrets denied.
+  expect(profiles['craft-explore']).toEqual({
+    filesystem: { ':root': 'read', '/p': 'write', '/d': 'write', '/t': 'write', '/cfg/codex': 'deny', '/cfg/credentials.enc': 'deny', '/p/secret': 'deny' },
+    network: { enabled: false },
+  });
+  // Ask/Guarded: also the cwd (as legacy workspace-write), network on; never /tmp.
+  expect(profiles['craft-workspace']).toEqual({
+    filesystem: { ':root': 'read', '/w': 'write', '/p': 'write', '/d': 'write', '/t': 'write', '/cfg/codex': 'deny', '/cfg/credentials.enc': 'deny', '/p/secret': 'deny' },
+    network: { enabled: true },
+  });
+  // A protected path that is also a writable root stays denied; relative or missing roots are skipped.
+  expect(codexPermissionProfiles({ cwd: '/cfg/codex', plans: 'rel', protectedPaths: ['/cfg/codex'] })['craft-workspace']!.filesystem)
+    .toEqual({ ':root': 'read', '/cfg/codex': 'deny' });
   expect(['off', 'low', 'medium', 'high', 'xhigh', 'max'].map(level => codexEffort(level as never)))
     .toEqual(['low', 'low', 'medium', 'high', 'xhigh', 'max']);
   // Ultra passes through where supported and clamps down where it is not.
@@ -277,7 +289,8 @@ test('runs a full turn: tools, streamed text, Craft tool calls, usage, and threa
     // Craft's own server secrets are not inherited by Codex.
     expect(log[0]!.env).not.toContain('CRAFT_SERVER_TOKEN');
     const start = log.find(m => m.method === 'thread/start')!.params;
-    expect(start).toMatchObject({ cwd: join(dir, 'project'), sandbox: 'danger-full-access', approvalPolicy: 'on-request', model: 'gpt-6.2-sol', ephemeral: false });
+    expect(start).toMatchObject({ cwd: join(dir, 'project'), permissions: ':danger-full-access', approvalPolicy: 'on-request', model: 'gpt-6.2-sol', ephemeral: false });
+    expect(start.config.default_permissions).toBe(':danger-full-access');
     expect(start.dynamicTools).toBeUndefined();
     expect(start.config.web_search).toBe('live');
     const craft = start.config.mcp_servers.craft;
@@ -379,11 +392,12 @@ test('resumes the saved thread with the session mode, model, and thinking level'
     await collectEvents(agent.chat('again'));
     const log = messages();
     expect(log.some(m => m.method === 'thread/start')).toBe(false);
-    expect(log.find(m => m.method === 'thread/resume')!.params).toMatchObject({ threadId: THREAD, sandbox: 'read-only' });
+    expect(log.find(m => m.method === 'thread/resume')!.params).toMatchObject({ threadId: THREAD, permissions: 'craft-explore' });
     const turn = log.find(m => m.method === 'turn/start')!.params;
     expect(turn.model).toBeUndefined(); // account default
     expect(turn.effort).toBe('low');
-    expect(turn.sandboxPolicy).toEqual({ type: 'readOnly', networkAccess: false });
+    expect(turn.permissions).toBe('craft-explore');
+    expect(turn.sandboxPolicy).toBeUndefined();
     expect(turn.approvalPolicy).toBe('untrusted');
   } finally {
     agent.destroy();
@@ -598,11 +612,21 @@ test('Ask turns write only to plans, data, and a private TMPDIR; Explore runs wi
     expect(tmp).toStartWith(join(tmpdir(), 'craft-codex-'));
     expect(existsSync(tmp)).toBe(true);
     const root = join(dir, 'workspace');
-    expect(messages().find(m => m.method === 'turn/start')!.params.sandboxPolicy).toEqual({
-      type: 'workspaceWrite',
-      writableRoots: [getSessionPlansPath(root, SESSION), getSessionDataPath(root, SESSION), tmp],
-      networkAccess: true, excludeTmpdirEnvVar: true, excludeSlashTmp: true,
-    });
+    expect(messages().find(m => m.method === 'turn/start')!.params).toMatchObject({ permissions: 'craft-workspace', approvalPolicy: 'untrusted' });
+    // The thread defines the profiles: writable cwd/plans/data/private TMPDIR, never /tmp; secrets denied.
+    const start = messages().find(m => m.method === 'thread/start')!.params;
+    expect(start).toMatchObject({ permissions: 'craft-workspace', config: { default_permissions: 'craft-workspace' } });
+    expect(start.sandbox).toBeUndefined();
+    const fs = start.config.permissions['craft-workspace'].filesystem as Record<string, string>;
+    expect(Object.entries(fs).filter(([, access]) => access === 'write').map(([path]) => path))
+      .toEqual([join(dir, 'project'), getSessionPlansPath(root, SESSION), getSessionDataPath(root, SESSION), tmp]);
+    expect(fs[':root']).toBe('read');
+    expect(fs['/tmp']).toBeUndefined();
+    expect(fs[join(dir, 'config', 'credentials.enc')]).toBe('deny');
+    expect(fs[profile]).toBe('deny');
+    expect(fs[join(dir, 'config', 'permissions')]).toBeUndefined(); // readable
+    expect(start.config.permissions['craft-workspace'].network).toEqual({ enabled: true });
+    expect(start.config.permissions['craft-explore'].network).toEqual({ enabled: false });
 
     // Into Explore: the app-server restarts with the restricted env and resumes the thread.
     agent.setPermissionMode('safe');
@@ -611,7 +635,7 @@ test('Ask turns write only to plans, data, and a private TMPDIR; Explore runs wi
     expect(starts.length).toBe(2);
     for (const key of restricted) expect(starts[1]!.env).not.toContain(key);
     expect(existsSync(tmp)).toBe(false); // the previous runtime's TMPDIR is gone
-    expect(messages().filter(m => m.method === 'thread/resume').at(-1)!.params).toMatchObject({ threadId: THREAD, sandbox: 'read-only', approvalPolicy: 'untrusted' });
+    expect(messages().filter(m => m.method === 'thread/resume').at(-1)!.params).toMatchObject({ threadId: THREAD, permissions: 'craft-explore', approvalPolicy: 'untrusted' });
 
     // Same profile: no restart.
     await collectEvents(agent.chat('QUICK'));
@@ -701,7 +725,7 @@ test('mid-turn: leaving Execute stops the turn and its app-server, with a notice
     await collectEvents(agent.chat('QUICK'));
     const log = messages();
     expect(log.filter(m => Array.isArray(m.argv)).length).toBe(2);
-    expect(log.filter(m => m.method === 'thread/resume').at(-1)!.params).toMatchObject({ threadId: THREAD, sandbox: 'workspace-write' });
+    expect(log.filter(m => m.method === 'thread/resume').at(-1)!.params).toMatchObject({ threadId: THREAD, permissions: 'craft-workspace' });
     expect(log.filter(m => m.method === 'turn/start').at(-1)!.params.approvalPolicy).toBe('untrusted');
   } finally {
     agent.destroy();
@@ -1149,7 +1173,7 @@ test('an Explore turn never starts on a standard-env runtime, even when the mode
     expect(starts.map(s => (s.env as string[]).includes('SSH_AUTH_SOCK'))).toEqual([false, true, false]);
     const turns = messages().filter(m => m.method === 'turn/start');
     expect(turns).toHaveLength(1);
-    expect(turns[0]!.params).toMatchObject({ sandboxPolicy: { type: 'readOnly', networkAccess: false }, approvalPolicy: 'untrusted' });
+    expect(turns[0]!.params).toMatchObject({ permissions: 'craft-explore', approvalPolicy: 'untrusted' });
     // The turn went to the last (restricted) runtime: it is the only one still running.
     expect(messages().findLastIndex(m => Array.isArray(m.argv))).toBeLessThan(messages().findIndex(m => m.method === 'turn/start'));
 
@@ -1718,7 +1742,11 @@ test('#20: every thread hides CODEX_HOME from the commands Codex runs (start, re
     const ephemeral = starts.find(m => m.params.ephemeral === true)!.params;
     expect(ephemeral.config).toMatchObject(exclude);
     // F2: completions never run a command unchecked (this client refuses every approval request).
-    expect(ephemeral).toMatchObject({ approvalPolicy: 'untrusted', sandbox: 'read-only' });
+    expect(ephemeral).toMatchObject({ approvalPolicy: 'untrusted', permissions: 'craft-explore', config: { default_permissions: 'craft-explore' } });
+    // No writable roots at all; the secrets denied.
+    const fs = ephemeral.config.permissions['craft-explore'].filesystem as Record<string, string>;
+    expect(Object.values(fs).filter(access => access === 'write')).toEqual([]);
+    expect(fs[profile]).toBe('deny');
     expect(log.find(m => m.method === 'thread/resume')!.params.config).toMatchObject(exclude);
     // The app-server itself still runs on the profile.
     expect(clientStarts().every(s => s.env.includes('CODEX_HOME'))).toBe(true);
@@ -1798,6 +1826,40 @@ test('#20 F2: a completion thread refuses every command approval (untrusted, no 
     // startCodexSessionClient's default handler refuses every server request.
     expect(answer.error).toMatchObject({ message: 'Not supported in this context' });
   } finally {
+    agent.destroy();
+  }
+});
+
+test('#20 perms: Codex must apply the Craft permission profile, or no turn runs (fail closed)', async () => {
+  writeFileSync(join(profile, 'legacy-sandbox'), '');
+  const agent = agentFor();
+  agent.setPermissionMode('ask');
+  try {
+    const events = await collectEvents(agent.chat('QUICK'));
+    expect(events.find(e => e.type === 'error')).toMatchObject({ message: expect.stringContaining("did not apply Craft's permission profile (craft-workspace; got none)") });
+    expect(messages().some(m => m.method === 'turn/start')).toBe(false);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#20 perms: the systemd credentials dir and new config-dir entries are denied to commands', async () => {
+  const creds = join(dir, 'creds');
+  mkdirSync(creds);
+  writeFileSync(join(dir, 'config', 'brand-new-secret.json'), 'dummy');
+  const saved = process.env.CREDENTIALS_DIRECTORY;
+  process.env.CREDENTIALS_DIRECTORY = creds;
+  const agent = agentFor();
+  agent.setPermissionMode('safe');
+  try {
+    await collectEvents(agent.chat('QUICK'));
+    const fs = messages().find(m => m.method === 'thread/start')!.params.config.permissions['craft-explore'].filesystem as Record<string, string>;
+    expect(fs[creds]).toBe('deny');
+    expect(fs[join(dir, 'config', 'brand-new-secret.json')]).toBe('deny');
+    expect(fs[join(dir, 'config', 'workspaces')]).toBeUndefined();
+  } finally {
+    if (saved === undefined) delete process.env.CREDENTIALS_DIRECTORY;
+    else process.env.CREDENTIALS_DIRECTORY = saved;
     agent.destroy();
   }
 });

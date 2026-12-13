@@ -4,17 +4,21 @@
  * One long-lived `codex app-server` per Craft session runs in the session's real working
  * directory. Craft's session tools and source tools reach Codex through a per-session MCP server
  * (`craft`, see mcp-server.ts) whose tool list follows sources as they are toggled, and run here
- * through the same permission pipeline as Pi. Permission modes map to Codex policies (codexPolicy):
- *   Explore     → read-only sandbox, network off, approval `untrusted`, restricted env (allowlist:
- *                 no ssh-agent, session bus, XDG runtime dir, display, or GIT_*).
- *   Ask/Guarded → workspace-write sandbox (writable: plans, data, a private TMPDIR; never /tmp),
- *                 network on, approval `untrusted`.
- *   Execute     → danger-full-access, approval `on-request` (yolo): Craft answers requests at once.
- * Under `untrusted` every command (even `ls`) and every patch escalates to Craft's `authorize()`,
- * which applies the live mode: Explore's validator, Ask's prompt, Guarded's risk check. That is
- * the gate. Codex reruns an approved action outside the sandbox if the sandbox denies it, so the
- * sandbox only constrains actions Craft has not approved. Projects are never trusted (no repo
- * .codex config, rules, or hooks), and foreign profile rules files are quarantined.
+ * through the same permission pipeline as Pi. Permission modes map to Codex permission profiles
+ * (codexPolicy, codexPermissionProfiles), defined on every thread:
+ *   Explore     → `craft-explore`: read everywhere, write plans/data/private TMPDIR, network off,
+ *                 approval `untrusted`, restricted env (allowlist: no ssh-agent, session bus, XDG
+ *                 runtime dir, display, or GIT_*).
+ *   Ask/Guarded → `craft-workspace`: read everywhere, write cwd/plans/data/private TMPDIR (never
+ *                 /tmp), network on, approval `untrusted`.
+ *   Execute     → no sandbox (danger-full-access), approval `on-request` (yolo).
+ * Both profiles deny reads (and writes) of Craft's secrets and the Codex profile
+ * (core/protected-paths.ts). Under `untrusted` every command (even `ls`) and every patch escalates
+ * to Craft's `authorize()`, which applies the live mode: Explore's validator, Ask's prompt,
+ * Guarded's risk check. Approved commands still run in the profile's sandbox; one the model runs
+ * with `require_escalated` (approved again) drops the write limits but keeps the deny-read entries.
+ * Projects are never trusted (no repo .codex config, rules, or hooks), and foreign profile rules
+ * files are quarantined.
  * A mode change mid-turn stops an Execute turn (it can't be restricted) or, otherwise, applies to
  * Craft's checks at once and to Codex's sandbox from the next turn, with a notice either way.
  * Mid-turn messages steer the running turn (turn/steer). Idle app-servers shut down and resume later.
@@ -28,7 +32,7 @@ import {
   parseSessionToolArgs,
   type ToolResult as SessionToolResult,
 } from '@craft-agent/session-tools-core';
-import { CONFIG_DIR } from '../config/paths.ts';
+import { CONFIG_DIR, resolveConfigDir } from '../config/paths.ts';
 import type { Workspace } from '../config/storage.ts';
 import { getRtkEnabled, getRtkExcludeCommands } from '../config/storage.ts';
 import { formatPreferencesForPrompt, getCoAuthorPreference } from '../config/preferences.ts';
@@ -56,6 +60,7 @@ import { BaseAgent } from './base-agent.ts';
 import { executeBrowserToolCommand } from './browser-tool-runtime.ts';
 import { createClaudeContext, type SessionToolContext } from './claude-context.ts';
 import { applyGuardedModeCheck, needsGuardedModeCheck } from './core/guarded-mode.ts';
+import { getProtectedReadPaths } from './core/protected-paths.ts';
 import type { PermissionRemember } from './core/permission-remember.ts';
 import { runPreToolUseChecks, type PreToolUseInput } from './core/pre-tool-use.ts';
 import { getRtkPath } from './core/rtk-detector.ts';
@@ -189,39 +194,97 @@ const BRIDGE_ITEM_WAIT_MS = 2_000;
 /** Mode rank: a mid-turn change to a lower rank denies prompts opened under the higher mode. */
 const MODE_RANK: Record<PermissionMode, number> = { safe: 0, ask: 1, guarded: 2, 'allow-all': 3 };
 
+/** Codex permission profiles Craft defines on every thread (`config.permissions`). */
+export const CODEX_EXPLORE_PROFILE = 'craft-explore';
+export const CODEX_WORKSPACE_PROFILE = 'craft-workspace';
+/** Codex's built-in profile for Execute: no sandbox (sudo needs that: bubblewrap sets no_new_privs). */
+export const CODEX_FULL_ACCESS_PROFILE = ':danger-full-access';
+
+export interface CodexPolicyRoots {
+  /** The run cwd (Ask/Guarded write it, as legacy workspace-write did). */
+  cwd?: string;
+  plans?: string;
+  data?: string;
+  /** The runtime's private TMPDIR. */
+  tmp?: string;
+  /** Never readable or writable by commands (getProtectedReadPaths), in literal and real form. */
+  protectedPaths?: readonly string[];
+}
+
 /**
- * Craft permission mode → Codex sandbox and approval policy (per turn).
+ * The Codex permission profiles for a thread (Codex 0.177.1 `[permissions.<id>]`, passed as
+ * `config.permissions`). Paths not listed are read-only (`:root` read). Deny entries come last and
+ * are more specific than any grant, so they hold inside writable roots and for escalated commands.
+ * /tmp and the shared $TMPDIR are never writable: Codex's TMPDIR is a private per-runtime dir.
+ */
+export function codexPermissionProfiles(roots: CodexPolicyRoots): Record<string, Json> {
+  const deny = Object.fromEntries((roots.protectedPaths ?? []).map(path => [path, 'deny']));
+  const write = (paths: Array<string | undefined>) =>
+    Object.fromEntries(paths.filter((p): p is string => !!p && isAbsolute(p)).map(path => [path, 'write']));
+  return {
+    [CODEX_EXPLORE_PROFILE]: {
+      filesystem: { ':root': 'read', ...write([roots.plans, roots.data, roots.tmp]), ...deny },
+      network: { enabled: false },
+    },
+    [CODEX_WORKSPACE_PROFILE]: {
+      filesystem: { ':root': 'read', ...write([roots.cwd, roots.plans, roots.data, roots.tmp]), ...deny },
+      network: { enabled: true },
+    },
+  };
+}
+
+/**
+ * Craft permission mode → Codex permission profile and approval policy (per turn).
  *
  * Under `untrusted`, Codex escalates every command (there is no built-in safe list) and every patch
  * to Craft (`authorize()`), which applies the live mode: Explore's validator, Ask's prompt,
- * Guarded's risk check. Craft's decision is the control: Codex reruns an approved action outside the
- * sandbox (without asking again) if the sandbox denies it. The sandbox is defense in depth for
- * actions Craft has not approved.
- * Ask/Guarded keep the network on: turning it off would protect nothing (approved actions rerun
- * unsandboxed), and a network failure is not treated as a sandbox denial, so approved installs and
- * pushes would just fail. Explore turns it off.
+ * Guarded's risk check. An approved command runs in the profile's sandbox; if the model asks for
+ * `require_escalated` (approved again), the write limits are lifted but the deny entries are not.
+ * Ask/Guarded keep the network on: a network failure is not treated as a sandbox denial, so
+ * approved installs and pushes would just fail. Explore turns it off.
  */
-export function codexPolicy(mode: PermissionMode, roots: { plans?: string; data?: string; tmp?: string }): {
-  sandbox: 'read-only' | 'workspace-write' | 'danger-full-access';
-  sandboxPolicy: Json;
+export function codexPolicy(mode: PermissionMode): {
+  permissions: string;
   approvalPolicy: 'untrusted' | 'on-request';
 } {
   if (mode === 'allow-all') {
     // 'on-request', not 'never': Codex refuses rules-flagged commands (rm -f style) outright under
     // 'never'. Here it asks, and Craft's Execute mode approves without prompting the user.
-    return { sandbox: 'danger-full-access', sandboxPolicy: { type: 'dangerFullAccess' }, approvalPolicy: 'on-request' };
+    return { permissions: CODEX_FULL_ACCESS_PROFILE, approvalPolicy: 'on-request' };
   }
-  if (mode === 'safe') {
-    return { sandbox: 'read-only', sandboxPolicy: { type: 'readOnly', networkAccess: false }, approvalPolicy: 'untrusted' };
+  return { permissions: mode === 'safe' ? CODEX_EXPLORE_PROFILE : CODEX_WORKSPACE_PROFILE, approvalPolicy: 'untrusted' };
+}
+
+/**
+ * turn/start fields for a policy. Execute uses the legacy `sandboxPolicy`: in Codex 0.177.1,
+ * switching a thread to `:danger-full-access` with `permissions` fails the turn (its AGENTS.md
+ * loader tries to mount over `/.git`), while `dangerFullAccess` works and a later `permissions`
+ * turn restores the profile.
+ */
+export function codexTurnPermissions(policy: ReturnType<typeof codexPolicy>): Json {
+  return policy.permissions === CODEX_FULL_ACCESS_PROFILE
+    ? { approvalPolicy: policy.approvalPolicy, sandboxPolicy: { type: 'dangerFullAccess' } }
+    : { approvalPolicy: policy.approvalPolicy, permissions: policy.permissions };
+}
+
+/**
+ * What commands Codex runs must never read: Craft's config-dir secrets, the Codex profile, and the
+ * server's systemd credentials. Listed again for every thread so new config-dir entries are covered.
+ */
+function codexProtectedPaths(): string[] {
+  return getProtectedReadPaths({
+    configDir: resolveConfigDir(),
+    codexHome: getNativeCodexHost()?.profileDir,
+    credentialsDir: process.env.CREDENTIALS_DIRECTORY || undefined,
+  });
+}
+
+/** Codex must report the profile Craft asked for; anything else (legacy sandbox_mode in a config) fails closed. */
+function checkActiveProfile(result: unknown, expected: string): void {
+  const active = object(object(result)?.activePermissionProfile)?.id;
+  if (active !== expected) {
+    throw new Error(`Codex did not apply Craft's permission profile (${expected}; got ${typeof active === 'string' ? active : 'none'}). Check the Codex profile's config.toml for sandbox settings.`);
   }
-  const writableRoots = [roots.plans, roots.data, roots.tmp].filter((r): r is string => !!r);
-  return {
-    sandbox: 'workspace-write',
-    // /tmp and $TMPDIR are excluded (other sessions' temp files). Codex's TMPDIR is a private
-    // per-runtime dir, listed explicitly (an explicit writable root wins over excludeTmpdirEnvVar).
-    sandboxPolicy: { type: 'workspaceWrite', writableRoots, networkAccess: true, excludeTmpdirEnvVar: true, excludeSlashTmp: true },
-    approvalPolicy: 'untrusted',
-  };
 }
 
 /** Short prompt note for a command approval's extra sandbox permissions (undefined if none). */
@@ -717,11 +780,18 @@ export class NativeCodexAgent extends BaseAgent {
   }
 
   private policy(mode: PermissionMode = this.permissionManager.getPermissionMode()): ReturnType<typeof codexPolicy> {
+    return codexPolicy(mode);
+  }
+
+  /** The thread's permission profiles: this session's writable roots, Craft's protected paths. */
+  private permissionProfiles(cwd: string): Record<string, Json> {
     const root = this.config.workspace.rootPath;
-    return codexPolicy(mode, {
+    return codexPermissionProfiles({
+      cwd,
       plans: getSessionPlansPath(root, this._sessionId),
       data: getSessionDataPath(root, this._sessionId),
       tmp: this.clientTmpDir,
+      protectedPaths: codexProtectedPaths(),
     });
   }
 
@@ -751,10 +821,14 @@ export class NativeCodexAgent extends BaseAgent {
     // Nested objects, not dotted keys: paths contain dots. Lookup is exact-key (cwd, then realpath).
     const untrusted = { trust_level: 'untrusted' };
     // A fresh bridge token per request (a failed resume must not leave its token to thread/start).
+    // Every profile is defined on the thread, so a mode change between turns only selects another
+    // (turn/start). The protected paths are listed again at every start/resume/fork.
     const common = async () => ({
-      cwd, approvalPolicy: policy.approvalPolicy, sandbox: policy.sandbox, developerInstructions,
+      cwd, approvalPolicy: policy.approvalPolicy, permissions: policy.permissions, developerInstructions,
       config: {
         ...NATIVE_CODEX_THREAD_CONFIG, ...await this.craftMcpConfig(client),
+        default_permissions: policy.permissions,
+        permissions: this.permissionProfiles(cwd),
         projects: { [cwd]: untrusted, [realPath(cwd)]: untrusted },
       },
     });
@@ -767,6 +841,7 @@ export class NativeCodexAgent extends BaseAgent {
         ...await common(), threadId: parent, ...(lastTurnId && { lastTurnId }), excludeTurns: true,
       }, 60_000));
       current();
+      checkActiveProfile(result, policy.permissions);
       const threadId = object(result?.thread)?.id;
       if (typeof threadId !== 'string' || !THREAD_ID.test(threadId)) throw new Error('Codex did not return a forked thread.');
       this.loadedThreadId = threadId;
@@ -776,8 +851,9 @@ export class NativeCodexAgent extends BaseAgent {
 
     if (this.threadId) {
       const resumeId = this.threadId;
+      let resumed: unknown;
       try {
-        await client.request('thread/resume', { ...await common(), threadId: resumeId, excludeTurns: true }, 60_000);
+        resumed = await client.request('thread/resume', { ...await common(), threadId: resumeId, excludeTurns: true }, 60_000);
       } catch (error) {
         current();
         // The runtime went away (sign-in change, restart, Stop's hard close) or the turn was stopped:
@@ -789,6 +865,8 @@ export class NativeCodexAgent extends BaseAgent {
       }
       current();
       if (this.threadId === resumeId) {
+        // Outside the try: a profile mismatch must not throw the thread away.
+        checkActiveProfile(resumed, policy.permissions);
         this.loadedThreadId = resumeId;
         return { threadId: resumeId, recovered: false };
       }
@@ -800,6 +878,7 @@ export class NativeCodexAgent extends BaseAgent {
       ephemeral: false,
     }, 60_000));
     current();
+    checkActiveProfile(result, policy.permissions);
     const threadId = object(result?.thread)?.id;
     if (typeof threadId !== 'string' || !THREAD_ID.test(threadId)) throw new Error('Codex did not return a thread.');
     this.loadedThreadId = threadId;
@@ -982,8 +1061,7 @@ export class NativeCodexAgent extends BaseAgent {
       threadId,
       input: [{ type: 'text', text, text_elements: [] }, ...images],
       cwd: this.clientCwd ?? this.runCwd(),
-      approvalPolicy: policy.approvalPolicy,
-      sandboxPolicy: policy.sandboxPolicy,
+      ...codexTurnPermissions(policy),
       effort,
       ...(this.modelSlug() && { model: this.modelSlug() }),
     }, 60_000));
@@ -1748,12 +1826,18 @@ export class NativeCodexAgent extends BaseAgent {
       // `never` its commands (a read of the Codex profile included) would run without any check.
       // Under `untrusted` every command needs an approval, and this client refuses them all.
       const started = object(await client.request('thread/start', {
-        cwd: tmpdir(), ephemeral: true, approvalPolicy: 'untrusted', sandbox: 'read-only',
+        cwd: tmpdir(), ephemeral: true, approvalPolicy: 'untrusted', permissions: CODEX_EXPLORE_PROFILE,
         ...(model && { model }),
         ...(request.systemPrompt && { developerInstructions: request.systemPrompt }),
         dynamicTools: [],
-        config: NATIVE_CODEX_THREAD_CONFIG,
+        // Read-only, no network, no writable roots, Craft's secrets denied.
+        config: {
+          ...NATIVE_CODEX_THREAD_CONFIG,
+          default_permissions: CODEX_EXPLORE_PROFILE,
+          permissions: { [CODEX_EXPLORE_PROFILE]: codexPermissionProfiles({ protectedPaths: codexProtectedPaths() })[CODEX_EXPLORE_PROFILE] },
+        },
       }, 60_000));
+      checkActiveProfile(started, CODEX_EXPLORE_PROFILE);
       const threadId = object(started?.thread)?.id;
       if (typeof threadId !== 'string') throw new Error('Codex did not start a completion thread.');
       let text = '';
