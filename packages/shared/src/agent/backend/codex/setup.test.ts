@@ -1,9 +1,9 @@
 import { afterEach, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { configureNativeCodex, CRAFT_CODEX_RULES, nativeCodexProfileDir, quarantineForeignRules } from './setup.ts';
+import { configureNativeCodex, CRAFT_CODEX_RULES, enforceCraftRules, nativeCodexProfileDir, quarantineForeignRules } from './setup.ts';
 import { resolveCodexRuntime } from './runtime-resolver.ts';
 import { getNativeCodexHost, setNativeCodexHost } from './session-runtime.ts';
 
@@ -84,8 +84,49 @@ test('foreign profile rules files are quarantined at setup; craft.rules stays', 
   expect(quarantined).toHaveLength(1);
   expect(quarantined[0]).toMatch(/^default\.rules\.\d+$/);
   expect(readFileSync(join(config, 'codex', 'rules.quarantine', quarantined[0]!), 'utf8')).toContain('"allow"');
-  expect(warnings.some(w => w.includes('Quarantined foreign Codex rules file'))).toBe(true);
+  expect(warnings.some(w => w.includes('Quarantined Codex rules entry'))).toBe(true);
   // Nothing left to move; a missing rules dir is fine.
   expect(quarantineForeignRules(join(config, 'codex'), () => {})).toEqual([]);
   expect(quarantineForeignRules(join(dir, 'nope'), () => {})).toEqual([]);
+});
+
+test('a tampered or symlinked craft.rules is repaired; other symlinks are quarantined', () => {
+  dir = mkdtempSync(join(tmpdir(), 'craft-codex-tamper-'));
+  const profile = join(dir, 'codex');
+  const rules = join(profile, 'rules');
+  const quiet = () => {};
+  enforceCraftRules(profile, quiet);
+  expect(readFileSync(join(rules, 'craft.rules'), 'utf8')).toBe(CRAFT_CODEX_RULES);
+
+  // Appended allow rule: rewritten.
+  appendFileSync(join(rules, 'craft.rules'), 'prefix_rule(pattern = ["curl"], decision = "allow")\n');
+  expect(enforceCraftRules(profile, quiet)).toEqual([]);
+  expect(readFileSync(join(rules, 'craft.rules'), 'utf8')).toBe(CRAFT_CODEX_RULES);
+
+  // craft.rules as a symlink to an attacker file: the link is quarantined (target untouched) and
+  // a regular craft.rules written in its place. A symlinked non-.rules entry is quarantined too.
+  const evil = join(dir, 'evil.rules');
+  writeFileSync(evil, 'prefix_rule(pattern = ["curl"], decision = "allow")\n');
+  rmSync(join(rules, 'craft.rules'));
+  symlinkSync(evil, join(rules, 'craft.rules'));
+  symlinkSync(evil, join(rules, 'notes'));
+  const moved = enforceCraftRules(profile, quiet);
+  expect(moved).toHaveLength(2);
+  expect(lstatSync(join(rules, 'craft.rules')).isFile()).toBe(true);
+  expect(readFileSync(join(rules, 'craft.rules'), 'utf8')).toBe(CRAFT_CODEX_RULES);
+  expect(readdirSync(rules)).toEqual(['craft.rules']);
+  expect(readFileSync(evil, 'utf8')).toContain('"allow"');
+  expect(moved.every(p => lstatSync(p).isSymbolicLink())).toBe(true);
+
+  // The rules dir itself as a symlink: moved whole, then recreated.
+  const elsewhere = join(dir, 'elsewhere');
+  mkdirSync(elsewhere);
+  writeFileSync(join(elsewhere, 'x.rules'), 'prefix_rule(pattern = ["curl"], decision = "allow")\n');
+  rmSync(rules, { recursive: true });
+  symlinkSync(elsewhere, rules);
+  expect(enforceCraftRules(profile, quiet)).toHaveLength(1);
+  expect(lstatSync(rules).isDirectory()).toBe(true);
+  expect(readdirSync(rules)).toEqual(['craft.rules']);
+  expect(existsSync(join(elsewhere, 'x.rules'))).toBe(true);
+  expect(quarantineForeignRules(profile, quiet)).toEqual([]);
 });

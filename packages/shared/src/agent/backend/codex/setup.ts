@@ -1,5 +1,5 @@
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { basename, isAbsolute, join } from 'node:path';
 import { resolveCodexRuntime } from './runtime-resolver.ts';
 import {
   NATIVE_CODEX_SESSION_DISABLED_FEATURES, NATIVE_CODEX_SESSION_ENABLED_FEATURES, setNativeCodexHost, type NativeCodexHost,
@@ -42,6 +42,10 @@ prefix_rule(pattern = ["unlink"], decision = "prompt", justification = "Deletes 
 prefix_rule(pattern = ["rmdir"], decision = "prompt", justification = "Deletes directories")
 `;
 
+type Warn = (message: string) => void;
+const defaultWarn: Warn = m => console.warn(m);
+
+/** (Re)write craft.rules when missing or changed. Call after quarantineForeignRules (no symlinks left). */
 function installCraftRules(profileDir: string): void {
   const dir = join(profileDir, 'rules');
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -51,30 +55,57 @@ function installCraftRules(profileDir: string): void {
   }
 }
 
+function moveToQuarantine(profileDir: string, path: string, warn: Warn): string | undefined {
+  const quarantine = join(profileDir, 'rules.quarantine');
+  mkdirSync(quarantine, { recursive: true, mode: 0o700 });
+  const target = join(quarantine, `${basename(path)}.${Date.now()}`);
+  try {
+    renameSync(path, target); // moves a symlink itself, never its target
+    warn(`[native-codex] Quarantined Codex rules entry ${path} → ${target}`);
+    return target;
+  } catch (error) {
+    warn(`[native-codex] Could not quarantine ${path}: ${error instanceof Error ? error.message : error}`);
+    return undefined;
+  }
+}
+
 /**
- * Move every profile rules file other than craft.rules to `<profile>/rules.quarantine/<name>.<ms>`.
+ * Move every profile rules entry Craft did not write to `<profile>/rules.quarantine/<name>.<ms>`:
+ * any `*.rules` other than craft.rules, and any symlink or non-regular file (craft.rules included).
+ * A rules dir that is itself a symlink or not a directory is moved whole.
  * An `allow` rule skips both the approval and the sandbox, so Craft would never see the command.
  * Craft never answers with `acceptWithExecpolicyAmendment`, so no other rules file came from Craft.
- * Returns the quarantined paths. Runs at setup and before every session app-server start.
+ * Returns the quarantined paths.
  */
-export function quarantineForeignRules(profileDir: string, warn: (message: string) => void = m => console.warn(m)): string[] {
+export function quarantineForeignRules(profileDir: string, warn: Warn = defaultWarn): string[] {
   const dir = join(profileDir, 'rules');
-  let names: string[];
-  try { names = readdirSync(dir); } catch { return []; }
-  const moved: string[] = [];
-  for (const name of names) {
-    if (!name.endsWith('.rules') || name === 'craft.rules') continue;
-    const quarantine = join(profileDir, 'rules.quarantine');
-    mkdirSync(quarantine, { recursive: true, mode: 0o700 });
-    const target = join(quarantine, `${name}.${Date.now()}`);
-    try {
-      renameSync(join(dir, name), target);
-      moved.push(target);
-      warn(`[native-codex] Quarantined foreign Codex rules file ${join(dir, name)} → ${target}`);
-    } catch (error) {
-      warn(`[native-codex] Could not quarantine ${join(dir, name)}: ${error instanceof Error ? error.message : error}`);
-    }
+  let dirStat;
+  try { dirStat = lstatSync(dir); } catch { return []; }
+  if (!dirStat.isDirectory()) {
+    const moved = moveToQuarantine(profileDir, dir, warn);
+    return moved ? [moved] : [];
   }
+  const moved: string[] = [];
+  for (const name of readdirSync(dir)) {
+    const path = join(dir, name);
+    let entry;
+    try { entry = lstatSync(path); } catch { continue; }
+    const foreignRules = name.endsWith('.rules') && name !== 'craft.rules';
+    if (!foreignRules && entry.isFile()) continue;
+    if (!foreignRules && !name.endsWith('.rules') && !entry.isSymbolicLink()) continue;
+    const target = moveToQuarantine(profileDir, path, warn);
+    if (target) moved.push(target);
+  }
+  return moved;
+}
+
+/**
+ * Make the profile's rules exactly Craft's: quarantine anything else, then (re)write craft.rules.
+ * Runs at setup and before every session app-server start.
+ */
+export function enforceCraftRules(profileDir: string, warn: Warn = defaultWarn): string[] {
+  const moved = quarantineForeignRules(profileDir, warn);
+  installCraftRules(profileDir);
   return moved;
 }
 
@@ -110,8 +141,7 @@ export function configureNativeCodex(configDir: string, env: NodeJS.ProcessEnv =
   }
   mkdirSync(profileDir, { recursive: true, mode: 0o700 });
   chmodSync(profileDir, 0o700);
-  installCraftRules(profileDir);
-  quarantineForeignRules(profileDir);
+  enforceCraftRules(profileDir);
   const host: NativeCodexHost = {
     executable: runtime.executable,
     profileDir,

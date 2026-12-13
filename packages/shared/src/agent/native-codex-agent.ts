@@ -45,7 +45,7 @@ import { CRAFT_CALL_TOOL, CodexTurnEventMapper, fromCodexToolName, tokenTotals, 
 import { CRAFT_MCP_BRIDGE_PATH, CRAFT_MCP_SERVER_NAME, CraftCodexMcpServer, fromCraftMcpToolName, toCraftMcpToolName } from './backend/codex/mcp-server.ts';
 import { unwrapShellCommand } from './backend/codex/command-unwrap.ts';
 import { NATIVE_CODEX_MODEL_PREFIX, readNativeCodexUsage, startCodexSessionClient } from './backend/codex/session-client.ts';
-import { quarantineForeignRules } from './backend/codex/setup.ts';
+import { enforceCraftRules } from './backend/codex/setup.ts';
 import { codexRateLimitsToUsage, type ProviderUsage } from './provider-usage.ts';
 import { hasMediaModels } from '../media/service.ts';
 import { getNativeCodexHost } from './backend/codex/session-runtime.ts';
@@ -136,6 +136,9 @@ export function codexEffort(level: ThinkingLevel, supported?: readonly string[])
 type EnvProfile = 'restricted' | 'standard';
 const envProfileFor = (mode: PermissionMode): EnvProfile => (mode === 'safe' ? 'restricted' : 'standard');
 
+/** Runtime restarts allowed before turn/start when the mode keeps flipping between env profiles. */
+const MAX_RUNTIME_RESTARTS = 3;
+
 /** Mode rank: a mid-turn change to a lower rank denies prompts opened under the higher mode. */
 const MODE_RANK: Record<PermissionMode, number> = { safe: 0, ask: 1, guarded: 2, 'allow-all': 3 };
 
@@ -172,6 +175,22 @@ export function codexPolicy(mode: PermissionMode, roots: { plans?: string; data?
     sandboxPolicy: { type: 'workspaceWrite', writableRoots, networkAccess: true, excludeTmpdirEnvVar: true, excludeSlashTmp: true },
     approvalPolicy: 'untrusted',
   };
+}
+
+/** Short prompt note for a command approval's extra sandbox permissions (undefined if none). */
+export function describeAdditionalPermissions(raw: unknown): string | undefined {
+  const perms = object(raw);
+  if (!perms) return undefined;
+  const parts: string[] = [];
+  if (object(perms.network)?.enabled === true) parts.push('network access');
+  const fs = object(perms.fileSystem);
+  const list = (value: unknown) => (Array.isArray(value) ? value.filter((p): p is string => typeof p === 'string') : []);
+  const short = (paths: string[]) => paths.length > 3 ? `${paths.slice(0, 3).join(', ')} +${paths.length - 3} more` : paths.join(', ');
+  if (list(fs?.write).length) parts.push(`write access to ${short(list(fs?.write))}`);
+  if (list(fs?.read).length) parts.push(`read access to ${short(list(fs?.read))}`);
+  if (Array.isArray(fs?.entries) && fs.entries.length) parts.push(`${fs.entries.length} file-system sandbox entr${fs.entries.length === 1 ? 'y' : 'ies'}`);
+  if (parts.length === 0) return 'Also requests extra sandbox permissions';
+  return `Also requests ${parts.join('; ')}`;
 }
 
 function realPath(path: string): string {
@@ -317,7 +336,9 @@ export class NativeCodexAgent extends BaseAgent {
         : host;
       // Private TMPDIR (short path: unix sockets are limited to ~108 chars). It is a writable root in
       // Ask/Guarded, so /tmp itself never has to be.
-      quarantineForeignRules(host.profileDir, message => { this.debug(message); console.warn(message); });
+      // Profile rules are exactly Craft's at every start: foreign or symlinked rules are quarantined
+      // and craft.rules is rewritten if it was changed.
+      enforceCraftRules(host.profileDir, message => { this.debug(message); console.warn(message); });
       const tmpDir = mkdtempSync(join(tmpdir(), 'craft-codex-'));
       let client: CodexAppServerClient;
       try {
@@ -716,8 +737,15 @@ export class NativeCodexAgent extends BaseAgent {
     const level = options?.thinkingOverride ?? this._thinkingLevel;
     const effort = codexEffort(level, level === 'ultra' ? await this.effortsFor(client, this.modelSlug()) : undefined);
     if (active.stopped) return this.settle(active);
-    // The mode may have changed into or out of Explore while the thread loaded: match the env profile.
-    if (this.clientProfile !== envProfileFor(this.permissionManager.getPermissionMode()) || this.clientCwd !== this.runCwd()) {
+    // The mode may have changed into or out of Explore (or the cwd changed) while the runtime and
+    // thread loaded: restart until the runtime matches. The final mode read below and the turn/start
+    // write happen with no await in between.
+    for (let attempt = 0; ; attempt++) {
+      const live = this.permissionManager.getPermissionMode();
+      if (this.client === client && !client.isClosed && this.clientProfile === envProfileFor(live) && this.clientCwd === this.runCwd()) break;
+      if (attempt >= MAX_RUNTIME_RESTARTS) {
+        throw new Error('The permission mode kept changing while Codex started. Send the message again.');
+      }
       client = await this.ensureClient();
       threadId = (await this.ensureThread(client)).threadId;
       if (active.stopped) return this.settle(active);
@@ -1001,10 +1029,11 @@ export class NativeCodexAgent extends BaseAgent {
         const command = typeof params.command === 'string' ? params.command : '';
         // Craft judges the script inside `<shell> -lc '…'`; ambiguous input stays wrapped (and is
         // refused in Explore, shown in full in Ask).
+        const extra = describeAdditionalPermissions(params.additionalPermissions);
         const auth = await this.authorize('Bash', {
           command: unwrapShellCommand(command),
           ...(typeof params.reason === 'string' && { description: params.reason }),
-        }, { escalation: true });
+        }, { escalation: true, ...(extra && { promptNote: extra }) });
         return { decision: auth.ok ? 'accept' : 'decline' };
       }
       case 'item/fileChange/requestApproval': {
@@ -1091,7 +1120,17 @@ export class NativeCodexAgent extends BaseAgent {
   }
 
   /** Craft's pre-tool pipeline: mode rules, source activation, prerequisites, guarded check, prompts. */
-  private async authorize(toolName: string, input: Record<string, unknown>, options: { escalation: boolean }): Promise<Authorization> {
+  private async authorize(
+    toolName: string, input: Record<string, unknown>, options: { escalation: boolean; promptNote?: string }, depth = 0,
+  ): Promise<Authorization> {
+    // A decision made under a looser mode must not survive a switch to a stricter one while this
+    // call waited (source activation, the guarded check, the user's answer): decide again under the
+    // live mode. The rank can only drop a bounded number of times, so this terminates.
+    const startRank = MODE_RANK[this.permissionManager.getPermissionMode()];
+    const dropped = () => MODE_RANK[this.permissionManager.getPermissionMode()] < startRank;
+    const again = (): Promise<Authorization> => depth >= 4
+      ? Promise.resolve({ ok: false, reason: 'The permission mode changed while this action waited. Denied for safety.' })
+      : this.authorize(toolName, input, options, depth + 1);
     const sessionId = this.config.session?.id || this._sessionId;
     const rootPath = this.config.workspace.rootPath ?? this.workingDirectory;
     const rtkContext: RtkContext | undefined = getRtkEnabled()
@@ -1130,12 +1169,14 @@ export class NativeCodexAgent extends BaseAgent {
       } catch (error) {
         return { ok: false, reason: `Source "${sourceSlug}" could not be activated: ${error instanceof Error ? error.message : error}` };
       }
+      if (dropped()) return again();
       check = runPreToolUseChecks(buildInput());
       if (check.type === 'source_activation_needed') return { ok: false, reason: `Source "${sourceSlug}" is still not active.` };
     }
 
     if (needsGuardedModeCheck(check, { sessionId, toolName }, this.guardedModeCheck)) {
       check = await applyGuardedModeCheck(check, buildInput(), this.guardedModeCheck);
+      if (dropped()) return again();
     }
 
     switch (check.type) {
@@ -1158,7 +1199,7 @@ export class NativeCodexAgent extends BaseAgent {
             requestId,
             toolName,
             command: check.command,
-            description: check.description,
+            description: options.promptNote ? `${check.description} · ${options.promptNote}` : check.description,
             type: check.promptType,
             appName: check.appName,
             reason: check.reason,
@@ -1171,6 +1212,7 @@ export class NativeCodexAgent extends BaseAgent {
           });
         });
         if (!allowed) return { ok: false, reason: 'Permission denied by the user.' };
+        if (dropped()) return again();
         return { ok: true, input: check.modifiedInput && !options.escalation ? check.modifiedInput : input };
       }
       default:

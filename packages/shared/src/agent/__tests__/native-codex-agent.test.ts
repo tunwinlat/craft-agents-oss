@@ -7,7 +7,8 @@ import { CONFIG_DIR } from '../../config/paths.ts';
 import { cleanupModeState, setGuardedModeActiveResolver } from '../mode-manager.ts';
 import type { GuardedModeCall, GuardedModeCheck } from '../core/guarded-mode.ts';
 import { permissionsConfigCache } from '../permissions-config.ts';
-import { codexEffort, codexPolicy, NativeCodexAgent, setNativeCodexHost } from '../native-codex-agent.ts';
+import { codexEffort, codexPolicy, describeAdditionalPermissions, NativeCodexAgent, setNativeCodexHost } from '../native-codex-agent.ts';
+import { CRAFT_CODEX_RULES } from '../backend/codex/setup.ts';
 import { hasMediaModels } from '../../media/service.ts';
 import { getSessionDataPath, getSessionPath, getSessionPlansPath } from '../../sessions/storage.ts';
 import { collectEvents, createMockBackendConfig, createMockSession, createMockWorkspace } from './test-utils.ts';
@@ -797,6 +798,136 @@ test('AC2: Guarded escalations go through the guarded risk check (safe runs, ris
     for (const p of prompts) expect(p.description).toContain('Guarded mode (reaches other people or services)');
   } finally {
     setGuardedModeActiveResolver(null);
+    agent.destroy();
+  }
+});
+
+// ---------------------------------------------------------------------------------------------
+// Security review follow-ups
+// ---------------------------------------------------------------------------------------------
+
+function serverRequest(agent: NativeCodexAgent, method: string, params: Record<string, unknown>) {
+  return (agent as unknown as { handleServerRequest(m: string, p: unknown): Promise<any> })
+    .handleServerRequest(method, { threadId: THREAD, turnId: TURN, itemId: 'i', startedAtMs: 1, ...params });
+}
+
+test('a switch to a stricter mode while authorize() waits is decided again under the live mode', async () => {
+  const agent = agentFor();
+  let release!: (risky: boolean) => void;
+  let checking!: () => void;
+  const checkStarted = new Promise<void>(resolve => { checking = resolve; });
+  agent.guardedModeCheck = {
+    isActive: () => true,
+    check: () => new Promise(resolve => { checking(); release = risky => resolve({ risks: risky ? ['external'] : [] }); }),
+  } satisfies GuardedModeCheck;
+  setGuardedModeActiveResolver(() => true);
+  const prompts: string[] = [];
+  let answer!: (allowed: boolean) => void;
+  agent.onPermissionRequest = req => { prompts.push(req.requestId); answer = allowed => agent.respondToPermission(req.requestId, allowed); };
+  const approve = (command: string) => serverRequest(agent, 'item/commandExecution/requestApproval', { kind: 'command', environmentId: null, command: shellWrap(command) });
+  try {
+    // The guarded check resolves "safe" only after the user switched to Explore: declined.
+    agent.setPermissionMode('guarded');
+    const pending = approve('npm test');
+    await checkStarted;
+    agent.setPermissionMode('safe');
+    release(false);
+    expect(await pending).toEqual({ decision: 'decline' });
+    expect(prompts).toEqual([]);
+
+    // A prompt approved after a switch to Explore is decided again (and declined) under Explore.
+    agent.setPermissionMode('guarded');
+    const pushed = approve('git push origin main');
+    await waitFor(() => !!release);
+    release(true);
+    await waitFor(() => prompts.length === 1);
+    agent.setPermissionMode('safe');
+    answer(true);
+    expect(await pushed).toEqual({ decision: 'decline' });
+
+    // A switch to a looser mode does not reopen anything: Ask → Execute while the user decides.
+    agent.guardedModeCheck = null;
+    agent.setPermissionMode('ask');
+    const asked = approve('git push origin main');
+    await waitFor(() => prompts.length === 2);
+    agent.setPermissionMode('allow-all');
+    answer(false);
+    expect(await asked).toEqual({ decision: 'decline' });
+  } finally {
+    setGuardedModeActiveResolver(null);
+    agent.destroy();
+  }
+});
+
+test('an Explore turn never starts on a standard-env runtime, even when the mode flips during startup', async () => {
+  const saved = process.env.SSH_AUTH_SOCK;
+  process.env.SSH_AUTH_SOCK = '/run/user/1000/ssh-agent.sock';
+  const agent = agentFor();
+  const internals = agent as unknown as { ensureThread(client: unknown): Promise<unknown> };
+  const original = internals.ensureThread.bind(agent);
+  const flips: Array<'ask' | 'safe'> = ['ask', 'safe'];
+  internals.ensureThread = async (client: unknown) => {
+    const result = await original(client);
+    const next = flips.shift();
+    if (next) agent.setPermissionMode(next); // Explore → Ask → Explore while the runtime loads
+    return result;
+  };
+  agent.setPermissionMode('safe');
+  try {
+    await collectEvents(agent.chat('QUICK'));
+    const starts = clientStarts();
+    expect(starts.map(s => (s.env as string[]).includes('SSH_AUTH_SOCK'))).toEqual([false, true, false]);
+    const turns = messages().filter(m => m.method === 'turn/start');
+    expect(turns).toHaveLength(1);
+    expect(turns[0]!.params).toMatchObject({ sandboxPolicy: { type: 'readOnly', networkAccess: false }, approvalPolicy: 'untrusted' });
+    // The turn went to the last (restricted) runtime: it is the only one still running.
+    expect(messages().findLastIndex(m => Array.isArray(m.argv))).toBeLessThan(messages().findIndex(m => m.method === 'turn/start'));
+
+    // A mode that never settles fails the turn instead of running it on the wrong runtime.
+    let toggle = false;
+    internals.ensureThread = async (client: unknown) => {
+      const result = await original(client);
+      agent.setPermissionMode((toggle = !toggle) ? 'ask' : 'safe');
+      return result;
+    };
+    const events = await collectEvents(agent.chat('QUICK'));
+    expect(events.find(e => e.type === 'error')).toMatchObject({ message: expect.stringContaining('permission mode kept changing') });
+    expect(messages().filter(m => m.method === 'turn/start')).toHaveLength(1);
+  } finally {
+    if (saved === undefined) delete process.env.SSH_AUTH_SOCK;
+    else process.env.SSH_AUTH_SOCK = saved;
+    agent.destroy();
+  }
+});
+
+test('craft.rules is repaired at every app-server start', async () => {
+  mkdirSync(join(profile, 'rules'), { recursive: true });
+  writeFileSync(join(profile, 'rules', 'craft.rules'), CRAFT_CODEX_RULES + 'prefix_rule(pattern = ["curl"], decision = "allow")\n');
+  const agent = agentFor();
+  agent.setPermissionMode('ask');
+  try {
+    await collectEvents(agent.chat('QUICK'));
+    expect(readFileSync(join(profile, 'rules', 'craft.rules'), 'utf8')).toBe(CRAFT_CODEX_RULES);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('Ask prompts show the extra sandbox permissions a command requests', async () => {
+  const agent = agentFor();
+  const descriptions: string[] = [];
+  agent.onPermissionRequest = req => { descriptions.push(req.description); setTimeout(() => agent.respondToPermission(req.requestId, false), 0); };
+  agent.setPermissionMode('ask');
+  try {
+    await serverRequest(agent, 'item/commandExecution/requestApproval', {
+      kind: 'command', environmentId: null, command: shellWrap('git push origin main'),
+      additionalPermissions: { network: { enabled: true }, fileSystem: { read: null, write: ['/a', '/b', '/c', '/d'] } },
+    });
+    expect(descriptions).toHaveLength(1);
+    expect(descriptions[0]).toEndWith(' · Also requests network access; write access to /a, /b, /c +1 more');
+    expect(describeAdditionalPermissions(null)).toBeUndefined();
+    expect(describeAdditionalPermissions({ network: null, fileSystem: null })).toBe('Also requests extra sandbox permissions');
+  } finally {
     agent.destroy();
   }
 });
