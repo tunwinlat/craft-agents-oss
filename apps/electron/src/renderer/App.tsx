@@ -51,9 +51,11 @@ import {
   backgroundTasksAtomFamily,
   extractSessionMeta,
   windowWorkspaceIdAtom,
+  markSessionPrivateLockedAtom,
   type SessionMeta,
   type BackgroundTask,
 } from '@/atoms/sessions'
+import { isPrivateLockedError } from '@/atoms/private-sessions'
 import { sourcesAtom } from '@/atoms/sources'
 import { skillsAtom } from '@/atoms/skills'
 import {
@@ -545,7 +547,9 @@ export default function App() {
       void reconcilePermissionModeState(sessionId)
       return preservedStaleMessages ? 'preserved_stale_messages' : 'refreshed'
     } catch (err) {
-      console.error(`[App] Failed to refresh session ${sessionId}:`, err)
+      // Private and locked for this connection: show the locked view rather than retrying (#14)
+      if (isPrivateLockedError(err)) store.set(markSessionPrivateLockedAtom, sessionId)
+      else console.error(`[App] Failed to refresh session ${sessionId}:`, err)
       return 'failed'
     }
   }, [clearStreamingState, replaceLoadedSession, syncSessionOptionsFromSession, reconcilePermissionModeState, store])
@@ -1013,7 +1017,15 @@ export default function App() {
             }
             return window.electronAPI.getSessions().then(initializeSessions)
           })
-          .catch((error: unknown) => console.error('Failed to handle session_created event:', error))
+          .catch((error: unknown) => {
+            // A private session created while Private is locked for this connection: its messages
+            // are refused, so add it from the (redacted) session list instead (#14)
+            if (isPrivateLockedError(error)) {
+              void refreshSessionListMetadataFromServer({ removeMissing: false, reason: 'private-session-created' })
+              return
+            }
+            console.error('Failed to handle session_created event:', error)
+          })
         return
       }
 
@@ -1144,6 +1156,7 @@ export default function App() {
     trackSessionActivity,
     windowWorkspaceId,
     store,
+    refreshSessionListMetadataFromServer,
     updateSessionDirect,
     replaceLoadedSession,
     showSessionNotification,
@@ -1485,6 +1498,9 @@ export default function App() {
       })
     } catch (error) {
       console.error('Failed to send message:', error)
+      // Private and locked for this connection (e.g. the unlock expired): lock it here too, so
+      // the locked view and PIN prompt replace the chat (#14)
+      if (isPrivateLockedError(error)) store.set(markSessionPrivateLockedAtom, sessionId)
       updateSessionById(sessionId, (s) => ({
         isProcessing: false,
         messages: [
@@ -1498,7 +1514,7 @@ export default function App() {
         ]
       }))
     }
-  }, [sessionOptions, updateSessionById, skills, sources, windowWorkspaceId])
+  }, [sessionOptions, updateSessionById, skills, sources, windowWorkspaceId, store])
 
   /**
    * Unified handler for all session option changes.

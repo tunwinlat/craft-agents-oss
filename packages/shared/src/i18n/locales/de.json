@@ -1136,6 +1136,7 @@
   "session.noSessionsYet": "Noch keine Sitzungen",
   "session.noSessionsYetDesc": "Sitzungen mit Ihrem Agent erscheinen hier. Starten Sie eine, um loszulegen.",
   "session.otherConversations": "Andere Unterhaltungen",
+  "session.privateTitle": "Private Sitzung",
   "session.readGroup": "Gelesen ({{count}})",
   "session.renameSession": "Sitzung umbenennen",
   "session.results": "{{count}} Ergebnisse",

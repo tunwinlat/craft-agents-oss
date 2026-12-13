@@ -1136,6 +1136,7 @@
   "session.noSessionsYet": "暂无会话",
   "session.noSessionsYetDesc": "与智能体的会话将显示在这里。开始一个吧。",
   "session.otherConversations": "其他对话",
+  "session.privateTitle": "私密会话",
   "session.readGroup": "已读 ({{count}})",
   "session.renameSession": "重命名会话",
   "session.results": "{{count}} 个结果",

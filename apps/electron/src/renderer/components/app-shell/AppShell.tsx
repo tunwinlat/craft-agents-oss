@@ -81,7 +81,7 @@ import { PanelLeftRounded } from "../icons/PanelLeftRounded"
 import { SessionFilterMenu } from "./SessionFilterMenu"
 import { ShellResizeHandle } from "./ShellResizeHandle"
 import { useSession } from "@/hooks/useSession"
-import { ensureSessionMessagesLoadedAtom } from "@/atoms/sessions"
+import { ensureSessionMessagesLoadedAtom, redactLockedPrivateSessionsAtom, refreshPrivateSessionsAfterUnlockAtom } from "@/atoms/sessions"
 import { AppShellProvider, WORKSPACE_SETTINGS_CHANGED_EVENT, type AppShellContextType } from "@/context/AppShellContext"
 import { EscapeInterruptProvider, useEscapeInterrupt } from "@/context/EscapeInterruptContext"
 import { useTheme } from "@/context/ThemeContext"
@@ -93,7 +93,7 @@ import { getSessionTitle } from "@/utils/session"
 import { useSetAtom } from "jotai"
 import type { Session, Workspace, FileAttachment, PermissionRequest, LoadedSource, LoadedSkill, PermissionMode, SourceFilter, AutomationFilter } from "../../../shared/types"
 import { sessionMetaMapAtom, sendToWorkspaceAtom, type SessionMeta } from "@/atoms/sessions"
-import { privateEnabledWorkspacesAtom, privatePinPromptAtom, privateUnlockedWorkspacesAtom } from "@/atoms/private-sessions"
+import { privateEnabledWorkspacesAtom, privatePinPromptAtom, privateUnlockedWorkspacesAtom, relockedWorkspaces } from "@/atoms/private-sessions"
 import { compactLayoutAtom } from "@/atoms/layout"
 import { PrivatePinDialog } from "@/components/private/PrivatePinDialog"
 import { inPrimaryFilter, isPrivateSession, isAutomationRun } from "@/utils/session-buckets"
@@ -1616,6 +1616,37 @@ function AppShellContent({
       privatePromptDismissedRef.current = false
     }
   }, [sessionFilter?.kind, setPrivateUnlocked])
+
+  // Whenever a workspace leaves the unlocked set (leaving the Private list, or the server answering
+  // PRIVATE_LOCKED), lock it on the server for this connection too and drop private session names
+  // and messages from memory (#14). Watching the atom covers every place that relocks.
+  const redactLockedPrivateSessions = useSetAtom(redactLockedPrivateSessionsAtom)
+  const previousPrivateUnlockedRef = useRef(privateUnlocked)
+  useEffect(() => {
+    const previous = previousPrivateUnlockedRef.current
+    previousPrivateUnlockedRef.current = privateUnlocked
+    const relocked = relockedWorkspaces(previous, privateUnlocked)
+    if (relocked.length === 0) return
+    redactLockedPrivateSessions()
+    for (const workspaceId of relocked) {
+      window.electronAPI.lockPrivateSessions(workspaceId).catch((error: unknown) => {
+        console.error('[AppShell] Failed to lock Private sessions on the server:', error)
+      })
+    }
+  }, [privateUnlocked, redactLockedPrivateSessions])
+
+  // After the PIN is accepted, refetch private sessions: the server only sent their names to this
+  // connection once it was unlocked (#14)
+  const refreshPrivateSessionsAfterUnlock = useSetAtom(refreshPrivateSessionsAfterUnlockAtom)
+  const handlePrivateUnlocked = useCallback((workspaceId: string) => {
+    refreshPrivateSessionsAfterUnlock(workspaceId)
+      .then((complete) => {
+        if (!complete) console.warn('[AppShell] Private sessions still redacted after unlock (server lock state out of sync?)')
+      })
+      .catch((error: unknown) => {
+        console.error('[AppShell] Failed to refresh Private sessions after unlock:', error)
+      })
+  }, [refreshPrivateSessionsAfterUnlock])
 
   // Arriving at the Private list while locked (reload, link, back button): ask for the PIN, or
   // leave when Private sessions are off
@@ -3144,6 +3175,7 @@ function AppShellContent({
             const prompt = privatePinPrompt
             setPrivateUnlocked(prev => new Set(prev).add(prompt.workspaceId))
             setPrivatePinPrompt(null)
+            handlePrivateUnlocked(prompt.workspaceId)
             prompt.onUnlocked?.()
           }}
         />

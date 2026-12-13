@@ -1136,6 +1136,7 @@
   "session.noSessionsYet": "セッションはまだありません",
   "session.noSessionsYetDesc": "Agentとのセッションがここに表示されます。開始して始めましょう。",
   "session.otherConversations": "その他の会話",
+  "session.privateTitle": "プライベートセッション",
   "session.readGroup": "既読 ({{count}})",
   "session.renameSession": "セッションの名前を変更",
   "session.results": "{{count}}件の結果",
