@@ -21,6 +21,7 @@ import {
   buildLogoutCookie,
 } from './auth'
 import { parseTrustedProxies, resolveClientKey } from './client-ip'
+import { BodyTooLargeError, WEBUI_MAX_BODY_BYTES, readBodyTextWithLimit } from './body-limit'
 import { generateCallbackPage } from '@craft-agent/shared/auth'
 import type { PlatformServices } from '../runtime/platform'
 import type { IOAuthFlowStore } from '../handlers/oauth-flow-store-interface'
@@ -258,11 +259,16 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
       }
 
       // Read and validate the body before any accounting: a slow or never-ending body must not
-      // hold a rate-limit slot, and a malformed request is not a password guess.
+      // hold a rate-limit slot, and a malformed request is not a password guess. The read is
+      // capped (413) so an oversized body is never buffered; the Node adapter enforces the same
+      // cap for every route, this covers the standalone Bun server and other embedders.
       let body: { password?: unknown } | null
       try {
-        body = await req.json() as { password?: unknown } | null
-      } catch {
+        body = JSON.parse(await readBodyTextWithLimit(req, WEBUI_MAX_BODY_BYTES)) as { password?: unknown } | null
+      } catch (error) {
+        if (error instanceof BodyTooLargeError) {
+          return Response.json({ error: `Request body too large (limit ${error.limit} bytes)` }, { status: 413 })
+        }
         return Response.json({ error: 'Invalid request body' }, { status: 400 })
       }
 
@@ -467,6 +473,8 @@ export async function startWebuiHttpServer(
 
   const server = Bun.serve({
     port,
+    // Same general cap as the Node adapter: no Web UI route takes a large body.
+    maxRequestBodySize: WEBUI_MAX_BODY_BYTES,
     fetch: (req, srv) => handler.fetch(req, { remoteAddress: srv.requestIP(req)?.address ?? null }),
   })
 
