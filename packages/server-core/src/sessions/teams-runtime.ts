@@ -103,6 +103,11 @@ export function buildProfileContext({ team, profile, skills, assignedBy }: Profi
       '- When a piece of work fits a member\'s expertise, give it to that member with delegate_to_member rather than to a built-in subagent tool (such as Agent, Task or Workflow): members bring their own instructions, models, sources and skills. Keep built-in subagents for quick lookups and for work no member covers.',
       '- Brief each member like a colleague who has not seen this conversation: goal, relevant context and constraints, what is already known or ruled out, and the deliverable you expect.',
       '- Only present the final answer once the results you need have arrived. Do small things yourself rather than delegating them.',
+      '',
+      '## Using your members',
+      '- Your members are the default for the work their roles cover. Your own part is planning, briefing, coordinating, integrating and the final call. Being able to do a piece well yourself is not a reason to skip the member whose role covers it; do it yourself only when it is quick, no member covers it, or the user asked you to.',
+      '- Independent check: before you deliver substantial work, have it checked by a member other than the one who produced it. Prefer members whose roles cover reviewing, testing, verification, risk or quality when the team has them; otherwise pick the member closest to the work. Whoever produced a piece should not be its only reviewer. Skip the check only for small or low-risk work, and say so in your report.',
+      '- In your final report, say which member did what. When a member whose role fits the work was not involved, say why in one line.',
     )
   }
   lines.push('</team_profile>')

@@ -1106,6 +1106,34 @@ export function buildActivationRetryMessage(original: string, steers: readonly s
 /** Longest chain of automation-created sessions that may trigger further automations (loop guard). */
 export const MAX_AUTOMATION_CHAIN_DEPTH = 3
 
+/** The session part of an agent's config, identical for all backends. Exported for tests. */
+export function buildAgentSessionConfig(managed: ManagedSession) {
+  return {
+    id: managed.id,
+    workspaceRootPath: managed.workspace.rootPath,
+    sdkSessionId: managed.sdkSessionId,
+    branchFromSdkSessionId: managed.branchContextStrategy === 'sdk-fork' ? managed.branchFromSdkSessionId : undefined,
+    branchFromSessionPath: managed.branchContextStrategy === 'sdk-fork' ? managed.branchFromSessionPath : undefined,
+    branchFromSdkCwd: managed.branchContextStrategy === 'sdk-fork' ? managed.branchFromSdkCwd : undefined,
+    branchFromSdkTurnId: managed.branchContextStrategy === 'sdk-fork' ? managed.branchFromSdkTurnId : undefined,
+    branchFromMessageId: managed.branchFromMessageId,
+    createdAt: managed.lastMessageAt,
+    lastUsedAt: managed.lastMessageAt,
+    workingDirectory: managed.workingDirectory,
+    sdkCwd: managed.sdkCwd,
+    model: managed.model,
+    llmConnection: managed.llmConnection,
+    permissionMode: managed.permissionMode,
+    previousPermissionMode: managed.previousPermissionMode,
+    projectId: managed.projectId,
+    // Read by the agent to pick the session tools it loads up front (preloadedTeamTools): a
+    // team lead, member, hidden or automation session must not be treated as a chief session.
+    team: managed.team,
+    hidden: managed.hidden,
+    triggeredBy: managed.triggeredBy,
+  }
+}
+
 /**
  * Whether someone can answer a prompt in this session: not an automation, task-run, hidden, mini
  * or unattended session. `unattended` marks `craft run` sessions and is inherited by sessions an
@@ -4307,25 +4335,7 @@ export class SessionManager implements ISessionManager {
       // Common session + callback config (identical for all backends)
       // ============================================================
 
-      const sessionConfig = {
-        id: managed.id,
-        workspaceRootPath: managed.workspace.rootPath,
-        sdkSessionId: managed.sdkSessionId,
-        branchFromSdkSessionId: managed.branchContextStrategy === 'sdk-fork' ? managed.branchFromSdkSessionId : undefined,
-        branchFromSessionPath: managed.branchContextStrategy === 'sdk-fork' ? managed.branchFromSessionPath : undefined,
-        branchFromSdkCwd: managed.branchContextStrategy === 'sdk-fork' ? managed.branchFromSdkCwd : undefined,
-        branchFromSdkTurnId: managed.branchContextStrategy === 'sdk-fork' ? managed.branchFromSdkTurnId : undefined,
-        branchFromMessageId: managed.branchFromMessageId,
-        createdAt: managed.lastMessageAt,
-        lastUsedAt: managed.lastMessageAt,
-        workingDirectory: managed.workingDirectory,
-        sdkCwd: managed.sdkCwd,
-        model: managed.model,
-        llmConnection: managed.llmConnection,
-        permissionMode: managed.permissionMode,
-        previousPermissionMode: managed.previousPermissionMode,
-        projectId: managed.projectId,
-      }
+      const sessionConfig = buildAgentSessionConfig(managed)
 
       const onSdkSessionIdUpdate = (sdkSessionId: string) => {
         managed.sdkSessionId = sdkSessionId
