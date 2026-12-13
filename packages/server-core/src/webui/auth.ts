@@ -7,7 +7,25 @@
  * - Rate limiting: per-IP brute-force protection on /api/auth
  */
 
+import { hkdfSync } from 'node:crypto'
 import { SignJWT, jwtVerify } from 'jose'
+
+// ---------------------------------------------------------------------------
+// Session signing secret
+// ---------------------------------------------------------------------------
+
+const SESSION_SECRET_HKDF_INFO = 'craft-agent/webui-session-jwt/v1'
+
+/**
+ * The secret that signs Web UI session cookies, distinct from the RPC bearer token: an explicit
+ * secret when one is configured, otherwise one derived from the server token with HKDF-SHA256.
+ * The derivation is one-way, so the signing key never doubles as a credential, and it is stable,
+ * so sessions survive a restart for as long as the token is unchanged.
+ */
+export function deriveWebuiSessionSecret(serverToken: string, explicitSecret?: string): string {
+  if (explicitSecret) return explicitSecret
+  return Buffer.from(hkdfSync('sha256', serverToken, '', SESSION_SECRET_HKDF_INFO, 32)).toString('hex')
+}
 
 // ---------------------------------------------------------------------------
 // JWT helpers (via jose library)

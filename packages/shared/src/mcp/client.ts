@@ -8,6 +8,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import type { RequestOptions } from '@modelcontextprotocol/sdk/shared/protocol.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
+import { CRAFT_SERVER_SECRET_ENV_KEYS } from '../config/server-secrets.ts';
 import type {
   GetPromptResult,
   ListPromptsResult,
@@ -49,10 +50,13 @@ export type McpClientConfig = HttpMcpClientConfig | StdioMcpClientConfig;
  * NOTE: This list is duplicated in packages/session-tools-core/src/handlers/transform-data.ts (BLOCKED_ENV_VARS).
  * If you add a new entry here, update it there too.
  */
-const BLOCKED_ENV_VARS = [
+const BLOCKED_ENV_VARS: string[] = [
   // Craft Agent auth (set by the app itself)
   'ANTHROPIC_API_KEY',
   'CLAUDE_CODE_OAUTH_TOKEN',
+
+  // Craft server secrets (RPC token, Web UI password/session secret)
+  ...CRAFT_SERVER_SECRET_ENV_KEYS,
 
   // AWS credentials
   'AWS_ACCESS_KEY_ID',

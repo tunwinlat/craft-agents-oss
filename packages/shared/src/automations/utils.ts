@@ -10,6 +10,7 @@ import type { BaseEventPayload } from './event-bus.ts';
 import type { AutomationEvent, AutomationMatcher, PromptReferences, AgentEvent, SdkAutomationInput } from './types.ts';
 import { matchesCron } from './cron-matcher.ts';
 import { evaluateConditions } from './conditions.ts';
+import { CRAFT_SERVER_SECRET_ENV_KEYS } from '../config/server-secrets.ts';
 
 // ============================================================================
 // String Utilities
@@ -334,11 +335,14 @@ function applyPlatformAndCraftEnv(env: Record<string, string>): void {
   }
 
   for (const [key, value] of Object.entries(process.env)) {
-    if (key.startsWith('CRAFT_') && value !== undefined) {
+    if (key.startsWith('CRAFT_') && value !== undefined && !SERVER_SECRET_KEYS.has(key)) {
       env[key] = value;
     }
   }
 }
+
+/** Craft server secrets are CRAFT_* too, but never reach a script. */
+const SERVER_SECRET_KEYS: ReadonlySet<string> = new Set(CRAFT_SERVER_SECRET_ENV_KEYS);
 
 function applyWorkspaceAndPageEnv(env: Record<string, string>, options: ScriptEnvOptions): void {
   env.CRAFT_WORKSPACE_PATH = options.workspaceRootPath;
@@ -378,8 +382,9 @@ export function buildBaseScriptEnv(options: ScriptEnvOptions): Record<string, st
  *   CRAFT_PAGE_DIR / CRAFT_PAGE_DATA_DIR
  * - a documented minimal set of non-secret platform essentials (HOME etc.)
  *
- * Notably absent: PATH (runtimes are spawned by absolute path) and every
- * non-CRAFT credential (ANTHROPIC_API_KEY, GITHUB_TOKEN, ...).
+ * Notably absent: PATH (runtimes are spawned by absolute path), every
+ * non-CRAFT credential (ANTHROPIC_API_KEY, GITHUB_TOKEN, ...) and the Craft
+ * server secrets (CRAFT_SERVER_TOKEN, CRAFT_WEBUI_PASSWORD, ...).
  */
 export function buildScriptEnv(
   event: AutomationEvent,

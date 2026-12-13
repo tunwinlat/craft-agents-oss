@@ -16,6 +16,9 @@ const original = {
   CLAUDE_CODE_USE_POWERSHELL_TOOL: process.env.CLAUDE_CODE_USE_POWERSHELL_TOOL,
   ENABLE_TOOL_SEARCH: process.env.ENABLE_TOOL_SEARCH,
   CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK: process.env.CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK,
+  CRAFT_SERVER_TOKEN: process.env.CRAFT_SERVER_TOKEN,
+  CRAFT_WEBUI_PASSWORD: process.env.CRAFT_WEBUI_PASSWORD,
+  CRAFT_WEBUI_SESSION_SECRET: process.env.CRAFT_WEBUI_SESSION_SECRET,
 };
 
 afterEach(() => {
@@ -26,6 +29,23 @@ afterEach(() => {
 });
 
 describe('buildClaudeSubprocessEnv', () => {
+  // The CLI's Bash tool runs with this environment.
+  it('never passes on Craft server secrets', () => {
+    process.env.CRAFT_SERVER_TOKEN = 'server-token';
+    process.env.CRAFT_WEBUI_PASSWORD = 'webui-password';
+    process.env.CRAFT_WEBUI_SESSION_SECRET = 'session-secret';
+
+    for (const env of [
+      buildClaudeSubprocessEnv(),
+      buildClaudeSubprocessEnv({ CRAFT_SERVER_TOKEN: 'override-token' }, { ANTHROPIC_API_KEY: 'sk-connection' }),
+    ]) {
+      expect(env.CRAFT_SERVER_TOKEN).toBeUndefined();
+      expect(env.CRAFT_WEBUI_PASSWORD).toBeUndefined();
+      expect(env.CRAFT_WEBUI_SESSION_SECRET).toBeUndefined();
+      expect(env.PATH).toBe(process.env.PATH);
+    }
+  });
+
   it('keeps the task-tracking tools available on every model (SDK 0.3.268 default change)', () => {
     delete process.env.CLAUDE_CODE_ENABLE_TODO_TOOLS;
     expect(buildClaudeSubprocessEnv().CLAUDE_CODE_ENABLE_TODO_TOOLS).toBe('1');

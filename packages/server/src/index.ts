@@ -18,11 +18,17 @@
  *   CRAFT_VERSION              — app version (default: 0.0.0-dev)
  *   CRAFT_DEBUG                — 'true' for debug logging
  *   CRAFT_WEBUI_DIR            — path to built web UI assets (enables web UI on RPC port)
- *   CRAFT_WEBUI_PASSWORD       — optional shorter password for web login (falls back to CRAFT_SERVER_TOKEN)
+ *   CRAFT_WEBUI_PASSWORD       — password for web login, separate from the token (falls back to CRAFT_SERVER_TOKEN)
+ *   CRAFT_WEBUI_SESSION_SECRET — optional secret for signing web session cookies (default: derived from the token)
  *   CRAFT_WEBUI_SECURE_COOKIE  — optional true/false override for the session cookie Secure flag
  *   CRAFT_WEBUI_WS_URL         — optional browser-facing ws:// or wss:// URL returned by /api/config
  *   CRAFT_MESSAGING_WA_WORKER  — absolute path to worker.cjs (default: packages/messaging-whatsapp-worker/dist/worker.cjs)
  *   CRAFT_MESSAGING_NODE_BIN   — Node binary used to spawn the WhatsApp worker (default: node)
+ *
+ * CRAFT_SERVER_TOKEN, CRAFT_WEBUI_PASSWORD and CRAFT_WEBUI_SESSION_SECRET are read once at startup
+ * and removed from process.env, so agents, MCP servers and scripts started by the server never
+ * inherit them. Each can also come from a file (`<NAME>_FILE`) or a systemd credential of the same
+ * name (`LoadCredential=`), which keeps it out of the process environment entirely.
  */
 
 import { dirname, isAbsolute, join } from 'node:path'
@@ -31,10 +37,10 @@ import { version as packageVersion } from '../package.json'
 import { enableDebug } from '@craft-agent/shared/utils/debug'
 import { setPowerShellValidatorRoot } from '@craft-agent/shared/agent'
 import { bootstrapServer, startHealthHttpServer, generateServerToken } from '@craft-agent/server-core/bootstrap'
-import { validateSession, createWebuiHandler, nodeHttpAdapter, prepareNativeCodexConnection } from '@craft-agent/server-core/webui'
+import { validateSession, createWebuiHandler, nodeHttpAdapter, prepareNativeCodexConnection, deriveWebuiSessionSecret } from '@craft-agent/server-core/webui'
 import type { WebuiHandler } from '@craft-agent/server-core/webui'
 import { getCredentialManager } from '@craft-agent/shared/credentials'
-import { getWorkspaces, loadStoredConfig, saveConfig } from '@craft-agent/shared/config'
+import { getWorkspaces, loadStoredConfig, saveConfig, takeCraftServerSecretsFromEnv } from '@craft-agent/shared/config'
 import { nativeCodexProfileDir } from '@craft-agent/shared/agent/codex'
 import { CONFIG_DIR } from '@craft-agent/shared/config/paths'
 import { createMessagingBootstrap, type MessagingBootstrapHandle } from '@craft-agent/messaging-gateway'
@@ -50,6 +56,10 @@ import { SessionManager, setSessionPlatform, setSessionRuntimeHooks } from '@cra
 import { initModelRefreshService, setFetcherPlatform } from '@craft-agent/server-core/model-fetchers'
 import { setSearchPlatform, setImageProcessor } from '@craft-agent/server-core/services'
 import type { HandlerDeps } from '@craft-agent/server-core/handlers'
+
+// Take the secrets out of process.env before anything can start a subprocess: agents run shell
+// commands, and every process the server starts would otherwise inherit them.
+const serverSecrets = takeCraftServerSecretsFromEnv()
 
 process.env.CRAFT_IS_PACKAGED ??= 'false'
 
@@ -132,7 +142,12 @@ const webuiDir = process.env.CRAFT_WEBUI_DIR || undefined
 const webuiEnabled = webuiDir && existsSync(webuiDir)
 const webuiSecureCookies = parseOptionalBooleanEnv('CRAFT_WEBUI_SECURE_COOKIE', process.env.CRAFT_WEBUI_SECURE_COOKIE)
 const webuiWsUrl = parseOptionalWebSocketUrl('CRAFT_WEBUI_WS_URL', process.env.CRAFT_WEBUI_WS_URL)
-const serverToken = process.env.CRAFT_SERVER_TOKEN
+const serverToken = serverSecrets.CRAFT_SERVER_TOKEN
+const webuiPassword = serverSecrets.CRAFT_WEBUI_PASSWORD
+// Session cookies are signed with their own key, never the RPC bearer token itself.
+const webuiSessionSecret = serverToken
+  ? deriveWebuiSessionSecret(serverToken, serverSecrets.CRAFT_WEBUI_SESSION_SECRET)
+  : undefined
 
 // ---------------------------------------------------------------------------
 // Create WebUI handler early so it can be embedded in the WsRpcServer.
@@ -147,14 +162,17 @@ let webuiNodeHandler: ReturnType<typeof nodeHttpAdapter> | undefined
 // after bootstrap completes, but the handler captures the closure.
 let healthCheckFn: (() => { status: string }) | null = null
 
-if (webuiEnabled && serverToken) {
+if (webuiEnabled && serverToken && webuiSessionSecret) {
+  if (!webuiPassword) {
+    console.warn('[server] CRAFT_WEBUI_PASSWORD is not set; the Web UI login accepts the server token. Set a separate password.')
+  }
   const rpcPort = parseInt(process.env.CRAFT_RPC_PORT ?? '9100', 10)
   const rpcProtocol = tls ? 'wss' as const : 'ws' as const
 
   webuiHandler = createWebuiHandler({
     webuiDir: webuiDir!,
-    secret: serverToken,
-    password: process.env.CRAFT_WEBUI_PASSWORD || undefined,
+    secret: webuiSessionSecret,
+    password: webuiPassword ?? serverToken,
     secureCookies: webuiSecureCookies,
     publicWsUrl: webuiWsUrl,
     wsProtocol: rpcProtocol,
@@ -185,10 +203,11 @@ const instance = await (async () => {
       bundledAssetsRoot,
       serverVersion: process.env.CRAFT_VERSION ?? packageVersion,
       tls,
+      serverToken,
       // When web UI is enabled, accept JWT session cookies on WebSocket upgrade
-      validateSessionCookie: webuiEnabled && serverToken
+      validateSessionCookie: webuiEnabled && webuiSessionSecret
         ? async (cookieHeader) => {
-            const session = await validateSession(cookieHeader, serverToken)
+            const session = await validateSession(cookieHeader, webuiSessionSecret)
             return session !== null
           }
         : undefined,

@@ -184,13 +184,35 @@ In thin-client mode, the desktop app renders the UI but all session logic, tool 
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `CRAFT_SERVER_TOKEN` | Yes | — | Bearer token for client authentication |
+| `CRAFT_SERVER_TOKEN` | Yes¹ | — | Bearer token for client authentication |
+| `CRAFT_SERVER_TOKEN_FILE` | No | — | Read the token from this file instead (recommended, see below) |
+| `CRAFT_WEBUI_PASSWORD` | No | the token | Web UI login password; set one separate from the token. Also `CRAFT_WEBUI_PASSWORD_FILE` |
+| `CRAFT_WEBUI_SESSION_SECRET` | No | derived from the token | Key that signs Web UI session cookies. Also `CRAFT_WEBUI_SESSION_SECRET_FILE` |
 | `CRAFT_RPC_HOST` | No | `127.0.0.1` | Bind address (`0.0.0.0` for remote access) |
 | `CRAFT_RPC_PORT` | No | `9100` | Bind port |
 | `CRAFT_RPC_TLS_CERT` | No | — | Path to PEM certificate file (enables `wss://`) |
 | `CRAFT_RPC_TLS_KEY` | No | — | Path to PEM private key file (required with cert) |
 | `CRAFT_RPC_TLS_CA` | No | — | Path to PEM CA chain file (optional, for client cert verification) |
 | `CRAFT_DEBUG` | No | `false` | Enable debug logging |
+
+¹ Or `CRAFT_SERVER_TOKEN_FILE`, or a systemd credential named `CRAFT_SERVER_TOKEN`.
+
+### Keeping the Token Away from Agents
+
+Agents run shell commands, so anything in their environment a prompt-injected page or file can make them print. The server reads `CRAFT_SERVER_TOKEN`, `CRAFT_WEBUI_PASSWORD` and `CRAFT_WEBUI_SESSION_SECRET` once at startup, removes them from its environment, and never passes them to agents, MCP servers or scripts. Web UI session cookies are signed with a key derived from the token (HKDF), never with the token itself.
+
+A variable the OS put in the server's environment still stays in that process's original environment block, so for a managed deployment supply the secrets from files instead:
+
+```ini
+# systemd: the token never enters the process environment
+[Service]
+LoadCredential=CRAFT_SERVER_TOKEN:/etc/craft-agents/server-token
+LoadCredential=CRAFT_WEBUI_PASSWORD:/etc/craft-agents/webui-password
+```
+
+or `CRAFT_SERVER_TOKEN_FILE=/run/secrets/craft-server-token` (Docker secrets and the like). Set a `CRAFT_WEBUI_PASSWORD` separate from the token so a leaked login password is not also the RPC bearer token.
+
+> **Upgrading from an earlier version:** agents could read `CRAFT_SERVER_TOKEN` (and `CRAFT_WEBUI_PASSWORD`) from their environment. Rotate both after upgrading (`bun run packages/server/src/index.ts --generate-token`). Existing Web UI sessions end on upgrade, because cookies are now signed with a derived key; sign in again.
 
 ### TLS (Recommended for Remote Access)
 

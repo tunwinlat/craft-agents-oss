@@ -5,7 +5,10 @@
 import { afterEach, describe, expect, it } from 'bun:test'
 import { buildPiSubprocessEnv } from '../pi-agent.ts'
 
-const KEYS = ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'AWS_ACCESS_KEY_ID', 'OPENAI_API_KEY']
+const KEYS = [
+  'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'AWS_ACCESS_KEY_ID', 'OPENAI_API_KEY',
+  'CRAFT_SERVER_TOKEN', 'CRAFT_WEBUI_PASSWORD', 'CRAFT_WEBUI_SESSION_SECRET',
+]
 // What the app started with (the test runner's environment, read when the modules loaded).
 const startup = Object.fromEntries(KEYS.map((key) => [key, process.env[key]]))
 
@@ -44,5 +47,21 @@ describe('buildPiSubprocessEnv', () => {
     // A Bedrock connection's own IAM keys go in after the reset.
     expect(env.AWS_ACCESS_KEY_ID).toBe('AKIA_BEDROCK_CONNECTION')
     expect(env.CRAFT_SESSION_DIR).toBe('/ws/sessions/s1')
+  })
+
+  it('never passes on Craft server secrets', () => {
+    process.env.CRAFT_SERVER_TOKEN = 'server-token'
+    process.env.CRAFT_WEBUI_PASSWORD = 'webui-password'
+    process.env.CRAFT_WEBUI_SESSION_SECRET = 'session-secret'
+
+    const env = buildPiSubprocessEnv({
+      envOverrides: { CRAFT_SERVER_TOKEN: 'override-token', CRAFT_WORKSPACE_PATH: '/ws' },
+      awsEnv: {},
+    })
+
+    expect(env.CRAFT_SERVER_TOKEN).toBeUndefined()
+    expect(env.CRAFT_WEBUI_PASSWORD).toBeUndefined()
+    expect(env.CRAFT_WEBUI_SESSION_SECRET).toBeUndefined()
+    expect(env.CRAFT_WORKSPACE_PATH).toBe('/ws')
   })
 })
