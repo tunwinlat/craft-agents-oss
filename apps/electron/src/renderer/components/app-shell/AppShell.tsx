@@ -94,6 +94,7 @@ import { useSetAtom } from "jotai"
 import type { Session, Workspace, FileAttachment, PermissionRequest, LoadedSource, LoadedSkill, PermissionMode, SourceFilter, AutomationFilter } from "../../../shared/types"
 import { sessionMetaMapAtom, sendToWorkspaceAtom, type SessionMeta } from "@/atoms/sessions"
 import { privateEnabledWorkspacesAtom, privatePinPromptAtom, privateUnlockedWorkspacesAtom, relockedWorkspaces } from "@/atoms/private-sessions"
+import { privateArrivalAction, privateEnabledFor, type LoadedPrivateEnabled } from "@/lib/private-navigation"
 import { compactLayoutAtom } from "@/atoms/layout"
 import { PrivatePinDialog } from "@/components/private/PrivatePinDialog"
 import { inPrimaryFilter, isPrivateSession, isAutomationRun } from "@/utils/session-buckets"
@@ -615,11 +616,15 @@ function AppShellContent({
   // Sources state (workspace-scoped)
   const [sources, setSources] = React.useState<LoadedSource[]>([])
   const [chatStarters, setChatStarters] = React.useState<Array<{ label: string; prompt: string }> | undefined>(undefined)
-  // Private sessions are on for the active workspace (a PIN is set); session menus read the atom
-  const [privateEnabled, setPrivateEnabled] = React.useState(false)
+  // Private sessions are on for the active workspace (a PIN is set); session menus read the atom.
+  // Three-state: `undefined` until the active workspace's settings load, so a reload or link to the
+  // Private list isn't bounced before they arrive, and the previous workspace's value is never used
+  // for a newly selected one (#28). Treat `undefined` as "not enabled" for menus and the sidebar.
+  const [loadedPrivateEnabled, setLoadedPrivateEnabled] = React.useState<LoadedPrivateEnabled | null>(null)
+  const privateEnabled = privateEnabledFor(loadedPrivateEnabled, activeWorkspaceId)
   const setPrivateEnabledWorkspaces = useSetAtom(privateEnabledWorkspacesAtom)
   React.useEffect(() => {
-    if (!activeWorkspaceId) return
+    if (!activeWorkspaceId || privateEnabled === undefined) return
     setPrivateEnabledWorkspaces(prev => {
       if (prev.has(activeWorkspaceId) === privateEnabled) return prev
       const next = new Set(prev)
@@ -703,7 +708,10 @@ function AppShellContent({
   // change, and again when a settings page reports a change to the active workspace
   const loadWorkspaceSettings = React.useCallback(() => {
     if (!activeWorkspaceId) return
-    window.electronAPI.getWorkspaceSettings(activeWorkspaceId).then((settings) => {
+    const workspaceId = activeWorkspaceId
+    window.electronAPI.getWorkspaceSettings(workspaceId).then((settings) => {
+      // Recorded per workspace: a late answer for the previous workspace doesn't apply to this one
+      setLoadedPrivateEnabled({ workspaceId, enabled: settings?.privateSessionsEnabled === true })
       if (settings) {
         setLocalMcpEnabled(settings.localMcpEnabled ?? true)
         // Load cyclablePermissionModes from workspace settings
@@ -711,10 +719,11 @@ function AppShellContent({
           setEnabledModes(settings.cyclablePermissionModes)
         }
         setChatStarters(settings.chatStarters && settings.chatStarters.length > 0 ? settings.chatStarters : undefined)
-        setPrivateEnabled(settings.privateSessionsEnabled === true)
       }
     }).catch((err) => {
       console.error('[Chat] Failed to load workspace settings:', err)
+      // Settings unknown: treat Private as off rather than leaving the Private route waiting forever
+      setLoadedPrivateEnabled(prev => (prev?.workspaceId === workspaceId ? prev : { workspaceId, enabled: false }))
     })
   }, [activeWorkspaceId])
 
@@ -1649,14 +1658,18 @@ function AppShellContent({
   }, [refreshPrivateSessionsAfterUnlock])
 
   // Arriving at the Private list while locked (reload, link, back button): ask for the PIN, or
-  // leave when Private sessions are off
+  // leave when Private sessions are off. Waits for the workspace settings (#28).
   useEffect(() => {
-    if (sessionFilter?.kind !== 'private' || !activeWorkspaceId || isPrivateUnlocked || privatePinPrompt || privatePromptDismissedRef.current) return
-    if (!privateEnabled) {
-      navigate(routes.view.allSessions())
-      return
-    }
-    setPrivatePinPrompt({ workspaceId: activeWorkspaceId })
+    const action = privateArrivalAction({
+      filterKind: sessionFilter?.kind,
+      workspaceId: activeWorkspaceId,
+      unlocked: isPrivateUnlocked,
+      privateEnabled,
+      promptOpen: !!privatePinPrompt,
+      promptDismissed: privatePromptDismissedRef.current,
+    })
+    if (action === 'redirect') navigate(routes.view.allSessions())
+    else if (action === 'prompt' && activeWorkspaceId) setPrivatePinPrompt({ workspaceId: activeWorkspaceId })
   }, [sessionFilter?.kind, activeWorkspaceId, isPrivateUnlocked, privateEnabled, privatePinPrompt, setPrivatePinPrompt])
 
   // Handler for individual todo state views
