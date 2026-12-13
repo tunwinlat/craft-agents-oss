@@ -65,6 +65,7 @@ import type { LoadedSkill, LoadedSource } from '../../../shared/types'
 import { getModelShortName, type ModelDefinition } from '@config/models'
 import { getModelsForProviderType, resolveMidStreamBehavior, type CustomEndpointApi, type MidStreamBehavior } from '@config/llm-connections'
 import { toast } from 'sonner'
+import { signOutOfNativeCodex } from '@/lib/native-codex-auth'
 import { Skeleton } from '@/components/ui/skeleton'
 import { loadAiSettings } from './ai-settings-loader'
 import { getDuplicateAnthropicConnectionSlugs } from './anthropic-connection-identity'
@@ -227,6 +228,8 @@ interface ConnectionRowProps {
   onSetDefault: () => void
   onValidate: () => void
   onReauthenticate: () => void
+  /** Native Codex only: sign out of ChatGPT on the server. */
+  onSignOutCodex: () => void
   onEdit: () => void
   onSetMidStreamBehavior: (behavior: MidStreamBehavior) => void
   /** Open the image/video models dialog (connections with an API base URL). */
@@ -239,7 +242,7 @@ interface ConnectionRowProps {
   isDuplicateAccount?: boolean
 }
 
-function ConnectionRow({ connection, isLastConnection, onRenameClick, onDelete, onSetDefault, onValidate, onReauthenticate, onEdit, onSetMidStreamBehavior, onEditMedia, isDefaultMedia, validationState, validationError, isDuplicateAccount }: ConnectionRowProps) {
+function ConnectionRow({ connection, isLastConnection, onRenameClick, onDelete, onSetDefault, onValidate, onReauthenticate, onSignOutCodex, onEdit, onSetMidStreamBehavior, onEditMedia, isDefaultMedia, validationState, validationError, isDuplicateAccount }: ConnectionRowProps) {
   const { t } = useTranslation()
   const [menuOpen, setMenuOpen] = useState(false)
   const [piBaseUrl, setPiBaseUrl] = useState<string | undefined>(undefined)
@@ -406,7 +409,7 @@ function ConnectionRow({ connection, isLastConnection, onRenameClick, onDelete, 
             <span>{t("settings.ai.validateConnection")}</span>
           </StyledDropdownMenuItem>
           {connection.providerType === 'codex' && (
-            <StyledDropdownMenuItem onClick={() => { void window.electronAPI.logoutCodex().then(() => onValidate()) }}>
+            <StyledDropdownMenuItem onClick={onSignOutCodex}>
               <LogOut className="h-3.5 w-3.5" />
               <span>Sign out of ChatGPT</span>
             </StyledDropdownMenuItem>
@@ -1100,9 +1103,9 @@ export default function AiSettingsPage() {
     apiSetupOnboarding.reset()
 
     // Native Codex: sign out of the Codex profile, then run the ChatGPT device sign-in again.
+    // A failed sign-out stops there with its error (the old account would still be signed in).
     if (connection.providerType === 'codex') {
-      void window.electronAPI.logoutCodex().catch(() => undefined)
-        .then(() => apiSetupOnboarding.handleStartOAuth('codex_native', connection.slug))
+      apiSetupOnboarding.handleStartOAuth('codex_native', connection.slug, { signOutCodexFirst: true })
       return
     }
 
@@ -1200,6 +1203,25 @@ export default function AiSettingsPage() {
       }, 5000)
     }
   }, [t])
+
+  // Native Codex sign-out. The RPC resolves `{ success: false, error }` on failure, so check it:
+  // validating after a failed sign-out could even report "Connection valid".
+  const handleSignOutCodex = useCallback(async (slug: string) => {
+    const result = await signOutOfNativeCodex(window.electronAPI)
+    if (result.ok) {
+      // The server also pushes a connections-changed event, so the list refreshes on its own.
+      await handleValidateConnection(slug)
+      return
+    }
+    toast.error(t("settings.ai.codexSignOutFailed"), { description: result.error })
+    setValidationStates(prev => ({
+      ...prev,
+      [slug]: { state: 'error', error: `${t("settings.ai.codexSignOutFailed")}: ${result.error}` },
+    }))
+    setTimeout(() => {
+      setValidationStates(prev => ({ ...prev, [slug]: { state: 'idle' } }))
+    }, 5000)
+  }, [handleValidateConnection, t])
 
   const handleSetDefaultConnection = useCallback(async (slug: string) => {
     if (!window.electronAPI) return
@@ -1706,6 +1728,7 @@ export default function AiSettingsPage() {
                 onSetDefault={() => handleSetDefaultConnection(conn.slug)}
                 onValidate={() => handleValidateConnection(conn.slug)}
                 onReauthenticate={() => handleReauthenticateConnection(conn)}
+                onSignOutCodex={() => { void handleSignOutCodex(conn.slug) }}
                 onEdit={() => handleEditConnection(conn)}
                 onSetMidStreamBehavior={(behavior) => handleSetMidStreamBehavior(conn, behavior)}
                 onEditMedia={conn.baseUrl ? () => setMediaDialogSlug(conn.slug) : undefined}
