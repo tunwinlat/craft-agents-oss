@@ -5,15 +5,17 @@
  * sources, skills and instructions. Fits phone/iPad widths: single column below `sm`,
  * scrollable body, actions always visible (no hover-only controls).
  *
- * Saves send only the fields that changed; a cleared optional field is sent as '' (remove).
+ * Saves send only the fields the user changed since the dialog opened (diffed against an on-open
+ * snapshot, not the live prop, so changes made on disk meanwhile are kept: #25); a cleared optional
+ * field is sent as '' (remove).
  */
 
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { Check, Crown, Trash2 } from 'lucide-react'
-import type { TeamProfile, TeamProfileUpdate, TeamSetupInfo } from '@craft-agent/shared/teams/types'
-import { THINKING_LEVELS, type ThinkingLevel } from '@craft-agent/shared/agent/thinking-levels'
+import type { TeamProfile, TeamSetupInfo } from '@craft-agent/shared/teams/types'
+import { THINKING_LEVELS } from '@craft-agent/shared/agent/thinking-levels'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
@@ -34,70 +36,12 @@ import {
 } from '@/components/ui/dialog'
 import { cn } from '@/lib/utils'
 import { useTeamSetupInfo } from './useTeamSetupInfo'
+import { ChangedOnDiskBanner } from './ChangedOnDiskBanner'
+import { createProfileFields, diffProfileDraft, toProfileDraft, type ProfileDraft } from './editor-drafts'
+import { sameFields, useEditSnapshot } from './edit-snapshot'
 
 /** Select value meaning "not set — use the default". Radix Select can't use ''. */
 const DEFAULT = '__default__'
-
-interface ProfileDraft {
-  icon: string
-  name: string
-  role: string
-  description: string
-  llmConnection: string
-  model: string
-  thinkingLevel: string
-  sources: string[]
-  skills: string[]
-  instructions: string
-}
-
-function toDraft(profile?: TeamProfile): ProfileDraft {
-  return {
-    icon: profile?.icon ?? '',
-    name: profile?.name ?? '',
-    role: profile?.role ?? '',
-    description: profile?.description ?? '',
-    llmConnection: profile?.llmConnection ?? '',
-    model: profile?.model ?? '',
-    thinkingLevel: profile?.thinkingLevel ?? '',
-    sources: profile?.sources ?? [],
-    skills: profile?.skills ?? [],
-    instructions: profile?.instructions ?? '',
-  }
-}
-
-const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((v, i) => v === b[i])
-
-/** Changed fields only. Cleared optional strings become '' so the server removes them. */
-function diffDraft(draft: ProfileDraft, original: ProfileDraft): TeamProfileUpdate {
-  const update: TeamProfileUpdate = {}
-  const str = (key: 'icon' | 'name' | 'role' | 'description' | 'llmConnection' | 'model' | 'instructions') => {
-    const next = key === 'instructions' ? draft[key] : draft[key].trim()
-    if (next !== original[key]) update[key] = next
-  }
-  str('icon'); str('name'); str('role'); str('description'); str('llmConnection'); str('model'); str('instructions')
-  if (draft.thinkingLevel !== original.thinkingLevel) update.thinkingLevel = draft.thinkingLevel as ThinkingLevel
-  if (!sameList(draft.sources, original.sources)) update.sources = draft.sources
-  if (!sameList(draft.skills, original.skills)) update.skills = draft.skills
-  return update
-}
-
-/** Fields of a new profile (empty optional values omitted). */
-function createFields(draft: ProfileDraft): TeamProfileUpdate & { name: string; role: string } {
-  const fields: TeamProfileUpdate & { name: string; role: string } = {
-    name: draft.name.trim(),
-    role: draft.role.trim(),
-    sources: draft.sources,
-    skills: draft.skills,
-    instructions: draft.instructions,
-  }
-  if (draft.icon.trim()) fields.icon = draft.icon.trim()
-  if (draft.description.trim()) fields.description = draft.description.trim()
-  if (draft.llmConnection) fields.llmConnection = draft.llmConnection
-  if (draft.model) fields.model = draft.model
-  if (draft.thinkingLevel) fields.thinkingLevel = draft.thinkingLevel as ThinkingLevel
-  return fields
-}
 
 export interface ProfileEditorProps {
   open: boolean
@@ -129,15 +73,11 @@ export function ProfileEditor({
   // Radix Select portals to body (z-dropdown) which sits under the dialog (z-modal); render the
   // list into a node inside the dialog so it layers above the panel. Callback ref → re-render on attach.
   const [selectPortal, setSelectPortal] = React.useState<HTMLDivElement | null>(null)
-  const original = React.useMemo(() => toDraft(profile), [profile])
-  const [draft, setDraft] = React.useState<ProfileDraft>(original)
+  const live = React.useMemo(() => toProfileDraft(profile), [profile])
+  // Snapshot on open: Save diffs against it, not the live prop that teams:changed updates (#25)
+  const { original, draft, setDraft, changedOnDisk, reload, keepEditing } =
+    useEditSnapshot<ProfileDraft>(open, live, sameFields)
   const [saving, setSaving] = React.useState(false)
-
-  // Fresh draft each time the dialog opens (or the profile changes on disk while closed)
-  React.useEffect(() => {
-    if (open) setDraft(original)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open])
 
   const set = <K extends keyof ProfileDraft>(key: K, value: ProfileDraft[K]) =>
     setDraft(prev => ({ ...prev, [key]: value }))
@@ -149,11 +89,11 @@ export function ProfileEditor({
     setSaving(true)
     try {
       if (isCreate) {
-        const result = await window.electronAPI.addTeamProfile(workspaceId, teamSlug, createFields(draft))
+        const result = await window.electronAPI.addTeamProfile(workspaceId, teamSlug, createProfileFields(draft))
         if (!result?.success) throw new Error(result?.error || t('teams.saveFailed', 'Could not save'))
         toast.success(t('teams.memberAdded', 'Member added'))
       } else {
-        const update = diffDraft(draft, original)
+        const update = diffProfileDraft(draft, original)
         if (Object.keys(update).length > 0) {
           const result = await window.electronAPI.saveTeamProfile(workspaceId, teamSlug, profile.id, update)
           if (!result?.success) throw new Error(result?.error || t('teams.saveFailed', 'Could not save'))
@@ -187,6 +127,9 @@ export function ProfileEditor({
         </DialogHeader>
         {/* Portal target for in-dialog Select lists (keeps them above the dialog panel) */}
         <div ref={setSelectPortal} />
+        {!isCreate && changedOnDisk && (
+          <ChangedOnDiskBanner onReload={reload} onKeepEditing={keepEditing} disabled={saving} />
+        )}
 
         <form
           id="team-profile-form"
