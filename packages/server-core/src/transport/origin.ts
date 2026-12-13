@@ -14,6 +14,7 @@
  */
 
 import type { IncomingMessage } from 'node:http'
+import { getForwardedParam } from './forwarded'
 
 /** The parts of the HTTP upgrade request the handshake needs after the socket is accepted. */
 export interface UpgradeRequestInfo {
@@ -91,21 +92,6 @@ export function parseAllowedOrigins(value: string | null | undefined): string[] 
     if (!origins.includes(normalized)) origins.push(normalized)
   }
   return origins
-}
-
-/**
- * A parameter of the first Forwarded element that has it. Anchored at a parameter boundary, so
- * neither `myhost=` nor a quoted value such as `for="_host=evil"` is read as `host=`.
- */
-function getForwardedParam(forwarded: string | null, key: 'host' | 'proto'): string | null {
-  if (!forwarded) return null
-  const param = new RegExp(`^\\s*${key}\\s*=\\s*(?:"([^"]*)"|([^\\s"]*))\\s*$`, 'i')
-  // Split on , and ; outside quoted strings.
-  for (const part of forwarded.match(/(?:[^,;"]|"[^"]*")+/g) ?? []) {
-    const match = part.match(param)
-    if (match) return (match[1] ?? match[2])?.trim() || null
-  }
-  return null
 }
 
 /** The scheme the browser used, when it can be known; null when it cannot. */

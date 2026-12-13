@@ -22,6 +22,7 @@ import {
 } from './auth'
 import { parseTrustedProxies, resolveClientKey } from './client-ip'
 import { BodyTooLargeError, WEBUI_MAX_BODY_BYTES, readBodyTextWithLimit } from './body-limit'
+import { getForwardedParam } from '../transport/forwarded'
 import { generateCallbackPage } from '@craft-agent/shared/auth'
 import type { PlatformServices } from '../runtime/platform'
 import type { IOAuthFlowStore } from '../handlers/oauth-flow-store-interface'
@@ -55,11 +56,7 @@ function getMimeType(path: string): string {
 }
 
 function getForwardedValue(req: Request, key: 'proto' | 'host'): string | null {
-  const forwarded = req.headers.get('forwarded')
-  if (!forwarded) return null
-
-  const match = forwarded.match(new RegExp(`${key}="?([^;,"]+)"?`, 'i'))
-  return match?.[1]?.trim() || null
+  return getForwardedParam(req.headers.get('forwarded'), key)
 }
 
 function getRequestProto(req: Request): string {
