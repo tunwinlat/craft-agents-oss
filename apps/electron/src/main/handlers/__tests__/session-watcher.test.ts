@@ -71,6 +71,8 @@ function createTestHarness(sessionPaths: Map<string, string>) {
       waitForInit: async () => {},
       waitForSessionsLoaded: async () => {},
       getSessions: () => [],
+      // The private-session guard (#14) looks the session up first; these are regular sessions
+      getSessionSnapshot: (sessionId: string) => ({ id: sessionId, workspaceId: 'ws-1' }),
     } as unknown as HandlerDeps['sessionManager'],
     platform: {
       appRootPath: '',

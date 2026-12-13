@@ -52,6 +52,8 @@ describe('sessions file watchers', () => {
           if (sessionId === 'session-b') return sessionDirB
           return null
         },
+        // The private-session guard (#14) looks the session up first; these are regular sessions
+        getSessionSnapshot: (sessionId: string) => ({ id: sessionId, workspaceId: 'ws-1' }),
       } as unknown as HandlerDeps['sessionManager'],
       platform: {
         appRootPath: '',
