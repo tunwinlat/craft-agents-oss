@@ -4,7 +4,7 @@
  * Cookie-based JWT session auth for the browser-served web UI.
  * - Login: verify password → issue signed JWT → set HttpOnly cookie
  * - Validation: check cookie on every HTTP request + WebSocket upgrade
- * - Rate limiting: per-IP brute-force protection on /api/auth
+ * - Rate limiting: per-client brute-force protection on /api/auth, plus a global failure cap
  */
 
 import { hkdfSync } from 'node:crypto'
@@ -142,42 +142,68 @@ export class RateLimiter {
   private entries = new Map<string, RateLimitEntry>()
   private readonly maxAttempts: number
   private readonly windowMs: number
-  /** Global counter — blocks all IPs after too many total failures (defeats IP spoofing). */
-  private readonly maxGlobalAttempts: number
-  private globalAttempts = 0
+  /**
+   * Global cap on failed password checks per window, across all clients — a backstop against a
+   * password guessed from many addresses. Only attempts that got past the per-client limit count,
+   * so one client hammering the endpoint uses up its own budget, not everyone's: it takes
+   * `maxGlobalFailures / maxAttempts` distinct clients to trip it.
+   *
+   * An allowed attempt reserves a slot synchronously in `check` (password verification is async,
+   * so counting only afterwards would let any number of concurrent attempts through). The caller
+   * must settle every reservation exactly once: `recordFailure` for a wrong password, `release`
+   * for anything else (success, bad request, error).
+   */
+  private readonly maxGlobalFailures: number
+  private globalFailures = 0
+  private globalPending = 0
   private globalWindowStart = Date.now()
 
-  constructor(maxAttempts = 5, windowMs = 60_000, maxGlobalAttempts = 20) {
+  constructor(maxAttempts = 5, windowMs = 60_000, maxGlobalFailures = 30) {
     this.maxAttempts = maxAttempts
     this.windowMs = windowMs
-    this.maxGlobalAttempts = maxGlobalAttempts
+    this.maxGlobalFailures = maxGlobalFailures
   }
 
-  /** Returns true if the request should be allowed, false if rate-limited. */
-  check(ip: string): boolean {
-    const now = Date.now()
-
-    // Reset global window if expired
+  private resetGlobalWindowIfExpired(now: number): void {
     if (now - this.globalWindowStart > this.windowMs) {
-      this.globalAttempts = 0
+      // In-flight reservations carry over; they settle into the new window.
+      this.globalFailures = 0
       this.globalWindowStart = now
     }
+  }
 
-    // Global rate limit — blocks everyone if too many total attempts
-    this.globalAttempts++
-    if (this.globalAttempts > this.maxGlobalAttempts) return false
+  /**
+   * Returns true, and reserves a global slot, if an attempt from `key` may proceed; false if
+   * rate-limited (nothing reserved). Every call counts against `key`'s own budget.
+   */
+  check(key: string): boolean {
+    const now = Date.now()
+    this.resetGlobalWindowIfExpired(now)
 
-    // Per-IP rate limit
-    const entry = this.entries.get(ip)
-
+    // Per-client limit first: a client over its own limit never reaches the shared budget.
+    const entry = this.entries.get(key)
     if (!entry || now - entry.windowStart > this.windowMs) {
-      this.entries.set(ip, { attempts: 1, windowStart: now })
-      return true
+      this.entries.set(key, { attempts: 1, windowStart: now })
+    } else {
+      entry.attempts++
+      if (entry.attempts > this.maxAttempts) return false
     }
 
-    entry.attempts++
-    if (entry.attempts > this.maxAttempts) return false
+    if (this.globalFailures + this.globalPending >= this.maxGlobalFailures) return false
+    this.globalPending++
     return true
+  }
+
+  /** Settle a reservation from `check` as a failed password check. */
+  recordFailure(): void {
+    this.resetGlobalWindowIfExpired(Date.now())
+    if (this.globalPending > 0) this.globalPending--
+    this.globalFailures++
+  }
+
+  /** Settle a reservation from `check` without counting it (success, bad request, error). */
+  release(): void {
+    if (this.globalPending > 0) this.globalPending--
   }
 
   /** Periodic cleanup of stale entries (call on a timer). */

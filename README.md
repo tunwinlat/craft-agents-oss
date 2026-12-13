@@ -189,6 +189,7 @@ In thin-client mode, the desktop app renders the UI but all session logic, tool 
 | `CRAFT_WEBUI_PASSWORD` | No | the token | Web UI login password; set one separate from the token. Also `CRAFT_WEBUI_PASSWORD_FILE` |
 | `CRAFT_WEBUI_SESSION_SECRET` | No | derived from the token | Key that signs Web UI session cookies. Also `CRAFT_WEBUI_SESSION_SECRET_FILE` |
 | `CRAFT_WEBUI_ALLOWED_ORIGINS` | No | — (own origin only) | Comma-separated origins (`https://host[:port]`) besides the Web UI's own that may open cookie-authenticated WebSocket connections. See [Web UI behind a reverse proxy](#web-ui-behind-a-reverse-proxy) |
+| `CRAFT_WEBUI_TRUSTED_PROXIES` | No | — (none) | Comma-separated reverse-proxy IPs or CIDR blocks whose `X-Forwarded-For` identifies the client for login rate limiting, e.g. `127.0.0.1` |
 | `CRAFT_RPC_HOST` | No | `127.0.0.1` | Bind address (`0.0.0.0` for remote access) |
 | `CRAFT_RPC_PORT` | No | `9100` | Bind port |
 | `CRAFT_RPC_TLS_CERT` | No | — | Path to PEM certificate file (enables `wss://`) |
@@ -251,6 +252,14 @@ CRAFT_WEBUI_ALLOWED_ORIGINS=https://craft.example.com,http://127.0.0.1:5175
 ```
 
 Entries must be bare origins (`scheme://host[:port]`). Wildcards (`*`, `https://*.example.com`), paths and malformed values stop the server at startup with an `Invalid CRAFT_WEBUI_…` error; under systemd that becomes a restart loop, so check `journalctl -u <service>` after editing any `CRAFT_WEBUI_*` variable. Rejected connections are logged with the Origin and the expected host.
+
+**Login rate limiting.** `/api/auth` allows 5 attempts per client per minute and at most 30 failed password checks per minute across all clients. The client is the TCP peer address. Behind a reverse proxy every request arrives from the proxy, so list the proxy in `CRAFT_WEBUI_TRUSTED_PROXIES`. For a proxy on the same machine:
+
+```bash
+CRAFT_WEBUI_TRUSTED_PROXIES=127.0.0.1
+```
+
+`X-Forwarded-For` is honored only when the peer is in this list. The client is then the right-most `X-Forwarded-For` entry that is not itself a trusted proxy. `X-Real-IP` is never used. Entries are IPv4/IPv6 addresses (`::ffff:`-mapped addresses are unwrapped) or CIDR blocks (`10.0.0.0/8`). List only your proxies: every address in the list can choose its own rate-limit key, so very broad ranges (shorter than `/8` for IPv4 or `/32` for IPv6, including `/0`) log a warning at startup. Invalid entries stop the server at startup (a restart loop under systemd; check `journalctl -u <service>`). `/api/auth` accepts only `Content-Type: application/json` and answers anything else with `415` before counting the attempt.
 
 ### Docker
 

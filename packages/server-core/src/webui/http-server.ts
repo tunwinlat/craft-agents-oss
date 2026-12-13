@@ -20,6 +20,7 @@ import {
   buildSessionCookie,
   buildLogoutCookie,
 } from './auth'
+import { parseTrustedProxies, resolveClientKey } from './client-ip'
 import { generateCallbackPage } from '@craft-agent/shared/auth'
 import type { PlatformServices } from '../runtime/platform'
 import type { IOAuthFlowStore } from '../handlers/oauth-flow-store-interface'
@@ -145,11 +146,24 @@ export interface WebuiHandlerOptions {
   /** OAuth callback deps — when provided, enables /api/oauth/callback route. */
   oauthCallbackDeps?: OAuthCallbackDeps
   /**
-   * Trusted proxy IPs/CIDRs. When set, proxy headers (x-forwarded-for, x-forwarded-proto)
-   * are only trusted from these sources. When empty/unset, proxy headers are ignored
-   * and 'direct' is used as the rate-limit key.
+   * Trusted reverse-proxy addresses or CIDR blocks (`CRAFT_WEBUI_TRUSTED_PROXIES`). Login rate
+   * limiting keys on the socket peer address; only when that peer is one of these does it key on
+   * the right-most X-Forwarded-For entry that is not itself a trusted proxy. Throws on an invalid
+   * entry. (Scheme/host headers used for cookies and URLs are not gated by this.)
    */
   trustedProxies?: string[]
+}
+
+/** Per-request connection details the HTTP server knows but a web `Request` does not carry. */
+export interface WebuiRequestInfo {
+  /** Socket peer address (Node `socket.remoteAddress`, Bun `server.requestIP(req)`). */
+  remoteAddress?: string | null
+}
+
+/** True when the Content-Type's media type is exactly application/json (parameters allowed). */
+export function isJsonContentType(value: string | null): boolean {
+  if (!value) return false
+  return value.split(';')[0]!.trim().toLowerCase() === 'application/json'
 }
 
 // ---------------------------------------------------------------------------
@@ -157,8 +171,8 @@ export interface WebuiHandlerOptions {
 // ---------------------------------------------------------------------------
 
 export interface WebuiHandler {
-  /** Web-standard fetch handler. */
-  fetch: (req: Request) => Promise<Response>
+  /** Web-standard fetch handler; pass `info.remoteAddress` so login rate limiting is per client. */
+  fetch: (req: Request, info?: WebuiRequestInfo) => Promise<Response>
   /** Call on shutdown to release timers. */
   dispose: () => void
   /** Inject OAuth callback deps after bootstrap (lazy wiring). */
@@ -189,22 +203,17 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
   const cleanupTimer = setInterval(() => rateLimiter.cleanup(), 120_000)
 
   const loginPassword = password || secret
-  const trustedProxySet = new Set(trustedProxies ?? [])
+  const trustedProxySet = parseTrustedProxies(trustedProxies ?? [])
 
   // Hash the login password at startup (async, but resolves before first auth attempt in practice)
   const passwordReady = initPasswordHash(loginPassword)
 
-  /** Extract client IP — only trusts proxy headers when trustedProxies is configured. */
-  function getClientIp(req: Request): string {
-    if (trustedProxySet.size > 0) {
-      return req.headers.get('x-forwarded-for')?.split(',')[0]?.trim()
-        ?? req.headers.get('x-real-ip')
-        ?? 'direct'
-    }
-    return 'direct'
+  /** Rate-limit key: the peer address, or the forwarded client address when the peer is a trusted proxy. */
+  function getClientIp(req: Request, info?: WebuiRequestInfo): string {
+    return resolveClientKey(info?.remoteAddress, req.headers.get('x-forwarded-for'), trustedProxySet)
   }
 
-  async function fetch(req: Request): Promise<Response> {
+  async function fetch(req: Request, info?: WebuiRequestInfo): Promise<Response> {
     const url = new URL(req.url)
     const path = url.pathname
     const useSecureCookies = shouldUseSecureCookies(req, secureCookies)
@@ -241,8 +250,29 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
 
     // ── Auth endpoint ──
     if (path === '/api/auth' && req.method === 'POST') {
+      // JSON only. A cross-site page can send text/plain (a CORS "simple" request) without a
+      // preflight; refusing it before any rate-limit accounting means such requests cannot use up
+      // the login budget. The login page sends application/json.
+      if (!isJsonContentType(req.headers.get('content-type'))) {
+        return Response.json({ error: 'Content-Type must be application/json' }, { status: 415 })
+      }
+
+      // Read and validate the body before any accounting: a slow or never-ending body must not
+      // hold a rate-limit slot, and a malformed request is not a password guess.
+      let body: { password?: unknown } | null
+      try {
+        body = await req.json() as { password?: unknown } | null
+      } catch {
+        return Response.json({ error: 'Invalid request body' }, { status: 400 })
+      }
+
+      if (!body?.password || typeof body.password !== 'string') {
+        return Response.json({ error: 'Password is required' }, { status: 400 })
+      }
+      const password = body.password
+
       await passwordReady
-      const ip = getClientIp(req)
+      const ip = getClientIp(req, info)
 
       if (!rateLimiter.check(ip)) {
         logger.warn(`[webui] Rate limited auth attempt from ${ip}`)
@@ -252,31 +282,29 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
         )
       }
 
-      let body: { password?: string }
+      // check() reserved a global slot, held only around the password check: settle it on every
+      // path, including a throw.
+      let wrongPassword = false
       try {
-        body = await req.json() as { password?: string }
-      } catch {
-        return Response.json({ error: 'Invalid request body' }, { status: 400 })
+        if (!await verifyPassword(password)) {
+          wrongPassword = true
+          logger.warn(`[webui] Failed auth attempt from ${ip}`)
+          return Response.json({ error: 'Invalid credentials' }, { status: 401 })
+        }
+
+        const jwt = await createSessionToken(secret)
+        logger.info(`[webui] Successful auth from ${ip}`)
+
+        return Response.json({ ok: true }, {
+          status: 200,
+          headers: {
+            'Set-Cookie': buildSessionCookie(jwt, useSecureCookies),
+          },
+        })
+      } finally {
+        if (wrongPassword) rateLimiter.recordFailure()
+        else rateLimiter.release()
       }
-
-      if (!body.password || typeof body.password !== 'string') {
-        return Response.json({ error: 'Password is required' }, { status: 400 })
-      }
-
-      if (!await verifyPassword(body.password)) {
-        logger.warn(`[webui] Failed auth attempt from ${ip}`)
-        return Response.json({ error: 'Invalid credentials' }, { status: 401 })
-      }
-
-      const jwt = await createSessionToken(secret)
-      logger.info(`[webui] Successful auth from ${ip}`)
-
-      return Response.json({ ok: true }, {
-        status: 200,
-        headers: {
-          'Set-Cookie': buildSessionCookie(jwt, useSecureCookies),
-        },
-      })
     }
 
     // ── Logout endpoint ──
@@ -439,7 +467,7 @@ export async function startWebuiHttpServer(
 
   const server = Bun.serve({
     port,
-    fetch: handler.fetch,
+    fetch: (req, srv) => handler.fetch(req, { remoteAddress: srv.requestIP(req)?.address ?? null }),
   })
 
   const boundPort = server.port ?? port

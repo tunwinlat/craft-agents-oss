@@ -9,7 +9,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
-type WebHandler = (req: Request) => Promise<Response> | Response
+type WebHandler = (req: Request, info?: { remoteAddress?: string | null }) => Promise<Response> | Response
 
 /**
  * Wrap a web-standard fetch handler as a Node HTTP request listener.
@@ -62,7 +62,8 @@ async function handleRequest(
     body,
   })
 
-  const response = await handler(request)
+  // The peer address lets the handler key login rate limiting per client (see client-ip.ts).
+  const response = await handler(request, { remoteAddress: nodeReq.socket?.remoteAddress ?? null })
 
   // Write web-standard Response back to Node ServerResponse.
   // Headers.forEach iterates each value separately, which correctly
