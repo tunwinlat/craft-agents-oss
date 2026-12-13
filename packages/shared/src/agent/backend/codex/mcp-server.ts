@@ -31,7 +31,12 @@ export interface CraftMcpTool {
 
 export interface CraftMcpHandlers {
   listTools(): CraftMcpTool[];
-  callTool(name: string, args: Record<string, unknown>): Promise<{ text: string; isError: boolean }>;
+  /**
+   * `meta` is the request's `_meta`. Codex 0.177.1 sends the caller's identity there on a model's
+   * tools/call: `threadId`, `callId` (the mcpToolCall item id), and `x-codex-turn-metadata`
+   * (`thread_id`, `turn_id`, ...).
+   */
+  callTool(name: string, args: Record<string, unknown>, meta?: Record<string, unknown>): Promise<{ text: string; isError: boolean }>;
 }
 
 /** Craft `mcp__linear__list_issues` ↔ MCP tool `linear__list_issues` (Codex: `mcp__craft__linear__list_issues`). */
@@ -278,7 +283,8 @@ export class CraftCodexMcpServer {
         case 'tools/call': {
           const name = typeof params.name === 'string' ? params.name : '';
           const args = (params.arguments && typeof params.arguments === 'object' ? params.arguments : {}) as Record<string, unknown>;
-          const result = await this.handlers.callTool(name, args);
+          const meta = (params._meta && typeof params._meta === 'object' && !Array.isArray(params._meta) ? params._meta : undefined) as Record<string, unknown> | undefined;
+          const result = await this.handlers.callTool(name, args, meta);
           return reply({ content: [{ type: 'text', text: result.text }], isError: result.isError });
         }
         case 'resources/list':

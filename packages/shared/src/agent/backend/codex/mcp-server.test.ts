@@ -65,6 +65,19 @@ describe('Craft MCP socket authentication (#11)', () => {
     expect(replies.find(r => r.id === 3)?.result.content[0].text).toBe('a ran session__SubmitPlan');
   });
 
+  it('passes a tools/call request\'s _meta (the caller\'s thread and turn) to the handler (#18)', async () => {
+    const metas: unknown[] = [];
+    const server = new CraftCodexMcpServer({
+      listTools: () => [],
+      callTool: async (_tool, _args, meta) => { metas.push(meta); return { text: 'ok', isError: false }; },
+    }, { runtimeDirs: [join(root, 'run')] });
+    servers.push(server);
+    const path = await server.start();
+    const meta = { callId: 'call_1', threadId: 't', 'x-codex-turn-metadata': { thread_id: 't', turn_id: 'u' } };
+    await talk(path, [auth(server.mintToken()), rpc(1, 'tools/call', { name: 'x', arguments: {}, _meta: meta }), rpc(2, 'tools/call', { name: 'x', arguments: {} })]);
+    expect(metas).toEqual([meta, undefined]);
+  });
+
   it('rejects a plain client without a token before serving anything', async () => {
     const rejected: string[] = [];
     const server = makeServer('a', rejected);

@@ -53,6 +53,14 @@ createInterface({ input: process.stdin }).on('line', line => {
     send({ method: 'turn/started', params: { threadId: msg.params.threadId, turn: { id: 'compact-turn', status: 'inProgress' } } });
     return send({ method: 'turn/completed', params: { threadId: msg.params.threadId, turn: { id: 'compact-turn', status: 'completed' } } });
   }
+  if (method === 'turn/interrupt' && flag('ignore-interrupt')) return; // Codex never confirms the stop
+  if (method === 'turn/interrupt' && flag('slow-interrupt')) {
+    return setTimeout(() => {
+      log({ sent: 'interrupted' });
+      send({ id, result: {} });
+      send({ method: 'turn/completed', params: { threadId: msg.params.threadId, turn: { id: msg.params.turnId, status: 'interrupted' } } });
+    }, 400);
+  }
   if (method === 'turn/interrupt') {
     send({ id, result: {} });
     return send({ method: 'turn/completed', params: { threadId: msg.params.threadId, turn: { id: msg.params.turnId, status: 'interrupted' } } });
@@ -75,6 +83,9 @@ createInterface({ input: process.stdin }).on('line', line => {
     send({ method: 'turn/started', params: { threadId: THREAD, turn: { id: TURN, status: 'inProgress' } } });
     send({ method: 'item/completed', params: { threadId: THREAD, turnId: TURN, item: { type: 'agentMessage', id: 'm', phase: 'final_answer', text: 'fresh' } } });
     return done();
+  }
+  if (method === 'turn/steer' && msg.params.input[0].text.includes('SLOW_STEER')) {
+    return setTimeout(() => send({ id, error: { code: -32600, message: 'no active turn to steer' } }), 300);
   }
   if (method === 'turn/steer' && msg.params.input[0].text.includes('REFUSE')) {
     // The turn ends first; Codex then refuses the steer.
@@ -1303,14 +1314,15 @@ test('#18 review: Craft tool calls and MCP elicitations run only for the live, u
   agent.setPermissionMode('allow-all'); // Execute would run or accept anything that got through
   const ran: string[] = [];
   (agent as unknown as { runCraftTool(n: string): Promise<unknown> }).runCraftTool = async (name: string) => { ran.push(name); return { text: 'ran', isError: false }; };
-  const bridge = (name: string) => (agent as unknown as { runBridgeTool(n: string, a: object): Promise<{ text: string; isError: boolean }> }).runBridgeTool(name, {});
+  const bridge = (name: string) => (agent as unknown as { runBridgeTool(n: string, a: object, m?: object): Promise<{ text: string; isError: boolean }> })
+    .runBridgeTool(name, {}, { callId: 'c', threadId: THREAD, 'x-codex-turn-metadata': { thread_id: THREAD, turn_id: TURN } });
   const toolCall = (params: Record<string, unknown> = {}) => serverRequest(agent, 'item/tool/call', {
     callId: 'c', namespace: null, tool: 'craft_call_tool', arguments: { tool: 'mcp__session__create_task', arguments: {} }, ...params,
   });
   const elicit = (params: Record<string, unknown> = {}) => serverRequest(agent, 'mcpServer/elicitation/request', {
     turnId: null, serverName: 'craft', environmentId: null, mode: 'form', _meta: { codex_approval_kind: 'mcp_tool_call' }, message: 'x', requestedSchema: {}, ...params,
   });
-  const refusedTool = { success: false, contentItems: [{ type: 'inputText', text: 'The turn was stopped; tool not run.' }] };
+  const refusedTool = { success: false, contentItems: [{ type: 'inputText', text: 'No matching live turn; tool not run.' }] };
   const declined = { action: 'decline', content: null };
   try {
     // No turn.
@@ -1440,6 +1452,159 @@ test('#18 review: a runtime released while thread/resume is in flight keeps the 
     agent.destroy();
   }
 });
+
+test('#18 follow-up: the next turn waits for Codex to confirm a stopped turn ended before turn/start', async () => {
+  writeFileSync(join(profile, 'slow-interrupt'), '');
+  const agent = agentFor();
+  agent.setPermissionMode('allow-all');
+  try {
+    const first = collectEvents(agent.chat('WAIT_FOR_STEER'));
+    await waitFor(() => agent.canSteerNow());
+    agent.forceAbort(); // Craft's stream ends now; Codex confirms the interrupt 400 ms later
+    await first;
+    const events = await collectEvents(agent.chat('QUICK'));
+    expect(events.at(-1)!.type).toBe('complete');
+    const log = messages();
+    const turnStarts = log.flatMap((m, i) => (m.method === 'turn/start' ? [i] : []));
+    expect(turnStarts).toHaveLength(2);
+    const confirmed = log.findIndex(m => m.sent === 'interrupted');
+    expect(confirmed).toBeGreaterThan(-1);
+    expect(confirmed).toBeLessThan(turnStarts[1]!);
+    expect(clientStarts()).toHaveLength(1); // confirmed in time: same runtime
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#18 follow-up: if Codex never confirms the stop, the runtime restarts before the next turn/start', async () => {
+  writeFileSync(join(profile, 'ignore-interrupt'), '');
+  const agent = agentFor();
+  (agent as unknown as { stopConfirmMs: number }).stopConfirmMs = 300;
+  agent.setPermissionMode('allow-all');
+  try {
+    const first = collectEvents(agent.chat('WAIT_FOR_STEER'));
+    await waitFor(() => agent.canSteerNow());
+    const oldPid = clientStarts()[0]!.pid as number;
+    agent.forceAbort();
+    await first;
+    const events = await collectEvents(agent.chat('QUICK'));
+    expect(events.find(e => e.type === 'error')).toBeUndefined();
+    expect(events.at(-1)!.type).toBe('complete');
+    const log = messages();
+    expect(clientStarts()).toHaveLength(2);
+    // The new input went to the new runtime (after it started), on the resumed thread.
+    const secondStart = log.findLastIndex(m => Array.isArray(m.argv));
+    const quick = log.findLastIndex(m => m.method === 'turn/start');
+    expect(quick).toBeGreaterThan(secondStart);
+    expect(log.slice(secondStart).find(m => m.method === 'thread/resume')!.params.threadId).toBe(THREAD);
+    await waitFor(() => { try { process.kill(oldPid, 0); return false; } catch { return true; } });
+    expect(() => process.kill(oldPid, 0)).toThrow(); // the stopped turn's runtime is gone
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#18 follow-up: a turn still loading when the agent is restart-disposed never starts another runtime', async () => {
+  writeFileSync(join(profile, 'slow-model-list'), '');
+  const agent = agentFor({ thinkingLevel: 'ultra' });
+  agent.setPermissionMode('allow-all');
+  try {
+    const run = collectEvents(agent.chat('QUICK', undefined, { thinkingOverride: 'ultra' }));
+    await waitFor(() => existsSync(join(profile, 'log.jsonl')) && messages().some(m => m.method === 'model/list'));
+    await agent.disposeForRestart(); // runTurn is awaiting model/list; its restart loop would call ensureClient()
+    const events = await run;
+    expect(events.at(-1)!.type).toBe('complete');
+    await new Promise(r => setTimeout(r, 500));
+    expect(clientStarts()).toHaveLength(1);
+    expect(messages().some(m => m.method === 'turn/start')).toBe(false);
+    expect(await collectEvents(agent.chat('QUICK'))).toEqual([{ type: 'error', message: 'Native Codex agent is closed.' }, { type: 'complete' }]);
+    expect(clientStarts()).toHaveLength(1);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#18 follow-up: steers Codex has not answered when a turn is force-ended are handed back, once', async () => {
+  const agent = agentFor();
+  agent.setPermissionMode('allow-all');
+  try {
+    // Force-abort (handoff, clear, redirect fallback): reported before `complete`, and to a synchronous
+    // takePendingSteers() (the handoff path); the late refusal is ignored.
+    const events: Array<Record<string, any>> = [];
+    const run = (async () => { for await (const e of agent.chat('WAIT_FOR_STEER')) events.push(e as never); })();
+    await waitFor(() => agent.canSteerNow());
+    expect(agent.redirect('SLOW_STEER one', { messageId: 'm1' })).toBe(true);
+    agent.forceAbort();
+    expect(agent.takePendingSteers()).toEqual([{ message: 'SLOW_STEER one', messageId: 'm1' }]);
+    expect(agent.takePendingSteers()).toEqual([]);
+    await run;
+    const undelivered = events.findIndex(e => e.type === 'steer_undelivered');
+    expect(events[undelivered]).toEqual({ type: 'steer_undelivered', message: 'SLOW_STEER one', messageId: 'm1' });
+    expect(undelivered).toBeLessThan(events.findIndex(e => e.type === 'complete'));
+    await new Promise(r => setTimeout(r, 450)); // Codex refuses the steer at 300 ms
+    expect(agent.takePendingSteers()).toEqual([]);
+
+    // Cancel path: the session takes pending steers before stopping; the stop then reports nothing twice.
+    const events2: Array<Record<string, any>> = [];
+    const run2 = (async () => { for await (const e of agent.chat('WAIT_FOR_STEER')) events2.push(e as never); })();
+    await waitFor(() => agent.canSteerNow());
+    expect(agent.redirect('SLOW_STEER two', { messageId: 'm2' })).toBe(true);
+    expect(agent.takePendingSteers()).toEqual([{ message: 'SLOW_STEER two', messageId: 'm2' }]);
+    agent.forceAbort();
+    await run2;
+    expect(events2.filter(e => e.type === 'steer_undelivered')).toEqual([]);
+    await new Promise(r => setTimeout(r, 450));
+    expect(agent.takePendingSteers()).toEqual([]);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#18 follow-up: a Craft MCP bridge call runs only for the live turn that made it', async () => {
+  const agent = agentFor();
+  agent.setPermissionMode('allow-all');
+  const ran: string[] = [];
+  (agent as unknown as { runCraftTool(n: string): Promise<unknown> }).runCraftTool = async (name: string) => { ran.push(name); return { text: 'ran', isError: false }; };
+  const internals = agent as unknown as {
+    runBridgeTool(n: string, a: object, m?: object): Promise<{ text: string; isError: boolean }>;
+    deliver(active: unknown, method: string, params: unknown): void;
+    active: { mapper: CodexTurnEventMapper };
+  };
+  const call = (meta?: object, name = 'session__create_task') => internals.runBridgeTool(name, {}, meta);
+  const ids = (threadId: string, turnId: string) => ({ callId: 'call_1', threadId, 'x-codex-turn-metadata': { thread_id: threadId, turn_id: turnId } });
+  const refused = { text: 'No matching live turn; tool not run.', isError: true };
+  const CHILD = '01a263b5-cccc-7e83-8f01-c164de4d9811';
+  const mcpItem = (id: string, tool: string, turnId = TURN) => internals.deliver(internals.active, 'item/started', {
+    threadId: THREAD, turnId, item: { type: 'mcpToolCall', id, server: 'craft', tool, status: 'inProgress', arguments: {} },
+  });
+  try {
+    expect(await call(ids(THREAD, TURN))).toEqual(refused); // no turn
+    liveTurn(agent);
+    // _meta identity (what Codex 0.177.1 sends): the live root turn runs; another turn does not.
+    expect(await call(ids(THREAD, TURN))).toEqual({ text: 'ran', isError: false });
+    expect(await call(ids(THREAD, 'stopped-turn-a'))).toEqual(refused);
+    expect(await call(ids(CHILD, 'child-turn'))).toEqual(refused);
+    internals.active.mapper.map('item/started', { threadId: THREAD, turnId: TURN, item: { type: 'subAgentActivity', id: 'a', kind: 'interacted', agentThreadId: CHILD } });
+    expect(await call(ids(CHILD, 'child-turn'))).toEqual({ text: 'ran', isError: false }); // owned sub-agent
+    expect(ran).toHaveLength(2);
+
+    // No identity in _meta: bound to a craft mcpToolCall item of the live turn, once; it may arrive late.
+    mcpItem('call_x', 'session__create_task');
+    expect(await call(undefined)).toEqual({ text: 'ran', isError: false });
+    const late = call({ callId: 'call_y' });
+    setTimeout(() => mcpItem('call_y', 'session__create_task'), 100);
+    expect(await late).toEqual({ text: 'ran', isError: false });
+    mcpItem('call_z', 'session__create_task', 'stopped-turn-a'); // another turn's item binds nothing
+    expect(await call({ callId: 'call_z' })).toEqual(refused);
+    expect(ran).toHaveLength(4);
+
+    agent.stopTurn();
+    expect(await call(ids(THREAD, TURN))).toEqual(refused);
+    expect(ran).toHaveLength(4);
+  } finally {
+    agent.destroy();
+  }
+}, 15_000);
 
 test('#18 M3: destroy, dispose, or a workspace switch while the app-server starts kills the process', async () => {
   writeFileSync(join(profile, 'slow-init'), '');

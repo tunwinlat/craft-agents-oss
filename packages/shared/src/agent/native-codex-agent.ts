@@ -115,6 +115,17 @@ interface ActiveTurn {
   steersInFlight?: number;
   /** turn/interrupt was sent for this turn. */
   interruptSent?: boolean;
+  /** turn/steer requests sent in this turn (handed back if the turn is force-ended before Codex answers). */
+  steers?: SteerInFlight[];
+  /** After a stop: resolves true once Codex confirmed the turn ended (turn/completed or the interrupt's answer). */
+  codexStopped?: Promise<boolean>;
+  markCodexStopped?: (confirmed: boolean) => void;
+  /** Runtime the turn was interrupted on (a turn ends with its runtime). */
+  client?: CodexAppServerClient;
+  /** runTurn returned (turn/start was sent, refused, or never needed). */
+  runFinished?: boolean;
+  /** Craft MCP tool calls (mcpToolCall items) of this turn not yet matched by a bridge call: item id → tool. */
+  bridgeCalls?: Map<string, string>;
   /** Resolves once turnId is known or the turn settles (approvals that arrive first wait for it). */
   turnKnown: Promise<void>;
   markTurnKnown: () => void;
@@ -127,6 +138,17 @@ interface ActiveTurn {
   /** Live mode last seen during this turn (to detect a drop in rank). */
   liveMode?: PermissionMode;
   resolve: () => void;
+}
+
+interface SteerInFlight {
+  message: string;
+  messageId?: string;
+  /** Codex answered the turn/steer request. */
+  answered: boolean;
+  /** Reported to the session as steer_undelivered (the turn was force-ended first). */
+  reported: boolean;
+  /** Handed to the session by takePendingSteers(). */
+  transferred: boolean;
 }
 
 interface PendingPermission {
@@ -157,9 +179,12 @@ const TURN_REQUEST_DECLINED = new Map<string, Json>([
   ['item/commandExecution/requestApproval', { decision: 'decline' }],
   ['item/fileChange/requestApproval', { decision: 'decline' }],
   ['item/permissions/requestApproval', { permissions: {}, scope: 'turn' }],
-  ['item/tool/call', { success: false, contentItems: [{ type: 'inputText', text: 'The turn was stopped; tool not run.' }] }],
+  ['item/tool/call', { success: false, contentItems: [{ type: 'inputText', text: 'No matching live turn; tool not run.' }] }],
   ['mcpServer/elicitation/request', { action: 'decline', content: null }],
 ]);
+
+/** How long a bridge call without identity in `_meta` waits for its mcpToolCall item on the app-server stream. */
+const BRIDGE_ITEM_WAIT_MS = 2_000;
 
 /** Mode rank: a mid-turn change to a lower rank denies prompts opened under the higher mode. */
 const MODE_RANK: Record<PermissionMode, number> = { safe: 0, ask: 1, guarded: 2, 'allow-all': 3 };
@@ -305,6 +330,14 @@ export class NativeCodexAgent extends BaseAgent {
   private clientTmpDir?: string;
   private active?: ActiveTurn;
   private destroyed = false;
+  /** disposeForRestart() ran: the session drops this agent; nothing may start a runtime for it again. */
+  private disposed = false;
+  /** A turn Craft stopped whose end Codex has not confirmed: the next turn/start waits for it. */
+  private stoppingTurn?: ActiveTurn;
+  /** Bound on that wait; then the runtime restarts so the new input can't join the stopped turn. */
+  private stopConfirmMs = 10_000;
+  /** Turn whose turn/steer requests may still be unanswered (see takePendingSteers). */
+  private steerTurn?: ActiveTurn;
   private readonly pendingPermissions = new Map<string, PendingPermission>();
   /** fileChange item id → its changes (`null`: malformed), captured from notifications for approval checks. */
   private readonly fileChanges = new Map<string, CodexFileChange[] | null>();
@@ -404,7 +437,7 @@ export class NativeCodexAgent extends BaseAgent {
   }
 
   private async ensureClient(): Promise<CodexAppServerClient> {
-    if (this.destroyed) throw new Error('Native Codex agent is closed.');
+    if (this.destroyed || this.disposed) throw new Error('Native Codex agent is closed.');
     this.clearIdle();
     const profile = envProfileFor(this.permissionManager.getPermissionMode());
     const cwd = this.runCwd();
@@ -446,7 +479,7 @@ export class NativeCodexAgent extends BaseAgent {
         throw error;
       }
       // Closed (destroy, dispose, workspace switch) while it started: never adopt the process.
-      if (this.destroyed || generation !== this.clientGeneration) {
+      if (this.destroyed || this.disposed || generation !== this.clientGeneration) {
         await client.closeAndWait().catch(() => undefined);
         rmSync(tmpDir, { recursive: true, force: true });
         throw new Error('The Codex runtime was closed while it started.');
@@ -557,7 +590,7 @@ export class NativeCodexAgent extends BaseAgent {
   private async craftMcpConfig(client: CodexAppServerClient): Promise<Json> {
     this.mcp ??= new CraftCodexMcpServer({
       listTools: () => this.availableTools().map(t => ({ name: toCraftMcpToolName(t.name), description: t.description, inputSchema: t.inputSchema })),
-      callTool: (name, args) => this.runBridgeTool(name, args),
+      callTool: (name, args, meta) => this.runBridgeTool(name, args, meta),
     }, { onRejected: reason => this.debug(`Craft MCP socket refused a connection: ${reason}`) });
     const mcp = this.mcp;
     const socket = await mcp.start();
@@ -790,7 +823,7 @@ export class NativeCodexAgent extends BaseAgent {
   // ============================================================
 
   protected async *chatImpl(message: string, attachments?: FileAttachment[], options?: ChatOptions): AsyncGenerator<AgentEvent> {
-    if (this.destroyed) {
+    if (this.destroyed || this.disposed) {
       yield { type: 'error', message: 'Native Codex agent is closed.' };
       yield { type: 'complete' };
       return;
@@ -826,6 +859,10 @@ export class NativeCodexAgent extends BaseAgent {
         if (!active.stopped) active.events.enqueue({ type: 'error', message: this.describeError(error) });
         this.settle(active);
       }
+    }).finally(() => {
+      active.runFinished = true;
+      // Stopped before Codex gave it a turn: nothing runs in Codex for it.
+      if (!active.turnId && !active.acceptAnyTurn) active.markCodexStopped?.(true);
     });
 
     try {
@@ -919,6 +956,9 @@ export class NativeCodexAgent extends BaseAgent {
 
     const level = options?.thinkingOverride ?? this._thinkingLevel;
     const effort = codexEffort(level, level === 'ultra' ? await this.effortsFor(client, this.modelSlug()) : undefined);
+    if (active.stopped) return this.settle(active);
+    // A turn stopped just before this one may still be running in Codex: never fold this input into it.
+    await this.awaitStoppedTurn(active);
     if (active.stopped) return this.settle(active);
     // The mode may have changed into or out of Explore (or the cwd changed) while the runtime and
     // thread loaded: restart until the runtime matches. The final mode read below and the turn/start
@@ -1068,6 +1108,14 @@ export class NativeCodexAgent extends BaseAgent {
       }
     }
 
+    const stopping = this.stoppingTurn;
+    if (stopping && method === 'turn/completed' && stopping.turnId && p?.threadId === stopping.threadId
+      && object(p?.turn)?.id === stopping.turnId) {
+      stopping.codexEnded = true;
+      stopping.markCodexStopped?.(true);
+      this.stoppingTurn = undefined;
+    }
+
     const active = this.active;
     if (!active || active.settled) return;
     if (!active.turnId) {
@@ -1096,9 +1144,12 @@ export class NativeCodexAgent extends BaseAgent {
       }
       if (!active.stopped || event.type === 'tool_result') active.events.enqueue(event);
     }
+    this.trackBridgeCall(active, method, params);
     const outcome = active.mapper.outcome;
     if (outcome && !active.codexEnded) {
       active.codexEnded = true;
+      active.markCodexStopped?.(true);
+      if (this.stoppingTurn === active) this.stoppingTurn = undefined;
       if (outcome.status === 'failed' && !active.stopped) {
         active.events.enqueue({ type: 'error', message: `Codex: ${outcome.message}` });
       }
@@ -1107,6 +1158,53 @@ export class NativeCodexAgent extends BaseAgent {
       if ((active.steersInFlight ?? 0) > 0) return;
       this.settle(active);
     }
+  }
+
+  /** Remember this turn's Craft MCP tool calls, for bridge calls that carry no identity (runBridgeTool). */
+  private trackBridgeCall(active: ActiveTurn, method: string, params: unknown): void {
+    if (method !== 'item/started' && method !== 'item/completed') return;
+    const p = object(params);
+    const item = object(p?.item);
+    if (item?.type !== 'mcpToolCall' || item.server !== CRAFT_MCP_SERVER_NAME || typeof item.id !== 'string') return;
+    if (method === 'item/completed') { active.bridgeCalls?.delete(item.id); return; }
+    const owned = p?.threadId === active.threadId ? p?.turnId === active.turnId : active.mapper.ownsThread(p?.threadId);
+    if (!owned || typeof item.tool !== 'string') return;
+    const calls = (active.bridgeCalls ??= new Map());
+    calls.set(item.id, item.tool);
+    if (calls.size > 256) calls.delete(calls.keys().next().value!);
+  }
+
+  /** Start tracking a stopped turn until Codex confirms its end (awaitStoppedTurn). */
+  private trackStop(active: ActiveTurn): void {
+    if (active.codexStopped || active.codexEnded) return;
+    active.codexStopped = new Promise<boolean>(resolve => { active.markCodexStopped = resolve; });
+    // Stopped before Codex gave it a turn, and runTurn is done: nothing is running in Codex.
+    if (active.runFinished && !active.turnId) active.markCodexStopped!(true);
+    this.stoppingTurn = active;
+  }
+
+  /**
+   * A turn Craft stopped may still be running in Codex (its interrupt unanswered): a turn/start now
+   * could fold the new input into it. Wait (bounded) for Codex to confirm the end; otherwise close
+   * the runtime, which ends that turn, and runTurn's restart loop loads a fresh one (the thread resumes).
+   */
+  private async awaitStoppedTurn(active: ActiveTurn): Promise<void> {
+    const stopping = this.stoppingTurn;
+    if (!stopping || stopping === active || !stopping.codexStopped) return;
+    if (stopping.codexEnded || (stopping.client && (stopping.client.isClosed || this.client !== stopping.client))) {
+      this.stoppingTurn = undefined;
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const confirmed = await Promise.race([
+      stopping.codexStopped,
+      new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), this.stopConfirmMs); }),
+    ]);
+    clearTimeout(timer);
+    if (this.stoppingTurn === stopping) this.stoppingTurn = undefined;
+    if (confirmed || !this.client || (stopping.client && this.client !== stopping.client)) return;
+    this.debug('Codex did not confirm that the stopped turn ended; restarting the app-server before the next turn');
+    this.closeClient();
   }
 
   private trackCommandReads(item: Json): void {
@@ -1131,6 +1229,13 @@ export class NativeCodexAgent extends BaseAgent {
       this.pendingPermissions.delete(id);
       pending.resolve(false);
     }
+    // Force-ended (Stop's hard close, handoff, clear, runtime loss) with steers Codex has not
+    // answered: hand them back before `complete`, so the session replays them instead of losing them.
+    for (const steer of active.steers ?? []) {
+      if (steer.answered || steer.reported || steer.transferred) continue;
+      steer.reported = true;
+      active.events.enqueue({ type: 'steer_undelivered', message: steer.message, ...(steer.messageId && { messageId: steer.messageId }) });
+    }
     const usage = active.mapper.usage;
     active.events.enqueue({ type: 'complete', ...(usage && { usage }) });
     active.events.complete();
@@ -1154,8 +1259,11 @@ export class NativeCodexAgent extends BaseAgent {
     if (client && !client.isClosed && active.turnId && threadId) {
       if (active.interruptSent) return;
       active.interruptSent = true;
+      active.client = client;
+      this.trackStop(active);
       void client.request('turn/interrupt', { threadId, turnId: active.turnId }, 10_000)
-        .catch(() => {
+        .then(() => active.markCodexStopped?.(true), () => {
+          active.markCodexStopped?.(false);
           if (!active.settled) { this.closeClient(); this.settle(active); }
           // Codex refused to stop a turn Craft no longer shows: close its runtime unless a newer
           // turn is using it (the thread resumes on the next message).
@@ -1164,6 +1272,7 @@ export class NativeCodexAgent extends BaseAgent {
       // Hard stop if Codex does not confirm promptly.
       setTimeout(() => { if (!active.settled) { this.closeClient(); this.settle(active); } }, 15_000).unref?.();
     } else if (!active.turnId && !active.settled) {
+      this.trackStop(active);
       // Not started yet; runTurn will notice `stopped`. Make sure the stream ends.
       setTimeout(() => { if (!active.settled) this.settle(active); }, 2_000).unref?.();
     }
@@ -1191,6 +1300,7 @@ export class NativeCodexAgent extends BaseAgent {
     if (!active || active.settled) return;
     active.stopped = true;
     if (active.turnId) this.interruptTurn(active);
+    else this.trackStop(active); // turn/start may be in flight: the next turn waits for it (awaitStoppedTurn)
     // Do not wait: end the Craft stream now. A late Codex completion is ignored.
     this.settle(active);
   }
@@ -1199,9 +1309,19 @@ export class NativeCodexAgent extends BaseAgent {
     return !!this.active && !this.active.settled;
   }
 
-  /** Steers that failed after their turn ended; the session replays them. */
+  /**
+   * Steers the session must replay: ones Codex refused after their turn ended, plus ones it has not
+   * answered yet (the session calls this synchronously when it stops, hands off, or disposes the
+   * turn). Each is handed over once; a later answer for it is ignored.
+   */
   takePendingSteers(): PendingSteer[] {
-    return this.undeliveredSteers.splice(0);
+    const taken = this.undeliveredSteers.splice(0);
+    for (const steer of this.steerTurn?.steers ?? []) {
+      if (steer.answered || steer.transferred) continue;
+      steer.transferred = true;
+      taken.push({ message: steer.message, ...(steer.messageId && { messageId: steer.messageId }) });
+    }
+    return taken;
   }
 
   /** A turn is running in Codex and can take more input. */
@@ -1227,16 +1347,23 @@ export class NativeCodexAgent extends BaseAgent {
     }
     const client = this.client!;
     active.steersInFlight = (active.steersInFlight ?? 0) + 1;
+    const steer: SteerInFlight = { message, ...(options?.messageId && { messageId: options.messageId }), answered: false, reported: false, transferred: false };
+    (active.steers ??= []).push(steer);
+    this.steerTurn = active;
     void client.request('turn/steer', {
       threadId: active.threadId ?? this.threadId,
       expectedTurnId: active.turnId,
       input: [{ type: 'text', text: message, text_elements: [] }],
     }, 30_000).catch(error => {
-      // The turn ended first: hand the message back so the session replays it as a new turn.
+      // The turn ended first: hand the message back so the session replays it as a new turn
+      // (unless it was already handed back: settle() or takePendingSteers()).
       this.debug(`Codex steer not delivered: ${error instanceof Error ? error.message : error}`);
+      if (steer.reported || steer.transferred) return;
+      steer.reported = true;
       if (!active.settled) active.events.enqueue({ type: 'steer_undelivered', message, ...(options?.messageId && { messageId: options.messageId }) });
       else this.undeliveredSteers.push({ message, ...(options?.messageId && { messageId: options.messageId }) });
     }).finally(() => {
+      steer.answered = true;
       active.steersInFlight = (active.steersInFlight ?? 1) - 1;
       // The turn ended while this steer was pending (see deliver): complete it now.
       if (active.steersInFlight === 0 && active.codexEnded && !active.settled) this.settle(active);
@@ -1284,12 +1411,41 @@ export class NativeCodexAgent extends BaseAgent {
   }
 
   /**
-   * A Craft tool called through the craft MCP bridge. The bridge carries no thread or turn, so the
-   * call runs only while a turn is live: never after Stop, or when no turn is running.
+   * A Craft tool called through the craft MCP bridge. It runs only for the live turn that made it:
+   * never after Stop, with no turn running, or for another turn (a delayed call from stopped turn A
+   * must not run under turn B). A sub-agent still running after its root turn ended has its Craft
+   * tool calls refused too: there is no live turn to bind them to.
    */
-  private async runBridgeTool(name: string, args: Record<string, unknown>): Promise<{ text: string; isError: boolean }> {
-    if (!(await this.liveTurn())) return { text: 'No Codex turn is running (it was stopped or ended); tool not run.', isError: true };
+  private async runBridgeTool(name: string, args: Record<string, unknown>, meta?: Record<string, unknown>): Promise<{ text: string; isError: boolean }> {
+    const active = await this.liveTurn();
+    if (!active || !(await this.bridgeCallOwned(active, name, meta))) return { text: 'No matching live turn; tool not run.', isError: true };
     return this.runCraftTool(fromCraftMcpToolName(name), args);
+  }
+
+  /**
+   * Bind a bridge call to the live turn. Codex 0.177.1 puts the caller in `_meta`
+   * (`x-codex-turn-metadata.thread_id/turn_id`, `threadId`, `callId`): the root thread must name the
+   * live turn; another thread must be one of its sub-agents. Without that identity, the call must
+   * match a craft mcpToolCall item of the live turn (the app-server stream may lag the bridge).
+   */
+  private async bridgeCallOwned(active: ActiveTurn, name: string, meta?: Record<string, unknown>): Promise<boolean> {
+    const text = (value: unknown) => (typeof value === 'string' && value ? value : undefined);
+    const turnMeta = object(meta?.['x-codex-turn-metadata']);
+    const threadId = text(turnMeta?.thread_id) ?? text(meta?.threadId);
+    const turnId = text(turnMeta?.turn_id);
+    if (threadId && threadId !== active.threadId) return active.mapper.ownsThread(threadId);
+    if (threadId && turnId) return turnId === active.turnId;
+    const callId = text(meta?.callId);
+    for (let waited = 0; ; waited += 25) {
+      if (this.active !== active || active.settled || active.stopped || active.codexEnded) return false;
+      const match = [...(active.bridgeCalls ?? [])].find(([id, tool]) => (callId ? id === callId : tool === name));
+      if (match && match[1] === name) {
+        active.bridgeCalls!.delete(match[0]);
+        return true;
+      }
+      if (waited >= BRIDGE_ITEM_WAIT_MS) return false;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
   }
 
   private async answerServerRequest(method: string, params: Json): Promise<unknown> {
@@ -1665,6 +1821,9 @@ export class NativeCodexAgent extends BaseAgent {
   }
 
   async disposeForRestart(): Promise<void> {
+    // The session drops this agent after the restart-dispose (SessionManager sets agent = null and
+    // builds a new one): a runTurn still awaiting must not start an untracked runtime afterwards.
+    this.disposed = true;
     this.stopConfigWatcher();
     if (this.config.session?.id) unregisterSessionScopedToolCallbacks(this.config.session.id);
     this.sessionToolContext = null;
