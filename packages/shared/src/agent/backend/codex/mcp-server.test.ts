@@ -1,0 +1,240 @@
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { connect, type Socket } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { CRAFT_MCP_BRIDGE_PATH, CRAFT_MCP_SECRET_ENV, CraftCodexMcpServer, prepareSocketDir } from './mcp-server.ts';
+
+// #11: the per-session Craft MCP socket serves nothing until the client presents this server's token.
+
+let root: string;
+const servers: CraftCodexMcpServer[] = [];
+let calls: string[];
+
+function makeServer(name: string, rejected?: string[]): CraftCodexMcpServer {
+  const server = new CraftCodexMcpServer({
+    listTools: () => { calls.push(`${name}:list`); return [{ name: 'session__SubmitPlan', description: 'x', inputSchema: { type: 'object' } }]; },
+    callTool: async (tool) => { calls.push(`${name}:call:${tool}`); return { text: `${name} ran ${tool}`, isError: false }; },
+  }, { runtimeDirs: [join(root, 'run')], onRejected: reason => rejected?.push(reason) });
+  servers.push(server);
+  return server;
+}
+
+/** A raw socket client: send lines, collect replies until the server closes or `wait` ms pass. */
+async function talk(socketPath: string, lines: string[], wait = 300): Promise<{ replies: Array<Record<string, any>>; closed: boolean }> {
+  const socket = connect(socketPath);
+  const replies: Array<Record<string, any>> = [];
+  let buffer = '';
+  let closed = false;
+  socket.setEncoding('utf8');
+  socket.on('data', (chunk: string) => {
+    buffer += chunk;
+    for (let end; (end = buffer.indexOf('\n')) >= 0; buffer = buffer.slice(end + 1)) replies.push(JSON.parse(buffer.slice(0, end)));
+  });
+  socket.on('error', () => {});
+  const done = new Promise<void>(resolve => socket.on('close', () => { closed = true; resolve(); }));
+  socket.write(lines.map(l => `${l}\n`).join(''));
+  await Promise.race([done, new Promise(r => setTimeout(r, wait))]);
+  socket.destroy();
+  return { replies, closed };
+}
+
+const auth = (token: string) => JSON.stringify({ craft_mcp_auth: token });
+const rpc = (id: number, method: string, params: object = {}) => JSON.stringify({ jsonrpc: '2.0', id, method, params });
+const MCP_REQUESTS = [rpc(1, 'initialize', { protocolVersion: '2025-06-18' }), rpc(2, 'tools/list'), rpc(3, 'tools/call', { name: 'session__SubmitPlan', arguments: {} })];
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'craft-mcp-test-'));
+  calls = [];
+});
+
+afterEach(() => {
+  for (const server of servers.splice(0)) server.close();
+  rmSync(root, { recursive: true, force: true });
+});
+
+describe('Craft MCP socket authentication (#11)', () => {
+  it('serves initialize, tools/list and tools/call with the right token', async () => {
+    const server = makeServer('a');
+    const path = await server.start();
+    const token = server.mintToken();
+    const { replies } = await talk(path, [auth(token), ...MCP_REQUESTS]);
+    expect(replies.find(r => r.id === 1)?.result.serverInfo.name).toBe('craft');
+    expect(replies.find(r => r.id === 2)?.result.tools[0].name).toBe('session__SubmitPlan');
+    expect(replies.find(r => r.id === 3)?.result.content[0].text).toBe('a ran session__SubmitPlan');
+  });
+
+  it('rejects a plain client without a token before serving anything', async () => {
+    const rejected: string[] = [];
+    const server = makeServer('a', rejected);
+    const path = await server.start();
+    server.mintToken();
+    const { replies, closed } = await talk(path, MCP_REQUESTS);
+    expect(closed).toBe(true);
+    expect(replies).toEqual([]);
+    expect(calls).toEqual([]);
+    expect(rejected).toEqual(['missing or wrong token']);
+  });
+
+  it('rejects a wrong token, an empty token and malformed auth lines', async () => {
+    const server = makeServer('a');
+    const path = await server.start();
+    const token = server.mintToken();
+    for (const first of [auth('nope'), auth(''), auth(token.slice(0, -1)), auth(`${token}x`), JSON.stringify({ craft_mcp_auth: 1 }), 'not json', '{}', `${'x'.repeat(2000)}`]) {
+      const { replies, closed } = await talk(path, [first, ...MCP_REQUESTS]);
+      expect(closed).toBe(true);
+      expect(replies).toEqual([]);
+    }
+    expect(calls).toEqual([]);
+  });
+
+  it("rejects another session's token (a second server's bridge config)", async () => {
+    const a = makeServer('a');
+    const b = makeServer('b');
+    const pathA = await a.start();
+    const pathB = await b.start();
+    expect(pathA).not.toBe(pathB);
+    a.mintToken();
+    const tokenB = b.mintToken();
+    const { replies, closed } = await talk(pathA, [auth(tokenB), ...MCP_REQUESTS]);
+    expect(closed).toBe(true);
+    expect(replies).toEqual([]);
+    expect(calls).toEqual([]);
+    // ...while it works on its own server.
+    expect((await talk(pathB, [auth(tokenB), ...MCP_REQUESTS])).replies).toHaveLength(3);
+  });
+
+  it('a token serves one live connection at a time; a relaunched bridge reconnects after the old one closes', async () => {
+    const rejected: string[] = [];
+    const server = makeServer('a', rejected);
+    const path = await server.start();
+    const token = server.mintToken();
+    const first = connect(path);
+    first.write(`${auth(token)}\n${rpc(1, 'ping')}\n`);
+    await new Promise<void>(resolve => first.once('data', () => resolve()));
+    const second = await talk(path, [auth(token), ...MCP_REQUESTS]);
+    expect(second.closed).toBe(true);
+    expect(second.replies).toEqual([]);
+    expect(rejected).toEqual(['token already in use']);
+    first.destroy();
+    await new Promise(r => setTimeout(r, 50));
+    expect((await talk(path, [auth(token), ...MCP_REQUESTS])).replies).toHaveLength(3);
+  });
+
+  it('a revoked token is refused and its live connection dropped', async () => {
+    const server = makeServer('a');
+    const path = await server.start();
+    const token = server.mintToken();
+    const other = server.mintToken();
+    const live: Socket = connect(path);
+    live.write(`${auth(token)}\n${rpc(1, 'ping')}\n`);
+    await new Promise<void>(resolve => live.once('data', () => resolve()));
+    const closed = new Promise<void>(resolve => live.on('close', () => resolve()));
+    server.revokeToken(token);
+    await closed;
+    expect((await talk(path, [auth(token), ...MCP_REQUESTS])).replies).toEqual([]);
+    expect((await talk(path, [auth(other), ...MCP_REQUESTS])).replies).toHaveLength(3);
+  });
+
+  it('only authenticated connections get tools/list_changed notifications', async () => {
+    let tools = ['a'];
+    const server = new CraftCodexMcpServer({ listTools: () => tools.map(name => ({ name, description: '', inputSchema: {} })), callTool: async () => ({ text: '', isError: false }) }, { runtimeDirs: [join(root, 'run')] });
+    servers.push(server);
+    const path = await server.start();
+    const token = server.mintToken();
+    const authed = connect(path);
+    const unauthed = connect(path);
+    const got = { authed: '', unauthed: '' };
+    authed.setEncoding('utf8').on('data', (c: string) => { got.authed += c; });
+    unauthed.setEncoding('utf8').on('data', (c: string) => { got.unauthed += c; });
+    unauthed.on('error', () => {});
+    authed.write(`${auth(token)}\n${rpc(1, 'initialize')}\n`);
+    unauthed.write('partial auth line without newline');
+    await new Promise(r => setTimeout(r, 100));
+    tools = ['a', 'b'];
+    server.notifyToolsChanged();
+    await new Promise(r => setTimeout(r, 100));
+    expect(got.authed).toContain('notifications/tools/list_changed');
+    expect(got.unauthed).toBe('');
+    authed.destroy();
+    unauthed.destroy();
+  });
+});
+
+describe('Craft MCP bridge (#11)', () => {
+  function runBridge(args: string[], env: Record<string, string | undefined>, input: string[]): Promise<{ code: number | null; stdout: string; cmdline: string }> {
+    return new Promise(resolve => {
+      const child = spawn(process.execPath, [CRAFT_MCP_BRIDGE_PATH, ...args], { env: { PATH: process.env.PATH, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
+      let stdout = '';
+      let cmdline = '';
+      child.stdout.setEncoding('utf8').on('data', (c: string) => {
+        stdout += c;
+        // Read the bridge's argv from /proc while it runs (Linux), as `ps` would.
+        if (!cmdline && process.platform === 'linux') {
+          try { cmdline = readFileSync(`/proc/${child.pid}/cmdline`, 'utf8').replace(/\0/g, ' '); } catch {}
+        }
+      });
+      child.on('exit', code => resolve({ code, stdout, cmdline }));
+      child.stdin.write(input.map(l => `${l}\n`).join(''));
+      setTimeout(() => child.stdin.end(), 400);
+    });
+  }
+
+  it('authenticates with the token from its env, which never appears in its argv', async () => {
+    const server = makeServer('a');
+    const path = await server.start();
+    const token = server.mintToken();
+    const { stdout, cmdline } = await runBridge([path], { [CRAFT_MCP_SECRET_ENV]: token }, MCP_REQUESTS);
+    expect(stdout).toContain('a ran session__SubmitPlan');
+    if (process.platform === 'linux') {
+      expect(cmdline).toContain(path);
+      expect(cmdline).not.toContain(token);
+    }
+  });
+
+  it("is refused with another server's token and serves nothing", async () => {
+    const a = makeServer('a');
+    const b = makeServer('b');
+    const pathA = await a.start();
+    await b.start();
+    a.mintToken();
+    const { stdout } = await runBridge([pathA], { [CRAFT_MCP_SECRET_ENV]: b.mintToken() }, MCP_REQUESTS);
+    expect(stdout).toBe('');
+    expect(calls).toEqual([]);
+  });
+
+  it('refuses to start without a token', async () => {
+    const server = makeServer('a');
+    const path = await server.start();
+    const { code, stdout } = await runBridge([path], {}, MCP_REQUESTS);
+    expect(code).toBe(2);
+    expect(stdout).toBe('');
+  });
+});
+
+describe('Craft MCP socket location (#11)', () => {
+  it('uses a fresh 0700 dir under the runtime dir, removed on close', async () => {
+    const server = makeServer('a');
+    const path = await server.start();
+    expect(path.startsWith(join(root, 'run') + '/')).toBe(true);
+    const dir = join(path, '..');
+    expect(statSync(join(root, 'run')).mode & 0o777).toBe(0o700);
+    expect(statSync(dir).mode & 0o777).toBe(0o700);
+    server.close();
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  it('skips a parent whose socket path would be too long, then falls back to the system temp dir', () => {
+    const long = join(root, 'x'.repeat(120));
+    const next = join(root, 'short');
+    const picked = prepareSocketDir([long, next]);
+    expect(picked).toMatchObject({ fallback: false });
+    expect(picked.socketPath.startsWith(next + '/')).toBe(true);
+    rmSync(picked.dir, { recursive: true, force: true });
+    const last = prepareSocketDir([long]);
+    expect(last.fallback).toBe(true);
+    expect(last.dir.startsWith(tmpdir())).toBe(true);
+    rmSync(last.dir, { recursive: true, force: true });
+  });
+});

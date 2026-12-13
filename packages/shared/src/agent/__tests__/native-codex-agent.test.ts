@@ -218,9 +218,29 @@ test('runs a full turn: tools, streamed text, Craft tool calls, usage, and threa
     const craft = start.config.mcp_servers.craft;
     expect(craft.args[0]).toEndWith('mcp-bridge.mjs');
     expect(start.developerInstructions).toContain('<codex_runtime>');
+    // #11: the socket lives in Craft's config dir, and its token reaches the bridge only through
+    // the JSON-RPC config's env: not in the bridge's argv, Codex's argv, or Codex's env.
+    const secret = craft.env.CRAFT_MCP_SECRET as string;
+    expect(secret).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(craft.args[1].startsWith(join(dir, 'config', 'run') + '/')).toBe(true);
+    expect(craft.args.join(' ')).not.toContain(secret);
+    expect(log[0]!.argv.join(' ')).not.toContain(secret);
+    expect(log[0]!.env).not.toContain('CRAFT_MCP_SECRET');
+
+    // Without the token the socket serves nothing.
+    const rejected = await new Promise<string>(resolve => {
+      const raw = connect(craft.args[1]);
+      let got = '';
+      raw.setEncoding('utf8');
+      raw.on('data', (chunk: string) => { got += chunk; });
+      raw.on('close', () => resolve(got));
+      raw.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }) + '\n');
+    });
+    expect(rejected).toBe('');
 
     // The craft MCP server (what Codex connects to through the bridge) lists and runs Craft tools.
     const socket = connect(craft.args[1]);
+    socket.write(JSON.stringify({ craft_mcp_auth: secret }) + '\n');
     const replies: Array<Record<string, any>> = [];
     let buffer = '';
     socket.setEncoding('utf8');
@@ -536,6 +556,7 @@ test('runCwd never uses the workspace root or the temp dir; it falls back to the
   // Equal to, or an ancestor of, the workspace root / Craft config dir / Codex profile / home dir.
   const protectedCwds = [dir, '/', homedir(), dirname(homedir()), CONFIG_DIR, profile, dirname(profile)];
   const skipped = protectedCwds.filter(existsSync).map(workingDirectory => agentFor({ session: createMockSession({ id: other, workspaceRootPath: root, workingDirectory }) }));
+  let socketCwd: NativeCodexAgent | undefined;
   try {
     expect(existsSync(getSessionPath(root, other))).toBe(false);
     expect(runCwd(fallback)).toBe(getSessionPath(root, other));
@@ -544,7 +565,13 @@ test('runCwd never uses the workspace root or the temp dir; it falls back to the
     for (const agent of skipped) expect(runCwd(agent)).toBe(getSessionPath(root, other));
     expect(skipped.length).toBeGreaterThanOrEqual(5);
     expect(runCwd(normal)).toBe(join(dir, 'project'));
+    // #11: never inside the Craft MCP socket dir (the cwd is a writable root in Ask/Guarded).
+    const socketSub = join(dir, 'config', 'run', 'm-test');
+    mkdirSync(socketSub, { recursive: true });
+    socketCwd = agentFor({ session: createMockSession({ id: other, workspaceRootPath: root, workingDirectory: socketSub }) });
+    expect(runCwd(socketCwd)).toBe(getSessionPath(root, other));
   } finally {
+    socketCwd?.destroy();
     fallback.destroy();
     inTmp.destroy();
     normal.destroy();

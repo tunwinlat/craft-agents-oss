@@ -42,7 +42,7 @@ import { EventQueue } from './backend/event-queue.ts';
 import type { CodexAppServerClient } from './backend/codex/app-server-client.ts';
 import { CodexRpcError } from './backend/codex/app-server-client.ts';
 import { CRAFT_CALL_TOOL, CodexTurnEventMapper, fromCodexToolName, tokenTotals, type CodexTokenTotals } from './backend/codex/event-mapper.ts';
-import { CRAFT_MCP_BRIDGE_PATH, CRAFT_MCP_SERVER_NAME, CraftCodexMcpServer, fromCraftMcpToolName, toCraftMcpToolName } from './backend/codex/mcp-server.ts';
+import { CRAFT_MCP_BRIDGE_PATH, CRAFT_MCP_SECRET_ENV, CRAFT_MCP_SERVER_NAME, CraftCodexMcpServer, defaultCraftMcpRuntimeDirs, fromCraftMcpToolName, toCraftMcpToolName } from './backend/codex/mcp-server.ts';
 import { unwrapShellCommand } from './backend/codex/command-unwrap.ts';
 import { NATIVE_CODEX_MODEL_PREFIX, readNativeCodexUsage, startCodexSessionClient } from './backend/codex/session-client.ts';
 import { enforceCraftRules } from './backend/codex/setup.ts';
@@ -170,7 +170,7 @@ export function codexPolicy(mode: PermissionMode, roots: { plans?: string; data?
   const writableRoots = [roots.plans, roots.data, roots.tmp].filter((r): r is string => !!r);
   return {
     sandbox: 'workspace-write',
-    // /tmp and $TMPDIR are excluded (/tmp holds other sessions' sockets). Codex's TMPDIR is a private
+    // /tmp and $TMPDIR are excluded (other sessions' temp files). Codex's TMPDIR is a private
     // per-runtime dir, listed explicitly (an explicit writable root wins over excludeTmpdirEnvVar).
     sandboxPolicy: { type: 'workspaceWrite', writableRoots, networkAccess: true, excludeTmpdirEnvVar: true, excludeSlashTmp: true },
     approvalPolicy: 'untrusted',
@@ -284,7 +284,7 @@ export class NativeCodexAgent extends BaseAgent {
   // ============================================================
 
   /**
-   * The app-server's (and each turn's) cwd. Never the system temp dir (other sessions' sockets), and
+   * The app-server's (and each turn's) cwd. Never the system temp dir (other sessions' temp dirs), and
    * never the workspace root, Craft's config dir, the Codex profile, the home dir, or an ancestor of
    * any of them: in Ask/Guarded the cwd is what Codex treats as the project.
    */
@@ -293,10 +293,13 @@ export class NativeCodexAgent extends BaseAgent {
     const protectedDirs = [root, CONFIG_DIR, getNativeCodexHost()?.profileDir, homedir()]
       .filter((p): p is string => !!p).map(realPath);
     const temp = realPath(tmpdir());
+    // The Craft MCP socket dirs (#11): never the project, which Codex makes a writable root.
+    const socketDirs = defaultCraftMcpRuntimeDirs().map(realPath);
     for (const dir of [this.workingDirectory, this.config.session?.sdkCwd, this.getSessionStoragePath()]) {
       if (!dir || !existsSync(dir)) continue;
       const real = realPath(dir);
       if (real === temp || protectedDirs.some(p => isSameOrAncestor(real, p))) continue;
+      if (socketDirs.some(p => isSameOrAncestor(p, real))) continue;
       return dir;
     }
     if (!root) throw new Error('Native Codex needs a workspace folder to run in.');
@@ -407,16 +410,27 @@ export class NativeCodexAgent extends BaseAgent {
     this.idleTimer.unref?.();
   }
 
-  /** Craft tools as an MCP server (started once per agent). */
-  private async craftMcpConfig(): Promise<Json> {
+  /**
+   * Craft tools as an MCP server (started once per agent). Each call mints a fresh token for the
+   * bridge, valid until `client` (the app-server it is sent to) closes. The token travels only in
+   * this JSON-RPC config (to the bridge's env), never in argv; the socket refuses connections
+   * without it (#11).
+   */
+  private async craftMcpConfig(client: CodexAppServerClient): Promise<Json> {
     this.mcp ??= new CraftCodexMcpServer({
       listTools: () => this.availableTools().map(t => ({ name: toCraftMcpToolName(t.name), description: t.description, inputSchema: t.inputSchema })),
       callTool: (name, args) => this.runCraftTool(fromCraftMcpToolName(name), args),
-    });
-    const socket = await this.mcp.start();
+    }, { onRejected: reason => this.debug(`Craft MCP socket refused a connection: ${reason}`) });
+    const mcp = this.mcp;
+    const socket = await mcp.start();
+    const token = mcp.mintToken();
+    client.onClose(() => mcp.revokeToken(token));
     return {
       mcp_servers: {
-        [CRAFT_MCP_SERVER_NAME]: { command: process.execPath, args: [CRAFT_MCP_BRIDGE_PATH, socket], tool_timeout_sec: 3_600, startup_timeout_sec: 30 },
+        [CRAFT_MCP_SERVER_NAME]: {
+          command: process.execPath, args: [CRAFT_MCP_BRIDGE_PATH, socket], env: { [CRAFT_MCP_SECRET_ENV]: token },
+          tool_timeout_sec: 3_600, startup_timeout_sec: 30,
+        },
       },
       // Web search runs on Codex's servers and never touches the shell, so it stays on in every mode,
       // including Explore (whose sandbox has no network; see codexPolicy).
@@ -558,15 +572,18 @@ export class NativeCodexAgent extends BaseAgent {
     // `allow` rule skips approval and sandbox) and hooks, and Codex persists trust on its own.
     // Nested objects, not dotted keys: paths contain dots. Lookup is exact-key (cwd, then realpath).
     const untrusted = { trust_level: 'untrusted' };
-    const config = { ...await this.craftMcpConfig(), projects: { [cwd]: untrusted, [realPath(cwd)]: untrusted } };
-    const common = { cwd, approvalPolicy: policy.approvalPolicy, sandbox: policy.sandbox, developerInstructions, config };
+    // A fresh bridge token per request (a failed resume must not leave its token to thread/start).
+    const common = async () => ({
+      cwd, approvalPolicy: policy.approvalPolicy, sandbox: policy.sandbox, developerInstructions,
+      config: { ...await this.craftMcpConfig(client), projects: { [cwd]: untrusted, [realPath(cwd)]: untrusted } },
+    });
 
     // Branch: fork the parent's thread at the branch point.
     const parent = this.parseSdkId(this.config.session?.branchFromSdkSessionId);
     if (!this.threadId && parent) {
       const lastTurnId = this.config.session?.branchFromSdkTurnId;
       const result = object(await client.request('thread/fork', {
-        ...common, threadId: parent, ...(lastTurnId && { lastTurnId }), excludeTurns: true,
+        ...await common(), threadId: parent, ...(lastTurnId && { lastTurnId }), excludeTurns: true,
       }, 60_000));
       const threadId = object(result?.thread)?.id;
       if (typeof threadId !== 'string' || !THREAD_ID.test(threadId)) throw new Error('Codex did not return a forked thread.');
@@ -577,7 +594,7 @@ export class NativeCodexAgent extends BaseAgent {
 
     if (this.threadId) {
       try {
-        await client.request('thread/resume', { ...common, threadId: this.threadId, excludeTurns: true }, 60_000);
+        await client.request('thread/resume', { ...await common(), threadId: this.threadId, excludeTurns: true }, 60_000);
         this.loadedThreadId = this.threadId;
         return { threadId: this.threadId, recovered: false };
       } catch (error) {
@@ -588,7 +605,7 @@ export class NativeCodexAgent extends BaseAgent {
     }
 
     const result = object(await client.request('thread/start', {
-      ...common,
+      ...await common(),
       ...(this.modelSlug() && { model: this.modelSlug() }),
       ephemeral: false,
     }, 60_000));

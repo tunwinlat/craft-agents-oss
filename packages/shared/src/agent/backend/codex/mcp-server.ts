@@ -1,16 +1,24 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveConfigDir } from '../../../config/paths.ts';
 
 /**
  * A per-session MCP server that gives Codex Craft's session and source tools. Codex launches
  * `mcp-bridge.mjs`, which relays stdio to this Unix socket. Unlike thread-start dynamic tools,
  * the list can change mid-thread (`notifications/tools/list_changed`), so sources enabled later
  * appear as real tools.
+ *
+ * Authentication (#11): every connection must first send `{"craft_mcp_auth":"<token>"}` with a
+ * token minted by {@link CraftCodexMcpServer.mintToken}; anything else (no line, a wrong token, a
+ * token of another server) closes the connection before any MCP request is served. The token
+ * reaches the bridge through the `env` of the `mcp_servers.craft` entry, which Craft sends to the
+ * app-server over JSON-RPC (thread/start, resume, fork) — never through any process's argv. A
+ * token serves one live connection at a time, and is revoked when its app-server closes.
  */
-
 /** Codex shows MCP server `craft` tool `x` as `mcp__craft__x`. */
 export const CRAFT_MCP_SERVER_NAME = 'craft';
 export const CRAFT_MCP_BRIDGE_PATH = fileURLToPath(new URL('./mcp-bridge.mjs', import.meta.url));
@@ -38,29 +46,127 @@ export function fromCraftMcpToolName(mcpName: string): string {
 type Json = Record<string, unknown>;
 const MAX_LINE = 16 * 1024 * 1024;
 
+/** Env var that carries the token to the bridge. Contains "SECRET", so Codex's default
+ * `shell_environment_policy` excludes would also drop it if it ever reached a Codex shell. */
+export const CRAFT_MCP_SECRET_ENV = 'CRAFT_MCP_SECRET';
+/** Key of the bridge's first line on the socket. */
+export const CRAFT_MCP_AUTH_KEY = 'craft_mcp_auth';
+/** The auth line must arrive this fast and be this short. */
+const AUTH_TIMEOUT_MS = 10_000;
+const MAX_AUTH_LINE = 1024;
+/** Unix socket paths: sun_path is 108 bytes on Linux, 104 on macOS (both NUL-terminated). */
+const MAX_SOCKET_PATH = process.platform === 'linux' ? 107 : 103;
+
+/** Default parent dirs for the per-server socket dir, best first (see {@link prepareSocketDir}). */
+export function defaultCraftMcpRuntimeDirs(): string[] {
+  // Resolved per call (same value as CONFIG_DIR in production; tests point CRAFT_CONFIG_DIR elsewhere).
+  const dirs = [join(resolveConfigDir(), 'run')];
+  if (process.env.XDG_RUNTIME_DIR) dirs.push(join(process.env.XDG_RUNTIME_DIR, 'craft-agent'));
+  return dirs;
+}
+
+/** A 0700 dir owned by us (created if missing, never through a symlink); false if unusable. */
+function ensurePrivateDir(dir: string): boolean {
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const stat = lstatSync(dir);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
+    if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) return false;
+    if ((stat.mode & 0o777) !== 0o700) chmodSync(dir, 0o700);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Make a fresh private dir for one server's socket under the first usable parent whose socket
+ * path fits the Unix limit. Parents are Craft's config dir (`<config>/run`, which no Codex
+ * sandbox can write: it is never a writable root or the cwd, see `runCwd`), then
+ * `$XDG_RUNTIME_DIR/craft-agent`. The system temp dir is the last resort for very long paths,
+ * with a warning; the token, not the location, is what keeps other processes out.
+ */
+export function prepareSocketDir(parents: string[] = defaultCraftMcpRuntimeDirs()): { dir: string; socketPath: string; fallback: boolean } {
+  for (const parent of parents) {
+    // mkdtemp adds 6 chars: <parent>/m-XXXXXX/s
+    if (Buffer.byteLength(join(parent, 'm-XXXXXX', 's')) > MAX_SOCKET_PATH) continue;
+    if (!ensurePrivateDir(parent)) continue;
+    try {
+      const dir = mkdtempSync(join(parent, 'm-'));
+      return { dir, socketPath: join(dir, 's'), fallback: false };
+    } catch {
+      continue;
+    }
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'craft-mcp-'));
+  console.warn(`[codex] Craft MCP socket falls back to ${dir}: the config dir path is too long for a Unix socket.`);
+  return { dir, socketPath: join(dir, 's'), fallback: true };
+}
+
+const digest = (value: string) => createHash('sha256').update(value, 'utf8').digest();
+
+interface TokenState {
+  digest: Buffer;
+  /** The connection currently authenticated with this token (one at a time). */
+  live?: Socket;
+}
+
 export class CraftCodexMcpServer {
   private server?: Server;
   private dir?: string;
   private socketPath?: string;
+  /** Authenticated connections (the only ones that get notifications). */
   private readonly sockets = new Set<Socket>();
+  /** Every open connection, authenticated or not (closed on close()). */
+  private readonly connections = new Set<Socket>();
+  private readonly tokens = new Set<TokenState>();
   private lastListing = '';
 
-  constructor(private readonly handlers: CraftMcpHandlers) {}
+  constructor(
+    private readonly handlers: CraftMcpHandlers,
+    private readonly options: { runtimeDirs?: string[]; onRejected?: (reason: string) => void } = {},
+  ) {}
 
   /** Start listening (idempotent). Returns the socket path for the bridge. */
   async start(): Promise<string> {
     if (this.socketPath) return this.socketPath;
-    // Short private path: Unix socket paths are limited to ~100 bytes.
-    this.dir = mkdtempSync(join(tmpdir(), 'craft-mcp-'));
-    const socketPath = join(this.dir, 's');
+    const { dir, socketPath } = prepareSocketDir(this.options.runtimeDirs);
+    this.dir = dir;
     const server = createServer(socket => this.accept(socket));
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(socketPath, () => { server.off('error', reject); resolve(); });
-    });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(socketPath, () => { server.off('error', reject); resolve(); });
+      });
+    } catch (error) {
+      rmSync(dir, { recursive: true, force: true });
+      this.dir = undefined;
+      throw error;
+    }
     this.server = server;
     this.socketPath = socketPath;
     return socketPath;
+  }
+
+  /**
+   * A new random token for one bridge launch config (256 bits, base64url). It stays valid until
+   * {@link revokeToken} or {@link close}; it authenticates one live connection at a time, so a
+   * relaunched bridge (Codex restarting the MCP server) can reconnect after the old one closed.
+   */
+  mintToken(): string {
+    const token = randomBytes(32).toString('base64url');
+    this.tokens.add({ digest: digest(token) });
+    return token;
+  }
+
+  /** Revoke a token (its app-server closed) and drop the connection using it. */
+  revokeToken(token: string): void {
+    const wanted = digest(token);
+    for (const state of this.tokens) {
+      if (!timingSafeEqual(state.digest, wanted)) continue;
+      this.tokens.delete(state);
+      state.live?.destroy();
+    }
   }
 
   /** Tell connected Codex clients to re-list tools if the set changed. */
@@ -72,8 +178,10 @@ export class CraftCodexMcpServer {
   }
 
   close(): void {
-    for (const socket of this.sockets) socket.destroy();
+    for (const socket of this.connections) socket.destroy();
+    this.connections.clear();
     this.sockets.clear();
+    this.tokens.clear();
     this.server?.close();
     this.server = undefined;
     this.socketPath = undefined;
@@ -81,12 +189,48 @@ export class CraftCodexMcpServer {
     this.dir = undefined;
   }
 
+  private reject(socket: Socket, reason: string): void {
+    this.options.onRejected?.(reason);
+    socket.destroy();
+  }
+
+  /** The token state matching the auth line, compared in constant time; undefined if none. */
+  private authenticate(line: string): TokenState | undefined {
+    let token: unknown;
+    try { token = (JSON.parse(line) as Json)?.[CRAFT_MCP_AUTH_KEY]; } catch { return undefined; }
+    if (typeof token !== 'string' || !token) return undefined;
+    const presented = digest(token);
+    let match: TokenState | undefined;
+    // Check every token (no early exit) so timing doesn't reveal which one matched.
+    for (const state of this.tokens) if (timingSafeEqual(state.digest, presented)) match = state;
+    return match;
+  }
+
   private accept(socket: Socket): void {
-    this.sockets.add(socket);
+    this.connections.add(socket);
+    let token: TokenState | undefined;
     let buffer = '';
+    const authTimer = setTimeout(() => this.reject(socket, 'no auth line'), AUTH_TIMEOUT_MS);
+    authTimer.unref?.();
     socket.setEncoding('utf8');
     socket.on('data', (chunk: string) => {
+      if (socket.destroyed) return;
       buffer += chunk;
+      if (!token) {
+        const end = buffer.indexOf('\n');
+        if (end < 0) {
+          if (buffer.length > MAX_AUTH_LINE) this.reject(socket, 'auth line too long');
+          return;
+        }
+        const match = end <= MAX_AUTH_LINE ? this.authenticate(buffer.slice(0, end).trim()) : undefined;
+        if (!match) { this.reject(socket, 'missing or wrong token'); return; }
+        if (match.live && !match.live.destroyed) { this.reject(socket, 'token already in use'); return; }
+        clearTimeout(authTimer);
+        token = match;
+        match.live = socket;
+        this.sockets.add(socket);
+        buffer = buffer.slice(end + 1);
+      }
       if (buffer.length > MAX_LINE) { socket.destroy(); return; }
       let end: number;
       while ((end = buffer.indexOf('\n')) >= 0) {
@@ -95,8 +239,14 @@ export class CraftCodexMcpServer {
         if (line) void this.dispatch(socket, line);
       }
     });
-    socket.on('close', () => this.sockets.delete(socket));
-    socket.on('error', () => this.sockets.delete(socket));
+    const cleanup = () => {
+      clearTimeout(authTimer);
+      this.connections.delete(socket);
+      this.sockets.delete(socket);
+      if (token?.live === socket) token.live = undefined;
+    };
+    socket.on('close', cleanup);
+    socket.on('error', cleanup);
   }
 
   private send(socket: Socket, message: Json): void {
@@ -104,6 +254,7 @@ export class CraftCodexMcpServer {
   }
 
   private async dispatch(socket: Socket, line: string): Promise<void> {
+    if (!this.sockets.has(socket)) return;
     let message: Json;
     try { message = JSON.parse(line) as Json; } catch { return; }
     const { id, method } = message;
