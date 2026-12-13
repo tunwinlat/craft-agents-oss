@@ -211,6 +211,7 @@ import type {
   SendMessageOptions,
   SessionEvent,
   PermissionResponseOptions,
+  PermissionRequest,
   CredentialResponse,
   SessionCommand,
   ShareResult,
@@ -281,6 +282,8 @@ export interface ElectronAPI {
   getTaskResults(workspaceId: string, slug: string, runId?: string): Promise<TaskResultsDto>
 
   respondToPermission(sessionId: string, requestId: string, allowed: boolean, alwaysAllow: boolean, options?: PermissionResponseOptions): Promise<boolean>
+  /** Permission prompts still pending in this window's workspace (a server older than #23 has no such channel and rejects). */
+  getPendingPermissions(): Promise<PermissionRequest[]>
   respondToCredential(sessionId: string, requestId: string, response: CredentialResponse): Promise<boolean>
 
   // Consolidated session command handler
