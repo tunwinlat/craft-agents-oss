@@ -4,15 +4,21 @@
  * One long-lived `codex app-server` per Craft session runs in the session's real working
  * directory. Craft's session tools and source tools reach Codex through a per-session MCP server
  * (`craft`, see mcp-server.ts) whose tool list follows sources as they are toggled, and run here
- * through the same permission pipeline as Pi. Permission modes map to Codex sandboxes:
- *   Explore     → read-only sandbox (network on); writes only to the plans/data folders (via approval)
- *   Ask/Guarded → workspace-write sandbox (network on); escalations go through Craft's permission prompt
- *   Execute     → danger-full-access (yolo): Codex approval requests are answered by Craft at once
+ * through the same permission pipeline as Pi. Permission modes map to Codex policies (codexPolicy):
+ *   Explore     → read-only sandbox, network off, approval `untrusted`, restricted env (no ssh-agent,
+ *                 session bus, or XDG runtime dir). Anything beyond Codex's known-safe read-only
+ *                 commands escalates to Craft's Explore validator; writes only to plans/data.
+ *   Ask/Guarded → workspace-write sandbox (writable: plans, data, a private TMPDIR; never /tmp),
+ *                 network on, approval `untrusted`: every patch and every non-read-only command
+ *                 escalates to Craft's Ask prompt / Guarded risk check.
+ *   Execute     → danger-full-access, approval `on-request` (yolo): Craft answers requests at once.
+ * A mode change mid-turn stops an Execute turn (it can't be restricted) or, otherwise, applies to
+ * Craft's checks at once and to Codex's sandbox from the next turn, with a notice either way.
  * Mid-turn messages steer the running turn (turn/steer). Idle app-servers shut down and resume later.
  */
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import type { AgentEvent } from '@craft-agent/core/types';
 import {
   SESSION_TOOL_REGISTRY,
@@ -48,7 +54,7 @@ import { runPreToolUseChecks, type PreToolUseInput } from './core/pre-tool-use.t
 import { getRtkPath } from './core/rtk-detector.ts';
 import type { RtkContext } from './core/rtk-rewrite.ts';
 import { LLM_QUERY_TIMEOUT_MS, type LLMQueryRequest, type LLMQueryResult } from './llm-tool.ts';
-import type { PermissionMode } from './mode-manager.ts';
+import { PERMISSION_MODE_CONFIG, type PermissionMode } from './mode-manager.ts';
 import { mapBrowserToolErrorCode } from './pi-agent.ts';
 import {
   getSessionScopedToolCallbacks,
@@ -95,6 +101,10 @@ interface ActiveTurn {
   settled: boolean;
   /** /compact: adopt the next turn Codex starts on this thread. */
   acceptAnyTurn?: boolean;
+  /** Permission mode whose policy was sent with turn/start (Codex keeps it for the whole turn). */
+  mode?: PermissionMode;
+  /** Last mode a mid-turn change notice was shown for (no repeats). */
+  noticeMode?: PermissionMode;
   resolve: () => void;
 }
 
@@ -114,11 +124,23 @@ export function codexEffort(level: ThinkingLevel, supported?: readonly string[])
   return supported[0]!;
 }
 
-/** Craft permission mode → Codex sandbox and approval policy (per turn). */
-export function codexPolicy(mode: PermissionMode, roots: { plans?: string; data?: string }): {
+/** Env profile for the app-server: Explore runs without ssh-agent / session-bus / XDG runtime access. */
+type EnvProfile = 'restricted' | 'standard';
+const envProfileFor = (mode: PermissionMode): EnvProfile => (mode === 'safe' ? 'restricted' : 'standard');
+
+/**
+ * Craft permission mode → Codex sandbox and approval policy (per turn).
+ *
+ * `untrusted` makes Codex run only its known-safe read-only commands (ls, cat, grep, git status…)
+ * by itself; every other command and every patch is escalated to Craft (`authorize()`), which
+ * applies the live mode: Explore's validator, Ask's prompt, Guarded's risk check.
+ * Ask/Guarded keep the network on so an approved `npm install` / `git push` works without a second
+ * "retry without sandbox" prompt; it is only reachable from commands Craft already approved.
+ */
+export function codexPolicy(mode: PermissionMode, roots: { plans?: string; data?: string; tmp?: string }): {
   sandbox: 'read-only' | 'workspace-write' | 'danger-full-access';
   sandboxPolicy: Json;
-  approvalPolicy: 'on-request' | 'never';
+  approvalPolicy: 'untrusted' | 'on-request';
 } {
   if (mode === 'allow-all') {
     // 'on-request', not 'never': Codex refuses rules-flagged commands (rm -f style) outright under
@@ -126,14 +148,20 @@ export function codexPolicy(mode: PermissionMode, roots: { plans?: string; data?
     return { sandbox: 'danger-full-access', sandboxPolicy: { type: 'dangerFullAccess' }, approvalPolicy: 'on-request' };
   }
   if (mode === 'safe') {
-    return { sandbox: 'read-only', sandboxPolicy: { type: 'readOnly', networkAccess: true }, approvalPolicy: 'on-request' };
+    return { sandbox: 'read-only', sandboxPolicy: { type: 'readOnly', networkAccess: false }, approvalPolicy: 'untrusted' };
   }
-  const writableRoots = [roots.plans, roots.data].filter((r): r is string => !!r);
+  const writableRoots = [roots.plans, roots.data, roots.tmp].filter((r): r is string => !!r);
   return {
     sandbox: 'workspace-write',
-    sandboxPolicy: { type: 'workspaceWrite', writableRoots, networkAccess: true },
-    approvalPolicy: 'on-request',
+    // /tmp and $TMPDIR are excluded: /tmp holds other sessions' sockets. Codex's TMPDIR is a
+    // private per-runtime dir that is listed explicitly instead.
+    sandboxPolicy: { type: 'workspaceWrite', writableRoots, networkAccess: true, excludeTmpdirEnvVar: true, excludeSlashTmp: true },
+    approvalPolicy: 'untrusted',
   };
+}
+
+function realPath(path: string): string {
+  try { return realpathSync(path); } catch { return resolve(path); }
 }
 
 export class NativeCodexAgent extends BaseAgent {
@@ -145,6 +173,9 @@ export class NativeCodexAgent extends BaseAgent {
   private loadedThreadId: string | null = null;
   private client?: CodexAppServerClient;
   private clientStarting?: Promise<CodexAppServerClient>;
+  /** Env profile and private TMPDIR of the running app-server. */
+  private clientProfile?: EnvProfile;
+  private clientTmpDir?: string;
   private active?: ActiveTurn;
   private destroyed = false;
   private readonly pendingPermissions = new Map<string, PendingPermission>();
@@ -213,16 +244,41 @@ export class NativeCodexAgent extends BaseAgent {
   // App-server lifecycle
   // ============================================================
 
+  /**
+   * The app-server's (and each turn's) cwd. Never the workspace root (all sessions' data) or the
+   * system temp dir (other sessions' sockets): either would become a writable root in Ask/Guarded.
+   */
   private runCwd(): string {
-    const candidates = [this.workingDirectory, this.config.session?.sdkCwd, this.getSessionStoragePath(), this.config.workspace.rootPath];
-    for (const dir of candidates) if (dir && existsSync(dir)) return dir;
-    return tmpdir();
+    const root = this.config.workspace.rootPath;
+    const forbidden = new Set([root, tmpdir()].filter((p): p is string => !!p).map(realPath));
+    for (const dir of [this.workingDirectory, this.config.session?.sdkCwd, this.getSessionStoragePath()]) {
+      if (dir && existsSync(dir) && !forbidden.has(realPath(dir))) return dir;
+    }
+    if (!root) throw new Error('Native Codex needs a workspace folder to run in.');
+    const sessionDir = getSessionPath(root, this._sessionId);
+    mkdirSync(sessionDir, { recursive: true });
+    return sessionDir;
+  }
+
+  /** A Codex turn (or compaction) is running in the app-server. */
+  private turnInFlight(): boolean {
+    const active = this.active;
+    return !!active && !active.settled && (!!active.turnId || active.acceptAnyTurn === true);
   }
 
   private async ensureClient(): Promise<CodexAppServerClient> {
     this.clearIdle();
-    if (this.client && !this.client.isClosed) return this.client;
-    if (this.clientStarting) return this.clientStarting;
+    const profile = envProfileFor(this.permissionManager.getPermissionMode());
+    if (this.client && !this.client.isClosed) {
+      // Entering or leaving Explore changes the env profile: restart between turns; the thread resumes.
+      if (this.clientProfile === profile || this.turnInFlight()) return this.client;
+      this.debug(`Restarting the Codex app-server for the ${profile} env profile`);
+      this.closeClient();
+    }
+    if (this.clientStarting) {
+      await this.clientStarting.catch(() => undefined);
+      return this.ensureClient();
+    }
     const host = getNativeCodexHost();
     if (!host) throw new Error('Native Codex runtime is not configured on this host.');
     this.clientStarting = (async () => {
@@ -231,9 +287,22 @@ export class NativeCodexAgent extends BaseAgent {
       const sessionHost = hasMediaModels()
         ? { ...host, disabledFeatures: [...host.disabledFeatures, 'image_generation'] }
         : host;
-      const client = await startCodexSessionClient(sessionHost, this.runCwd(), (method, params) => this.handleServerRequest(method, params));
+      // Private TMPDIR (short path: unix sockets are limited to ~108 chars). It is a writable root in
+      // Ask/Guarded, so /tmp itself never has to be.
+      const tmpDir = mkdtempSync(join(tmpdir(), 'craft-codex-'));
+      let client: CodexAppServerClient;
+      try {
+        client = await startCodexSessionClient(sessionHost, this.runCwd(), (method, params) => this.handleServerRequest(method, params), {
+          restricted: profile === 'restricted', tmpDir,
+        });
+      } catch (error) {
+        rmSync(tmpDir, { recursive: true, force: true });
+        throw error;
+      }
       client.onNotification((method, params) => this.onNotification(method, params));
       client.onClose(() => {
+        rmSync(tmpDir, { recursive: true, force: true });
+        if (this.clientTmpDir === tmpDir) this.clientTmpDir = undefined;
         if (this.client !== client) return;
         this.client = undefined;
         this.loadedThreadId = null;
@@ -244,6 +313,8 @@ export class NativeCodexAgent extends BaseAgent {
         }
       });
       this.client = client;
+      this.clientProfile = profile;
+      this.clientTmpDir = tmpDir;
       return client;
     })();
     try {
@@ -259,6 +330,12 @@ export class NativeCodexAgent extends BaseAgent {
     this.client = undefined;
     this.loadedThreadId = null;
     client?.close();
+    this.removeClientTmpDir();
+  }
+
+  private removeClientTmpDir(): void {
+    if (this.clientTmpDir) rmSync(this.clientTmpDir, { recursive: true, force: true });
+    this.clientTmpDir = undefined;
   }
 
   private clearIdle(): void {
@@ -290,7 +367,8 @@ export class NativeCodexAgent extends BaseAgent {
       mcp_servers: {
         [CRAFT_MCP_SERVER_NAME]: { command: process.execPath, args: [CRAFT_MCP_BRIDGE_PATH, socket], tool_timeout_sec: 3_600, startup_timeout_sec: 30 },
       },
-      // Network and web search are on in every mode (see codexPolicy).
+      // Web search runs on Codex's servers and never touches the shell, so it stays on in every mode,
+      // including Explore (whose sandbox has no network; see codexPolicy).
       web_search: 'live',
     };
   }
@@ -402,11 +480,12 @@ export class NativeCodexAgent extends BaseAgent {
     return [...sessionDefs, ...(this.config.mcpPool?.getProxyToolDefs() ?? [])];
   }
 
-  private policy(): ReturnType<typeof codexPolicy> {
+  private policy(mode: PermissionMode = this.permissionManager.getPermissionMode()): ReturnType<typeof codexPolicy> {
     const root = this.config.workspace.rootPath;
-    return codexPolicy(this.permissionManager.getPermissionMode(), {
+    return codexPolicy(mode, {
       plans: getSessionPlansPath(root, this._sessionId),
       data: getSessionDataPath(root, this._sessionId),
+      tmp: this.clientTmpDir,
     });
   }
 
@@ -538,7 +617,7 @@ export class NativeCodexAgent extends BaseAgent {
   }
 
   private async runTurn(active: ActiveTurn, messageParam: string, attachments?: FileAttachment[], options?: ChatOptions): Promise<void> {
-    const client = await this.ensureClient();
+    let client = await this.ensureClient();
     if (active.stopped) return this.settle(active);
 
     // /compact → Codex's own compaction.
@@ -560,7 +639,8 @@ export class NativeCodexAgent extends BaseAgent {
     }
 
     let message = messageParam;
-    const { threadId, recovered } = await this.ensureThread(client);
+    const { threadId: startThreadId, recovered } = await this.ensureThread(client);
+    let threadId = startThreadId;
     if (recovered) {
       const recoveryContext = this.buildRecoveryContext();
       if (recoveryContext) message = recoveryContext + message;
@@ -599,9 +679,18 @@ export class NativeCodexAgent extends BaseAgent {
     }
     const text = [...volatileParts, ...attachmentParts, message].filter(Boolean).join('\n\n');
 
-    const policy = this.policy();
     const level = options?.thinkingOverride ?? this._thinkingLevel;
     const effort = codexEffort(level, level === 'ultra' ? await this.effortsFor(client, this.modelSlug()) : undefined);
+    if (active.stopped) return this.settle(active);
+    // The mode may have changed into or out of Explore while the thread loaded: match the env profile.
+    if (this.clientProfile !== envProfileFor(this.permissionManager.getPermissionMode())) {
+      client = await this.ensureClient();
+      threadId = (await this.ensureThread(client)).threadId;
+      if (active.stopped) return this.settle(active);
+    }
+    const mode = this.permissionManager.getPermissionMode();
+    const policy = this.policy(mode);
+    active.mode = mode;
     const result = object(await client.request('turn/start', {
       threadId,
       input: [{ type: 'text', text, text_elements: [] }, ...images],
@@ -620,6 +709,59 @@ export class NativeCodexAgent extends BaseAgent {
     active.early = [];
     for (const event of early) this.deliver(active, event.method, event.params);
     if (active.stopped) this.interruptTurn(active);
+    // The mode may have changed while turn/start was in flight.
+    else this.reconcileTurnMode();
+  }
+
+  // ============================================================
+  // Permission mode changes during a turn
+  // ============================================================
+
+  override setPermissionMode(mode: PermissionMode): void {
+    super.setPermissionMode(mode);
+    this.reconcileTurnMode();
+  }
+
+  override cyclePermissionMode(): PermissionMode {
+    const mode = super.cyclePermissionMode();
+    this.reconcileTurnMode();
+    return mode;
+  }
+
+  /**
+   * Codex fixes a turn's sandbox and approval policy at turn/start. When the mode changes mid-turn:
+   * a turn started in Execute is stopped (nothing in it escalates, so Craft can't restrict it);
+   * otherwise the remaining actions still escalate (`untrusted`) and Craft checks them under the
+   * live mode, so the user is told the sandbox follows from the next message.
+   */
+  private reconcileTurnMode(): void {
+    const active = this.active;
+    if (!active || active.settled || active.stopped || !active.turnId || !active.mode) return;
+    const mode = this.permissionManager.getPermissionMode();
+    if (mode === active.mode || mode === active.noticeMode) return;
+    const name = PERMISSION_MODE_CONFIG[mode]?.displayName ?? mode;
+    if (active.mode === 'allow-all') {
+      active.events.enqueue({
+        type: 'info',
+        message: `Permission mode changed to ${name}. The running Codex turn had full access and can't be restricted mid-turn, so Craft stopped it, including any sub-agents. Send a message to continue in ${name} mode.`,
+      });
+      active.stopped = true;
+      for (const [id, pending] of this.pendingPermissions) {
+        this.pendingPermissions.delete(id);
+        pending.resolve(false);
+      }
+      // Closing the app-server ends the turn and every sub-agent thread; the thread resumes on the
+      // next message. closeClient() detaches the client first, so settle the turn here.
+      this.closeClient();
+      this.settle(active);
+      return;
+    }
+    if (JSON.stringify(this.policy(active.mode)) === JSON.stringify(this.policy(mode))) return;
+    active.noticeMode = mode;
+    active.events.enqueue({
+      type: 'info',
+      message: `Permission mode changed to ${name}. Craft checks the rest of this Codex turn's actions under ${name}; Codex's sandbox switches to ${name} from your next message.`,
+    });
   }
 
   private onNotification(method: string, params: unknown): void {
@@ -1051,7 +1193,7 @@ export class NativeCodexAgent extends BaseAgent {
   private async ephemeralCompletion(request: LLMQueryRequest): Promise<LLMQueryResult> {
     const host = getNativeCodexHost();
     if (!host) throw new Error('Native Codex runtime is not configured on this host.');
-    const client = await startCodexSessionClient(host, tmpdir());
+    const client = await startCodexSessionClient(host, tmpdir(), undefined, { restricted: true });
     try {
       const model = this.modelSlug(request.model?.startsWith(NATIVE_CODEX_MODEL_PREFIX) ? request.model : this._model);
       const started = object(await client.request('thread/start', {
@@ -1133,6 +1275,7 @@ export class NativeCodexAgent extends BaseAgent {
     this.client = undefined;
     this.loadedThreadId = null;
     await client?.closeAndWait().catch(() => undefined);
+    this.removeClientTmpDir();
     this.mcp?.close();
     this.mcp = undefined;
   }

@@ -1,8 +1,10 @@
 import { afterEach, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { configureNativeCodex, nativeCodexProfileDir } from './setup.ts';
+import { configureNativeCodex, CRAFT_CODEX_RULES, nativeCodexProfileDir } from './setup.ts';
+import { resolveCodexRuntime } from './runtime-resolver.ts';
 import { getNativeCodexHost, setNativeCodexHost } from './session-runtime.ts';
 
 let dir: string | undefined;
@@ -43,4 +45,21 @@ test('honours CRAFT_CODEX_HOME and CRAFT_CODEX_DISABLE', () => {
   expect(configureNativeCodex('/c', { CRAFT_CODEX_DISABLE: '1' })).toEqual({ reason: 'disabled by CRAFT_CODEX_DISABLE' });
   expect(getNativeCodexHost()).toBeUndefined();
   expect(configureNativeCodex('/c', { CRAFT_CODEX_BINARY: '/nonexistent/codex' }).reason).toContain('not installed');
+});
+
+// Deletion commands become approval requests under the bundled Codex's exec policy. (Ask/Guarded
+// escalate them anyway through the `untrusted` approval policy; this is what lets Execute run them.)
+const runtime = resolveCodexRuntime({});
+test.skipIf(!runtime)('the bundled Codex treats deletion commands as approval requests', () => {
+  dir = mkdtempSync(join(tmpdir(), 'craft-codex-rules-'));
+  const rules = join(dir, 'craft.rules');
+  writeFileSync(rules, CRAFT_CODEX_RULES);
+  const check = (...cmd: string[]) => {
+    const out = spawnSync(runtime!.executable, ['execpolicy', 'check', '--rules', rules, '--', ...cmd], { encoding: 'utf8' });
+    return JSON.parse(out.stdout).decision as string | undefined;
+  };
+  for (const cmd of [['rm', '-rf', 'x'], ['git', 'clean', '-fdx'], ['xargs', 'rm', '-f'], ['shred', 'f'], ['unlink', 'f'], ['rmdir', 'd']]) {
+    expect(check(...cmd)).toBe('prompt');
+  }
+  expect(check('ls', '-la')).toBeUndefined();
 });

@@ -11,14 +11,34 @@ export const NATIVE_CODEX_MODEL_PREFIX = 'codex/';
 // Craft's own server variables (tokens, ports, feature flags) are never inherited.
 const PASSTHROUGH_ENV = /^(?:USER|LOGNAME|LANG|LANGUAGE|LC_[A-Z_]+|TERM|COLORTERM|TZ|TMPDIR|SHELL|SSH_AUTH_SOCK|DISPLAY|WAYLAND_DISPLAY|DBUS_SESSION_BUS_ADDRESS|XDG_[A-Z_]+|(?:HTTP|HTTPS|NO|ALL)_PROXY|(?:http|https|no|all)_proxy|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|SSL_CERT_DIR|GIT_[A-Z_]+|EDITOR|VISUAL|PAGER)$/;
 
-export function buildCodexEnv(host: NativeCodexHost, source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+/**
+ * Variables that reach desktop/agent sockets: ssh-agent (git over ssh with the user's keys), the
+ * session D-Bus (keyring, secret service), and XDG_RUNTIME_DIR, the default home of all of these
+ * sockets. Dropping only the address variable is not enough while the runtime dir is still set.
+ */
+const RESTRICTED_DROP = new Set(['SSH_AUTH_SOCK', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR']);
+
+export interface CodexEnvOptions {
+  /**
+   * Restricted profile (Explore, and short-lived helper runtimes): no ssh-agent, session bus, or
+   * XDG runtime dir. The standard profile keeps them so git over ssh works in Ask/Guarded/Execute.
+   */
+  restricted?: boolean;
+  /** Private temp dir for this runtime; becomes TMPDIR, overriding any inherited value. */
+  tmpDir?: string;
+}
+
+export function buildCodexEnv(host: NativeCodexHost, source: NodeJS.ProcessEnv = process.env, opts: CodexEnvOptions = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(source)) {
-    if (value !== undefined && PASSTHROUGH_ENV.test(key)) env[key] = value;
+    if (value === undefined || !PASSTHROUGH_ENV.test(key)) continue;
+    if (opts.restricted && RESTRICTED_DROP.has(key)) continue;
+    env[key] = value;
   }
   const basePath = source.PATH || '/usr/local/bin:/usr/bin:/bin';
   return {
     ...env,
+    ...(opts.tmpDir && { TMPDIR: opts.tmpDir }),
     HOME: source.HOME || homedir(),
     CODEX_HOME: host.profileDir,
     PATH: [...host.pathDirs, basePath].join(':'),
@@ -29,11 +49,12 @@ export function startCodexSessionClient(
   host: NativeCodexHost,
   cwd: string,
   onServerRequest?: CodexServerRequestHandler,
+  opts: CodexEnvOptions = {},
 ): Promise<CodexAppServerClient> {
   return CodexAppServerClient.start({
     executable: host.executable,
     cwd,
-    env: buildCodexEnv(host),
+    env: buildCodexEnv(host, process.env, opts),
     experimentalApi: true,
     disabledFeatures: host.disabledFeatures,
     enabledFeatures: host.enabledFeatures,
@@ -99,7 +120,7 @@ async function readContextWindows(profileDir: string): Promise<Record<string, nu
 
 /** Current account usage windows, read with a short-lived runtime (no chat needed). */
 export async function readNativeCodexUsage(host: NativeCodexHost): Promise<ProviderUsage | null> {
-  const client = await startCodexSessionClient(host, tmpdir());
+  const client = await startCodexSessionClient(host, tmpdir(), undefined, { restricted: true });
   try {
     const result = object(await client.request('account/rateLimits/read', {}, 30_000));
     return codexRateLimitsToUsage(result?.rateLimits);
@@ -110,7 +131,7 @@ export async function readNativeCodexUsage(host: NativeCodexHost): Promise<Provi
 
 /** Ask the signed-in runtime which models this account can use. */
 export async function listNativeCodexModels(host: NativeCodexHost): Promise<NativeCodexModelInfo[]> {
-  const client = await startCodexSessionClient(host, tmpdir());
+  const client = await startCodexSessionClient(host, tmpdir(), undefined, { restricted: true });
   try {
     const models: NativeCodexModelInfo[] = [];
     const windows = await readContextWindows(host.profileDir);

@@ -15,15 +15,31 @@ import {
  *   CRAFT_CODEX_DISABLE — set to 1 to turn Native Codex off
  */
 /**
- * Codex's built-in exec policy forbids `rm -f`-style commands outright: no approval request, even
- * with full access and no approvals, so Craft's Execute (yolo) mode silently refused them. This
- * profile rule turns them into an approval request instead, which Craft answers by session mode:
- * Execute approves it, Ask/Guarded prompt the user, Explore's rules apply. (An `allow` rule would
- * be unsafe: Codex runs allowed commands outside the sandbox in every mode.)
+ * Codex profile rules (`decision = "prompt"`): matching commands become approval requests, which
+ * Craft answers by session mode.
+ *
+ * - `rm`: Codex's built-in exec policy forbids `rm -f`-style commands outright (no approval
+ *   request, even with full access), so Execute (yolo) silently refused them. As a prompt rule they
+ *   reach Craft, and Execute approves them.
+ * - `git clean`, `xargs rm`, `shred`, `unlink`, `rmdir`: deletions, marked the same way. Harmless in
+ *   Execute (approved at once) and explicit for anyone reading the profile.
+ *
+ * These rules are NOT what guards Ask/Guarded/Explore. Those modes run Codex with the `untrusted`
+ * approval policy (see codexPolicy), so every command outside Codex's known-safe read-only set, and
+ * every patch, is escalated to Craft's permission pipeline anyway. Prefix rules could not express
+ * `find … -delete` or `python -c "shutil.rmtree(…)"` in any case.
+ *
+ * (An `allow` rule would be unsafe: Codex runs allowed commands outside the sandbox in every mode.)
  */
 export const CRAFT_CODEX_RULES = `# Managed by Craft Agents: rewritten at every start.
-# Codex forbids rm -f style commands by default. Ask instead; Craft answers by session mode.
+# Deletions become approval requests; Craft answers by session mode (Execute approves them).
+# Ask/Guarded/Explore escalate every non-read-only command to Craft regardless of these rules.
 prefix_rule(pattern = ["rm"], decision = "prompt", justification = "Deletes files")
+prefix_rule(pattern = ["git", "clean"], decision = "prompt", justification = "Deletes untracked files")
+prefix_rule(pattern = ["xargs", "rm"], decision = "prompt", justification = "Deletes files")
+prefix_rule(pattern = ["shred"], decision = "prompt", justification = "Destroys files")
+prefix_rule(pattern = ["unlink"], decision = "prompt", justification = "Deletes files")
+prefix_rule(pattern = ["rmdir"], decision = "prompt", justification = "Deletes directories")
 `;
 
 function installCraftRules(profileDir: string): void {
