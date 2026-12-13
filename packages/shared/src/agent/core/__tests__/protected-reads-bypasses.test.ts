@@ -228,3 +228,32 @@ describe('review extras', () => {
     expect(bash('cat $PWD/plans/notes.md')).toBeNull();
   });
 });
+
+describe('F5: dangling symlinks cannot escape the project', () => {
+  it('Guarded: a Write through a dangling link to a missing file outside always asks', () => {
+    const project = join(home, 'project');
+    const outside = join(home, 'outside', '.ssh');
+    mkdirSync(project);
+    mkdirSync(outside, { recursive: true });
+    symlinkSync(join(outside, 'authorized_keys'), join(project, 'dangling')); // target does not exist
+    const ctx = { workspaceRootPath: workspace, activeSourceSlugs: [], workingDirectory: project, plansFolderPath: join(sessionDir, 'plans') };
+    expect(getGuardedModeCall('Write', { file_path: join(project, 'dangling') }, ctx)).toMatchObject({ alwaysAsk: 'outside_workspace' });
+    // A dangling link to a directory, then a new file under it.
+    symlinkSync(join(home, 'outside', 'newdir'), join(project, 'dirlink'));
+    expect(getGuardedModeCall('Write', { file_path: join(project, 'dirlink', 'x') }, ctx)).toMatchObject({ alwaysAsk: 'outside_workspace' });
+    // `..` after a link goes to the link target's parent.
+    symlinkSync(outside, join(project, 'ssh'));
+    expect(getGuardedModeCall('Write', { file_path: `${project}/ssh/../.bashrc` }, ctx)).toMatchObject({ alwaysAsk: 'outside_workspace' });
+    // Ordinary new files in the project stay unchecked.
+    expect(getGuardedModeCall('Write', { file_path: join(project, 'src', 'new.ts') }, ctx)).toBeNull();
+  });
+
+  it('Explore: a dangling link in the plans folder is not a plans-folder write', () => {
+    const plans = join(sessionDir, 'plans');
+    const outside = join(home, 'outside');
+    mkdirSync(outside);
+    symlinkSync(join(outside, 'authorized_keys'), join(plans, 'dangling'));
+    expect(shouldAllowToolInMode('Write', { file_path: join(plans, 'dangling') }, 'safe', { plansFolderPath: plans }).allowed).toBe(false);
+    expect(shouldAllowToolInMode('Write', { file_path: join(plans, 'plan.md') }, 'safe', { plansFolderPath: plans }).allowed).toBe(true);
+  });
+});
