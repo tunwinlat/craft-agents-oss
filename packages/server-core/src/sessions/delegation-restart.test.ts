@@ -159,4 +159,56 @@ describe('delegation state across a restart (#23)', () => {
       expect(reportsTo('chief')).toHaveLength(1)
     })
   })
+
+  describe('user stop', () => {
+    it('holds across a restart: a late report is recorded without a turn until a message is sent; then reports wake it again', async () => {
+      const before = manager()
+      const chief = session(before, 'chief')
+      const lead = session(before, 'lead', { parent: chief, team: ['field-research', 'pi'], delegation: { kind: 'team' } })
+      await before.cancelProcessing(chief.id) // Stop on the chief, idle while its team works
+      await settle()
+      expect(chief.stoppedByUser).toBe(true)
+      expect(lead.delegation!.status).toBe('stopped')
+      expect(reportsTo('chief')).toHaveLength(0)
+      await flushAll(before)
+
+      // Restart: the stop is remembered, and not shown to the renderer
+      const after = await restart()
+      const reloaded = get(after, 'chief')
+      expect(reloaded.stoppedByUser).toBe(true)
+      expect(JSON.stringify(after.getSessions().find(x => x.id === 'chief'))).not.toContain('stoppedByUser')
+
+      // A member the user re-messaged delivers late: recorded, no turn
+      const late = session(after, 'late', { parent: reloaded, team: ['lab', 'chemist'] })
+      ;(after as any).finishDelegation(late, 'delivered', 'late analysis')
+      await settle()
+      expect(reportsTo('chief')).toHaveLength(0)
+      expect((after as any).readDeferredTeamReports(reloaded).some((r: string) => r.includes('late analysis'))).toBe(true)
+
+      // The user sends a message: the stop clears (on disk too), and the held reports go with that turn
+      let turnContext = ''
+      ;(after as any).getOrCreateAgent = async () => ({
+        getModel: () => 'claude-sonnet-4-6',
+        setAllSources: () => {},
+        getSessionId: () => 'sdk-session',
+        forceAbort: () => {},
+        chat: async function* (_message: string, _attachments: unknown, options?: { turnContext?: string }) {
+          turnContext = options?.turnContext ?? ''
+          yield { type: 'complete' }
+        },
+      })
+      await after.sendMessage('chief', 'carry on')
+      expect(reloaded.stoppedByUser).toBeUndefined()
+      expect(turnContext).toContain('late analysis')
+      await flushAll(after)
+      expect(get(await restart(), 'chief').stoppedByUser).toBeUndefined()
+
+      // ...and the next report wakes it
+      const next = session(after, 'next', { parent: reloaded, team: ['lab', 'chemist'] })
+      ;(after as any).finishDelegation(next, 'delivered', 'second analysis')
+      await settle()
+      expect(reportsTo('chief')).toHaveLength(1)
+      expect(reportsTo('chief')[0]!.message).toContain('second analysis')
+    })
+  })
 })

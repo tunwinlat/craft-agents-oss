@@ -862,8 +862,8 @@ interface ManagedSession {
   deferredTeamReports?: string[]
   // Agent Teams: the deferred reports this turn carried (resent on an auth retry)
   turnDeferredReports?: string | null
-  // Agent Teams: the user stopped this session; team reports wait for the user's next message
-  // instead of starting a turn. Runtime only.
+  // Agent Teams: the user stopped this session; team reports wait for the next message sent to it
+  // instead of starting a turn. Persisted (session header), so it holds across a restart.
   stoppedByUser?: boolean
   // Being deleted (deleteSession): reports to it are dropped. Runtime only.
   deleting?: boolean
@@ -1283,6 +1283,8 @@ function managedToSession(m: ManagedSession, overrides?: Partial<Session>): Sess
     supportsBranching: resolveSupportsBranching(m),
     // The source's session folder is named by its id
     branchFromSessionId: m.branchFromSessionPath ? basename(m.branchFromSessionPath) : undefined,
+    // Server-side team bookkeeping, not for the renderer
+    stoppedByUser: undefined,
     ...overrides,
   } as Session
 }
@@ -7192,7 +7194,10 @@ export class SessionManager implements ISessionManager {
     }
     if (!activationResend && !_isAuthRetry) managed.turnFromUser = !options?.hidden
     // A message someone sent (not a hidden system nudge) resumes a session the user stopped (#23)
-    if (!options?.hidden && !_isAuthRetry && !existingMessageId) managed.stoppedByUser = undefined
+    if (!options?.hidden && !_isAuthRetry && !existingMessageId && managed.stoppedByUser) {
+      managed.stoppedByUser = undefined
+      this.persistSession(managed)
+    }
 
     // Clear any pending plan execution state when a new user message is sent.
     // The explicit /compact turn immediately after "Accept & Compact" is the
@@ -7824,6 +7829,7 @@ export class SessionManager implements ISessionManager {
     if (managed && !silent && origin === 'user'
         && (managed.isProcessing || managed.delegation?.status === 'running' || this.hasRunningDelegations(managed.id))) {
       managed.stoppedByUser = true
+      this.persistSession(managed)
       // Idle but still on its assignment (waiting on members or background work): stop that too.
       // A turn in progress reports its stop when it ends.
       if (!managed.isProcessing) this.stopDelegatedSession(managed)
