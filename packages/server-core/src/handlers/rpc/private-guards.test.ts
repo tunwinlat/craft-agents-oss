@@ -14,6 +14,7 @@ import { registerSessionsHandlers } from './sessions'
 import { registerFilesHandlers } from './files'
 import { registerSettingsHandlers } from './settings'
 import { registerServerHandlers } from './server'
+import { registerPrWatchHandlers } from './pr-watch'
 
 const root = mkdtempSync(join(tmpdir(), 'private-guards-'))
 afterAll(() => rmSync(root, { recursive: true, force: true }))
@@ -70,6 +71,10 @@ function harness() {
     getPendingPlanExecution: record('getPendingPlanExecution', { planPath: 'SECRET' }),
     getBackgroundTaskOutput: record('getBackgroundTaskOutput', { kind: 'text', text: 'SECRET' }),
     respondToPermission: record('respondToPermission', true),
+    getProviderUsage: record('getProviderUsage', { used: 1 }),
+    getSessionWorkingDirectory: () => undefined,
+    getSessionBoundPrs: () => [],
+    getSessionPrMonitors: () => ({}),
     getActiveSessionsInfo: () => [
       { sessionId: 'priv', workspaceId: 'ws', workspaceName: 'W', title: 'SECRET name', status: 'processing', createdAt: 1 },
       { sessionId: 'pub', workspaceId: 'ws', workspaceName: 'W', title: 'Public', status: 'processing', createdAt: 1 },
@@ -81,6 +86,7 @@ function harness() {
   registerFilesHandlers(server, deps)
   registerSettingsHandlers(server, deps)
   registerServerHandlers(server, deps, { getConnectedClientCount: () => 0, serverId: 't', startedAt: 0 } as never)
+  registerPrWatchHandlers(server, deps)
 
   const call = (clientId: string, channel: string, ...args: unknown[]) => {
     const handler = handlers.get(channel)
@@ -94,7 +100,12 @@ function harness() {
     expect(err!.code).toBe('PRIVATE_LOCKED')
     expect(err!.message).toMatch(/\bPRIVATE_LOCKED\b/)
   }
-  return { call, calls, store, locked, advance: (ms: number) => { now += ms }, sessions }
+  /** The call got past the Private guard (it may still fail for another reason). */
+  const notLocked = async (promise: Promise<unknown>) => {
+    const err = await promise.then(() => null, (e: unknown) => e as Error & { code?: string })
+    expect(err?.code).not.toBe('PRIVATE_LOCKED')
+  }
+  return { call, calls, store, locked, notLocked, advance: (ms: number) => { now += ms }, sessions }
 }
 
 const UNLOCKED = 'conn-unlocked'
@@ -334,5 +345,54 @@ describe('unlock lifetime', () => {
     await call(UNLOCKED, RPC_CHANNELS.workspace.PRIVATE_LOCK, 'ws')
     await call('conn-other', RPC_CHANNELS.workspace.PRIVATE_LOCK, undefined)
     expect(store.isUnlocked('conn-other', 'ws')).toBe(true)
+  })
+})
+
+describe('sessions:delete', () => {
+  it('a locked connection cannot delete a private session; an unlocked one can', async () => {
+    const { call, calls, locked } = unlockedHarness()
+    await locked(call(LOCKED, RPC_CHANNELS.sessions.DELETE, 'priv'))
+    expect(calls).toEqual([])
+    await call(UNLOCKED, RPC_CHANNELS.sessions.DELETE, 'priv')
+    await call(LOCKED, RPC_CHANNELS.sessions.DELETE, 'pub')
+    expect(calls).toEqual([{ method: 'deleteSession', args: ['priv'] }, { method: 'deleteSession', args: ['pub'] }])
+  })
+})
+
+describe('sessions:getProviderUsage', () => {
+  it('refuses a locked connection for a private session', async () => {
+    const { call, calls, locked } = unlockedHarness()
+    await locked(call(LOCKED, RPC_CHANNELS.sessions.GET_PROVIDER_USAGE, 'priv'))
+    expect(calls).toEqual([])
+    expect(await call(UNLOCKED, RPC_CHANNELS.sessions.GET_PROVIDER_USAGE, 'priv')).toEqual({ used: 1 })
+    expect(await call(LOCKED, RPC_CHANNELS.sessions.GET_PROVIDER_USAGE, 'pub')).toEqual({ used: 1 })
+  })
+})
+
+describe('prWatch', () => {
+  const PR_CALLS: Array<[string, unknown[]]> = [
+    [RPC_CHANNELS.prWatch.SUBSCRIBE, []],
+    [RPC_CHANNELS.prWatch.REFRESH, []],
+    [RPC_CHANNELS.prWatch.GET_DETAILS, ['pr-1']],
+    [RPC_CHANNELS.prWatch.BIND, ['owner/repo#1']],
+    [RPC_CHANNELS.prWatch.UNBIND, ['owner/repo#1']],
+    [RPC_CHANNELS.prWatch.SET_AUTO_MERGE, ['owner/repo#1', true]],
+    [RPC_CHANNELS.prWatch.SET_AUTO_FIX, ['pr-1', true]],
+  ]
+
+  it('refuses every per-session PR call on a private session from a locked connection', async () => {
+    const { call, locked } = unlockedHarness()
+    for (const [channel, args] of PR_CALLS) await locked(call(LOCKED, channel, 'priv', ...args))
+  })
+
+  it('lets an unlocked connection through, and any connection for a non-private session', async () => {
+    const { call, notLocked } = unlockedHarness()
+    // Calls that stay in memory here (no git or GitHub): subscribe, details, bind, auto-fix
+    const safe = PR_CALLS.filter(([channel]) => channel !== RPC_CHANNELS.prWatch.UNBIND && channel !== RPC_CHANNELS.prWatch.SET_AUTO_MERGE && channel !== RPC_CHANNELS.prWatch.REFRESH)
+    for (const [channel, args] of safe) {
+      await notLocked(call(UNLOCKED, channel, 'priv', ...args))
+      await notLocked(call(LOCKED, channel, 'pub', ...args))
+    }
+    expect(await call(UNLOCKED, RPC_CHANNELS.prWatch.SUBSCRIBE, 'priv')).toMatchObject({ subscriptionId: null })
   })
 })

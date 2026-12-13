@@ -10,6 +10,7 @@ import { configureNativeCodex } from '@craft-agent/shared/agent/codex'
 import { setBundledAssetsRoot } from '@craft-agent/shared/utils'
 import { WsRpcServer, type WsRpcTlsOptions } from '../transport/server'
 import { privateUnlocks } from '../sessions/private-access'
+import { createPrivatePushFilter, type PrivateSessionLookup } from '../sessions/private-events'
 import type { EventSink, RpcServer } from '../transport/types'
 import { createHeadlessPlatform } from '../runtime/platform-headless'
 import type { PlatformServices } from '../runtime/platform'
@@ -385,7 +386,17 @@ export async function bootstrapServer<TSessionManager, THandlerDeps>(
   }
   const rpcPort = Math.trunc(rpcPortRaw)
 
+  // Private sessions (#14): session events are pushed to the whole workspace, so each recipient
+  // goes through the Private filter. Duck-typed like onClientDisconnected below (TSessionManager is
+  // generic here); without the lookup the server would leak, so refuse to start.
+  const smWithPrivacy = sessionManager as unknown as { getSessionPrivacy?: PrivateSessionLookup }
+  if (typeof smWithPrivacy.getSessionPrivacy !== 'function') {
+    throw new Error('[bootstrap] The session manager has no getSessionPrivacy(): private sessions would be pushed to locked clients')
+  }
+  const privatePushFilter = createPrivatePushFilter(id => smWithPrivacy.getSessionPrivacy!(id), privateUnlocks)
+
   const wsServer = new WsRpcServer({
+    pushFilter: privatePushFilter,
     host: rpcHost,
     port: rpcPort,
     requireAuth: true,

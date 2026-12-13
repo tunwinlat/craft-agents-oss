@@ -35,10 +35,27 @@ import { createLogger } from '@craft-agent/shared/utils'
 
 interface BufferedEvent {
   seq: number
-  /** Shared serialized envelope — one allocation referenced by all client buffers. */
+  /** The serialized envelope this client was sent (or would have been, while disconnected). */
   data: string
   timestamp: number
+  /**
+   * With a push filter installed: the event as pushed, before the filter, so a replay can run the
+   * filter again (the client's access may have changed while it was away). The args are the
+   * caller's array, shared by every client's buffer.
+   */
+  channel?: string
+  rawArgs?: any[]
+  /** The filter changed the args for this client when the event was pushed. */
+  filtered?: boolean
 }
+
+/**
+ * Per-recipient filter for pushed events. Called once per (event, client) at push time and again
+ * when buffered events are replayed after a reconnect. Return `args` itself to send the event
+ * unchanged, another array to send that instead, or null to not send it to this client at all.
+ * Must be cheap (in-memory lookups only): it runs for every streamed delta and every client.
+ */
+export type PushFilter = (channel: string, args: any[], clientId: string) => any[] | null
 
 interface ClientConnection {
   id: string
@@ -112,6 +129,8 @@ export interface WsRpcServerOptions {
    * network blip (e.g. the Private unlock).
    */
   onClientGone?: (clientId: string) => void
+  /** Per-recipient filter for pushed events (see `PushFilter`). Can also be set later with `setPushFilter`. */
+  pushFilter?: PushFilter
   /** How long a disconnected client may reconnect under its clientId. Default: DISCONNECTED_CLIENT_TTL_MS */
   reconnectWindowMs?: number
   /**
@@ -158,6 +177,7 @@ export class WsRpcServer implements RpcServer {
   private readonly onClientConnected: WsRpcServerOptions['onClientConnected']
   private readonly onClientDisconnected: WsRpcServerOptions['onClientDisconnected']
   private readonly onClientGone: WsRpcServerOptions['onClientGone']
+  private pushFilter: PushFilter | null
   private readonly reconnectWindowMs: number
   private readonly httpHandler: WsRpcServerOptions['httpHandler']
 
@@ -174,6 +194,7 @@ export class WsRpcServer implements RpcServer {
     this.onClientConnected = opts?.onClientConnected
     this.onClientDisconnected = opts?.onClientDisconnected
     this.onClientGone = opts?.onClientGone
+    this.pushFilter = opts?.pushFilter ?? null
     this.reconnectWindowMs = opts?.reconnectWindowMs ?? DISCONNECTED_CLIENT_TTL_MS
     this.httpHandler = opts?.httpHandler
   }
@@ -202,6 +223,11 @@ export class WsRpcServer implements RpcServer {
       throw new Error(`Handler already registered for channel: ${channel}`)
     }
     this.handlers.set(channel, handler)
+  }
+
+  /** Install (or clear with null) the per-recipient push filter. */
+  setPushFilter(filter: PushFilter | null): void {
+    this.pushFilter = filter
   }
 
   push(channel: string, target: PushTarget, ...args: any[]): void {
@@ -518,9 +544,11 @@ export class WsRpcServer implements RpcServer {
                 }
                 this.safeSend(ws, serializeEnvelope(ack))
 
-                // Replay missed events in order
+                // Replay missed events in order, through the push filter again: the client's
+                // access may have changed since they were buffered (e.g. a Private unlock expired)
                 for (const event of replayEvents) {
-                  this.safeSend(ws, event.data)
+                  const data = this.replayData(prevClient, event)
+                  if (data !== null) this.safeSend(ws, data)
                 }
 
                 transportLog.info('Client reconnected with replay', {
@@ -776,17 +804,18 @@ export class WsRpcServer implements RpcServer {
     }
   }
 
-  /** Assign a per-client seq, retain the event for replay, and optionally send it immediately. */
-  private bufferAndMaybeSendEvent(
-    client: ClientConnection,
-    channel: string,
-    args: any[],
-    timestamp: number,
-    shouldSend: boolean,
-  ): void {
-    client.lastSentSeq += 1
-    const seq = client.lastSentSeq
+  /** Run the push filter for one recipient; a throwing filter drops the event (fail closed). */
+  private filterFor(client: ClientConnection, channel: string, args: any[]): any[] | null {
+    if (!this.pushFilter) return args
+    try {
+      return this.pushFilter(channel, args, client.id)
+    } catch (error) {
+      transportLog.warn('push filter failed; event not sent', { channel, clientId: client.id, error: error instanceof Error ? error.message : String(error) })
+      return null
+    }
+  }
 
+  private serializeEvent(channel: string, args: any[], seq: number): string {
     const envelope: MessageEnvelope = {
       id: randomUUID(),
       type: 'event',
@@ -795,9 +824,38 @@ export class WsRpcServer implements RpcServer {
       serverId: this.serverId,
       seq,
     }
+    return serializeEnvelope(envelope)
+  }
 
-    const data = serializeEnvelope(envelope)
-    client.eventBuffer.push({ seq, data, timestamp })
+  /** What to send for a buffered event on replay (null = skip): the push filter is applied again. */
+  private replayData(client: ClientConnection, event: BufferedEvent): string | null {
+    if (!this.pushFilter || event.channel === undefined || event.rawArgs === undefined) return event.data
+    const out = this.filterFor(client, event.channel, event.rawArgs)
+    if (out === null) return null
+    // Unchanged both times: the stored envelope is exactly what the filter allows now
+    if (out === event.rawArgs && !event.filtered) return event.data
+    return this.serializeEvent(event.channel, out, event.seq)
+  }
+
+  /** Assign a per-client seq, retain the event for replay, and optionally send it immediately. */
+  private bufferAndMaybeSendEvent(
+    client: ClientConnection,
+    channel: string,
+    args: any[],
+    timestamp: number,
+    shouldSend: boolean,
+  ): void {
+    // Filter first: an event this client may not receive gets no seq and isn't buffered
+    const out = this.filterFor(client, channel, args)
+    if (out === null) return
+
+    client.lastSentSeq += 1
+    const seq = client.lastSentSeq
+
+    const data = this.serializeEvent(channel, out, seq)
+    client.eventBuffer.push(this.pushFilter
+      ? { seq, data, timestamp, channel, rawArgs: args, filtered: out !== args }
+      : { seq, data, timestamp })
     this.evictBuffer(client)
 
     if (shouldSend) {

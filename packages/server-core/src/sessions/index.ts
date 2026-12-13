@@ -7,3 +7,5 @@ export {
   sessionsLoaded, lockedFoldersFor, assertPathReadable,
 } from './private-access'
 export type { PrivateViewer, PrivateSessionRef, PrivateSessionSource } from './private-access'
+export { createPrivatePushFilter, lockedSessionEvent, LOCKED_SESSION_EVENTS } from './private-events'
+export type { PrivateSessionLookup, PrivatePushFilter } from './private-events'

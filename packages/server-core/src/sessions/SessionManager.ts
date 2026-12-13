@@ -1,4 +1,5 @@
 import type { EventSink, RpcServer } from '@craft-agent/server-core/transport'
+import type { PrivateSessionRef } from './private-access'
 import { CLIENT_BROWSER_INVOKE } from '@craft-agent/server-core/transport'
 import type { ISessionManager, IBrowserPaneManager, ExecutePromptAutomationInput, AdmittedMessage, MessageAdmission } from '@craft-agent/server-core/handlers'
 import { RemoteBrowserPaneManager } from './RemoteBrowserPaneManager'
@@ -1277,6 +1278,10 @@ function managedToSession(m: ManagedSession, overrides?: Partial<Session>): Sess
 
 // Performance: Batch IPC delta events to reduce renderer load
 const DELTA_BATCH_INTERVAL_MS = 50  // Flush batched deltas every 50ms
+/** How many deleted private sessions getSessionPrivacy keeps reporting as private. */
+const DELETED_PRIVATE_SESSIONS_KEPT = 256
+/** Shared result of getSessionPrivacy for a session that isn't private (no allocation per event). */
+const NOT_PRIVATE: PrivateSessionRef = Object.freeze({ isPrivate: false, workspaceId: '' })
 
 /**
  * How long the first turn of a session continued from another one (Coding mode switch) waits for
@@ -1399,6 +1404,8 @@ export function canSteerTextPayload(
 
 export class SessionManager implements ISessionManager {
   private sessions: Map<string, ManagedSession> = new Map()
+  /** Recently deleted private sessions → workspace id (bounded), see getSessionPrivacy. */
+  private deletedPrivateSessions: Map<string, string> = new Map()
   /** Test seam for HANDOFF_SUMMARY_WAIT_MS. */
   private handoffSummaryWaitMs = HANDOFF_SUMMARY_WAIT_MS
   // Delta batching for performance - reduces IPC events from 50+/sec to ~20/sec
@@ -6905,6 +6912,13 @@ export class SessionManager implements ISessionManager {
     managed.autoRetryPending = undefined
 
     this.sessions.delete(sessionId)
+    if (managed.isPrivate === true) {
+      this.deletedPrivateSessions.set(sessionId, managed.workspace.id)
+      if (this.deletedPrivateSessions.size > DELETED_PRIVATE_SESSIONS_KEPT) {
+        const oldest = this.deletedPrivateSessions.keys().next().value
+        if (oldest !== undefined) this.deletedPrivateSessions.delete(oldest)
+      }
+    }
 
     // Clean up session metadata in AutomationSystem (prevents memory leak)
     const automationSystem = this.automationSystems.get(workspaceRootPath)
@@ -9741,6 +9755,18 @@ export class SessionManager implements ISessionManager {
   getSessionSnapshot(sessionId: string): Session | null {
     const managed = this.sessions.get(sessionId)
     return managed ? managedToSession(managed) : null
+  }
+
+  /**
+   * Whether a session is private and its workspace, for the Private push filter (#14): runs for
+   * every pushed event and recipient, so map lookups only. A private session deleted recently is
+   * still reported private, so late events about it stay filtered; an unknown id returns null.
+   */
+  getSessionPrivacy(sessionId: string): PrivateSessionRef | null {
+    const managed = this.sessions.get(sessionId)
+    if (managed) return managed.isPrivate === true ? { isPrivate: true, workspaceId: managed.workspace.id } : NOT_PRIVATE
+    const workspaceId = this.deletedPrivateSessions.get(sessionId)
+    return workspaceId ? { isPrivate: true, workspaceId } : null
   }
 
   /**

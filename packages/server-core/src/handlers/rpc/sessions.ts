@@ -219,8 +219,9 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
     return sessionManager.getUnreadSummary()
   })
 
-  server.handle(RPC_CHANNELS.sessions.GET_PROVIDER_USAGE, async (_ctx, sessionId: string) => {
+  server.handle(RPC_CHANNELS.sessions.GET_PROVIDER_USAGE, async (ctx, sessionId: string) => {
     if (typeof sessionId !== 'string' || !sessionId) return null
+    guardSession(ctx, sessionId)
     return sessionManager.getProviderUsage(sessionId)
   })
 
@@ -289,7 +290,9 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
   })
 
   // Delete a session
-  server.handle(RPC_CHANNELS.sessions.DELETE, async (_ctx, sessionId: string) => {
+  server.handle(RPC_CHANNELS.sessions.DELETE, async (ctx, sessionId: string) => {
+    // A locked connection can't delete a private session it can't see (#14)
+    guardSession(ctx, sessionId)
     return sessionManager.deleteSession(sessionId)
   })
 
