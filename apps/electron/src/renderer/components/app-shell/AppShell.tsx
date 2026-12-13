@@ -2874,6 +2874,8 @@ function AppShellContent({
                   onNavigateToSession={panelCount > 1 ? navigateToSessionInPanel : undefined}
                   hasPendingPrompt={hasPendingPrompt}
                   activeChatMatchInfo={chatMatchInfo}
+                  privateUnlocked={isPrivateUnlocked}
+                  onUnlockPrivate={privateEnabled ? handlePrivateClick : undefined}
                 />
               </>
             )}

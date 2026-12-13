@@ -1,7 +1,7 @@
 /**
  * Pure helpers for navigating the Private list (#28): which route a session opens on from the
- * current list, what to do when the Private list is shown while locked, and when it locks again.
- * Kept free of React so they can be unit tested.
+ * current list, what to do when the Private list is shown while locked, and which empty state a
+ * session list shows. Kept free of React so they can be unit tested.
  */
 
 import { buildRouteFromNavigationState } from '../../shared/route-parser'
@@ -70,4 +70,37 @@ export function privateArrivalAction(state: PrivateArrivalState): PrivateArrival
  */
 export function shouldRelockPrivate(previouslyShown: boolean, nowShown: boolean): boolean {
   return previouslyShown && !nowShown
+}
+
+/** Which empty state a session list shows when it has nothing to show. */
+export type SessionListEmptyState = 'archived' | 'automationRuns' | 'private' | 'privateLocked' | 'default'
+
+export function sessionListEmptyState(
+  filter: SessionFilter | null | undefined,
+  options: { privateUnlocked: boolean },
+): SessionListEmptyState {
+  switch (filter?.kind) {
+    case 'archived':
+      return 'archived'
+    case 'automationRuns':
+      return 'automationRuns'
+    case 'private':
+      return options.privateUnlocked ? 'private' : 'privateLocked'
+    default:
+      return 'default'
+  }
+}
+
+/**
+ * Params for the empty state's "New session" button: a session started from the Private list is
+ * private (and opens in the Private list); one started from a status or label list gets that
+ * status or label.
+ */
+export function emptyStateNewSessionParams(
+  filter: SessionFilter | null | undefined,
+): { status?: string; label?: string; private?: boolean } | undefined {
+  if (filter?.kind === 'private') return { private: true }
+  if (filter?.kind === 'state') return { status: filter.stateId }
+  if (filter?.kind === 'label') return { label: filter.labelId }
+  return undefined
 }

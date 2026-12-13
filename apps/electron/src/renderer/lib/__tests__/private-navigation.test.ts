@@ -2,8 +2,10 @@ import { describe, expect, it } from 'bun:test'
 import { routes } from '../../../shared/routes'
 import { parseRouteToNavigationState } from '../../../shared/route-parser'
 import {
+  emptyStateNewSessionParams,
   privateArrivalAction,
   privateEnabledFor,
+  sessionListEmptyState,
   sessionRouteForFilter,
   shouldRelockPrivate,
   type PrivateArrivalState,
@@ -90,5 +92,44 @@ describe('shouldRelockPrivate (#28)', () => {
     expect(shouldRelockPrivate(true, true)).toBe(false)
     expect(shouldRelockPrivate(false, true)).toBe(false)
     expect(shouldRelockPrivate(false, false)).toBe(false)
+  })
+})
+
+describe('sessionListEmptyState (#28)', () => {
+  it('gives the unlocked Private list its own empty state', () => {
+    expect(sessionListEmptyState({ kind: 'private' }, { privateUnlocked: true })).toBe('private')
+  })
+
+  it('shows a lock screen, not "No sessions yet", behind the PIN prompt', () => {
+    expect(sessionListEmptyState({ kind: 'private' }, { privateUnlocked: false })).toBe('privateLocked')
+  })
+
+  it('gives Automation runs and Archived their own empty states', () => {
+    expect(sessionListEmptyState({ kind: 'automationRuns' }, { privateUnlocked: false })).toBe('automationRuns')
+    expect(sessionListEmptyState({ kind: 'archived' }, { privateUnlocked: false })).toBe('archived')
+  })
+
+  it('uses the generic empty state elsewhere', () => {
+    expect(sessionListEmptyState({ kind: 'allSessions' }, { privateUnlocked: true })).toBe('default')
+    expect(sessionListEmptyState({ kind: 'state', stateId: 'todo' }, { privateUnlocked: false })).toBe('default')
+    expect(sessionListEmptyState(undefined, { privateUnlocked: false })).toBe('default')
+  })
+})
+
+describe('emptyStateNewSessionParams (#28)', () => {
+  it('makes a session started from the empty Private list private', () => {
+    const params = emptyStateNewSessionParams({ kind: 'private' })
+    expect(params).toEqual({ private: true })
+    expect(routes.action.newSession(params)).toBe('action/new-session?private=true')
+  })
+
+  it('keeps the status or label of the list', () => {
+    expect(emptyStateNewSessionParams({ kind: 'state', stateId: 'todo' })).toEqual({ status: 'todo' })
+    expect(emptyStateNewSessionParams({ kind: 'label', labelId: 'bug' })).toEqual({ label: 'bug' })
+  })
+
+  it('adds nothing for other lists', () => {
+    expect(emptyStateNewSessionParams({ kind: 'allSessions' })).toBeUndefined()
+    expect(emptyStateNewSessionParams(undefined)).toBeUndefined()
   })
 })

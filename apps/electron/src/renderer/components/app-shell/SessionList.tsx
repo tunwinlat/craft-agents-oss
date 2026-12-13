@@ -5,7 +5,7 @@ import { useSetAtom } from "jotai"
 import { isToday, isYesterday, format, startOfDay } from "date-fns"
 import { getDateLocale } from "@craft-agent/shared/i18n"
 import { useAction } from "@/actions"
-import { Inbox, Archive } from "lucide-react"
+import { Inbox, Archive, Bot, Lock } from "lucide-react"
 
 import { getSessionStatus } from "@/utils/session"
 import * as storage from "@/lib/local-storage"
@@ -19,7 +19,7 @@ import { EntityList, type EntityListGroup } from "@/components/ui/entity-list"
 import { RenameDialog } from "@/components/ui/rename-dialog"
 import { SessionSearchHeader } from "./SessionSearchHeader"
 import { SessionItem } from "./SessionItem"
-import { sessionRouteForFilter } from "@/lib/private-navigation"
+import { emptyStateNewSessionParams, sessionListEmptyState, sessionRouteForFilter } from "@/lib/private-navigation"
 import { SessionListProvider, type SessionListContextValue } from "@/context/SessionListContext"
 import { useSessionSelection, useSessionSelectionStore } from "@/hooks/useSession"
 import { useSessionSearch, type FilterMode } from "@/hooks/useSessionSearch"
@@ -98,6 +98,10 @@ interface SessionListProps {
   hasPendingPrompt?: (sessionId: string) => boolean
   /** DOM-verified match info for the active session (from ChatDisplay) */
   activeChatMatchInfo?: { sessionId: string | null; count: number; isHighlighting?: boolean }
+  /** Private list only: whether it is unlocked (a locked one shows a lock screen, not "No sessions yet") */
+  privateUnlocked?: boolean
+  /** Private list only: ask for the PIN (the locked empty state's Unlock button) */
+  onUnlockPrivate?: () => void
 }
 
 // Re-export SessionStatusId for use by parent components
@@ -158,6 +162,8 @@ export function SessionList({
   onNavigateToSession,
   hasPendingPrompt,
   activeChatMatchInfo,
+  privateUnlocked = false,
+  onUnlockPrivate,
 }: SessionListProps) {
   const { t, i18n } = useTranslation()
   const setSendToWorkspace = useSetAtom(sendToWorkspaceAtom)
@@ -839,7 +845,8 @@ export function SessionList({
   // --- Empty state (non-search) — render before EntityList ---
   // Don't show empty state when there are collapsed groups with content
   if (flatRows.length === 0 && rowData.groups.length === 0 && !searchActive) {
-    if (currentFilter?.kind === 'archived') {
+    const emptyState = sessionListEmptyState(currentFilter, { privateUnlocked })
+    if (emptyState === 'archived') {
       return (
         <EntityListEmptyScreen
           icon={<Archive />}
@@ -850,20 +857,54 @@ export function SessionList({
       )
     }
 
+    // Locked Private list (behind the PIN prompt): no "No sessions yet", nothing to start here
+    if (emptyState === 'privateLocked') {
+      return (
+        <EntityListEmptyScreen
+          icon={<Lock />}
+          title={t("session.privateLocked")}
+          description={t("session.privateLockedDesc")}
+          className="h-full"
+        >
+          {onUnlockPrivate && (
+            <Button variant="secondary" onClick={onUnlockPrivate}>
+              {t("session.unlockPrivate")}
+            </Button>
+          )}
+        </EntityListEmptyScreen>
+      )
+    }
+
+    // Automation runs are started by automations, never from here: point at Automations instead
+    if (emptyState === 'automationRuns') {
+      return (
+        <EntityListEmptyScreen
+          icon={<Bot />}
+          title={t("session.noAutomationRuns")}
+          description={t("session.noAutomationRunsDesc")}
+          className="h-full"
+        >
+          <Button variant="secondary" onClick={() => navigate(routes.view.automations())}>
+            {t("session.openAutomations")}
+          </Button>
+        </EntityListEmptyScreen>
+      )
+    }
+
+    const isPrivateList = emptyState === 'private'
+    const newSessionParams = emptyStateNewSessionParams(currentFilter)
     return (
       <EntityListEmptyScreen
-        icon={<Inbox />}
-        title={t("session.noSessionsYet")}
-        description={t("session.noSessionsYetDesc")}
+        icon={isPrivateList ? <Lock /> : <Inbox />}
+        title={t(isPrivateList ? "session.noPrivateSessions" : "session.noSessionsYet")}
+        description={t(isPrivateList ? "session.noPrivateSessionsDesc" : "session.noSessionsYetDesc")}
         className="h-full"
       >
         <Button
           variant="secondary"
           onClick={() => {
-            const params: { status?: string; label?: string } = {}
-            if (currentFilter?.kind === 'state') params.status = currentFilter.stateId
-            else if (currentFilter?.kind === 'label') params.label = currentFilter.labelId
-            navigate(routes.action.newSession(Object.keys(params).length > 0 ? params : undefined))
+            // From the Private list: the new session is private and opens in the Private list (#28)
+            navigate(routes.action.newSession(newSessionParams))
           }}
         >
           {t("session.newSession")}
