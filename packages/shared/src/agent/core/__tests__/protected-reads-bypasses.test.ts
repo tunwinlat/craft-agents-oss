@@ -259,7 +259,9 @@ describe('F4: a budget bounds the check', () => {
       const started = performance.now();
       const hit = bash(command);
       const elapsed = performance.now() - started;
-      expect(elapsed).toBeLessThan(200);
+      // Typical: under 100 ms. The limit leaves headroom for loaded CI hosts (241 ms seen under
+      // 16 busy loops) while still failing the pre-fix behaviour (1.07 s at 5 KB).
+      expect(elapsed).toBeLessThan(750);
       if (size > 32 * 1024) expect(hit?.reason).toBe('too-complex');
     }
     // A secret after many words is not missed: over the candidate budget counts as a hit.
