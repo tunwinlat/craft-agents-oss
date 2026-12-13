@@ -1,11 +1,15 @@
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import {
-  getNativeCodexHost, startCodexSessionClient, startNativeCodexDeviceLogin, type NativeCodexHost,
+  beginNativeCodexAuthChange, getNativeCodexHost, startCodexSessionClient, startNativeCodexDeviceLogin, type NativeCodexHost,
 } from '@craft-agent/shared/agent/codex'
 
 /**
  * Native Codex account (ChatGPT sign-in) for the AI settings / onboarding flow. Runs short-lived
- * app-servers on Craft's Codex profile. Live session app-servers keep the tokens they started with,
- * so sign-out and sign-in release them (`releaseSessions`); they restart on the next message.
+ * app-servers on Craft's Codex profile. Every app-server keeps the tokens it started with, so a
+ * sign-in change holds the start gate (auth-change.ts), releases live sessions (`releaseSessions`:
+ * a running turn ends with a notice) and closes every other app-server, waiting for each to exit.
+ * Sessions restart on the next message with the current sign-in.
  */
 
 export interface NativeCodexAccountStatus {
@@ -26,9 +30,12 @@ function requireHost(): NativeCodexHost {
   return host
 }
 
-async function withClient<T>(run: (client: Awaited<ReturnType<typeof startCodexSessionClient>>) => Promise<T>): Promise<T> {
+async function withClient<T>(
+  run: (client: Awaited<ReturnType<typeof startCodexSessionClient>>) => Promise<T>,
+  authChange?: symbol,
+): Promise<T> {
   const host = requireHost()
-  const client = await startCodexSessionClient(host, host.profileDir)
+  const client = await startCodexSessionClient(host, host.profileDir, undefined, { authChange })
   try {
     return await run(client)
   } finally {
@@ -100,11 +107,14 @@ let activeLogin: { cancel(): Promise<void> } | null = null
 
 export interface NativeCodexAuthChangeOptions {
   /**
-   * Close every live session app-server (resolves once they have exited). Called after a sign-in,
-   * and around a sign-out, so no session keeps, refreshes, or writes back the old tokens.
+   * Close every live session app-server (resolves once they have exited); a running turn ends with
+   * a notice. Called while the start gate is held, so no session restarts on the old tokens.
    */
   releaseSessions?: () => Promise<void>
 }
+
+export const NATIVE_CODEX_SIGN_OUT_INCOMPLETE_ERROR =
+  'Sign-out did not complete: Codex still has a ChatGPT sign-in on this server. Try again.'
 
 /**
  * ChatGPT device sign-in: reports the code via `onDeviceCode`, then waits for the user to approve
@@ -116,12 +126,21 @@ export async function signInNativeCodex(
 ): Promise<void> {
   await cancelNativeCodexSignIn()
   try {
+    // No gate while the user approves the code (up to 15 minutes): the profile is signed out
+    // (sign-in only runs then), so nothing running has tokens to write back.
     await signInWithDeviceCode(onDeviceCode)
   } finally {
     invalidateNativeCodexAccountStatus()
   }
-  // Signed in: sessions started on another (or no) account restart with this one.
-  await options.releaseSessions?.()
+  // Signed in: app-servers started on another (or no) account restart with this one.
+  const change = await beginNativeCodexAuthChange()
+  try {
+    await options.releaseSessions?.()
+    await change.closeOtherClients()
+  } finally {
+    change.end()
+    invalidateNativeCodexAccountStatus()
+  }
 }
 
 async function signInWithDeviceCode(onDeviceCode: (code: { userCode: string; verificationUri: string }) => void): Promise<void> {
@@ -149,13 +168,29 @@ export async function cancelNativeCodexSignIn(): Promise<void> {
 }
 
 export async function signOutNativeCodex(options: NativeCodexAuthChangeOptions = {}): Promise<void> {
-  // Close sessions first so none refreshes and rewrites auth.json after the logout removed it,
-  // then again for any app-server a message started (on the old tokens) while the logout ran.
-  await options.releaseSessions?.()
+  // A pending device sign-in would write auth.json again when approved.
+  await cancelNativeCodexSignIn()
+  const host = requireHost()
+  // Hold the gate from before the first close until the result is verified: no app-server can start
+  // on the old tokens in between, so none can refresh them and write auth.json back after the logout.
+  const change = await beginNativeCodexAuthChange()
   try {
-    await withClient(client => client.request('account/logout', {}, 30_000))
-  } finally {
-    invalidateNativeCodexAccountStatus()
     await options.releaseSessions?.()
+    await change.closeOtherClients()
+    await withClient(client => client.request('account/logout', {}, 30_000), change.token)
+    await change.closeOtherClients()
+    await verifySignedOut(host, change.token)
+  } finally {
+    change.end()
+    invalidateNativeCodexAccountStatus()
   }
+}
+
+/** Fresh `account/read` on a new app-server, plus the profile's auth.json: both must be gone. */
+async function verifySignedOut(host: NativeCodexHost, authChange: symbol): Promise<void> {
+  const account = await withClient(
+    async client => object(await client.request('account/read', { refreshToken: false }, 15_000))?.account,
+    authChange,
+  )
+  if (account || existsSync(join(host.profileDir, 'auth.json'))) throw new Error(NATIVE_CODEX_SIGN_OUT_INCOMPLETE_ERROR)
 }

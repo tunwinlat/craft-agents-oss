@@ -48,6 +48,8 @@ export interface CodexAppServerOptions {
   onServerRequest?: CodexServerRequestHandler;
   /** Aborting closes the process, including while it is still initializing. */
   signal?: AbortSignal;
+  /** Called synchronously right after the process is spawned, before `initialize` (live-client registry). */
+  onSpawn?: (client: CodexAppServerClient) => void;
 }
 
 const FEATURE_NAME = /^[a-z][a-z0-9_]*$/;
@@ -63,6 +65,8 @@ export class CodexAppServerClient {
   private readonly processExited: Promise<void>;
 
   get isClosed(): boolean { return this.closed; }
+  /** Resolves once the app-server process has exited. */
+  get exited(): Promise<void> { return this.processExited; }
 
   private constructor(
     private readonly child: ChildProcessWithoutNullStreams,
@@ -97,6 +101,7 @@ export class CodexAppServerClient {
       windowsHide: true,
     });
     const client = new CodexAppServerClient(child, options.onServerRequest);
+    options.onSpawn?.(client);
     const abort = () => client.close();
     if (options.signal?.aborted) abort();
     options.signal?.addEventListener('abort', abort, { once: true });

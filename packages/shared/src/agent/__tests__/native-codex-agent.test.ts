@@ -9,6 +9,7 @@ import type { GuardedModeCall, GuardedModeCheck } from '../core/guarded-mode.ts'
 import { permissionsConfigCache } from '../permissions-config.ts';
 import { codexEffort, codexPermissionProfiles, codexPolicy, codexTurnPermissions, describeAdditionalPermissions, fileChangeChecks, NativeCodexAgent, parseCodexFileChanges, setNativeCodexHost } from '../native-codex-agent.ts';
 import { CRAFT_CODEX_RULES } from '../backend/codex/setup.ts';
+import { beginNativeCodexAuthChange, liveNativeCodexClientCount } from '../backend/codex/auth-change.ts';
 import { CodexTurnEventMapper } from '../backend/codex/event-mapper.ts';
 import { EventQueue } from '../backend/event-queue.ts';
 import { hasMediaModels } from '../../media/service.ts';
@@ -1860,6 +1861,31 @@ test('#20 perms: the systemd credentials dir and new config-dir entries are deni
   } finally {
     if (saved === undefined) delete process.env.CREDENTIALS_DIRECTORY;
     else process.env.CREDENTIALS_DIRECTORY = saved;
+    agent.destroy();
+  }
+});
+
+test('#20 F3: a sign-in change closes a running completion app-server and waits for it to exit', async () => {
+  const agent = agentFor();
+  try {
+    // The completion's turn never ends on its own (it would run until the 120 s completion timeout).
+    const completion = agent.queryLlm({ prompt: 'WAIT_FOR_STEER' });
+    completion.catch(() => undefined);
+    await waitFor(() => existsSync(join(profile, 'log.jsonl')) && messages().some(m => m.method === 'turn/start'));
+    const [start] = clientStarts();
+    expect(alive(start!.pid)).toBe(true);
+    expect(liveNativeCodexClientCount()).toBe(1);
+
+    const change = await beginNativeCodexAuthChange();
+    try {
+      await change.closeOtherClients();
+    } finally {
+      change.end();
+    }
+    expect(alive(start!.pid)).toBe(false);
+    expect(liveNativeCodexClientCount()).toBe(0);
+    await expect(completion).rejects.toThrow('Codex runtime closed.');
+  } finally {
     agent.destroy();
   }
 });
