@@ -22,6 +22,8 @@
  *   CRAFT_WEBUI_SESSION_SECRET — optional secret for signing web session cookies (default: derived from the token)
  *   CRAFT_WEBUI_SECURE_COOKIE  — optional true/false override for the session cookie Secure flag
  *   CRAFT_WEBUI_WS_URL         — optional browser-facing ws:// or wss:// URL returned by /api/config
+ *   CRAFT_WEBUI_ALLOWED_ORIGINS — optional comma-separated origins (https://host[:port]) besides the
+ *                                Web UI's own that may open cookie-authenticated WebSocket connections
  *   CRAFT_MESSAGING_WA_WORKER  — absolute path to worker.cjs (default: packages/messaging-whatsapp-worker/dist/worker.cjs)
  *   CRAFT_MESSAGING_NODE_BIN   — Node binary used to spawn the WhatsApp worker (default: node)
  *
@@ -50,7 +52,7 @@ if (process.argv.includes('--generate-token')) {
   console.log(generateServerToken())
   process.exit(0)
 }
-import type { WsRpcTlsOptions } from '@craft-agent/server-core/transport'
+import { parseAllowedOrigins, type WsRpcTlsOptions } from '@craft-agent/server-core/transport'
 import { registerCoreRpcHandlers, cleanupRpcClientResources } from '@craft-agent/server-core/handlers/rpc'
 import { SessionManager, setSessionPlatform, setSessionRuntimeHooks } from '@craft-agent/server-core/sessions'
 import { initModelRefreshService, setFetcherPlatform } from '@craft-agent/server-core/model-fetchers'
@@ -102,6 +104,16 @@ function parseOptionalWebSocketUrl(name: string, value: string | undefined): str
   }
 }
 
+function parseOriginListEnv(name: string, value: string | undefined): string[] {
+  try {
+    return parseAllowedOrigins(value)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    console.error(`Invalid ${name}: ${message}`)
+    process.exit(1)
+  }
+}
+
 // In dev (monorepo), bundled assets root is the repo root (4 levels up from this file).
 // In packaged mode, use CRAFT_BUNDLED_ASSETS_ROOT env or cwd.
 const bundledAssetsRoot = process.env.CRAFT_BUNDLED_ASSETS_ROOT
@@ -142,6 +154,7 @@ const webuiDir = process.env.CRAFT_WEBUI_DIR || undefined
 const webuiEnabled = webuiDir && existsSync(webuiDir)
 const webuiSecureCookies = parseOptionalBooleanEnv('CRAFT_WEBUI_SECURE_COOKIE', process.env.CRAFT_WEBUI_SECURE_COOKIE)
 const webuiWsUrl = parseOptionalWebSocketUrl('CRAFT_WEBUI_WS_URL', process.env.CRAFT_WEBUI_WS_URL)
+const webuiAllowedOrigins = parseOriginListEnv('CRAFT_WEBUI_ALLOWED_ORIGINS', process.env.CRAFT_WEBUI_ALLOWED_ORIGINS)
 const serverToken = serverSecrets.CRAFT_SERVER_TOKEN
 const webuiPassword = serverSecrets.CRAFT_WEBUI_PASSWORD
 // Session cookies are signed with their own key, never the RPC bearer token itself.
@@ -204,13 +217,15 @@ const instance = await (async () => {
       serverVersion: process.env.CRAFT_VERSION ?? packageVersion,
       tls,
       serverToken,
-      // When web UI is enabled, accept JWT session cookies on WebSocket upgrade
+      // When web UI is enabled, accept JWT session cookies on WebSocket upgrade — only from the
+      // Web UI's own origin or CRAFT_WEBUI_ALLOWED_ORIGINS (the transport checks Origin).
       validateSessionCookie: webuiEnabled && webuiSessionSecret
         ? async (cookieHeader) => {
             const session = await validateSession(cookieHeader, webuiSessionSecret)
             return session !== null
           }
         : undefined,
+      allowedOrigins: webuiAllowedOrigins,
       // Embed the WebUI HTTP handler on the WS server's port
       httpHandler: webuiNodeHandler,
       applyPlatformToSubsystems: (platform) => {

@@ -54,6 +54,11 @@ export interface ServerBootstrapOptions<TSessionManager, THandlerDeps> {
   /** Cookie-based session validator for web UI auth on WebSocket upgrade. */
   validateSessionCookie?: (cookieHeader: string | null) => Promise<boolean>
   /**
+   * Browser origins, besides the one serving the Web UI, allowed to open cookie-authenticated
+   * WebSocket connections (`CRAFT_WEBUI_ALLOWED_ORIGINS`). See WsRpcServerOptions.allowedOrigins.
+   */
+  allowedOrigins?: string[]
+  /**
    * Optional HTTP request handler for non-WebSocket requests on the RPC port.
    * When provided, the WsRpcServer serves HTTP (e.g. WebUI) on the same port.
    */
@@ -402,6 +407,7 @@ export async function bootstrapServer<TSessionManager, THandlerDeps>(
     requireAuth: true,
     validateToken: async (t) => t === serverToken,
     validateSessionCookie: options.validateSessionCookie,
+    allowedOrigins: options.allowedOrigins,
     serverId: options.serverId ?? 'headless',
     serverVersion: options.serverVersion,
     tls: options.tls,
