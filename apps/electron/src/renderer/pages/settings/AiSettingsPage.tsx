@@ -1433,6 +1433,7 @@ export default function AiSettingsPage() {
     { id: 'agent', title: t("settings.ai.decisions.groupAgent"), toggles: [
       { feature: 'decideTool', label: t("settings.ai.decisions.featureDecideTool"), description: t("settings.ai.decisions.featureDecideToolDesc"), tooltip: t("settings.ai.decisions.featureDecideToolTooltip") },
       { feature: 'suggestions', label: t("settings.ai.decisions.featureSuggestions"), description: t("settings.ai.decisions.featureSuggestionsDesc"), tooltip: t("settings.ai.decisions.featureSuggestionsTooltip") },
+      { feature: 'teamRouting', label: t("settings.ai.decisions.featureTeamRouting"), description: t("settings.ai.decisions.featureTeamRoutingDesc"), tooltip: t("settings.ai.decisions.featureTeamRoutingTooltip") },
       { feature: 'adaptiveThinking', label: t("settings.ai.decisions.featureAdaptiveThinking"), description: t("settings.ai.decisions.featureAdaptiveThinkingDesc"), tooltip: t("settings.ai.decisions.featureAdaptiveThinkingTooltip") },
       { feature: 'largeResults', label: t("settings.ai.decisions.featureLargeResults"), description: t("settings.ai.decisions.featureLargeResultsDesc"), tooltip: t("settings.ai.decisions.featureLargeResultsTooltip") },
       { feature: 'subagentModels', label: t("settings.ai.decisions.featureSubagentModels"), description: t("settings.ai.decisions.featureSubagentModelsDesc"), tooltip: t("settings.ai.decisions.featureSubagentModelsTooltip") },

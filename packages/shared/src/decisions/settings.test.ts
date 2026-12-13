@@ -15,6 +15,7 @@ describe('normalizeDecisionLayerSettings', () => {
     expect(normalizeDecisionLayerSettings(null)).toEqual(DEFAULT_DECISION_LAYER_SETTINGS);
     expect(DEFAULT_DECISION_LAYER_SETTINGS.features.decideTool).toBe(true);
     expect(DEFAULT_DECISION_LAYER_SETTINGS.features.turnOutcome).toBe(false);
+    expect(DEFAULT_DECISION_LAYER_SETTINGS.features.teamRouting).toBe(false);
     expect(DEFAULT_DECISION_LAYER_SETTINGS.enabled).toBe(false);
   });
 
