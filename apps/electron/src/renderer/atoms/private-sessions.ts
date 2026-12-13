@@ -60,15 +60,16 @@ export interface PrivateSessionContent {
   isPrivate?: boolean
   name?: string
   preview?: string
+  /** Set by the server on a redacted private session (see `Session.privateLocked`). */
+  privateLocked?: boolean
 }
 
 /**
  * A private session as a locked connection sees it: the server marks it `privateLocked` and leaves
- * out its name and preview. (`privateLocked` lands in the shared session DTO with #14; read it
- * loosely until then.)
+ * out its name and preview.
  */
 export function isRedactedPrivateSession(session: PrivateSessionContent): boolean {
-  return (session as { privateLocked?: unknown }).privateLocked === true
+  return session.privateLocked === true
 }
 
 /**
@@ -91,5 +92,5 @@ export function mergePrivateSessionContent<T extends PrivateSessionContent>(inco
 export function redactPrivateSession<T extends PrivateSessionContent>(session: T): T {
   if (session.isPrivate !== true) return session
   const { name: _name, preview: _preview, ...rest } = session
-  return { ...rest, privateLocked: true } as unknown as T
+  return { ...rest, privateLocked: true } as T
 }
