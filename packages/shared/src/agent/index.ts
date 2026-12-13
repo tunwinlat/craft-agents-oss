@@ -11,6 +11,7 @@ export * from './options.ts';
 export {
   // Session-scoped tools provider
   getSessionScopedTools,
+  preloadedTeamTools,
   cleanupSessionScopedTools,
   // Plan file management
   getSessionPlansDir,

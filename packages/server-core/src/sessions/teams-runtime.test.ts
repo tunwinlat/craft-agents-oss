@@ -70,6 +70,22 @@ describe('contexts', () => {
     const text = buildProfileContext({ team, profile: team.profiles[0]!, skills: [] })
     expect(text).toContain('rather than to a built-in subagent tool')
   })
+
+  it('a lead uses members by default, gets work checked independently, and reports who did what, in any field', () => {
+    const text = buildProfileContext({ team, profile: team.profiles[0]!, skills: [] })
+    expect(text).toContain('## Using your members')
+    expect(text).toContain('Your members are the default for the work their roles cover')
+    expect(text).toContain('not a reason to skip the member whose role covers it')
+    expect(text).toContain('checked by a member other than the one who produced it')
+    expect(text).toContain('say which member did what')
+    const guidance = text.slice(text.indexOf('## Using your members'))
+    expect(guidance).not.toMatch(/security|software|code|engineer|marketing|finance/i)
+  })
+
+  it('members get no lead guidance', () => {
+    const text = buildProfileContext({ team, profile: team.profiles[1]!, skills: [] })
+    expect(text).not.toContain('## Using your members')
+  })
 })
 
 describe('messages', () => {
