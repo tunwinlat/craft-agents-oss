@@ -5,6 +5,7 @@ import {
   buildDelegationRows,
   canChangeTeam,
   canStopDelegation,
+  activeDelegationCount,
   countDelegations,
   delegationDisplayStatus,
   formatAge,
@@ -13,6 +14,7 @@ import {
   resolveTeamBinding,
   sameDelegationRows,
   shouldShowTeamPicker,
+  stripExpanded,
   summaryParts,
   teamBadgeInfo,
   teamLead,
@@ -125,12 +127,12 @@ describe('buildDelegationRows', () => {
 
 describe('delegation status', () => {
   it('maps delegation status and processing to what the row shows', () => {
-    expect(delegationDisplayStatus({ delegation: delegation(), isProcessing: true })).toBe('working')
-    expect(delegationDisplayStatus({ delegation: delegation(), isProcessing: false })).toBe('waiting')
-    expect(delegationDisplayStatus({ delegation: delegation({ status: 'delivered' }) })).toBe('delivered')
-    expect(delegationDisplayStatus({ delegation: delegation({ status: 'delivered' }), isProcessing: true })).toBe('working')
-    expect(delegationDisplayStatus({ delegation: delegation({ status: 'failed' }) })).toBe('failed')
-    expect(delegationDisplayStatus({ delegation: delegation({ status: 'stopped' }) })).toBe('stopped')
+    expect(delegationDisplayStatus({ id: 'c', delegation: delegation(), isProcessing: true })).toBe('working')
+    expect(delegationDisplayStatus({ id: 'c', delegation: delegation(), isProcessing: false })).toBe('waiting')
+    expect(delegationDisplayStatus({ id: 'c', delegation: delegation({ status: 'delivered' }) })).toBe('delivered')
+    expect(delegationDisplayStatus({ id: 'c', delegation: delegation({ status: 'delivered' }), isProcessing: true })).toBe('working')
+    expect(delegationDisplayStatus({ id: 'c', delegation: delegation({ status: 'failed' }) })).toBe('failed')
+    expect(delegationDisplayStatus({ id: 'c', delegation: delegation({ status: 'stopped' }) })).toBe('stopped')
     expect(canStopDelegation({ delegation: delegation(), isProcessing: true })).toBe(true)
     expect(canStopDelegation({ delegation: delegation(), isProcessing: false })).toBe(false)
   })
@@ -143,12 +145,60 @@ describe('delegation status', () => {
       { delegation: delegation({ status: 'failed' }) },
     ].map((s, i) => ({ session: { ...meta(`s${i}`), ...s }, depth: 0 }))
     const counts = countDelegations(rows)
-    expect(counts).toEqual({ running: 2, done: 2, failed: 1, stopped: 0 })
+    expect(counts).toEqual({ needsApproval: 0, running: 2, done: 2, failed: 1, stopped: 0 })
     expect(summaryParts(counts)).toEqual([
       { key: 'running', count: 2 },
       { key: 'done', count: 2 },
       { key: 'failed', count: 1 },
     ])
+  })
+})
+
+describe('delegations blocked on a prompt (#23)', () => {
+  const pending = (...ids: string[]) => (id: string) => ids.includes(id)
+
+  it('shows Needs approval instead of the spinner while an active delegation waits on a prompt', () => {
+    const running = { id: 'c', delegation: delegation(), isProcessing: true }
+    expect(delegationDisplayStatus(running, pending('c'))).toBe('needs-approval')
+    expect(delegationDisplayStatus(running, pending('other'))).toBe('working')
+    expect(delegationDisplayStatus(running)).toBe('working')
+    // A follow-up turn of a delivered session can block too
+    expect(delegationDisplayStatus({ id: 'c', delegation: delegation({ status: 'delivered' }), isProcessing: true }, pending('c'))).toBe('needs-approval')
+    // Defensive: a prompt with isProcessing not (yet) set still needs the user
+    expect(delegationDisplayStatus({ id: 'c', delegation: delegation(), isProcessing: false }, pending('c'))).toBe('needs-approval')
+  })
+
+  it('never overrides a finished delegation with a stale prompt entry', () => {
+    for (const status of ['failed', 'stopped'] as const) {
+      expect(delegationDisplayStatus({ id: 'c', delegation: delegation({ status }), isProcessing: false }, pending('c'))).toBe(status)
+    }
+    expect(delegationDisplayStatus({ id: 'c', delegation: delegation({ status: 'delivered' }), isProcessing: false }, pending('c'))).toBe('delivered')
+  })
+
+  it('counts blocked rows apart from running ones and lists them first', () => {
+    const rows = [
+      { delegation: delegation(), isProcessing: true },
+      { delegation: delegation(), isProcessing: true },
+      { delegation: delegation({ status: 'delivered' }) },
+    ].map((s, i) => ({ session: { ...meta(`s${i}`), ...s }, depth: 0 }))
+    const counts = countDelegations(rows, pending('s1'))
+    expect(counts).toEqual({ needsApproval: 1, running: 1, done: 1, failed: 0, stopped: 0 })
+    expect(activeDelegationCount(counts)).toBe(2)
+    expect(summaryParts(counts)).toEqual([
+      { key: 'needsApproval', count: 1 },
+      { key: 'running', count: 1 },
+      { key: 'done', count: 1 },
+    ])
+    // Without the prompt source, the same rows count as before
+    expect(countDelegations(rows)).toEqual({ needsApproval: 0, running: 2, done: 1, failed: 0, stopped: 0 })
+  })
+
+  it('expands the strip when a row needs approval, unless the user collapsed it', () => {
+    expect(stripExpanded(null, 5, { needsApproval: 0 })).toBe(false)
+    expect(stripExpanded(null, 5, { needsApproval: 1 })).toBe(true)
+    expect(stripExpanded(null, 2, { needsApproval: 0 })).toBe(true)
+    expect(stripExpanded(false, 5, { needsApproval: 1 })).toBe(false)
+    expect(stripExpanded(true, 5, { needsApproval: 0 })).toBe(true)
   })
 })
 

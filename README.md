@@ -188,6 +188,8 @@ In thin-client mode, the desktop app renders the UI but all session logic, tool 
 | `CRAFT_SERVER_TOKEN_FILE` | No | — | Read the token from this file instead (recommended, see below) |
 | `CRAFT_WEBUI_PASSWORD` | No | the token | Web UI login password; set one separate from the token. Also `CRAFT_WEBUI_PASSWORD_FILE` |
 | `CRAFT_WEBUI_SESSION_SECRET` | No | derived from the token | Key that signs Web UI session cookies. Also `CRAFT_WEBUI_SESSION_SECRET_FILE` |
+| `CRAFT_WEBUI_ALLOWED_ORIGINS` | No | — (own origin only) | Comma-separated origins (`https://host[:port]`) besides the Web UI's own that may open cookie-authenticated WebSocket connections. See [Web UI behind a reverse proxy](#web-ui-behind-a-reverse-proxy) |
+| `CRAFT_WEBUI_TRUSTED_PROXIES` | No | — (none) | Comma-separated reverse-proxy IPs or CIDR blocks whose `X-Forwarded-For` identifies the client for login rate limiting, e.g. `127.0.0.1` |
 | `CRAFT_RPC_HOST` | No | `127.0.0.1` | Bind address (`0.0.0.0` for remote access) |
 | `CRAFT_RPC_PORT` | No | `9100` | Bind port |
 | `CRAFT_RPC_TLS_CERT` | No | — | Path to PEM certificate file (enables `wss://`) |
@@ -238,6 +240,26 @@ bun run packages/server/src/index.ts
 The server will print `CRAFT_SERVER_URL=wss://<your-public-ip>:9100`.
 
 **For production**, use certificates from a trusted CA (e.g., Let's Encrypt) or place the server behind a reverse proxy (nginx, Caddy) that terminates TLS.
+
+### Web UI Behind a Reverse Proxy
+
+**WebSocket Origin check.** A WebSocket connection that authenticates with the Web UI session cookie (no bearer token) must come from the page that serves the Web UI. The server compares the `Origin` header's host and port with the browser-facing host: `X-Forwarded-Host` (first value), else `Forwarded: host=`, else `Host`. When `X-Forwarded-Proto` or a TLS socket tells it the scheme, the scheme must match too. A missing, `null` or different Origin (another subdomain, another port) is rejected with close code `4003`. This blocks cross-site WebSocket hijacking from other sites that share the cookie, such as sibling subdomains of the same domain or other ports on the same host. Bearer-token clients (desktop app, CLI) are not affected.
+
+A proxy that preserves `Host` or sets `X-Forwarded-Host` needs no configuration. If the Web UI is served from a different origin than its WebSocket endpoint, add that origin: for example, a build without `VITE_CRAFT_WEBUI_SAME_ORIGIN` behind an HTTPS proxy on port 443 that connects straight to `:9100`, a separate `CRAFT_WEBUI_WS_URL` host, or the Vite dev server:
+
+```bash
+CRAFT_WEBUI_ALLOWED_ORIGINS=https://craft.example.com,http://127.0.0.1:5175
+```
+
+Entries must be bare origins (`scheme://host[:port]`). Wildcards (`*`, `https://*.example.com`), paths and malformed values stop the server at startup with an `Invalid CRAFT_WEBUI_…` error; under systemd that becomes a restart loop, so check `journalctl -u <service>` after editing any `CRAFT_WEBUI_*` variable. Rejected connections are logged with the Origin and the expected host.
+
+**Login rate limiting.** `/api/auth` allows 5 attempts per client per minute and at most 30 failed password checks per minute across all clients. The client is the TCP peer address. Behind a reverse proxy every request arrives from the proxy, so list the proxy in `CRAFT_WEBUI_TRUSTED_PROXIES`. For a proxy on the same machine:
+
+```bash
+CRAFT_WEBUI_TRUSTED_PROXIES=127.0.0.1
+```
+
+`X-Forwarded-For` is honored only when the peer is in this list. The client is then the right-most `X-Forwarded-For` entry that is not itself a trusted proxy. `X-Real-IP` is never used. Entries are IPv4/IPv6 addresses (`::ffff:`-mapped addresses are unwrapped) or CIDR blocks (`10.0.0.0/8`). List only your proxies: every address in the list can choose its own rate-limit key, so very broad ranges (shorter than `/8` for IPv4 or `/32` for IPv6, including `/0`) log a warning at startup. Invalid entries stop the server at startup (a restart loop under systemd; check `journalctl -u <service>`). `/api/auth` accepts only `Content-Type: application/json` and answers anything else with `415` before counting the attempt. Request bodies on the Web UI's HTTP endpoints are capped at 64 KiB: a larger declared `Content-Length` or a chunked body that grows past the cap gets `413` without being buffered, and does not count as a login attempt. (Uploads go over the WebSocket, not these endpoints.)
 
 ### Docker
 

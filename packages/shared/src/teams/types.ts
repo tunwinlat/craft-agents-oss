@@ -100,6 +100,30 @@ export interface SessionDelegation {
   updatedAt: number;
   /** Short result or failure summary (first part of the final reply, or the error). */
   summary?: string;
+  /**
+   * The last turn ended while background agents/workflows it launched were still running: the
+   * result comes with the turn their completion starts. Status stays `running`; the watchdog
+   * leaves the session alone while that work runs.
+   */
+  backgroundWorkPending?: boolean;
+  /**
+   * The outcome (status/summary) is recorded but the report to the parent is not handed over yet.
+   * Persisted before the parent's message is admitted and cleared after, so a report a crash
+   * interrupted is re-sent at startup (exactly once).
+   */
+  reportPending?: boolean;
+  /**
+   * Its report is recorded on the parent without starting a turn, for this reason: it was stopped
+   * because the work it was part of was stopped or handed over (a cascade). Persisted with the stop,
+   * so a report re-sent after a restart is held back exactly like at runtime.
+   */
+  deferReport?: string;
+  /**
+   * Set with `delivered` when this session handed its work over to another team (handover_to_team):
+   * the team's name. Reports reaching it then are recorded without a turn, so it never sends a
+   * second report to its own parent. Cleared when it runs again.
+   */
+  handedOverTo?: string;
 }
 
 /** For the creation popup and the editor: what profiles can use. */

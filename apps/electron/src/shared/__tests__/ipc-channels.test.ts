@@ -287,6 +287,7 @@ const EXPECTED_CHANNELS: string[] = [
   'sessions:getMessages',
   'sessions:getMetadata',
   'sessions:getNotes',
+  'sessions:getPendingPermissions',
   'sessions:getPendingPlanExecution',
   'sessions:getPermissionModeState',
   'sessions:getProviderUsage',

@@ -1,4 +1,5 @@
-export { startWebuiHttpServer, createWebuiHandler, type WebuiHttpServerOptions, type WebuiHandlerOptions, type WebuiHandler } from './http-server'
+export { startWebuiHttpServer, createWebuiHandler, type WebuiHttpServerOptions, type WebuiHandlerOptions, type WebuiHandler, type WebuiRequestInfo } from './http-server'
 export { nodeHttpAdapter } from './node-adapter'
+export { parseTrustedProxies, normalizeIp, resolveClientKey, broadTrustedProxyEntries, type TrustedProxyMatcher } from './client-ip'
 export { prepareNativeCodexConnection } from './native-codex-default'
 export { validateSession, extractSessionCookie, deriveWebuiSessionSecret } from './auth'

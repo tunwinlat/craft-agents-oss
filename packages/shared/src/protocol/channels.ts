@@ -38,6 +38,8 @@ export const RPC_CHANNELS = {
     GET_BACKGROUND_TASK_OUTPUT: 'sessions:getBackgroundTaskOutput',
     STOP_BACKGROUND_TASK: 'sessions:stopBackgroundTask',
     RESPOND_TO_PERMISSION: 'sessions:respondToPermission',
+    // The permission prompts still pending in the caller's workspace (a client replaces its own with them on load and reconnect)
+    GET_PENDING_PERMISSIONS: 'sessions:getPendingPermissions',
     RESPOND_TO_CREDENTIAL: 'sessions:respondToCredential',
     COMMAND: 'sessions:command',
     GET_PENDING_PLAN_EXECUTION: 'sessions:getPendingPlanExecution',

@@ -16,7 +16,12 @@ export const HANDLED_CHANNELS = [
 
 type MutationResult = { success: boolean; error?: string }
 
-export function registerTeamsHandlers(server: RpcServer, deps: HandlerDeps): void {
+export function registerTeamsHandlers(
+  server: RpcServer,
+  deps: HandlerDeps,
+  /** Workspace lookup (tests pass their own instead of reading the config). */
+  resolveWorkspace: (workspaceId: string) => { id: string; rootPath: string } | null = getWorkspaceByNameOrId,
+): void {
   const log = deps.platform.logger
 
   /** Push the fresh team list to every client of the workspace (payload: workspaceId, teams). */
@@ -37,7 +42,7 @@ export function registerTeamsHandlers(server: RpcServer, deps: HandlerDeps): voi
     workspaceId: string,
     fn: (rootPath: string, teams: typeof import('@craft-agent/shared/teams')) => void,
   ): Promise<MutationResult> {
-    const workspace = getWorkspaceByNameOrId(workspaceId)
+    const workspace = resolveWorkspace(workspaceId)
     if (!workspace) return { success: false, error: `Workspace not found: ${workspaceId}` }
     const teams = await import('@craft-agent/shared/teams')
     try {
@@ -52,7 +57,7 @@ export function registerTeamsHandlers(server: RpcServer, deps: HandlerDeps): voi
   }
 
   server.handle(RPC_CHANNELS.teams.LIST, async (_ctx, workspaceId: string): Promise<AgentTeam[]> => {
-    const workspace = getWorkspaceByNameOrId(workspaceId)
+    const workspace = resolveWorkspace(workspaceId)
     if (!workspace) {
       log?.error(`TEAMS_LIST: Workspace not found: ${workspaceId}`)
       return []
@@ -62,7 +67,7 @@ export function registerTeamsHandlers(server: RpcServer, deps: HandlerDeps): voi
   })
 
   server.handle(RPC_CHANNELS.teams.SETUP_INFO, async (_ctx, workspaceId: string): Promise<TeamSetupInfo> => {
-    const workspace = getWorkspaceByNameOrId(workspaceId)
+    const workspace = resolveWorkspace(workspaceId)
     if (!workspace) {
       log?.error(`TEAMS_SETUP_INFO: Workspace not found: ${workspaceId}`)
       return { connections: [], sources: [], skills: [] }
@@ -74,8 +79,15 @@ export function registerTeamsHandlers(server: RpcServer, deps: HandlerDeps): voi
   server.handle(RPC_CHANNELS.teams.SAVE_TEAM, async (_ctx, workspaceId: string, teamSlug: string, update: AgentTeamUpdate) =>
     mutate('TEAMS_SAVE_TEAM', workspaceId, (root, t) => t.saveTeam(root, teamSlug, update ?? {})))
 
-  server.handle(RPC_CHANNELS.teams.DELETE_TEAM, async (_ctx, workspaceId: string, teamSlug: string) =>
-    mutate('TEAMS_DELETE_TEAM', workspaceId, (root, t) => t.deleteTeam(root, teamSlug)))
+  server.handle(RPC_CHANNELS.teams.DELETE_TEAM, async (_ctx, workspaceId: string, teamSlug: string) => {
+    const result = await mutate('TEAMS_DELETE_TEAM', workspaceId, (root, t) => t.deleteTeam(root, teamSlug))
+    // Its sessions still working would otherwise run on, and report, for a team that is gone (#23)
+    if (result.success) {
+      const workspace = resolveWorkspace(workspaceId)
+      if (workspace) deps.sessionManager.stopTeamSessions(workspace.id, teamSlug)
+    }
+    return result
+  })
 
   server.handle(
     RPC_CHANNELS.teams.ADD_PROFILE,

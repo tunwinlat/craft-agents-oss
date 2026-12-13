@@ -126,17 +126,32 @@ export function sameDelegationRows(a: readonly DelegationRow[], b: readonly Dele
 
 /**
  * What a row shows:
+ * needs-approval — active, and the session is blocked on a permission or admin-approval prompt the
+ *                  user hasn't answered (shown in that session, which the user usually isn't viewing)
  * working   — running and the session is processing (spinner)
  * waiting   — running but idle (waiting for its parent's reply, or between turns)
  * delivered / failed / stopped — as the delegation says
  */
-export type DelegationDisplayStatus = 'working' | 'waiting' | 'delivered' | 'failed' | 'stopped'
+export type DelegationDisplayStatus = 'needs-approval' | 'working' | 'waiting' | 'delivered' | 'failed' | 'stopped'
 
-export function delegationDisplayStatus(session: Pick<DelegatedSession, 'delegation' | 'isProcessing'>): DelegationDisplayStatus {
+/**
+ * Whether a session has an unanswered permission/admin-approval prompt. In the renderer this is the
+ * AppShell `pendingPermissions` map, the same source as the sidebar's "Waiting for you".
+ */
+export type HasPendingPrompt = (sessionId: string) => boolean
+
+export function delegationDisplayStatus(
+  session: Pick<DelegatedSession, 'id' | 'delegation' | 'isProcessing'>,
+  hasPendingPrompt?: HasPendingPrompt,
+): DelegationDisplayStatus {
   const status = session.delegation.status
-  if (status === 'running') return session.isProcessing ? 'working' : 'waiting'
   // A delivered session that was messaged again is working on the follow-up
-  if (status === 'delivered' && session.isProcessing) return 'working'
+  const active = status === 'running' || (status === 'delivered' && !!session.isProcessing)
+  // A prompt only counts while the delegation is active: a stale entry (cleared only on `complete`)
+  // must not turn a failed or stopped row back into an attention state
+  if (active && hasPendingPrompt?.(session.id)) return 'needs-approval'
+  if (status === 'running') return session.isProcessing ? 'working' : 'waiting'
+  if (active) return 'working'
   return status
 }
 
@@ -146,17 +161,20 @@ export function canStopDelegation(session: Pick<DelegatedSession, 'delegation' |
 }
 
 export interface DelegationCounts {
+  /** Blocked on a prompt; not also counted as running */
+  needsApproval: number
   running: number
   done: number
   failed: number
   stopped: number
 }
 
-export function countDelegations(rows: readonly DelegationRow[]): DelegationCounts {
-  const counts: DelegationCounts = { running: 0, done: 0, failed: 0, stopped: 0 }
+export function countDelegations(rows: readonly DelegationRow[], hasPendingPrompt?: HasPendingPrompt): DelegationCounts {
+  const counts: DelegationCounts = { needsApproval: 0, running: 0, done: 0, failed: 0, stopped: 0 }
   for (const { session } of rows) {
-    const status = delegationDisplayStatus(session)
-    if (status === 'working' || status === 'waiting') counts.running++
+    const status = delegationDisplayStatus(session, hasPendingPrompt)
+    if (status === 'needs-approval') counts.needsApproval++
+    else if (status === 'working' || status === 'waiting') counts.running++
     else if (status === 'delivered') counts.done++
     else if (status === 'failed') counts.failed++
     else counts.stopped++
@@ -164,14 +182,27 @@ export function countDelegations(rows: readonly DelegationRow[]): DelegationCoun
   return counts
 }
 
+/** Rows still in progress (their elapsed time ticks): running or blocked on a prompt. */
+export function activeDelegationCount(counts: DelegationCounts): number {
+  return counts.running + counts.needsApproval
+}
+
 /** The non-zero parts of a summary line, in display order ("3 running · 2 done"). */
 export function summaryParts(counts: DelegationCounts): Array<{ key: keyof DelegationCounts; count: number }> {
-  const order: Array<keyof DelegationCounts> = ['running', 'done', 'failed', 'stopped']
+  const order: Array<keyof DelegationCounts> = ['needsApproval', 'running', 'done', 'failed', 'stopped']
   return order.filter(key => counts[key] > 0).map(key => ({ key, count: counts[key] }))
 }
 
 /** The strip starts collapsed when it has more rows than this. */
 export const STRIP_EXPANDED_MAX_ROWS = 3
+
+/**
+ * Whether the strip is expanded: the user's choice if they toggled it, else expanded for a few rows,
+ * or whenever a row needs approval (its Open action must be reachable without hunting for it).
+ */
+export function stripExpanded(override: boolean | null, rowCount: number, counts: Pick<DelegationCounts, 'needsApproval'>): boolean {
+  return override ?? (rowCount <= STRIP_EXPANDED_MAX_ROWS || counts.needsApproval > 0)
+}
 
 // ── Time ─────────────────────────────────────────────────────────────────────
 

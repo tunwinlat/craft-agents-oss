@@ -1,12 +1,13 @@
 /**
  * TeamEditDialog — edit a team's name, description, icon, lead and charter.
- * Saves only the fields that changed (a cleared icon is sent as '' to remove it).
+ * Saves only the fields the user changed since the dialog opened (diffed against an on-open snapshot,
+ * not the live prop, so changes made on disk meanwhile are kept: #25). A cleared icon is sent as ''.
  */
 
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
-import type { AgentTeam, AgentTeamUpdate } from '@craft-agent/shared/teams/types'
+import type { AgentTeam } from '@craft-agent/shared/teams/types'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
@@ -25,6 +26,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { ChangedOnDiskBanner } from './ChangedOnDiskBanner'
+import { diffTeamDraft, toTeamDraft, type TeamDraft } from './editor-drafts'
+import { sameFields, useEditSnapshot } from './edit-snapshot'
 
 export function TeamEditDialog({
   open,
@@ -38,33 +42,19 @@ export function TeamEditDialog({
   team: AgentTeam
 }) {
   const { t } = useTranslation()
-  const initial = React.useMemo(() => ({
-    name: team.name,
-    description: team.description ?? '',
-    icon: team.icon ?? '',
-    lead: team.lead,
-    charter: team.charter ?? '',
-  }), [team])
-  const [draft, setDraft] = React.useState(initial)
+  const live = React.useMemo(() => toTeamDraft(team), [team])
+  // Snapshot on open: Save diffs against it, not the live prop that teams:changed updates (#25)
+  const { original, draft, setDraft, changedOnDisk, reload, keepEditing } =
+    useEditSnapshot<TeamDraft>(open, live, sameFields)
   const [saving, setSaving] = React.useState(false)
   // Portal the lead select into the dialog so it layers above the panel (see ProfileEditor)
   const [selectPortal, setSelectPortal] = React.useState<HTMLDivElement | null>(null)
-
-  React.useEffect(() => {
-    if (open) setDraft(initial)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open])
 
   const canSave = draft.name.trim().length > 0 && !saving
 
   const save = async () => {
     if (!canSave) return
-    const update: AgentTeamUpdate = {}
-    if (draft.name.trim() !== initial.name) update.name = draft.name.trim()
-    if (draft.description.trim() !== initial.description) update.description = draft.description.trim()
-    if (draft.icon.trim() !== initial.icon) update.icon = draft.icon.trim()
-    if (draft.lead !== initial.lead) update.lead = draft.lead
-    if (draft.charter !== initial.charter) update.charter = draft.charter
+    const update = diffTeamDraft(draft, original)
     if (Object.keys(update).length === 0) { onOpenChange(false); return }
     setSaving(true)
     try {
@@ -93,6 +83,7 @@ export function TeamEditDialog({
           </DialogDescription>
         </DialogHeader>
         <div ref={setSelectPortal} />
+        {changedOnDisk && <ChangedOnDiskBanner onReload={reload} onKeepEditing={keepEditing} disabled={saving} />}
 
         <form
           id="team-edit-form"

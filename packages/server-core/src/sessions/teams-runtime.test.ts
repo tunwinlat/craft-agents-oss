@@ -136,4 +136,11 @@ describe('stall detection', () => {
     expect(isDelegationStalled({ delegation, isProcessing: false, queuedMessages: 0, now: 2_000 })).toBe(false)
     expect(isDelegationStalled({ delegation: { ...delegation, status: 'delivered' }, isProcessing: false, queuedMessages: 0, now })).toBe(false)
   })
+
+  it('is never stalled while background work it launched is running (#23)', () => {
+    const delegation = { kind: 'member' as const, title: 't', task: 't', status: 'running' as const, startedAt: 0, updatedAt: 1_000 }
+    const now = 1_000 + STALL_GRACE_MS + 1
+    expect(isDelegationStalled({ delegation, isProcessing: false, queuedMessages: 0, now, backgroundWorkRunning: 1 })).toBe(false)
+    expect(isDelegationStalled({ delegation, isProcessing: false, queuedMessages: 0, now, backgroundWorkRunning: 0 })).toBe(true)
+  })
 })

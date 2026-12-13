@@ -6,7 +6,7 @@ import { RemoteBrowserPaneManager } from './RemoteBrowserPaneManager'
 import { validateFilePath, getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
 import { createScopedLogger, CONSOLE_LOGGER, type PlatformServices, type Logger } from '@craft-agent/server-core/runtime'
 import { basename, dirname, join } from 'path'
-import { existsSync } from 'fs'
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'fs'
 import { readFile, writeFile, mkdir } from 'fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import { type AgentEvent, type ChatOptions, getPermissionMode, setPermissionMode, setGuardedModeActiveResolver, clampPermissionMode, planExecutionMode, parsePermissionMode, hydratePreviousPermissionMode, getPermissionModeDiagnostics, type PermissionMode, unregisterSessionScopedToolCallbacks, mergeSessionScopedToolCallbacks, AbortReason, type AuthRequest, type AuthResult, type CredentialAuthRequest, type BrowserPaneFns, generateConversationSummary, resolveKeepBackgroundTasksAlive } from '@craft-agent/shared/agent'
@@ -96,7 +96,7 @@ import { redactBrowserPasswordFills } from '@craft-agent/shared/agent'
 import { restoreFiles } from '@craft-agent/shared/utils/bundle-files'
 import { getCredentialManager } from '@craft-agent/shared/credentials'
 import { CraftMcpClient, McpClientPool, McpPoolServer } from '@craft-agent/shared/mcp'
-import { type Session, type SessionEvent, type FileAttachment, type SendMessageOptions, type UnreadSummary, type RemoteSessionTransferPayload, type ImportRemoteSessionTransferResult, type BackgroundTaskOutput, type StopBackgroundTaskResult, type BoundPr, type PrMonitorState, type ProjectMoveEntry, type ProjectMoveResult, type SessionProjectState, RPC_CHANNELS, generateMessageId } from '@craft-agent/shared/protocol'
+import { type Session, type SessionEvent, type FileAttachment, type SendMessageOptions, type UnreadSummary, type RemoteSessionTransferPayload, type ImportRemoteSessionTransferResult, type BackgroundTaskOutput, type StopBackgroundTaskResult, type BoundPr, type PrMonitorState, type ProjectMoveEntry, type ProjectMoveResult, type SessionProjectState, type PermissionRequest, RPC_CHANNELS, generateMessageId } from '@craft-agent/shared/protocol'
 import { launchOutputFile, readBackgroundTaskOutput } from './background-task-output'
 import { messageToStored, storedToMessage, withoutRetractedMessages, type Message, type StoredAttachment, type ToolDisplayMeta, type TokenUsage } from '@craft-agent/core/types'
 import { formatPathsToRelative, formatToolInputPaths, perf, encodeIconToDataUrlAsync, getEmojiIcon, resetSummarizationClient, resolveToolIcon, readFileAttachment, selectSpreadMessages, normalizePath, mapWithConcurrency } from '@craft-agent/shared/utils'
@@ -116,7 +116,7 @@ import { decideMidTurnDelivery, isContinuation } from '../decisions/mid-turn-mes
 import { candidatesUsedBy, collectSuggestionCandidates, formatSuggestionHint, pickSuggestion, suggestionFollowUp, wantsSuggestion, type SuggestionTrace } from '../decisions/suggestions'
 import { pickTeamRouting, teamRoutingFollowUp, wantsTeamRouting, type TeamRoutingTrace } from '../decisions/team-routing'
 import { isDecisionFeatureActive, type DecisionLayerFeature, type DecisionResult } from '@craft-agent/shared/decisions'
-import { setLargeResultFilter } from '@craft-agent/shared/utils'
+import { setLargeResultFilter, atomicWriteFileSync } from '@craft-agent/shared/utils'
 import { buildLargeResultFilter, finishLargeResultExcerpts, noteLargeResultFileUse } from '../decisions/large-results'
 import { buildGuardedModeCheck } from '../decisions/guarded-mode'
 import { buildSubagentModelPicker } from '../decisions/subagent-models'
@@ -856,6 +856,17 @@ interface ManagedSession {
   teamContextFingerprint?: string
   // Agent Teams: the team context this turn carried (resent on an auth retry)
   turnTeamContext?: string | null
+  // Agent Teams: team reports/notices recorded without a turn, passed on with the next turn. A cache
+  // of the session folder's DEFERRED_TEAM_REPORTS_FILE (undefined = not read yet); kept out of the
+  // session header and metadata, so it never rides along in list/metadata broadcasts.
+  deferredTeamReports?: string[]
+  // Agent Teams: the deferred reports this turn carried (resent on an auth retry)
+  turnDeferredReports?: string | null
+  // Agent Teams: the user stopped this session; team reports wait for the next message sent to it
+  // instead of starting a turn. Persisted (session header), so it holds across a restart.
+  stoppedByUser?: boolean
+  // Being deleted (deleteSession): reports to it are dropped. Runtime only.
+  deleting?: boolean
   // Coding mode: lean coding prompt + session-tool profile (fixed once the session has messages)
   codingMode?: boolean
   // Coding mode: PRs pinned to this session (chat-header PR carousel; see pr_bind / pr_unbind)
@@ -1272,6 +1283,8 @@ function managedToSession(m: ManagedSession, overrides?: Partial<Session>): Sess
     supportsBranching: resolveSupportsBranching(m),
     // The source's session folder is named by its id
     branchFromSessionId: m.branchFromSessionPath ? basename(m.branchFromSessionPath) : undefined,
+    // Server-side team bookkeeping, not for the renderer
+    stoppedByUser: undefined,
     ...overrides,
   } as Session
 }
@@ -1310,6 +1323,21 @@ export function labelSystemNotice(text: string): string {
     text,
     '</system-notification>',
   ].join('\n')
+}
+
+/** Agent Teams: a session's deferred team reports, in its session folder (not in the session header). */
+const DEFERRED_TEAM_REPORTS_FILE = 'deferred-team-reports.json'
+
+/** Agent Teams: the report of one delegation outcome, as recorded when it ended. */
+interface TeamReportSnapshot {
+  outcome: 'delivered' | 'failed' | 'stopped'
+  title: string
+  /** The final reply (delivered) or the failure reason. */
+  text?: string
+  /** `delegation.updatedAt` when this outcome was recorded. */
+  finishedAt: number
+  /** Record it on the parent without a turn, for this reason, even if the parent could be woken (cascade stops). */
+  deferReason?: string
 }
 
 /**
@@ -1422,6 +1450,12 @@ export class SessionManager implements ISessionManager {
     sessionId: string
     type?: 'bash' | 'file_write' | 'mcp_mutation' | 'api_mutation' | 'admin_approval'
     commandHash?: string
+    /**
+     * The prompt as clients were sent it (`permission_request`), with the agent and stop epoch it
+     * was asked in; unset until it is shown (risk badges may still be computing). Lets a client that
+     * (re)loads get it again, see getPendingPermissionPrompts (#23).
+     */
+    shown?: { request: PermissionRequest; agent: WeakRef<object> | null; stopEpoch: number }
   }> = new Map()
   // Privileged approval binding + audit logger
   private privilegedExecutionBroker = new PrivilegedExecutionBroker(sessionLog)
@@ -2275,6 +2309,40 @@ export class SessionManager implements ISessionManager {
    */
   private emitPermissionResolved(managed: ManagedSession, requestId: string, allowed: boolean): void {
     this.sendEvent({ type: 'permission_resolved', sessionId: managed.id, requestId, allowed }, managed.workspace.id)
+  }
+
+  /**
+   * The permission prompts of a workspace still waiting for an answer, as clients were sent them
+   * (`permission_request`), oldest first. A client that (re)loads or reconnects replaces its prompts
+   * with these (#23): it only hears of prompts through live events, so one already pending before a
+   * reload stayed hidden, and one answered while it was disconnected stayed shown.
+   *
+   * Left out: prompts of other workspaces, prompts not shown yet (risk badges still computing), and
+   * prompts whose session was stopped, deleted or had its agent rebuilt since (the agent that asked
+   * no longer waits on them). Callers filter private sessions per viewer (`isPrivate`).
+   */
+  getPendingPermissionPrompts(workspaceId: string): Array<{ request: PermissionRequest; workspaceId: string; isPrivate: boolean }> {
+    const prompts: Array<{ request: PermissionRequest; workspaceId: string; isPrivate: boolean }> = []
+    for (const meta of this.pendingPermissionRequests.values()) {
+      if (!meta.shown) continue
+      const managed = this.sessions.get(meta.sessionId)
+      if (!managed || managed.workspace.id !== workspaceId) continue
+      if (!managed.agent || meta.shown.agent?.deref() !== managed.agent) continue
+      if ((managed.stopEpoch ?? 0) !== meta.shown.stopEpoch) continue
+      prompts.push({ request: meta.shown.request, workspaceId, isPrivate: managed.isPrivate === true })
+    }
+    return prompts
+  }
+
+  /** Keep a pending prompt as clients are sent it, for getPendingPermissionPrompts. */
+  private recordShownPermissionPrompt(managed: ManagedSession, prompt: PermissionRequest): void {
+    const meta = this.pendingPermissionRequests.get(prompt.requestId)
+    if (!meta || meta.sessionId !== managed.id) return
+    meta.shown = {
+      request: prompt,
+      agent: managed.agent ? new WeakRef(managed.agent) : null,
+      stopEpoch: managed.stopEpoch ?? 0,
+    }
   }
 
   private clearPendingPermissionRequestsForSession(sessionId: string): void {
@@ -4966,16 +5034,14 @@ export class SessionManager implements ISessionManager {
         }
 
         const emitPrompt = (risks?: PermissionRisk[] | null) => {
-          this.sendEvent({
-            type: 'permission_request',
+          const prompt: PermissionRequest = {
+            ...request,
+            ...brokerMetadata,
+            ...(risks && risks.length > 0 ? { risks } : {}),
             sessionId: managed.id,
-            request: {
-              ...request,
-              ...brokerMetadata,
-              ...(risks && risks.length > 0 ? { risks } : {}),
-              sessionId: managed.id,
-            }
-          }, managed.workspace.id)
+          }
+          this.recordShownPermissionPrompt(managed, prompt)
+          this.sendEvent({ type: 'permission_request', sessionId: managed.id, request: prompt }, managed.workspace.id)
         }
 
         // Admin prompts already explain reason and impact; everything else may get risk badges
@@ -5689,6 +5755,10 @@ export class SessionManager implements ISessionManager {
     if (managed) {
       managed.isArchived = true
       managed.archivedAt = Date.now()
+      // Agent Teams: archived work is put away. Its own assignment and everything it delegated stop;
+      // reports to it are recorded without waking it (#23).
+      this.stopDelegatedSession(managed, 'its session was archived')
+      this.stopDelegatedDescendants(managed.id, 'the session that assigned it was archived')
       // Persist in-memory state directly to avoid race with pending queue writes
       this.persistSession(managed)
       await this.flushSession(managed.id)
@@ -6835,11 +6905,14 @@ export class SessionManager implements ISessionManager {
 
     // Get workspace slug before deleting
     const workspaceRootPath = managed.workspace.rootPath
+    managed.deleting = true
 
     // Delegated work deleted before it delivered: its parent would otherwise wait for it forever
     if (managed.delegation?.status === 'running') {
       this.finishDelegation(managed, 'failed', 'its session was deleted')
     }
+    // Whatever it delegated stops too: nobody is left to report to (#23)
+    this.stopDelegatedDescendants(managed.id, 'the session that assigned it was deleted')
 
     // If processing is in progress, force-abort via Query.close() and wait for cleanup
     if (managed.isProcessing && managed.agent) {
@@ -7158,6 +7231,11 @@ export class SessionManager implements ISessionManager {
       return
     }
     if (!activationResend && !_isAuthRetry) managed.turnFromUser = !options?.hidden
+    // A message someone sent (not a hidden system nudge) resumes a session the user stopped (#23)
+    if (!options?.hidden && !_isAuthRetry && !existingMessageId && managed.stoppedByUser) {
+      managed.stoppedByUser = undefined
+      this.persistSession(managed)
+    }
 
     // Clear any pending plan execution state when a new user message is sent.
     // The explicit /compact turn immediately after "Accept & Compact" is the
@@ -7561,6 +7639,9 @@ export class SessionManager implements ISessionManager {
         this.takeTeamContext(managed, _isAuthRetry),
         this.takeTaskSessionContext(managed, _isAuthRetry),
       ].filter(Boolean).join('\n\n') || null
+      // Team reports recorded while this session wasn't woken by them go with this turn
+      const deferredReports = isCompactCommand ? null : this.takeDeferredTeamReports(managed, _isAuthRetry)
+      if (deferredReports) turnContext.push(deferredReports)
       if (!_isAuthRetry) this.markDelegationTurnStarted(managed)
       const chatOptions: ChatOptions = {
         ...(thinkingOverride ? { thinkingOverride } : {}),
@@ -7778,8 +7859,20 @@ export class SessionManager implements ISessionManager {
     }
   }
 
-  async cancelProcessing(sessionId: string, silent = false): Promise<void> {
+  async cancelProcessing(sessionId: string, silent = false, origin: 'user' | 'cascade' = 'user'): Promise<void> {
     const managed = this.sessions.get(sessionId)
+    // Agent Teams: a Stop (not a silent redirect, not our own cascade) stops the work this session
+    // delegated, and reports to it wait for the user's next message instead of waking it (#23).
+    // An idle lead waiting on its members is stopped too.
+    if (managed && !silent && origin === 'user'
+        && (managed.isProcessing || managed.delegation?.status === 'running' || this.hasRunningDelegations(managed.id))) {
+      managed.stoppedByUser = true
+      this.persistSession(managed)
+      // Idle but still on its assignment (waiting on members or background work): stop that too.
+      // A turn in progress reports its stop when it ends.
+      if (!managed.isProcessing) this.stopDelegatedSession(managed)
+      this.stopDelegatedDescendants(managed.id, 'the session that assigned it was stopped')
+    }
     if (!managed?.isProcessing) {
       return // Not processing, nothing to cancel
     }
@@ -9312,15 +9405,40 @@ export class SessionManager implements ISessionManager {
         // The next team reports to whoever assigned this one (the chief), else to this session
         const chief = managed.delegation && managed.parentSessionId ? this.sessions.get(managed.parentSessionId) : undefined
         const started = await this.startDelegation(chief ?? managed, managed, { team, profile: lead, kind: 'handover', task, summary, title, permissionMode })
-        // Tell the chief right away, so the new team's result isn't a surprise
         if (chief) {
+          // This assignment is done: the new team reports the result. No report of its own goes to
+          // the chief, so the chief gets exactly one, from the new team (#23).
+          if (managed.delegation?.status === 'running') {
+            managed.delegation = {
+              ...managed.delegation,
+              status: 'delivered',
+              updatedAt: Date.now(),
+              summary: `Handed over to ${started.teamName}: ${started.profileName} (session ${started.sessionId})`,
+              backgroundWorkPending: undefined,
+              reportPending: undefined,
+              handedOverTo: started.teamName,
+            }
+            this.persistSession(managed)
+            // On disk before its members are stopped: a member report recovered after a crash finds
+            // this session handed over and records the report without waking it
+            await this.flushSession(managed.id)
+            this.sendEvent({ type: 'session_metadata_changed', sessionId: managed.id, changes: { delegation: managed.delegation } }, managed.workspace.id)
+          }
+          // Its own members' work moved to the new team too: stop them, without their stop reports
+          // waking this session into a second report to the chief. (The new team reports to the
+          // chief, so it is not among these.) Each stop persists `deferReport` with it.
+          const handedOver = `the work was handed over to ${started.teamName}`
+          this.stopDelegatedDescendants(managed.id, handedOver, handedOver)
+          // The chief learns of the handover with the new team's report: recorded now, no turn
           const fromTeam = managed.team ? this.loadTeamsSafe(root()).find(t => t.slug === managed.team!.teamSlug) : undefined
           const fromProfile = fromTeam?.profiles.find(p => p.id === managed.team!.profileId)
+          const from = fromProfile ? `${fromProfile.name} (${fromProfile.role}, ${fromTeam!.name})` : `Session "${managed.name ?? managed.id}"`
           const notice = [
-            `[Team update — handed over] ${fromProfile ? `${fromProfile.name} (${fromProfile.role}, ${fromTeam!.name})` : `Session "${managed.name ?? managed.id}"`} handed the work you assigned over to ${started.teamName}: ${started.profileName} is now working on "${delegationTitle(title, task)}" in session ${started.sessionId}.`,
+            `[Team update — handed over] ${from} handed the work you assigned over to ${started.teamName}: ${started.profileName} is now working on "${delegationTitle(title, task)}" in session ${started.sessionId}.`,
             'Its result will be reported here like any assignment of yours; nothing to do until then.',
           ].join('\n')
-          this.admitMessage(chief.id, notice).catch(error => sessionLog.warn(`[teams] Could not notify ${chief.id} of the handover:`, error))
+          this.deferTeamReport(chief, notice, `${from} handed the work over to ${started.teamName} (session ${started.sessionId}). Its result will be reported here.`)
+            .catch(error => sessionLog.warn(`[teams] Could not record the handover for ${chief.id}:`, error))
         }
         return started
       },
@@ -9392,7 +9510,9 @@ export class SessionManager implements ISessionManager {
       task: req.task,
       summary: req.summary,
     })
-    this.sendMessage(child.id, message).catch(error => {
+    // Admission only: a failure inside the turn ends that turn (onProcessingStopped) and the
+    // completion listener reports it. Only a message that was never admitted fails it here (#23).
+    this.admitMessage(child.id, message).catch(error => {
       sessionLog.error(`[teams] Could not start ${child.id}:`, error)
       this.finishDelegation(child, 'failed', `it could not start: ${error instanceof Error ? error.message : String(error)}`)
     })
@@ -9452,7 +9572,14 @@ export class SessionManager implements ISessionManager {
   private onDelegatedTurnEnded(evt: SessionCompletionEvent): void {
     const child = this.sessions.get(evt.sessionId)
     if (!child?.delegation || !child.parentSessionId || child.delegation.status !== 'running') return
-    if (evt.backgroundWorkRunning) return
+    if (evt.backgroundWorkRunning) {
+      // Its result comes with the turn the background work's completion starts. Record that it is
+      // waiting, so the watchdog doesn't take the quiet for a crash (#23).
+      child.delegation = { ...child.delegation, updatedAt: Date.now(), backgroundWorkPending: true }
+      this.persistSession(child)
+      this.sendEvent({ type: 'session_metadata_changed', sessionId: child.id, changes: { delegation: child.delegation } }, child.workspace.id)
+      return
+    }
     if (evt.reason === 'complete' && this.hasRunningDelegations(child.id)) {
       child.delegation = { ...child.delegation, updatedAt: Date.now() }
       this.persistSession(child)
@@ -9461,6 +9588,8 @@ export class SessionManager implements ISessionManager {
     // This turn's error, if it ended with one (after the last message it was sent)
     const lastUserIndex = child.messages.map(m => m.role).lastIndexOf('user')
     const turnError = child.messages.slice(lastUserIndex + 1).reverse().find(m => m.role === 'error')?.content
+    // An error, timeout or stop also ends whatever it delegated (finishDelegation cascades), so a
+    // member finishing later can't wake it into a second, conflicting report.
     if (evt.reason === 'complete' && evt.finalText?.trim()) {
       this.finishDelegation(child, 'delivered', evt.finalText)
     } else if (evt.reason === 'complete') {
@@ -9473,48 +9602,328 @@ export class SessionManager implements ISessionManager {
     }
   }
 
-  /** Record how delegated work ended and tell the parent (unless it is gone). */
-  private finishDelegation(child: ManagedSession, outcome: 'delivered' | 'failed' | 'stopped', text?: string): void {
-    if (!child.delegation) return
+  /**
+   * Record how delegated work ended and report it to the parent (unless it is gone). Only a
+   * delegation still `running` ends: once it has an outcome, later calls are no-ops, so a parent
+   * never gets two reports for one turn (#23). A stop or failure also stops what it delegated.
+   * Returns whether it ended the delegation.
+   */
+  private finishDelegation(
+    child: ManagedSession,
+    outcome: 'delivered' | 'failed' | 'stopped',
+    text?: string,
+    opts: { cascade?: boolean; deferReason?: string } = {},
+  ): boolean {
+    if (child.delegation?.status !== 'running') return false
+    const hasParent = !!child.parentSessionId && this.sessions.has(child.parentSessionId)
     child.delegation = {
       ...child.delegation,
       status: outcome,
       updatedAt: Date.now(),
-      summary: outcome === 'delivered' ? summarize(text) : outcome === 'failed' ? `Failed: ${text ?? 'unknown reason'}` : 'Stopped',
+      summary: outcome === 'delivered' ? summarize(text) : outcome === 'failed' ? `Failed: ${text ?? 'unknown reason'}` : text ? `Stopped: ${text}` : 'Stopped',
+      backgroundWorkPending: undefined,
+      // Persisted before the report is handed over; cleared once it has been (resendPendingReports)
+      reportPending: hasParent || undefined,
+      // A cascade stop: written with the stop, so a re-send after a restart is held back too
+      deferReport: opts.deferReason,
     }
     this.persistSession(child)
     this.sendEvent({ type: 'session_metadata_changed', sessionId: child.id, changes: { delegation: child.delegation } }, child.workspace.id)
+    if (outcome !== 'delivered' && opts.cascade !== false) {
+      this.stopDelegatedDescendants(child.id, `the session that assigned it ${outcome === 'stopped' ? 'was stopped' : 'failed'}`)
+    }
+    if (hasParent) {
+      const report: TeamReportSnapshot = { outcome, title: child.delegation.title, text, finishedAt: child.delegation.updatedAt, deferReason: opts.deferReason }
+      this.deliverReport(child, report).catch(error => sessionLog.warn(`[teams] Could not report ${child.id}:`, error))
+    }
+    return true
+  }
+
+  /** Report deliveries per child session: one at a time, in order. */
+  private readonly reportChains = new Map<string, Promise<void>>()
+
+  /**
+   * Hand a finished delegation's report (`reportPending`) to its parent: admitted as a message
+   * (which wakes the parent), or recorded without a turn when the parent must not be woken
+   * (reportDeferral). `reportPending` is on disk before the parent sees anything and is cleared
+   * after, so a crash in between re-sends it at startup. Without `report` this is such a re-send:
+   * the report is rebuilt from the session, and skipped if the parent already has it.
+   */
+  private deliverReport(child: ManagedSession, report?: TeamReportSnapshot): Promise<void> {
+    const previous = this.reportChains.get(child.id)
+    // A re-send while a delivery runs: that delivery covers it
+    if (!report && previous) return previous
+    const next = (previous ?? Promise.resolve()).catch(() => {}).then(() => this.deliverReportNow(child, report))
+    this.reportChains.set(child.id, next)
+    next.catch(() => {}).finally(() => { if (this.reportChains.get(child.id) === next) this.reportChains.delete(child.id) })
+    return next
+  }
+
+  private async deliverReportNow(child: ManagedSession, report?: TeamReportSnapshot): Promise<void> {
+    if (!child.delegation?.reportPending) return
+    // A child being deleted still reports (its parent must not wait for it), but writes nothing
+    if (!this.isDeletedOrDeleting(child)) await this.flushSession(child.id)
+    const delegation = child.delegation
+    if (!delegation?.reportPending) return
     const parent = child.parentSessionId ? this.sessions.get(child.parentSessionId) : undefined
-    if (!parent) return
+    // The parent is gone (or going): nobody to report to
+    if (!parent || parent.deleting) {
+      this.clearReportPending(child, report?.finishedAt)
+      return
+    }
+    if (!report) {
+      // A re-send after a restart. A delegation running again reports its next result instead.
+      if (delegation.status === 'running' || await this.parentHasReport(parent, child)) {
+        sessionLog.info(`[teams] ${child.id}: no report to re-send to ${parent.id} (${delegation.status === 'running' ? 'running again' : 'already delivered'})`)
+        this.clearReportPending(child)
+        return
+      }
+      report = { outcome: delegation.status, title: delegation.title, text: await this.recoverReportText(child), finishedAt: delegation.updatedAt, deferReason: delegation.deferReport }
+    }
     const team = this.loadTeamsSafe(child.workspace.rootPath).find(t => t.slug === child.team?.teamSlug)
     const profile = team?.profiles.find(p => p.id === child.team?.profileId)
-    const report = buildReportMessage({
+    const profileName = profile?.name ?? child.team?.profileId ?? 'Team member'
+    const message = buildReportMessage({
       sessionId: child.id,
       sessionName: child.name ?? child.id,
-      profileName: profile?.name ?? child.team?.profileId ?? 'Team member',
+      profileName,
       role: profile?.role ?? 'team member',
       teamName: team?.name ?? child.team?.teamSlug ?? 'team',
-      title: child.delegation.title,
-      outcome,
-      text,
+      title: report.title,
+      outcome: report.outcome,
+      text: report.text,
     })
-    sessionLog.info(`[teams] ${child.id} ${outcome} → reporting to ${parent.id}`)
-    this.admitMessage(parent.id, report).catch(error => {
+    const deferral = this.reportDeferral(parent) ?? report.deferReason
+    if (deferral) {
+      sessionLog.info(`[teams] ${child.id} ${report.outcome} → recorded for ${parent.id} without a turn (${deferral})`)
+      await this.deferTeamReport(parent, message, `${profileName} ${report.outcome} "${report.title}" (session ${child.id}). Not acted on because ${deferral}; it goes with this session's next message.`)
+      this.clearReportPending(child, report.finishedAt)
+      return
+    }
+    sessionLog.info(`[teams] ${child.id} ${report.outcome} → reporting to ${parent.id}`)
+    try {
+      await this.admitMessage(parent.id, message)
+      this.clearReportPending(child, report.finishedAt)
+    } catch (error) {
+      // Not admitted: still pending, re-sent at the next startup
       sessionLog.warn(`[teams] Could not report ${child.id} to ${parent.id}:`, error)
-    })
+    }
+  }
+
+  /** The report of the outcome recorded at `finishedAt` was handed over (a later outcome keeps its own pending report). */
+  private clearReportPending(child: ManagedSession, finishedAt?: number): void {
+    if (!child.delegation?.reportPending) return
+    if (finishedAt !== undefined && child.delegation.status !== 'running' && child.delegation.updatedAt > finishedAt) return
+    child.delegation = { ...child.delegation, reportPending: undefined }
+    if (this.isDeletedOrDeleting(child)) return  // never write a deleted session back
+    this.persistSession(child)
+    void this.flushSession(child.id)
+  }
+
+  private isDeletedOrDeleting(managed: ManagedSession): boolean {
+    return !!managed.deleting || this.sessions.get(managed.id) !== managed
+  }
+
+  /**
+   * Why a report must not start a turn on `parent` (null = it may): the user stopped or archived
+   * it, its own assignment was stopped or failed, or it handed its work over to another team. Such a
+   * parent is not working on this anymore; waking it only produces a second, conflicting report.
+   */
+  private reportDeferral(parent: ManagedSession): string | null {
+    if (parent.isArchived) return 'this session is archived'
+    if (parent.stoppedByUser) return 'this session was stopped'
+    if (parent.delegation?.status === 'stopped') return 'this session\'s own assignment was stopped'
+    if (parent.delegation?.status === 'failed') return 'this session\'s own assignment failed'
+    if (parent.delegation?.status === 'delivered' && parent.delegation.handedOverTo) {
+      return `this session handed its work over to ${parent.delegation.handedOverTo}`
+    }
+    return null
+  }
+
+  /** Most deferred reports kept per session (the oldest go first). */
+  private static readonly MAX_DEFERRED_TEAM_REPORTS = 20
+
+  /**
+   * Record a team report or notice on `session` without starting a turn: a short line in its
+   * transcript for the user, and the full text kept (persisted) for its next turn.
+   */
+  private async deferTeamReport(session: ManagedSession, report: string, infoLine: string): Promise<void> {
+    await this.ensureMessagesLoaded(session)
+    if (this.isDeletedOrDeleting(session)) return
+    this.writeDeferredTeamReports(session, [...this.readDeferredTeamReports(session), report].slice(-SessionManager.MAX_DEFERRED_TEAM_REPORTS))
+    const content = `[Team update] ${infoLine}`
+    const notice: Message = { id: generateMessageId(), role: 'info', content, timestamp: this.monotonic() }
+    session.messages.push(notice)
+    this.persistSession(session)
+    await this.flushSession(session.id)
+    this.sendEvent({ type: 'info', sessionId: session.id, message: content, level: 'info', timestamp: notice.timestamp }, session.workspace.id)
+  }
+
+  /** The team reports recorded without a turn, for this turn's context (taken once; an auth retry resends them). */
+  private takeDeferredTeamReports(managed: ManagedSession, authRetry?: boolean): string | null {
+    if (authRetry) return managed.turnDeferredReports ?? null
+    managed.turnDeferredReports = null
+    const reports = this.readDeferredTeamReports(managed)
+    if (reports.length === 0) return null
+    this.writeDeferredTeamReports(managed, [])
+    const text = [
+      `[Team updates recorded without waking you (${reports.length}) — not acted on yet; take them into account now]`,
+      ...reports,
+    ].join('\n\n---\n\n')
+    managed.turnDeferredReports = text
+    return text
+  }
+
+  private deferredTeamReportsPath(managed: ManagedSession): string {
+    return join(getSessionStoragePath(managed.workspace.rootPath, managed.id), DEFERRED_TEAM_REPORTS_FILE)
+  }
+
+  /** The session's deferred team reports: read from its session folder once, then cached. */
+  private readDeferredTeamReports(managed: ManagedSession): string[] {
+    if (managed.deferredTeamReports) return managed.deferredTeamReports
+    let reports: string[] = []
+    try {
+      const path = this.deferredTeamReportsPath(managed)
+      if (existsSync(path)) {
+        const parsed: unknown = JSON.parse(readFileSync(path, 'utf-8'))
+        if (Array.isArray(parsed)) reports = parsed.filter((r): r is string => typeof r === 'string')
+      }
+    } catch (error) {
+      sessionLog.warn(`[teams] Could not read the deferred team reports of ${managed.id}:`, error)
+    }
+    managed.deferredTeamReports = reports
+    return reports
+  }
+
+  /** Replace the session's deferred team reports (on disk first: a failed write throws and changes nothing). */
+  private writeDeferredTeamReports(managed: ManagedSession, reports: string[]): void {
+    const path = this.deferredTeamReportsPath(managed)
+    if (reports.length > 0) {
+      mkdirSync(dirname(path), { recursive: true })
+      atomicWriteFileSync(path, JSON.stringify(reports))
+    } else {
+      rmSync(path, { force: true })
+    }
+    managed.deferredTeamReports = reports
+  }
+
+  /** At a re-send after a restart: does the parent already have this child's report (admitted or deferred)? */
+  private async parentHasReport(parent: ManagedSession, child: ManagedSession): Promise<boolean> {
+    const finishedAt = child.delegation?.updatedAt ?? 0
+    const marker = `(session ${child.id})`
+    if (this.readDeferredTeamReports(parent).some(r => r.includes(marker))) return true
+    await this.ensureMessagesLoaded(parent)
+    return parent.messages.some(m => (m.role === 'user' || m.role === 'info') && m.timestamp >= finishedAt
+      && typeof m.content === 'string' && m.content.startsWith('[Team update') && m.content.includes(marker))
+  }
+
+  /** The text a report re-sent after a restart carries: the final reply, or the failure reason. */
+  private async recoverReportText(child: ManagedSession): Promise<string | undefined> {
+    const delegation = child.delegation
+    if (!delegation) return undefined
+    if (delegation.status === 'failed') return delegation.summary?.replace(/^Failed: /, '')
+    if (delegation.status !== 'delivered') return undefined
+    await this.ensureMessagesLoaded(child)
+    const final = [...child.messages].reverse().find(m => m.role === 'assistant' && !m.isIntermediate && typeof m.content === 'string' && m.content.trim())
+    return final?.content ?? delegation.summary
+  }
+
+  /**
+   * Stop every delegated descendant of `rootId` (by `parentSessionId`, top-down): a running
+   * delegation ends `stopped` and a running turn is cancelled. Their own reports go to parents that
+   * are stopping too (or handed their work over), so they are always recorded without waking anyone.
+   */
+  private stopDelegatedDescendants(rootId: string, reason: string, deferReason = 'the work it was part of was stopped'): void {
+    const seen = new Set<string>([rootId])
+    const queue = [rootId]
+    while (queue.length > 0) {
+      const parentId = queue.shift()!
+      for (const child of this.sessions.values()) {
+        if (child.parentSessionId !== parentId || !child.delegation || seen.has(child.id)) continue
+        seen.add(child.id)
+        queue.push(child.id)
+        this.stopDelegatedSession(child, reason, { cascade: false, deferReason })
+      }
+    }
+  }
+
+  /**
+   * Stop one delegated session: end its running delegation as `stopped` (and, unless
+   * `cascade: false`, what it delegated), cancel its turn and its background agents.
+   */
+  private stopDelegatedSession(managed: ManagedSession, reason?: string, opts: { cascade?: boolean; deferReason?: string } = {}): void {
+    if (managed.delegation?.status !== 'running') return
+    sessionLog.info(`[teams] stopping ${managed.id}${reason ? `: ${reason}` : ''}`)
+    this.finishDelegation(managed, 'stopped', reason, opts)
+    if (managed.isProcessing) {
+      this.cancelProcessing(managed.id, false, 'cascade').catch(error => sessionLog.warn(`[teams] Could not stop ${managed.id}:`, error))
+    }
+    // A background agent's completion would otherwise start a turn on the stopped session
+    for (const [taskId, task] of managed.backgroundTaskRegistry) {
+      if (task.status !== 'running') continue
+      this.stopBackgroundTask(managed.id, taskId).catch(error => sessionLog.warn(`[teams] Could not stop background task ${taskId} of ${managed.id}:`, error))
+    }
+  }
+
+  /**
+   * A team was deleted: stop its sessions that are still working (running delegations, and any
+   * turn in progress) and what they delegated. Returns how many sessions it stopped.
+   */
+  stopTeamSessions(workspaceId: string, teamSlug: string): number {
+    let stopped = 0
+    for (const managed of [...this.sessions.values()]) {
+      if (managed.workspace.id !== workspaceId || managed.team?.teamSlug !== teamSlug) continue
+      const running = managed.delegation?.status === 'running'
+      if (!running && !managed.isProcessing) continue
+      stopped++
+      if (running) {
+        this.stopDelegatedSession(managed, 'its team was deleted')
+      } else {
+        this.stopDelegatedDescendants(managed.id, 'its team was deleted')
+        this.cancelProcessing(managed.id, false, 'cascade').catch(error => sessionLog.warn(`[teams] Could not stop ${managed.id}:`, error))
+      }
+    }
+    if (stopped > 0) sessionLog.info(`[teams] team "${teamSlug}" deleted: stopped ${stopped} session(s)`)
+    return stopped
+  }
+
+  /** At startup: re-send the reports a crash or restart interrupted (`reportPending`). */
+  private async resendPendingReports(): Promise<void> {
+    const pending = [...this.sessions.values()].filter(s => s.delegation?.reportPending)
+    if (pending.length > 0) sessionLog.info(`[teams] re-sending ${pending.length} pending report(s)`)
+    for (const child of pending) {
+      try {
+        await this.deliverReport(child)
+      } catch (error) {
+        sessionLog.warn(`[teams] Could not re-send the report of ${child.id}:`, error)
+      }
+    }
   }
 
   /**
    * Delegations still marked running whose session sits idle with nothing queued (and no running
-   * delegations of its own) — the completion that reports them never came: a crash, a server
-   * restart, a lost event. Fail them so their parent isn't left waiting forever.
+   * delegations or background work of its own) — the completion that reports them never came: a
+   * crash, a server restart, a lost event. Fail them so their parent isn't left waiting forever.
    */
   private checkStalledDelegations(): void {
     const now = Date.now()
     for (const managed of this.sessions.values()) {
       if (!managed.delegation || managed.delegation.status !== 'running') continue
       if (this.hasRunningDelegations(managed.id)) continue
-      if (isDelegationStalled({ delegation: managed.delegation, isProcessing: managed.isProcessing, queuedMessages: managed.messageQueue.length, now })) {
+      const backgroundWorkRunning = this.countRunningBackgroundWork(managed)
+      if (backgroundWorkRunning > 0) {
+        // Waiting on its background work: the grace period starts when that work ends (#23)
+        managed.delegation = { ...managed.delegation, updatedAt: now }
+        this.persistSession(managed)
+        continue
+      }
+      if (managed.delegation.backgroundWorkPending && !managed.isProcessing) {
+        // Its background work just ended without starting a turn yet: give that turn the full grace
+        managed.delegation = { ...managed.delegation, updatedAt: now, backgroundWorkPending: undefined }
+        this.persistSession(managed)
+        continue
+      }
+      if (isDelegationStalled({ delegation: managed.delegation, isProcessing: managed.isProcessing, queuedMessages: managed.messageQueue.length, now, backgroundWorkRunning })) {
         this.finishDelegation(managed, 'failed', 'it stopped without delivering a result (no activity, nothing queued — e.g. a crash or a server restart)')
       }
     }
@@ -9523,7 +9932,7 @@ export class SessionManager implements ISessionManager {
   private teamsWatchdog: ReturnType<typeof setInterval> | null = null
   private teamsCompletionUnsubscribe: (() => void) | null = null
 
-  /** Report-back on delegated turns, and the watchdog for delegations that never report. */
+  /** Report-back on delegated turns, the watchdog for delegations that never report, and reports a restart interrupted. */
   private startTeamsRuntime(): void {
     if (this.teamsCompletionUnsubscribe) return
     this.teamsCompletionUnsubscribe = this.onSessionComplete(evt => {
@@ -9533,13 +9942,28 @@ export class SessionManager implements ISessionManager {
       try { this.checkStalledDelegations() } catch (e) { sessionLog.error('[teams] watchdog failed:', e) }
     }, 60_000)
     ;(this.teamsWatchdog as { unref?: () => void }).unref?.()
+    this.waitForSessionsLoaded()
+      .then(() => this.resendPendingReports())
+      .catch(e => sessionLog.error('[teams] could not re-send pending reports:', e))
   }
 
-  /** Delegated work's session turned to a new turn: it is running again (its next result is reported). */
+  /**
+   * Delegated work's session turned to a new turn: it is running again (its next result is
+   * reported). A hidden system turn (a background agent's completion) doesn't revive a delegation
+   * that was stopped or failed: only a message someone sent does (#23).
+   */
   private markDelegationTurnStarted(managed: ManagedSession): void {
     if (!managed.delegation) return
-    const wasRunning = managed.delegation.status === 'running'
-    managed.delegation = { ...managed.delegation, status: 'running', updatedAt: Date.now(), ...(wasRunning ? {} : { summary: undefined }) }
+    const status = managed.delegation.status
+    if ((status === 'stopped' || status === 'failed') && managed.turnFromUser === false) return
+    const wasRunning = status === 'running'
+    managed.delegation = {
+      ...managed.delegation,
+      status: 'running',
+      updatedAt: Date.now(),
+      backgroundWorkPending: undefined,
+      ...(wasRunning ? {} : { summary: undefined, handedOverTo: undefined, deferReport: undefined }),
+    }
     this.persistSession(managed)
     if (!wasRunning) {
       this.sendEvent({ type: 'session_metadata_changed', sessionId: managed.id, changes: { delegation: managed.delegation } }, managed.workspace.id)

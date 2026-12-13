@@ -28,6 +28,7 @@ import {
 import type { RpcServer, HandlerFn, RequestContext } from './types'
 import { serializeEnvelope, deserializeEnvelope } from './codec'
 import { createLogger } from '@craft-agent/shared/utils'
+import { checkUpgradeOrigin, extractUpgradeRequestInfo, parseAllowedOrigins, type UpgradeRequestInfo } from './origin'
 
 // ---------------------------------------------------------------------------
 // Client connection state
@@ -108,8 +109,16 @@ export interface WsRpcServerOptions {
    * Optional cookie-based session validator (for web UI auth).
    * Called with the Cookie header from the HTTP upgrade request.
    * If provided, a valid session cookie is accepted as an alternative to a bearer token.
+   * A connection authenticated this way must also come from the browser-facing origin
+   * (or one in `allowedOrigins`); otherwise it is closed with 4003.
    */
   validateSessionCookie?: (cookieHeader: string | null) => Promise<boolean>
+  /**
+   * Extra browser origins (`scheme://host[:port]`) allowed to open cookie-authenticated
+   * connections, for a Web UI served from a different origin than the WebSocket endpoint.
+   * Bearer-token connections are not Origin-checked.
+   */
+  allowedOrigins?: string[]
   /** Server identity stamp on outgoing events. Default: 'local' */
   serverId?: string
   /** TLS configuration. When provided, the server listens on wss:// instead of ws://. */
@@ -168,6 +177,7 @@ export class WsRpcServer implements RpcServer {
   private readonly requireAuth: boolean
   private readonly validateToken: ((token: string) => Promise<boolean>) | null
   private readonly validateSessionCookie: ((cookieHeader: string | null) => Promise<boolean>) | null
+  private readonly allowedOrigins: string[]
   private readonly serverId: string
   private readonly tlsOptions: WsRpcTlsOptions | null
   private readonly serverVersion: string
@@ -187,6 +197,8 @@ export class WsRpcServer implements RpcServer {
     this.requireAuth = opts?.requireAuth ?? false
     this.validateToken = opts?.validateToken ?? null
     this.validateSessionCookie = opts?.validateSessionCookie ?? null
+    // Normalise ("HTTPS://Host:443/" → "https://host"); throws on a malformed entry.
+    this.allowedOrigins = parseAllowedOrigins((opts?.allowedOrigins ?? []).join(','))
     this.serverId = opts?.serverId ?? 'local'
     this.serverVersion = opts?.serverVersion ?? ''
     this.tlsOptions = opts?.tls ?? null
@@ -373,7 +385,7 @@ export class WsRpcServer implements RpcServer {
       }
 
       this.wss.on('connection', (ws, req) => {
-        this.onConnection(ws, req.headers.cookie ?? null)
+        this.onConnection(ws, extractUpgradeRequestInfo(req))
       })
     })
   }
@@ -412,7 +424,7 @@ export class WsRpcServer implements RpcServer {
   // Connection handling
   // -------------------------------------------------------------------------
 
-  private onConnection(ws: WebSocket, upgradeRequestCookie: string | null): void {
+  private onConnection(ws: WebSocket, upgradeRequest: UpgradeRequestInfo): void {
     // Reject if at capacity
     if (this.maxClients > 0 && this.clients.size >= this.maxClients) {
       transportLog.warn('Connection rejected: at capacity', {
@@ -480,8 +492,10 @@ export class WsRpcServer implements RpcServer {
           }
 
           // 2. Fallback: try session cookie from HTTP upgrade request (web UI path)
-          if (!authenticated && this.validateSessionCookie && upgradeRequestCookie) {
-            authenticated = await this.validateSessionCookie(upgradeRequestCookie)
+          let authenticatedByCookie = false
+          if (!authenticated && this.validateSessionCookie && upgradeRequest.cookie) {
+            authenticated = await this.validateSessionCookie(upgradeRequest.cookie)
+            authenticatedByCookie = authenticated
           }
 
           if (!authenticated) {
@@ -489,6 +503,23 @@ export class WsRpcServer implements RpcServer {
             this.sendError(ws, envelope.id, 'AUTH_FAILED', reason)
             ws.close(4005, 'Auth failed')
             return
+          }
+
+          // The browser attaches the cookie for any page that opens a socket to this host,
+          // including same-site siblings (CSWSH), so the cookie only counts from our own origin.
+          if (authenticatedByCookie) {
+            const originCheck = checkUpgradeOrigin(upgradeRequest, this.allowedOrigins)
+            if (!originCheck.allowed) {
+              transportLog.warn('Cookie-authenticated connection rejected: origin not allowed', {
+                origin: upgradeRequest.origin,
+                expectedHost: originCheck.expectedHost,
+                reason: originCheck.reason,
+              })
+              this.sendError(ws, envelope.id, 'AUTH_FAILED',
+                'Origin not allowed. Set CRAFT_WEBUI_ALLOWED_ORIGINS if the Web UI is served from another origin.')
+              ws.close(4003, 'Origin not allowed')
+              return
+            }
           }
         }
 

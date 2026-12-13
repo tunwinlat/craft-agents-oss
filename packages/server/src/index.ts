@@ -22,6 +22,10 @@
  *   CRAFT_WEBUI_SESSION_SECRET — optional secret for signing web session cookies (default: derived from the token)
  *   CRAFT_WEBUI_SECURE_COOKIE  — optional true/false override for the session cookie Secure flag
  *   CRAFT_WEBUI_WS_URL         — optional browser-facing ws:// or wss:// URL returned by /api/config
+ *   CRAFT_WEBUI_ALLOWED_ORIGINS — optional comma-separated origins (https://host[:port]) besides the
+ *                                Web UI's own that may open cookie-authenticated WebSocket connections
+ *   CRAFT_WEBUI_TRUSTED_PROXIES — optional comma-separated reverse-proxy IPs/CIDRs whose X-Forwarded-For
+ *                                identifies the client for login rate limiting (e.g. 127.0.0.1)
  *   CRAFT_MESSAGING_WA_WORKER  — absolute path to worker.cjs (default: packages/messaging-whatsapp-worker/dist/worker.cjs)
  *   CRAFT_MESSAGING_NODE_BIN   — Node binary used to spawn the WhatsApp worker (default: node)
  *
@@ -37,7 +41,7 @@ import { version as packageVersion } from '../package.json'
 import { enableDebug } from '@craft-agent/shared/utils/debug'
 import { setPowerShellValidatorRoot } from '@craft-agent/shared/agent'
 import { bootstrapServer, startHealthHttpServer, generateServerToken } from '@craft-agent/server-core/bootstrap'
-import { validateSession, createWebuiHandler, nodeHttpAdapter, prepareNativeCodexConnection, deriveWebuiSessionSecret } from '@craft-agent/server-core/webui'
+import { validateSession, createWebuiHandler, nodeHttpAdapter, prepareNativeCodexConnection, deriveWebuiSessionSecret, parseTrustedProxies, broadTrustedProxyEntries } from '@craft-agent/server-core/webui'
 import type { WebuiHandler } from '@craft-agent/server-core/webui'
 import { getCredentialManager } from '@craft-agent/shared/credentials'
 import { getWorkspaces, loadStoredConfig, saveConfig, takeCraftServerSecretsFromEnv } from '@craft-agent/shared/config'
@@ -50,7 +54,7 @@ if (process.argv.includes('--generate-token')) {
   console.log(generateServerToken())
   process.exit(0)
 }
-import type { WsRpcTlsOptions } from '@craft-agent/server-core/transport'
+import { parseAllowedOrigins, type WsRpcTlsOptions } from '@craft-agent/server-core/transport'
 import { registerCoreRpcHandlers, cleanupRpcClientResources } from '@craft-agent/server-core/handlers/rpc'
 import { SessionManager, setSessionPlatform, setSessionRuntimeHooks } from '@craft-agent/server-core/sessions'
 import { initModelRefreshService, setFetcherPlatform } from '@craft-agent/server-core/model-fetchers'
@@ -102,6 +106,31 @@ function parseOptionalWebSocketUrl(name: string, value: string | undefined): str
   }
 }
 
+function parseOriginListEnv(name: string, value: string | undefined): string[] {
+  try {
+    return parseAllowedOrigins(value)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    console.error(`Invalid ${name}: ${message}`)
+    process.exit(1)
+  }
+}
+
+function parseTrustedProxiesEnv(name: string, value: string | undefined): string[] {
+  try {
+    const entries = [...parseTrustedProxies(value).entries]
+    const broad = broadTrustedProxyEntries(entries)
+    if (broad.length > 0) {
+      console.warn(`[server] ${name} contains very broad ranges (${broad.join(', ')}): almost any client counts as a trusted proxy and can pick its own login rate-limit key via X-Forwarded-For. List only your proxies' addresses.`)
+    }
+    return entries
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    console.error(`Invalid ${name}: ${message}`)
+    process.exit(1)
+  }
+}
+
 // In dev (monorepo), bundled assets root is the repo root (4 levels up from this file).
 // In packaged mode, use CRAFT_BUNDLED_ASSETS_ROOT env or cwd.
 const bundledAssetsRoot = process.env.CRAFT_BUNDLED_ASSETS_ROOT
@@ -142,6 +171,8 @@ const webuiDir = process.env.CRAFT_WEBUI_DIR || undefined
 const webuiEnabled = webuiDir && existsSync(webuiDir)
 const webuiSecureCookies = parseOptionalBooleanEnv('CRAFT_WEBUI_SECURE_COOKIE', process.env.CRAFT_WEBUI_SECURE_COOKIE)
 const webuiWsUrl = parseOptionalWebSocketUrl('CRAFT_WEBUI_WS_URL', process.env.CRAFT_WEBUI_WS_URL)
+const webuiAllowedOrigins = parseOriginListEnv('CRAFT_WEBUI_ALLOWED_ORIGINS', process.env.CRAFT_WEBUI_ALLOWED_ORIGINS)
+const webuiTrustedProxies = parseTrustedProxiesEnv('CRAFT_WEBUI_TRUSTED_PROXIES', process.env.CRAFT_WEBUI_TRUSTED_PROXIES)
 const serverToken = serverSecrets.CRAFT_SERVER_TOKEN
 const webuiPassword = serverSecrets.CRAFT_WEBUI_PASSWORD
 // Session cookies are signed with their own key, never the RPC bearer token itself.
@@ -180,9 +211,14 @@ if (webuiEnabled && serverToken && webuiSessionSecret) {
     wsPort: rpcPort,
     getHealthCheck: () => healthCheckFn?.() ?? { status: 'starting' },
     logger: { info: console.log, warn: console.warn, error: console.error } as any,
+    // Login rate limiting is per socket peer; behind these proxies, per X-Forwarded-For client.
+    trustedProxies: webuiTrustedProxies,
   })
 
   webuiNodeHandler = nodeHttpAdapter(webuiHandler.fetch)
+  if (webuiTrustedProxies.length > 0) {
+    console.log(`[server] Web UI login rate limiting uses X-Forwarded-For from trusted proxies: ${webuiTrustedProxies.join(', ')}`)
+  }
 }
 
 // Resolve WhatsApp worker paths up-front so the helper + Docker env stay in sync.
@@ -204,13 +240,15 @@ const instance = await (async () => {
       serverVersion: process.env.CRAFT_VERSION ?? packageVersion,
       tls,
       serverToken,
-      // When web UI is enabled, accept JWT session cookies on WebSocket upgrade
+      // When web UI is enabled, accept JWT session cookies on WebSocket upgrade — only from the
+      // Web UI's own origin or CRAFT_WEBUI_ALLOWED_ORIGINS (the transport checks Origin).
       validateSessionCookie: webuiEnabled && webuiSessionSecret
         ? async (cookieHeader) => {
             const session = await validateSession(cookieHeader, webuiSessionSecret)
             return session !== null
           }
         : undefined,
+      allowedOrigins: webuiAllowedOrigins,
       // Embed the WebUI HTTP handler on the WS server's port
       httpHandler: webuiNodeHandler,
       applyPlatformToSubsystems: (platform) => {

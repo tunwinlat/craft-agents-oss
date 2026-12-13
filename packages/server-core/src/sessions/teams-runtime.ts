@@ -248,18 +248,22 @@ export interface StallInput {
   isProcessing: boolean
   queuedMessages: number
   now: number
+  /** Background agents/workflows the session launched that are still running (their completion starts its next turn). */
+  backgroundWorkRunning?: number
 }
 
 /** How long a running delegation may sit idle (not processing, nothing queued) before it counts as failed. */
 export const STALL_GRACE_MS = 120_000
 
 /**
- * True when a delegation still says "running" but its session is idle with nothing queued for
- * longer than the grace period: the completion that would have reported it never came (crash,
- * restart, lost event). Such work would otherwise leave its parent waiting forever.
+ * True when a delegation still says "running" but its session is idle with nothing queued and no
+ * background work running for longer than the grace period: the completion that would have
+ * reported it never came (crash, restart, lost event). Such work would otherwise leave its parent
+ * waiting forever.
  */
-export function isDelegationStalled({ delegation, isProcessing, queuedMessages, now }: StallInput, graceMs = STALL_GRACE_MS): boolean {
-  return delegation.status === 'running' && !isProcessing && queuedMessages === 0 && now - delegation.updatedAt > graceMs
+export function isDelegationStalled({ delegation, isProcessing, queuedMessages, now, backgroundWorkRunning = 0 }: StallInput, graceMs = STALL_GRACE_MS): boolean {
+  return delegation.status === 'running' && !isProcessing && queuedMessages === 0 && backgroundWorkRunning === 0
+    && now - delegation.updatedAt > graceMs
 }
 
 /** Title for the activity list from an explicit title or the task's first line. */

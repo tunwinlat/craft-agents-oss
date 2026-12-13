@@ -18,6 +18,7 @@ import type {
   FileAttachment,
   SendMessageOptions,
   PermissionResponseOptions,
+  PermissionRequest,
   CredentialResponse,
   PermissionModeState,
   UnreadSummary,
@@ -189,6 +190,8 @@ export interface ISessionManager {
     options?: SendMessageOptions,
   ): Promise<AdmittedMessage>
   cancelProcessing(sessionId: string, silent?: boolean): Promise<void>
+  /** Agent Teams: a team was deleted; stop its sessions still working and what they delegated. Returns how many it stopped. */
+  stopTeamSessions(workspaceId: string, teamSlug: string): number
   /** What a background task of the session has written so far, digested; null when there is nothing to read. */
   getBackgroundTaskOutput(sessionId: string, taskId: string, kind?: 'agent' | 'shell' | 'workflow'): Promise<BackgroundTaskOutput | null>
   /** Stop one background task (shell, agent or workflow) of the session through its live agent. */
@@ -222,6 +225,12 @@ export interface ISessionManager {
    * Answer a pending permission prompt. False when it isn't pending (already answered elsewhere)
    * or the agent is gone. A delivered answer is announced to every client as `permission_resolved`.
    */
+  /**
+   * The workspace's permission prompts still waiting for an answer, as `permission_request` sent
+   * them; `isPrivate` lets the caller hold back a private session's prompts from a locked viewer.
+   */
+  getPendingPermissionPrompts(workspaceId: string): Array<{ request: PermissionRequest; workspaceId: string; isPrivate: boolean }>
+
   respondToPermission(
     sessionId: string,
     requestId: string,

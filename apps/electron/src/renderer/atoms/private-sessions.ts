@@ -1,4 +1,6 @@
 import { atom } from 'jotai'
+import { parseRouteToNavigationState } from '../../shared/route-parser'
+import { panelStackAtom } from './panel-stack'
 
 /**
  * Private sessions: which workspaces' Private lists are unlocked in this window. In memory only,
@@ -21,6 +23,24 @@ export const privatePinPromptAtom = atom<PrivatePinPrompt | null>(null)
 
 /** Workspaces with Private sessions turned on (kept current by AppShell from workspace settings). */
 export const privateEnabledWorkspacesAtom = atom<ReadonlySet<string>>(new Set<string>())
+
+/** True when the route shows the Private list (with or without a session open in it). */
+export function routeShowsPrivate(route: string | null | undefined): boolean {
+  if (!route) return false
+  const state = parseRouteToNavigationState(route)
+  return state?.navigator === 'sessions' && state.filter.kind === 'private'
+}
+
+/** True when any of the panels shows the Private list. */
+export function panelsShowPrivate(panels: ReadonlyArray<{ route: string }>): boolean {
+  return panels.some(panel => routeShowsPrivate(panel.route))
+}
+
+/**
+ * Some panel shows the Private list. Private stays unlocked while this is true and locks again
+ * when it turns false (see AppShell), so focusing or opening another panel doesn't lock it (#28).
+ */
+export const privateListVisibleAtom = atom((get) => panelsShowPrivate(get(panelStackAtom)))
 
 /** True when Private is unlocked in this window for the workspace. */
 export function isPrivateUnlockedFor(unlocked: ReadonlySet<string>, workspaceId: string | null | undefined): boolean {

@@ -3,24 +3,31 @@
  * header and the messages: each delegated session (and, nested, the work it delegated in turn) with
  * its profile, team, title, status, time and result, plus Open / Message / Stop actions.
  *
- * Collapsible: the header line summarises ("3 running · 2 done"); with more than a few rows the strip
- * starts collapsed. Hidden when the session delegated nothing. Every action is a visible button
- * (touch-friendly, nothing hover-only).
+ * Collapsible: the header line summarises ("1 needs approval · 3 running · 2 done"); with more than a
+ * few rows the strip starts collapsed, unless a row needs approval. Hidden when the session delegated
+ * nothing. Every action is a visible button (touch-friendly, nothing hover-only).
+ *
+ * "Needs approval" (#23): a delegated session blocked on a permission or admin-approval prompt shows
+ * that prompt in its own session, which the user usually isn't viewing. The row says so and offers
+ * Open. The prompt state is AppShell's `pendingPermissions` (the sidebar's "Waiting for you" source),
+ * filled from `permission_request` events the server sends to the whole workspace.
  */
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAtomValue } from 'jotai'
 import { selectAtom } from 'jotai/utils'
-import { AlertCircle, ArrowUpRight, Check, ChevronRight, CircleDashed, CircleSlash, MessageSquare, Send, Square, Users, X } from 'lucide-react'
+import { AlertCircle, ArrowUpRight, Check, ChevronRight, CircleDashed, CircleSlash, Hand, MessageSquare, Send, Square, Users, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Spinner } from '@craft-agent/ui'
 import type { AgentTeam } from '@craft-agent/shared/teams/types'
 import { sessionMetaMapAtom } from '@/atoms/sessions'
 import { useTeams } from '@/atoms/teams'
 import { useAppShellContext } from '@/context/AppShellContext'
+import { Button } from '@/components/ui/button'
 import { navigate, routes } from '@/lib/navigate'
 import { cn } from '@/lib/utils'
 import {
+  activeDelegationCount,
   buildDelegationRows,
   canStopDelegation,
   countDelegations,
@@ -28,12 +35,13 @@ import {
   formatAge,
   formatDuration,
   sameDelegationRows,
-  STRIP_EXPANDED_MAX_ROWS,
+  stripExpanded,
   summaryParts,
   teamBadgeInfo,
   type DelegationCounts,
   type DelegationDisplayStatus,
   type DelegationRow,
+  type HasPendingPrompt,
 } from './team-chat-helpers'
 
 export interface TeamActivityStripProps {
@@ -66,15 +74,23 @@ export function TeamActivityStrip({ sessionId, workspaceId }: TeamActivityStripP
   const { t } = useTranslation()
   const rows = useDelegationRows(sessionId)
   const teams = useTeams(workspaceId)
+  const { pendingPermissions } = useAppShellContext()
+  const hasPendingPrompt = React.useCallback<HasPendingPrompt>(
+    id => (pendingPermissions.get(id)?.length ?? 0) > 0,
+    [pendingPermissions],
+  )
   const [expandedOverride, setExpandedOverride] = React.useState<boolean | null>(null)
   React.useEffect(() => { setExpandedOverride(null) }, [sessionId])
 
   if (rows.length === 0) return null
 
-  const expanded = expandedOverride ?? rows.length <= STRIP_EXPANDED_MAX_ROWS
+  const counts = countDelegations(rows, hasPendingPrompt)
+  const expanded = stripExpanded(expandedOverride, rows.length, counts)
   return (
     <TeamActivityStripBody
       rows={rows}
+      counts={counts}
+      hasPendingPrompt={hasPendingPrompt}
       expanded={expanded}
       onToggle={() => setExpandedOverride(!expanded)}
       teams={teams}
@@ -85,15 +101,16 @@ export function TeamActivityStrip({ sessionId, workspaceId }: TeamActivityStripP
 
 type T = ReturnType<typeof useTranslation>['t']
 
-function TeamActivityStripBody({ rows, expanded, onToggle, teams, t }: {
+function TeamActivityStripBody({ rows, counts, hasPendingPrompt, expanded, onToggle, teams, t }: {
   rows: DelegationRow[]
+  counts: DelegationCounts
+  hasPendingPrompt: HasPendingPrompt
   expanded: boolean
   onToggle: () => void
   teams: readonly AgentTeam[]
   t: T
 }) {
-  const counts = countDelegations(rows)
-  const now = useNow(expanded && counts.running > 0)
+  const now = useNow(expanded && activeDelegationCount(counts) > 0)
   const listId = React.useId()
 
   return (
@@ -115,12 +132,24 @@ function TeamActivityStripBody({ rows, expanded, onToggle, teams, t }: {
         <Users aria-hidden="true" className="size-3.5 shrink-0" />
         <span className="font-medium text-foreground">{t('teams.activity.title', 'Team activity')}</span>
         <span className="min-w-0 truncate text-tertiary">{summaryText(counts, t)}</span>
-        {counts.running > 0 && <Spinner className="ml-auto text-label-sm text-accent shrink-0" />}
+        {(counts.needsApproval > 0 || counts.running > 0) && (
+          <span className="ml-auto flex shrink-0 items-center gap-1.5">
+            {counts.needsApproval > 0 && <Hand aria-hidden="true" className="size-3.5 text-info" />}
+            {counts.running > 0 && <Spinner className="text-label-sm text-accent" />}
+          </span>
+        )}
       </button>
       {expanded && (
         <ul id={listId} className="max-h-[40vh] overflow-y-auto px-2 pb-2">
           {rows.map(row => (
-            <DelegationRowView key={row.session.id} row={row} now={now} teams={teams} t={t} />
+            <DelegationRowView
+              key={row.session.id}
+              row={row}
+              status={delegationDisplayStatus(row.session, hasPendingPrompt)}
+              now={now}
+              teams={teams}
+              t={t}
+            />
           ))}
         </ul>
       )}
@@ -131,6 +160,7 @@ function TeamActivityStripBody({ rows, expanded, onToggle, teams, t }: {
 function summaryText(counts: DelegationCounts, t: T): string {
   return summaryParts(counts).map(({ key, count }) => {
     switch (key) {
+      case 'needsApproval': return t('teams.activity.countNeedsApproval', '{{count}} needs approval', { count })
       case 'running': return t('teams.activity.countRunning', '{{count}} running', { count })
       case 'done': return t('teams.activity.countDone', '{{count}} done', { count })
       case 'failed': return t('teams.activity.countFailed', '{{count}} failed', { count })
@@ -143,7 +173,8 @@ function StatusGlyph({ status, label }: { status: DelegationDisplayStatus; label
   const common = 'size-3.5 shrink-0'
   return (
     <span className="inline-flex shrink-0 items-center" role="img" aria-label={label} title={label}>
-      {status === 'working' ? <Spinner className="text-label-sm text-accent" />
+      {status === 'needs-approval' ? <Hand aria-hidden="true" className={cn(common, 'text-info')} />
+        : status === 'working' ? <Spinner className="text-label-sm text-accent" />
         : status === 'waiting' ? <CircleDashed aria-hidden="true" className={cn(common, 'text-accent')} />
         : status === 'delivered' ? <Check aria-hidden="true" className={cn(common, 'text-success')} />
         : status === 'failed' ? <AlertCircle aria-hidden="true" className={cn(common, 'text-destructive')} />
@@ -154,6 +185,7 @@ function StatusGlyph({ status, label }: { status: DelegationDisplayStatus; label
 
 function statusLabel(status: DelegationDisplayStatus, t: T): string {
   switch (status) {
+    case 'needs-approval': return t('teams.activity.status.needsApproval', 'Needs approval')
     case 'working': return t('teams.activity.status.working', 'Working')
     case 'waiting': return t('teams.activity.status.waiting', 'Waiting')
     case 'delivered': return t('teams.activity.status.delivered', 'Delivered')
@@ -168,7 +200,13 @@ const actionButton = cn(
   'transition-[background-color,color] duration-micro ease-out-subtle hover:duration-instant',
 )
 
-function DelegationRowView({ row, now, teams, t }: { row: DelegationRow; now: number; teams: readonly AgentTeam[]; t: T }) {
+function DelegationRowView({ row, status, now, teams, t }: {
+  row: DelegationRow
+  status: DelegationDisplayStatus
+  now: number
+  teams: readonly AgentTeam[]
+  t: T
+}) {
   const { session, depth } = row
   const { delegation } = session
   const { onSendMessage } = useAppShellContext()
@@ -177,7 +215,6 @@ function DelegationRowView({ row, now, teams, t }: { row: DelegationRow; now: nu
   const [stopping, setStopping] = React.useState(false)
   const inputRef = React.useRef<HTMLInputElement>(null)
 
-  const status = delegationDisplayStatus(session)
   const label = statusLabel(status, t)
   const info = session.team ? teamBadgeInfo(teams, session.team) : undefined
   const who = info?.role ? `${info.label} — ${info.role}` : info?.label
@@ -232,6 +269,15 @@ function DelegationRowView({ row, now, teams, t }: { row: DelegationRow; now: nu
             {info && <span className="shrink-0 truncate">{info.teamName}</span>}
             {!info && <span className="truncate">{label}</span>}
           </div>
+          {status === 'needs-approval' && (
+            <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-label-sm text-info">
+              <span className="min-w-0">{t('teams.activity.needsApprovalHint', 'Waiting for your approval in this session')}</span>
+              <Button type="button" size="sm" variant="secondary" onClick={open}
+                aria-label={t('teams.activity.openToApproveLabel', 'Open {{name}} to approve', { name: info?.label ?? delegation.title })}>
+                {t('teams.activity.open', 'Open')}
+              </Button>
+            </div>
+          )}
           {done && delegation.summary && (
             <p className={cn('mt-0.5 line-clamp-2 text-label-sm', status === 'failed' ? 'text-destructive' : 'text-secondary')} title={delegation.summary}>
               {delegation.summary}

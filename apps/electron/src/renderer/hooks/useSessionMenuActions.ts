@@ -179,9 +179,11 @@ export function useSessionMenuActions({
     }
   }, [sessionId, t])
 
+  // A private session opens in a Private route, so opening it doesn't lock Private by leaving it (#28)
+  const isPrivate = item.isPrivate === true
   const openInNewPanel = React.useCallback(() => {
-    navigate(routes.view.allSessions(sessionId), { newPanel: true })
-  }, [sessionId])
+    navigate(isPrivate ? routes.view.private(sessionId) : routes.view.allSessions(sessionId), { newPanel: true })
+  }, [sessionId, isPrivate])
 
   const openSharedInBrowser = React.useCallback(() => {
     if (!sharedUrl) return

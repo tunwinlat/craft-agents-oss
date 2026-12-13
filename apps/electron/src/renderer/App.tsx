@@ -3,7 +3,13 @@ import { useTranslation } from 'react-i18next'
 import { useTheme } from '@/hooks/useTheme'
 import { useSetAtom, useStore, useAtomValue, useAtom } from 'jotai'
 import type { Session, Workspace, SessionEvent, Message, FileAttachment, StoredAttachment, PermissionRequest, CredentialRequest, CredentialResponse, SetupNeeds, SessionStatus, NewChatActionParams, ContentBadge, LlmConnectionWithStatus, PermissionModeState } from '../shared/types'
-import { withoutPermissionRequest } from './lib/pending-permissions'
+import {
+  applyPendingPermissionsSnapshot,
+  createPendingPermissionsJournal,
+  withPermissionRequest,
+  withoutPermissionRequest,
+  type PendingPermissionsJournal,
+} from './lib/pending-permissions'
 import type { SessionDraft, DraftAttachmentRef } from '@craft-agent/shared/config'
 import type { SessionOptions, SessionOptionUpdates } from './hooks/useSessionOptions'
 import { defaultSessionOptions, mergeSessionOptions } from './hooks/useSessionOptions'
@@ -425,6 +431,51 @@ export default function App() {
 
   // Compute if app is fully ready (all data loaded)
   const isFullyReady = appState === 'ready' && sessionsLoaded
+
+  // Pending permission prompts from the server (#23). Live `permission_request` / `permission_resolved`
+  // events keep them current while connected; on load, reconnect, workspace switch and Private
+  // lock/unlock the server's snapshot replaces them (a prompt pending before a reload shows, one
+  // answered while away goes). Changes that arrive during a fetch go to its journal and win over it.
+  const pendingPermissionsJournalsRef = useRef(new Set<PendingPermissionsJournal>())
+  const pendingPermissionsFetchSeqRef = useRef(0)
+  const notePendingPermissionsChange = useCallback((change: { requestId?: string; completedSessionId?: string }) => {
+    for (const journal of pendingPermissionsJournalsRef.current) {
+      if (change.requestId) journal.requestIds.add(change.requestId)
+      if (change.completedSessionId) journal.completedSessionIds.add(change.completedSessionId)
+    }
+  }, [])
+  const refreshPendingPermissions = useCallback(async (reason: string) => {
+    const seq = ++pendingPermissionsFetchSeqRef.current
+    const journal = createPendingPermissionsJournal()
+    pendingPermissionsJournalsRef.current.add(journal)
+    try {
+      const snapshot = await window.electronAPI.getPendingPermissions()
+      // A newer fetch (or a workspace switch) supersedes this one
+      if (seq !== pendingPermissionsFetchSeqRef.current || !Array.isArray(snapshot)) return
+      // Private locked for this window by now: hold back its prompts even if the server answered
+      // before it handled the lock (AppShell sends PRIVATE_LOCK without waiting for it)
+      const privateLocked = !isPrivateUnlockedFor(store.get(privateUnlockedWorkspacesAtom), store.get(windowWorkspaceIdAtom))
+      const metaMap = store.get(sessionMetaMapAtom)
+      const visible = privateLocked
+        ? snapshot.filter(request => metaMap.get(request?.sessionId)?.isPrivate !== true)
+        : snapshot
+      setPendingPermissions(prev => applyPendingPermissionsSnapshot(prev, visible, journal))
+    } catch (error) {
+      // A server older than #23 has no such channel: keep the prompts learned from events
+      rendererLog.warn('[App] Could not load pending permission prompts:', { reason, error })
+    } finally {
+      pendingPermissionsJournalsRef.current.delete(journal)
+    }
+  }, [store])
+  const privateUnlockedWorkspaces = useAtomValue(privateUnlockedWorkspacesAtom)
+  const windowPrivateUnlocked = isPrivateUnlockedFor(privateUnlockedWorkspaces, windowWorkspaceId)
+  useEffect(() => {
+    if (!sessionsLoaded || !windowWorkspaceId) return
+    void refreshPendingPermissions('load')
+  }, [sessionsLoaded, windowWorkspaceId, windowPrivateUnlocked, refreshPendingPermissions])
+  useEffect(() => window.electronAPI.onReconnected(() => {
+    void refreshPendingPermissions('reconnect')
+  }), [refreshPendingPermissions])
 
   // Trigger splash exit animation when fully ready
   useEffect(() => {
@@ -883,12 +934,8 @@ export default function App() {
       for (const effect of effects) {
         switch (effect.type) {
           case 'permission_request': {
-            setPendingPermissions(prevPerms => {
-              const next = new Map(prevPerms)
-              const existingQueue = next.get(sessionId) || []
-              next.set(sessionId, [...existingQueue, effect.request])
-              return next
-            })
+            notePendingPermissionsChange({ requestId: effect.request.requestId })
+            setPendingPermissions(prevPerms => withPermissionRequest(prevPerms, sessionId, effect.request))
 
             // Native notification for approval-required pauses (same gating as completion notifications)
             const notifySession = store.get(sessionAtomFamily(sessionId))
@@ -903,6 +950,7 @@ export default function App() {
           }
           case 'permission_resolved': {
             // Answered in another window, the WebUI or a chat binding
+            notePendingPermissionsChange({ requestId: effect.requestId })
             setPendingPermissions(prevPerms => withoutPermissionRequest(prevPerms, sessionId, effect.requestId))
             break
           }
@@ -971,6 +1019,7 @@ export default function App() {
 
       // Clear pending permissions and credentials on complete
       if (eventType === 'complete') {
+        notePendingPermissionsChange({ completedSessionId: sessionId })
         setPendingPermissions(prevPerms => {
           if (prevPerms.has(sessionId)) {
             const next = new Map(prevPerms)
@@ -1187,6 +1236,7 @@ export default function App() {
     syncSessionOptionsFromSession,
     applyPermissionModeState,
     reconcilePermissionModeState,
+    notePendingPermissionsChange,
   ])
 
   // Transport reconnect recovery — refresh session metadata plus active/processing
@@ -1722,8 +1772,9 @@ export default function App() {
     await window.electronAPI.respondToPermission(sessionId, requestId, allowed, alwaysAllow, options)
     // Drop the prompt either way: when the response wasn't delivered it was already answered
     // elsewhere or the agent is gone, and a stale prompt would leave the UI stuck.
+    notePendingPermissionsChange({ requestId })
     setPendingPermissions(prev => withoutPermissionRequest(prev, sessionId, requestId))
-  }, [])
+  }, [notePendingPermissionsChange])
 
   const handleRespondToCredential = useCallback(async (sessionId: string, requestId: string, response: CredentialResponse) => {
     const success = await window.electronAPI.respondToCredential(sessionId, requestId, response)
@@ -1887,7 +1938,9 @@ export default function App() {
       // This prevents showing stale session data from the wrong workspace.
       setSession({ selected: null })
 
-      // 4. Clear pending permissions/credentials (not relevant to new workspace)
+      // 4. Clear pending permissions/credentials (not relevant to new workspace); a snapshot fetch
+      // still running is for the old workspace, so it must not apply
+      pendingPermissionsFetchSeqRef.current++
       setPendingPermissions(new Map())
       setPendingCredentials(new Map())
 
