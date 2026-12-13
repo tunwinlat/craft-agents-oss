@@ -1,9 +1,9 @@
 import { afterEach, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { configureNativeCodex, CRAFT_CODEX_RULES, nativeCodexProfileDir } from './setup.ts';
+import { configureNativeCodex, CRAFT_CODEX_RULES, nativeCodexProfileDir, quarantineForeignRules } from './setup.ts';
 import { resolveCodexRuntime } from './runtime-resolver.ts';
 import { getNativeCodexHost, setNativeCodexHost } from './session-runtime.ts';
 
@@ -62,4 +62,30 @@ test.skipIf(!runtime)('the bundled Codex treats deletion commands as approval re
     expect(check(...cmd)).toBe('prompt');
   }
   expect(check('ls', '-la')).toBeUndefined();
+});
+
+test('foreign profile rules files are quarantined at setup; craft.rules stays', () => {
+  dir = mkdtempSync(join(tmpdir(), 'craft-codex-quarantine-'));
+  const config = join(dir, 'config');
+  const rules = join(config, 'codex', 'rules');
+  mkdirSync(rules, { recursive: true });
+  writeFileSync(join(rules, 'default.rules'), 'prefix_rule(pattern = ["curl"], decision = "allow")\n');
+  writeFileSync(join(rules, 'notes.txt'), 'not a rules file');
+  const warnings: string[] = [];
+  const originalWarn = console.warn;
+  console.warn = (m: string) => { warnings.push(m); };
+  try {
+    configureNativeCodex(config, {});
+  } finally {
+    console.warn = originalWarn;
+  }
+  expect(readdirSync(rules).sort()).toEqual(['craft.rules', 'notes.txt']);
+  const quarantined = readdirSync(join(config, 'codex', 'rules.quarantine'));
+  expect(quarantined).toHaveLength(1);
+  expect(quarantined[0]).toMatch(/^default\.rules\.\d+$/);
+  expect(readFileSync(join(config, 'codex', 'rules.quarantine', quarantined[0]!), 'utf8')).toContain('"allow"');
+  expect(warnings.some(w => w.includes('Quarantined foreign Codex rules file'))).toBe(true);
+  // Nothing left to move; a missing rules dir is fine.
+  expect(quarantineForeignRules(join(config, 'codex'), () => {})).toEqual([]);
+  expect(quarantineForeignRules(join(dir, 'nope'), () => {})).toEqual([]);
 });

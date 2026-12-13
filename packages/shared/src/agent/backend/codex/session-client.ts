@@ -12,16 +12,16 @@ export const NATIVE_CODEX_MODEL_PREFIX = 'codex/';
 const PASSTHROUGH_ENV = /^(?:USER|LOGNAME|LANG|LANGUAGE|LC_[A-Z_]+|TERM|COLORTERM|TZ|TMPDIR|SHELL|SSH_AUTH_SOCK|DISPLAY|WAYLAND_DISPLAY|DBUS_SESSION_BUS_ADDRESS|XDG_[A-Z_]+|(?:HTTP|HTTPS|NO|ALL)_PROXY|(?:http|https|no|all)_proxy|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|SSL_CERT_DIR|GIT_[A-Z_]+|EDITOR|VISUAL|PAGER)$/;
 
 /**
- * Variables that reach desktop/agent sockets: ssh-agent (git over ssh with the user's keys), the
- * session D-Bus (keyring, secret service), and XDG_RUNTIME_DIR, the default home of all of these
- * sockets. Dropping only the address variable is not enough while the runtime dir is still set.
+ * Restricted profile allowlist (Explore and short-lived helper runtimes). Leaves out ssh-agent, the
+ * session D-Bus, XDG_RUNTIME_DIR (the default home of those sockets), DISPLAY/WAYLAND_DISPLAY and
+ * GIT_*; HOME, CODEX_HOME, PATH and Craft's private TMPDIR are added separately.
  */
-const RESTRICTED_DROP = new Set(['SSH_AUTH_SOCK', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR']);
+const RESTRICTED_ENV = /^(?:USER|LOGNAME|LANG|LANGUAGE|LC_[A-Z_]+|TERM|COLORTERM|TZ|SHELL|(?:HTTP|HTTPS|NO|ALL)_PROXY|(?:http|https|no|all)_proxy|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|SSL_CERT_DIR|EDITOR|VISUAL|PAGER|XDG_CONFIG_HOME|XDG_DATA_HOME|XDG_CACHE_HOME)$/;
 
 export interface CodexEnvOptions {
   /**
-   * Restricted profile (Explore, and short-lived helper runtimes): no ssh-agent, session bus, or
-   * XDG runtime dir. The standard profile keeps them so git over ssh works in Ask/Guarded/Execute.
+   * Restricted profile (Explore, and short-lived helper runtimes): only RESTRICTED_ENV variables. The
+   * standard profile passes PASSTHROUGH_ENV so git over ssh works in Ask/Guarded/Execute.
    */
   restricted?: boolean;
   /** Private temp dir for this runtime; becomes TMPDIR, overriding any inherited value. */
@@ -31,8 +31,7 @@ export interface CodexEnvOptions {
 export function buildCodexEnv(host: NativeCodexHost, source: NodeJS.ProcessEnv = process.env, opts: CodexEnvOptions = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(source)) {
-    if (value === undefined || !PASSTHROUGH_ENV.test(key)) continue;
-    if (opts.restricted && RESTRICTED_DROP.has(key)) continue;
+    if (value === undefined || !(opts.restricted ? RESTRICTED_ENV : PASSTHROUGH_ENV).test(key)) continue;
     env[key] = value;
   }
   const basePath = source.PATH || '/usr/local/bin:/usr/bin:/bin';

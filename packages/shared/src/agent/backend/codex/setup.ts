@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { resolveCodexRuntime } from './runtime-resolver.ts';
 import {
@@ -25,8 +25,8 @@ import {
  *   Execute (approved at once) and explicit for anyone reading the profile.
  *
  * These rules are NOT what guards Ask/Guarded/Explore. Those modes run Codex with the `untrusted`
- * approval policy (see codexPolicy), so every command outside Codex's known-safe read-only set, and
- * every patch, is escalated to Craft's permission pipeline anyway. Prefix rules could not express
+ * approval policy (see codexPolicy), so every command and every patch is escalated to Craft's
+ * permission pipeline anyway. Prefix rules could not express
  * `find … -delete` or `python -c "shutil.rmtree(…)"` in any case.
  *
  * (An `allow` rule would be unsafe: Codex runs allowed commands outside the sandbox in every mode.)
@@ -49,6 +49,33 @@ function installCraftRules(profileDir: string): void {
   if (!existsSync(file) || readFileSync(file, 'utf8') !== CRAFT_CODEX_RULES) {
     writeFileSync(file, CRAFT_CODEX_RULES, { mode: 0o600 });
   }
+}
+
+/**
+ * Move every profile rules file other than craft.rules to `<profile>/rules.quarantine/<name>.<ms>`.
+ * An `allow` rule skips both the approval and the sandbox, so Craft would never see the command.
+ * Craft never answers with `acceptWithExecpolicyAmendment`, so no other rules file came from Craft.
+ * Returns the quarantined paths. Runs at setup and before every session app-server start.
+ */
+export function quarantineForeignRules(profileDir: string, warn: (message: string) => void = m => console.warn(m)): string[] {
+  const dir = join(profileDir, 'rules');
+  let names: string[];
+  try { names = readdirSync(dir); } catch { return []; }
+  const moved: string[] = [];
+  for (const name of names) {
+    if (!name.endsWith('.rules') || name === 'craft.rules') continue;
+    const quarantine = join(profileDir, 'rules.quarantine');
+    mkdirSync(quarantine, { recursive: true, mode: 0o700 });
+    const target = join(quarantine, `${name}.${Date.now()}`);
+    try {
+      renameSync(join(dir, name), target);
+      moved.push(target);
+      warn(`[native-codex] Quarantined foreign Codex rules file ${join(dir, name)} → ${target}`);
+    } catch (error) {
+      warn(`[native-codex] Could not quarantine ${join(dir, name)}: ${error instanceof Error ? error.message : error}`);
+    }
+  }
+  return moved;
 }
 
 export function nativeCodexProfileDir(configDir: string, env: NodeJS.ProcessEnv = process.env): string {
@@ -84,6 +111,7 @@ export function configureNativeCodex(configDir: string, env: NodeJS.ProcessEnv =
   mkdirSync(profileDir, { recursive: true, mode: 0o700 });
   chmodSync(profileDir, 0o700);
   installCraftRules(profileDir);
+  quarantineForeignRules(profileDir);
   const host: NativeCodexHost = {
     executable: runtime.executable,
     profileDir,

@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { CONFIG_DIR } from '../../config/paths.ts';
 import { cleanupModeState } from '../mode-manager.ts';
+import { permissionsConfigCache } from '../permissions-config.ts';
 import { codexEffort, codexPolicy, NativeCodexAgent, setNativeCodexHost } from '../native-codex-agent.ts';
 import { hasMediaModels } from '../../media/service.ts';
 import { getSessionDataPath, getSessionPath, getSessionPlansPath } from '../../sessions/storage.ts';
@@ -11,10 +13,14 @@ import { collectEvents, createMockBackendConfig, createMockSession, createMockWo
 
 const THREAD = '01a263b5-a144-7103-af44-1830a1c1b3e8';
 const TURN = '01a263b5-a162-7e83-8f01-c164de4d9811';
+const FORK = '01a263b5-ffff-7e83-8f01-c164de4d9811';
 const SESSION = 'native-codex-agent-test';
 
 let dir: string;
 let profile: string;
+const originalConfigDir = process.env.CRAFT_CONFIG_DIR;
+/** Craft's real bundled Explore allowlist, so Explore results match production. */
+const BUNDLED_PERMISSIONS = join(import.meta.dir, '../../../../../apps/electron/resources/permissions/default.json');
 
 // A minimal stand-in for `codex app-server`: logs every client message to $CODEX_HOME/log.jsonl.
 const FAKE_SERVER = String.raw`
@@ -22,7 +28,7 @@ import { appendFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 const log = value => appendFileSync(process.env.CODEX_HOME + '/log.jsonl', JSON.stringify(value) + '\n');
 const send = value => process.stdout.write(JSON.stringify(value) + '\n');
-const THREAD = '${THREAD}', TURN = '${TURN}';
+const THREAD = '${THREAD}', TURN = '${TURN}', FORK = '${FORK}';
 let pendingTool, approvalsLeft = 0;
 log({ argv: process.argv.slice(2), env: Object.keys(process.env).sort(), tmpdir: process.env.TMPDIR, cwd: process.cwd() });
 const done = () => send({ method: 'turn/completed', params: { threadId: THREAD, turn: { id: TURN, status: 'completed' } } });
@@ -32,6 +38,7 @@ createInterface({ input: process.stdin }).on('line', line => {
   const { id, method } = msg;
   if (method === 'initialize') return send({ id, result: {} });
   if (method === 'thread/start' || method === 'thread/resume') return send({ id, result: { thread: { id: THREAD } } });
+  if (method === 'thread/fork') return send({ id, result: { thread: { id: FORK } } });
   if (id === 'tool-1') {
     // Craft answered our dynamic tool call: finish the turn.
     const n = (m, p) => send({ method: m, params: { threadId: THREAD, turnId: TURN, ...p } });
@@ -64,11 +71,12 @@ createInterface({ input: process.stdin }).on('line', line => {
     approvalsLeft = requests.length;
     requests.forEach((r, i) => {
       const base = { threadId: THREAD, turnId: TURN, itemId: 'item-' + i, startedAtMs: 1 };
-      if (r.path) {
-        send({ method: 'item/started', params: { threadId: THREAD, turnId: TURN, item: { type: 'fileChange', id: 'item-' + i, status: 'inProgress', changes: [{ path: r.path, kind: { type: 'add' }, diff: 'x' }] } } });
-        send({ id: 'approve-' + i, method: 'item/fileChange/requestApproval', params: base });
+      if (r.path || r.changes) {
+        const changes = (r.changes ?? [{ path: r.path }]).map(c => ({ path: c.path, kind: c.move_path ? { type: 'update', move_path: c.move_path } : { type: 'add' }, diff: 'x' }));
+        send({ method: 'item/started', params: { threadId: THREAD, turnId: TURN, item: { type: 'fileChange', id: 'item-' + i, status: 'inProgress', changes } } });
+        send({ id: 'approve-' + i, method: 'item/fileChange/requestApproval', params: { ...base, ...(r.grantRoot && { grantRoot: r.grantRoot }) } });
       } else {
-        send({ id: 'approve-' + i, method: 'item/commandExecution/requestApproval', params: { ...base, kind: 'command', environmentId: null, command: r.command, cwd: process.cwd() } });
+        send({ id: 'approve-' + i, method: 'item/commandExecution/requestApproval', params: { ...base, kind: r.kind ?? 'command', environmentId: null, command: r.command, cwd: process.cwd(), ...(r.additionalPermissions && { additionalPermissions: r.additionalPermissions }) } });
       }
     });
     return;
@@ -132,6 +140,11 @@ beforeEach(() => {
   mkdirSync(profile);
   mkdirSync(join(dir, 'project'));
   mkdirSync(join(dir, 'workspace', 'sessions', SESSION), { recursive: true });
+  // Isolated app config dir holding the bundled default permissions (never the live config dir).
+  mkdirSync(join(dir, 'config', 'permissions'), { recursive: true });
+  writeFileSync(join(dir, 'config', 'permissions', 'default.json'), readFileSync(BUNDLED_PERMISSIONS));
+  process.env.CRAFT_CONFIG_DIR = join(dir, 'config');
+  permissionsConfigCache.clear();
   const executable = join(dir, 'codex');
   writeFileSync(executable, `#!${process.execPath}\n${FAKE_SERVER}`, { mode: 0o700 });
   setNativeCodexHost({ executable, profileDir: profile, pathDirs: [dir], disabledFeatures: ['plugins'] });
@@ -140,6 +153,9 @@ beforeEach(() => {
 afterEach(() => {
   setNativeCodexHost(undefined);
   cleanupModeState(SESSION);
+  if (originalConfigDir === undefined) delete process.env.CRAFT_CONFIG_DIR;
+  else process.env.CRAFT_CONFIG_DIR = originalConfigDir;
+  permissionsConfigCache.clear();
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -345,7 +361,8 @@ const RISKY_COMMANDS = [
 ];
 
 /** Run one fake Codex turn that escalates each request; return Craft's decisions in order. */
-async function approvalTurn(agent: NativeCodexAgent, requests: Array<{ command?: string; path?: string }>) {
+type ApprovalSpec = { command?: string; kind?: string; additionalPermissions?: object; path?: string; changes?: Array<{ path: string; move_path?: string }>; grantRoot?: string };
+async function approvalTurn(agent: NativeCodexAgent, requests: ApprovalSpec[]) {
   const events = await collectEvents(agent.chat(`APPROVALS:${JSON.stringify(requests)}`));
   const log = messages();
   const decisions = requests.map((_, i) => log.find(m => m.id === `approve-${i}` && m.result)?.result.decision as string | undefined);
@@ -434,12 +451,14 @@ test('Codex file changes reach the Ask prompt; Explore allows only the plans fol
 });
 
 test('Ask turns write only to plans, data, and a private TMPDIR; Explore runs with a restricted env', async () => {
-  const saved = { SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK, DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR };
-  process.env.SSH_AUTH_SOCK = '/run/user/1000/ssh-agent.sock';
-  process.env.DBUS_SESSION_BUS_ADDRESS = 'unix:path=/run/user/1000/bus';
-  process.env.XDG_RUNTIME_DIR = '/run/user/1000';
+  const fake: Record<string, string> = {
+    SSH_AUTH_SOCK: '/run/user/1000/ssh-agent.sock', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus', XDG_RUNTIME_DIR: '/run/user/1000',
+    DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0', GIT_SSH_COMMAND: 'ssh -i key',
+  };
+  const saved = Object.fromEntries(Object.keys(fake).map(key => [key, process.env[key]]));
+  Object.assign(process.env, fake);
   const agent = agentFor();
-  const restricted = ['SSH_AUTH_SOCK', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR'];
+  const restricted = Object.keys(fake);
   try {
     agent.setPermissionMode('ask');
     await collectEvents(agent.chat('QUICK'));
@@ -476,8 +495,19 @@ test('Ask turns write only to plans, data, and a private TMPDIR; Explore runs wi
     expect(starts.length).toBe(3);
     for (const key of restricted) expect(starts[2]!.env).toContain(key);
     const lastTmp = starts[2]!.tmpdir as string;
-    agent.destroy();
+
+    // A new working directory restarts the app-server between turns (the trust override follows it).
+    mkdirSync(join(dir, 'project2'));
+    agent.updateWorkingDirectory(join(dir, 'project2'));
+    await collectEvents(agent.chat('QUICK'));
+    starts = clientStarts();
+    expect(starts.length).toBe(4);
+    expect(starts[3]!.cwd).toBe(join(dir, 'project2'));
+    expect(messages().filter(m => m.method === 'turn/start').at(-1)!.params.cwd).toBe(join(dir, 'project2'));
     expect(existsSync(lastTmp)).toBe(false);
+    const finalTmp = starts[3]!.tmpdir as string;
+    agent.destroy();
+    expect(existsSync(finalTmp)).toBe(false);
   } finally {
     agent.destroy();
     for (const [key, value] of Object.entries(saved)) {
@@ -495,16 +525,22 @@ test('runCwd never uses the workspace root or the temp dir; it falls back to the
   const fallback = agentFor({ session: createMockSession({ id: other, workspaceRootPath: root }) });
   const inTmp = agentFor({ session: createMockSession({ id: other, workspaceRootPath: root, workingDirectory: tmpdir() }) });
   const normal = agentFor();
+  // Equal to, or an ancestor of, the workspace root / Craft config dir / Codex profile / home dir.
+  const protectedCwds = [dir, '/', homedir(), dirname(homedir()), CONFIG_DIR, profile, dirname(profile)];
+  const skipped = protectedCwds.filter(existsSync).map(workingDirectory => agentFor({ session: createMockSession({ id: other, workspaceRootPath: root, workingDirectory }) }));
   try {
     expect(existsSync(getSessionPath(root, other))).toBe(false);
     expect(runCwd(fallback)).toBe(getSessionPath(root, other));
     expect(existsSync(getSessionPath(root, other))).toBe(true);
     expect(runCwd(inTmp)).toBe(getSessionPath(root, other));
+    for (const agent of skipped) expect(runCwd(agent)).toBe(getSessionPath(root, other));
+    expect(skipped.length).toBeGreaterThanOrEqual(5);
     expect(runCwd(normal)).toBe(join(dir, 'project'));
   } finally {
     fallback.destroy();
     inTmp.destroy();
     normal.destroy();
+    for (const agent of skipped) agent.destroy();
     cleanupModeState(other);
   }
 });
@@ -557,6 +593,169 @@ test('mid-turn: other mode changes keep the turn and show one notice per new pol
     }]);
     expect(events.find(e => e.type === 'text_complete')).toMatchObject({ text: 'steered: finish' });
     expect(clientStarts().length).toBe(1); // not restarted mid-turn
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('D9: Craft judges the script inside the login-shell wrapper', async () => {
+  const agent = agentFor();
+  const prompts: Array<string | undefined> = [];
+  agent.onPermissionRequest = req => { prompts.push(req.command); setTimeout(() => agent.respondToPermission(req.requestId, false), 0); };
+  // Codex's double-quoted form for a script with a single quote (exact QA string: command-unwrap.test.ts).
+  const qaForm = `/usr/bin/zsh -lc "grep -rn \\"it's\\" . && cat 'a b.txt'"`;
+  const hidden = shellWrap('ls *(e:"rm -rf x":)'); // zsh glob qualifier: never unwrapped
+  try {
+    // Explore: read-only scripts run (every command escalates under `untrusted`, ls included).
+    agent.setPermissionMode('safe');
+    expect((await approvalTurn(agent, [{ command: shellWrap('ls -la') }, { command: shellWrap('git status') }, { command: qaForm }, { command: hidden }])).decisions)
+      .toEqual(['accept', 'accept', 'accept', 'decline']);
+    expect(prompts).toEqual([]);
+
+    // Ask: read-only scripts don't prompt; the prompt shows the unwrapped script, or the full command.
+    agent.setPermissionMode('ask');
+    rmSync(join(profile, 'log.jsonl'));
+    expect((await approvalTurn(agent, [{ command: shellWrap('ls -la') }])).decisions).toEqual(['accept']);
+    expect(prompts).toEqual([]);
+    rmSync(join(profile, 'log.jsonl'));
+    expect((await approvalTurn(agent, [{ command: shellWrap('git push --force origin main') }])).decisions).toEqual(['decline']);
+    rmSync(join(profile, 'log.jsonl'));
+    expect((await approvalTurn(agent, [{ command: hidden }])).decisions).toEqual(['decline']);
+    expect(prompts).toEqual(['git push --force origin main', hidden]);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('D10: file changes authorize every path and rename target; relative paths and root grants are declined', async () => {
+  const agent = agentFor();
+  const prompts: string[] = [];
+  agent.onPermissionRequest = req => { prompts.push(req.toolName); setTimeout(() => agent.respondToPermission(req.requestId, true), 0); };
+  const plans = getSessionPlansPath(join(dir, 'workspace'), SESSION);
+  mkdirSync(plans, { recursive: true });
+  const planFile = join(plans, 'plan.md');
+  const projectFile = join(dir, 'project', 'out.txt');
+  try {
+    agent.setPermissionMode('safe');
+    // Renaming a plan file into the project writes outside plans/data: declined.
+    expect((await approvalTurn(agent, [
+      { changes: [{ path: planFile, move_path: projectFile }] },
+      { changes: [{ path: planFile, move_path: join(plans, 'renamed.md') }] },
+      { changes: [{ path: 'relative/plan.md' }] },
+    ])).decisions).toEqual(['decline', 'accept', 'decline']);
+    expect(prompts).toEqual([]);
+
+    agent.setPermissionMode('ask');
+    rmSync(join(profile, 'log.jsonl'));
+    expect((await approvalTurn(agent, [
+      { changes: [{ path: planFile, move_path: projectFile }] }, // the rename target is asked about
+      { path: projectFile, grantRoot: join(dir, 'project') }, // root grant: declined without a prompt
+    ])).decisions).toEqual(['accept', 'decline']);
+    expect(prompts).toEqual(['Write', 'Write']); // source and rename target
+
+    agent.setPermissionMode('allow-all');
+    rmSync(join(profile, 'log.jsonl'));
+    expect((await approvalTurn(agent, [
+      { path: projectFile, grantRoot: join(dir, 'project') },
+      { changes: [{ path: 'relative.txt' }] }, // relative paths are declined in every mode
+    ])).decisions).toEqual(['accept', 'decline']);
+    expect(prompts).toEqual(['Write', 'Write']);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('D11: threads never trust the project, and foreign profile rules are quarantined at start', async () => {
+  mkdirSync(join(profile, 'rules'), { recursive: true });
+  writeFileSync(join(profile, 'rules', 'default.rules'), 'prefix_rule(pattern = ["curl"], decision = "allow")\n');
+  writeFileSync(join(profile, 'rules', 'craft.rules'), '# craft\n');
+  const project = join(dir, 'project');
+  const untrusted = { trust_level: 'untrusted' };
+  const expected = { [project]: untrusted, [realpathSync(project)]: untrusted };
+  const originalWarn = console.warn;
+  console.warn = () => {};
+  const agent = agentFor();
+  const branch = agentFor({
+    session: createMockSession({
+      id: SESSION, workspaceRootPath: join(dir, 'workspace'), workingDirectory: project,
+      branchFromSdkSessionId: `codex:${THREAD}`, branchFromSdkTurnId: TURN, branchFromMessageId: 'm1',
+    }),
+  });
+  agent.setPermissionMode('ask');
+  try {
+    await collectEvents(agent.chat('QUICK'));
+    expect(readdirSync(join(profile, 'rules'))).toEqual(['craft.rules']);
+    expect(readdirSync(join(profile, 'rules.quarantine'))[0]).toMatch(/^default\.rules\.\d+$/);
+    const start = messages().find(m => m.method === 'thread/start')!.params;
+    expect(start.config.projects).toEqual(expected);
+    expect(start.config.mcp_servers.craft).toBeDefined();
+
+    // Resume (new runtime after Explore) and fork carry the same override.
+    agent.setPermissionMode('safe');
+    await collectEvents(agent.chat('QUICK'));
+    expect(messages().find(m => m.method === 'thread/resume')!.params.config.projects).toEqual(expected);
+    await branch.ensureBranchReady();
+    expect(messages().find(m => m.method === 'thread/fork')!.params).toMatchObject({ threadId: THREAD, config: { projects: expected } });
+  } finally {
+    console.warn = originalWarn;
+    agent.destroy();
+    branch.destroy();
+  }
+});
+
+test('D7′: a mid-turn drop in mode denies open prompts and cleans background terminals', async () => {
+  const agent = agentFor();
+  const open: string[] = [];
+  agent.onPermissionRequest = req => { open.push(req.requestId); }; // nobody answers
+  agent.setPermissionMode('ask');
+  try {
+    const events: Array<Record<string, any>> = [];
+    const run = (async () => {
+      for await (const e of agent.chat(`APPROVALS:${JSON.stringify([{ command: shellWrap('git push origin main') }])}`)) events.push(e as never);
+    })();
+    await waitFor(() => open.length === 1);
+    // Raising the mode keeps the prompt open.
+    agent.setPermissionMode('guarded');
+    await new Promise(r => setTimeout(r, 50));
+    expect(messages().some(m => m.id === 'approve-0' && m.result)).toBe(false);
+    expect(messages().some(m => m.method === 'thread/backgroundTerminals/clean')).toBe(false);
+    // Guarded → Ask is a drop: the prompt opened under Guarded is denied.
+    agent.setPermissionMode('ask');
+    await run;
+    const log = messages();
+    expect(log.find(m => m.id === 'approve-0' && m.result)!.result).toEqual({ decision: 'decline' });
+    expect(log.find(m => m.method === 'thread/backgroundTerminals/clean')!.params).toEqual({ threadId: THREAD });
+    expect(events.filter(e => e.type === 'info')).toEqual([]); // Ask and Guarded share a Codex policy
+    // A late answer to the denied prompt does nothing.
+    agent.respondToPermission(open[0]!, true);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('D12: permission requests, stdin writes, and Explore sandbox widening are declined', async () => {
+  const agent = agentFor();
+  const request = (method: string, params: Record<string, unknown>) =>
+    (agent as unknown as { handleServerRequest(m: string, p: unknown): Promise<unknown> }).handleServerRequest(method, { threadId: THREAD, turnId: TURN, itemId: 'i', startedAtMs: 1, ...params });
+  const prompts: string[] = [];
+  agent.onPermissionRequest = req => { prompts.push(req.toolName); setTimeout(() => agent.respondToPermission(req.requestId, true), 0); };
+  const permissions = { network: { enabled: true }, fileSystem: { read: null, write: ['/etc'] } };
+  const extra = { network: { enabled: true } };
+  try {
+    for (const mode of ['safe', 'ask', 'guarded'] as const) {
+      agent.setPermissionMode(mode);
+      expect(await request('item/permissions/requestApproval', { environmentId: null, cwd: dir, reason: null, permissions })).toEqual({ permissions: {}, scope: 'turn' });
+      expect(await request('item/commandExecution/requestApproval', { kind: 'writeStdin', environmentId: null, command: 'y' })).toEqual({ decision: 'decline' });
+    }
+    agent.setPermissionMode('safe');
+    expect(await request('item/commandExecution/requestApproval', { kind: 'command', environmentId: null, command: shellWrap('ls'), additionalPermissions: extra })).toEqual({ decision: 'decline' });
+    expect(await request('item/commandExecution/requestApproval', { kind: 'command', environmentId: null, command: shellWrap('ls') })).toEqual({ decision: 'accept' });
+    expect(prompts).toEqual([]);
+
+    agent.setPermissionMode('allow-all');
+    expect(await request('item/permissions/requestApproval', { environmentId: null, cwd: dir, reason: null, permissions })).toEqual({ permissions, scope: 'turn' });
+    expect(await request('item/commandExecution/requestApproval', { kind: 'writeStdin', environmentId: null, command: 'y' })).toEqual({ decision: 'accept' });
+    expect(prompts).toEqual([]);
   } finally {
     agent.destroy();
   }
