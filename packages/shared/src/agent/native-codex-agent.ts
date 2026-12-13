@@ -7,16 +7,18 @@
  * through the same permission pipeline as Pi. Permission modes map to Codex permission profiles
  * (codexPolicy, codexPermissionProfiles), defined on every thread:
  *   Explore     → `craft-explore`: read everywhere, write plans/data/private TMPDIR, network off,
- *                 approval `untrusted`, restricted env (allowlist: no ssh-agent, session bus, XDG
- *                 runtime dir, display, or GIT_*).
+ *                 `granular` approvals (CODEX_EXPLORE_APPROVAL_POLICY: commands run in the sandbox
+ *                 without asking, escalation and rules prompts refused by Codex), restricted env
+ *                 (allowlist: no ssh-agent, session bus, XDG runtime dir, display, or GIT_*).
  *   Ask/Guarded → `craft-workspace`: read everywhere, write cwd/plans/data/private TMPDIR (never
  *                 /tmp), network on, approval `untrusted`.
  *   Execute     → no sandbox (danger-full-access), approval `on-request` (yolo).
  * Both profiles deny reads (and writes) of Craft's secrets and the Codex profile
- * (core/protected-paths.ts). Under `untrusted` every command (even `ls`) and every patch escalates
- * to Craft's `authorize()`, which applies the live mode: Explore's validator, Ask's prompt,
+ * (core/protected-paths.ts). In Ask/Guarded, under `untrusted`, every command (even `ls`) and
+ * every patch escalates to Craft's `authorize()`, which applies the live mode: Ask's prompt,
  * Guarded's risk check. Approved commands still run in the profile's sandbox; one the model runs
  * with `require_escalated` (approved again) drops the write limits but keeps the deny-read entries.
+ * In Explore the sandbox itself is the gate and can't be widened.
  * Projects are never trusted (no repo .codex config, rules, or hooks), and foreign profile rules
  * files are quarantined.
  * A mode change mid-turn stops an Execute turn (it can't be restricted) or, otherwise, applies to
@@ -236,25 +238,48 @@ export function codexPermissionProfiles(roots: CodexPolicyRoots): Record<string,
 }
 
 /**
+ * Explore's Codex approval policy (0.177.1 `granular`). Commands and patches run in `craft-explore`'s
+ * sandbox without asking: read everywhere but the protected paths, write only plans/data/private
+ * TMPDIR, no network. Nothing can widen that sandbox: `sandbox_approval: false` makes Codex refuse
+ * `require_escalated` (and sandbox-denied retries) itself, `rules`, `request_permissions` and
+ * `skill_approval` are refused the same way. Only MCP elicitations still reach Craft, which accepts
+ * them for its own `craft` server (its tools are authorized inside the call).
+ *
+ * Why not `untrusted` here: under `untrusted` an escalated request looks exactly like an ordinary
+ * one (same kind, no additionalPermissions, same decisions; only the model's `reason` differs), so
+ * approving a read-only command could also lift the write limit. No 0.177.1 policy both asks about
+ * every command and refuses escalation; for Explore the sandbox is the stronger gate.
+ */
+export const CODEX_EXPLORE_APPROVAL_POLICY = Object.freeze({
+  granular: Object.freeze({
+    sandbox_approval: false, rules: false, request_permissions: false, skill_approval: false, mcp_elicitations: true,
+  }),
+});
+
+export type CodexApprovalPolicy = 'untrusted' | 'on-request' | typeof CODEX_EXPLORE_APPROVAL_POLICY;
+
+/**
  * Craft permission mode → Codex permission profile and approval policy (per turn).
  *
- * Under `untrusted`, Codex escalates every command (there is no built-in safe list) and every patch
- * to Craft (`authorize()`), which applies the live mode: Explore's validator, Ask's prompt,
- * Guarded's risk check. An approved command runs in the profile's sandbox; if the model asks for
+ * Ask/Guarded: under `untrusted`, Codex escalates every command (there is no built-in safe list)
+ * and every patch to Craft (`authorize()`), which applies the live mode: Ask's prompt, Guarded's
+ * risk check. An approved command runs in the profile's sandbox; if the model asks for
  * `require_escalated` (approved again), the write limits are lifted but the deny entries are not.
  * Ask/Guarded keep the network on: a network failure is not treated as a sandbox denial, so
- * approved installs and pushes would just fail. Explore turns it off.
+ * approved installs and pushes would just fail.
+ * Explore: CODEX_EXPLORE_APPROVAL_POLICY, no network, and the sandbox can't be widened.
  */
 export function codexPolicy(mode: PermissionMode): {
   permissions: string;
-  approvalPolicy: 'untrusted' | 'on-request';
+  approvalPolicy: CodexApprovalPolicy;
 } {
   if (mode === 'allow-all') {
     // 'on-request', not 'never': Codex refuses rules-flagged commands (rm -f style) outright under
     // 'never'. Here it asks, and Craft's Execute mode approves without prompting the user.
     return { permissions: CODEX_FULL_ACCESS_PROFILE, approvalPolicy: 'on-request' };
   }
-  return { permissions: mode === 'safe' ? CODEX_EXPLORE_PROFILE : CODEX_WORKSPACE_PROFILE, approvalPolicy: 'untrusted' };
+  if (mode === 'safe') return { permissions: CODEX_EXPLORE_PROFILE, approvalPolicy: CODEX_EXPLORE_APPROVAL_POLICY };
+  return { permissions: CODEX_WORKSPACE_PROFILE, approvalPolicy: 'untrusted' };
 }
 
 /**

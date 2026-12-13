@@ -236,7 +236,9 @@ afterEach(() => {
 });
 
 test('maps Craft modes to Codex permission profiles: untrusted approvals outside Execute, yolo for Execute', () => {
-  expect(codexPolicy('safe')).toEqual({ permissions: 'craft-explore', approvalPolicy: 'untrusted' });
+  // Explore: Codex asks nothing but MCP elicitations, and refuses escalation, rules and permission requests itself.
+  expect(codexPolicy('safe')).toEqual({ permissions: 'craft-explore', approvalPolicy: { granular: { sandbox_approval: false, rules: false, request_permissions: false, skill_approval: false, mcp_elicitations: true } } });
+  expect(codexTurnPermissions(codexPolicy('safe'))).toEqual({ approvalPolicy: { granular: { sandbox_approval: false, rules: false, request_permissions: false, skill_approval: false, mcp_elicitations: true } }, permissions: 'craft-explore' });
   expect(codexPolicy('ask')).toEqual({ permissions: 'craft-workspace', approvalPolicy: 'untrusted' });
   expect(codexPolicy('guarded')).toEqual(codexPolicy('ask'));
   expect(codexPolicy('allow-all')).toEqual({ permissions: ':danger-full-access', approvalPolicy: 'on-request' });
@@ -399,7 +401,7 @@ test('resumes the saved thread with the session mode, model, and thinking level'
     expect(turn.effort).toBe('low');
     expect(turn.permissions).toBe('craft-explore');
     expect(turn.sandboxPolicy).toBeUndefined();
-    expect(turn.approvalPolicy).toBe('untrusted');
+    expect(turn.approvalPolicy).toEqual({ granular: { sandbox_approval: false, rules: false, request_permissions: false, skill_approval: false, mcp_elicitations: true } });
   } finally {
     agent.destroy();
   }
@@ -636,7 +638,7 @@ test('Ask turns write only to plans, data, and a private TMPDIR; Explore runs wi
     expect(starts.length).toBe(2);
     for (const key of restricted) expect(starts[1]!.env).not.toContain(key);
     expect(existsSync(tmp)).toBe(false); // the previous runtime's TMPDIR is gone
-    expect(messages().filter(m => m.method === 'thread/resume').at(-1)!.params).toMatchObject({ threadId: THREAD, permissions: 'craft-explore', approvalPolicy: 'untrusted' });
+    expect(messages().filter(m => m.method === 'thread/resume').at(-1)!.params).toMatchObject({ threadId: THREAD, permissions: 'craft-explore', approvalPolicy: { granular: { sandbox_approval: false, rules: false, request_permissions: false, skill_approval: false, mcp_elicitations: true } } });
 
     // Same profile: no restart.
     await collectEvents(agent.chat('QUICK'));
@@ -1238,7 +1240,7 @@ test('an Explore turn never starts on a standard-env runtime, even when the mode
     expect(starts.map(s => (s.env as string[]).includes('SSH_AUTH_SOCK'))).toEqual([false, true, false]);
     const turns = messages().filter(m => m.method === 'turn/start');
     expect(turns).toHaveLength(1);
-    expect(turns[0]!.params).toMatchObject({ permissions: 'craft-explore', approvalPolicy: 'untrusted' });
+    expect(turns[0]!.params).toMatchObject({ permissions: 'craft-explore', approvalPolicy: { granular: { sandbox_approval: false, rules: false, request_permissions: false, skill_approval: false, mcp_elicitations: true } } });
     // The turn went to the last (restricted) runtime: it is the only one still running.
     expect(messages().findLastIndex(m => Array.isArray(m.argv))).toBeLessThan(messages().findIndex(m => m.method === 'turn/start'));
 
