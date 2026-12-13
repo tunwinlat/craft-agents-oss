@@ -92,6 +92,10 @@ The **body** is the profile's instructions (required, must not be empty). Arrays
 
 **Always** call `team_setup_info` before writing profiles, and **always** call `team_validate` after writing them.
 
+## Routing Check
+
+With **Settings > AI > Team routing** on, a chief session (one with no team selected) may get a short "Routing check" reminder before a turn: the decision model judged that the request fits one or more teams, so the agent should assign it with `assign_team` or tell the user which exception applies. It is advice only and nothing is assigned automatically. The check reads nothing but each team's name and description and its members' names, roles and descriptions, so write those clearly: say what work the team takes on and what each member does.
+
 ## Creating a Team From a One-Line Request
 
 Example request: *"Create a cyber security team."* Do not ask the user a list of questions first — make sensible expert choices, create the team, then summarize what you built and offer adjustments. Ask only if the request is genuinely ambiguous (e.g. it could mean two very different domains).

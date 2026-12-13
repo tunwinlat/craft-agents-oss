@@ -113,6 +113,7 @@ import { isSmallTalk, titleNoLongerFits, TITLE_DRIFT_RECENT_MESSAGES } from '../
 import { pickTurnThinkingLevel, recordThinkingFollowUp } from '../decisions/adaptive-thinking'
 import { decideMidTurnDelivery, isContinuation } from '../decisions/mid-turn-messages'
 import { candidatesUsedBy, collectSuggestionCandidates, formatSuggestionHint, pickSuggestion, suggestionFollowUp, wantsSuggestion, type SuggestionTrace } from '../decisions/suggestions'
+import { pickTeamRouting, teamRoutingFollowUp, wantsTeamRouting, type TeamRoutingTrace } from '../decisions/team-routing'
 import { isDecisionFeatureActive, type DecisionLayerFeature, type DecisionResult } from '@craft-agent/shared/decisions'
 import { setLargeResultFilter } from '@craft-agent/shared/utils'
 import { buildLargeResultFilter, finishLargeResultExcerpts, noteLargeResultFileUse } from '../decisions/large-results'
@@ -1031,6 +1032,10 @@ interface ManagedSession {
   thinkingTrace?: DecisionResult
   /** Suggestions answer for the current request and the candidates it used, for the follow-up line. */
   suggestionTrace?: { trace: SuggestionTrace; used: Set<string> }
+  /** Team routing hint sent with the current request; an auth retry sends it again. */
+  turnRoutingHint?: string | null
+  /** Team routing answer for the current request and the teams it assigned, for the follow-up line. */
+  teamRoutingTrace?: { trace: TeamRoutingTrace; assigned: Set<string> }
 }
 
 const PI_SDK_MESSAGE_ID_CACHE_LIMIT = 256
@@ -1798,31 +1803,52 @@ export class SessionManager implements ISessionManager {
     suggestionFollowUp(tracked.trace, tracked.used)
   }
 
+  /** Team routing follow-up: record whether the request assigned a team. Once per request. */
+  private finishTeamRoutingTrace(managed: ManagedSession): void {
+    const tracked = managed.teamRoutingTrace
+    if (!tracked) return
+    managed.teamRoutingTrace = undefined
+    teamRoutingFollowUp(tracked.trace, tracked.assigned)
+  }
+
+  /** Teams already running an assignment from this session (team routing's "send it there" note). */
+  private busyTeamSlugs(managed: ManagedSession): Set<string> {
+    const busy = new Set<string>()
+    for (const child of this.sessions.values()) {
+      if (child.parentSessionId === managed.id && child.delegation?.status === 'running' && child.team) busy.add(child.team.teamSlug)
+    }
+    return busy
+  }
+
   /** Synchronous toggle check for the decision points run here (a seam for tests). */
   private decisionFeatureActive(feature: DecisionLayerFeature): boolean {
     return isDecisionFeatureActive(feature)
   }
 
   /**
-   * Decisions taken before a turn starts (toggles `adaptiveThinking` and `suggestions`). Started
-   * before agent setup so the calls overlap it; each part is `null` when off, unsure or failed.
+   * Decisions taken before a turn starts (toggles `adaptiveThinking`, `suggestions` and
+   * `teamRouting`). Started before agent setup so the calls overlap it; each part is `null` when
+   * off, unsure or failed.
    */
   private startPreTurnDecisions(
     managed: ManagedSession,
     message: string,
     options?: SendMessageOptions,
     turn: { activationResend?: boolean; authRetry?: boolean; attachments?: FileAttachment[] } = {},
-  ): Promise<{ thinkingOverride: ThinkingLevel | null; suggestionHint: string | null }> | null {
+  ): Promise<{ thinkingOverride: ThinkingLevel | null; suggestionHint: string | null; routingHint: string | null }> | null {
     // An auto-retry continues the same request: keep its thinking level, ask nothing again. An
-    // auth retry re-sends the attempt the provider rejected, so it keeps that attempt's hint too.
+    // auth retry re-sends the attempt the provider rejected, so it keeps that attempt's hints too.
     if (turn.activationResend || turn.authRetry) {
       const thinkingOverride = managed.turnThinkingOverride ?? null
       const suggestionHint = turn.authRetry ? managed.turnSuggestionHint ?? null : null
-      return thinkingOverride || suggestionHint ? Promise.resolve({ thinkingOverride, suggestionHint }) : null
+      const routingHint = turn.authRetry ? managed.turnRoutingHint ?? null : null
+      return thinkingOverride || suggestionHint || routingHint ? Promise.resolve({ thinkingOverride, suggestionHint, routingHint }) : null
     }
     managed.turnThinkingOverride = null
     managed.turnSuggestionHint = null
+    managed.turnRoutingHint = null
     this.finishSuggestionTrace(managed)
+    this.finishTeamRoutingTrace(managed)
     // Valid only while the last reply answers that turn: any other message in between drops it.
     const previousThinking = managed.thinkingTrace
     managed.thinkingTrace = undefined
@@ -1835,19 +1861,27 @@ export class SessionManager implements ISessionManager {
     const rateThinking = !explicitThinking && interactive && !options?.hidden && !message.trim().startsWith('/') && this.decisionFeatureActive('adaptiveThinking')
     const suggest = interactive && !managed.taskRunId && !managed.taskSlug
       && this.decisionFeatureActive('suggestions') && wantsSuggestion(message, options)
+    // Team routing: interactive chief sessions only (no team, not delegated), in a workspace with
+    // teams. Cheapest checks first; the teams are loaded only when everything else passes.
+    const routingTeams = isAttendedSession(managed) && !managed.team && !managed.delegation
+      && this.decisionFeatureActive('teamRouting') && wantsTeamRouting(message, options)
+      ? this.loadTeamsSafe(managed.workspace.rootPath)
+      : []
+    const route = routingTeams.length > 0
     // Nothing to ask: the caller skips the await entirely.
-    if (!rateThinking && !suggest) {
+    if (!rateThinking && !suggest && !route) {
       if (!explicitThinking) return null
       managed.turnThinkingOverride = explicitThinking
-      return Promise.resolve({ thinkingOverride: explicitThinking, suggestionHint: null })
+      return Promise.resolve({ thinkingOverride: explicitThinking, suggestionHint: null, routingHint: null })
     }
+    const previousReply = managed.messages.findLast(m => m.role === 'assistant' && !m.isIntermediate)?.content
 
     // Adaptive thinking: a lower level for a simple turn, never above the session's. It reads the
     // message with the end of the previous reply and the attachments' names (never their content).
     const thinking = rateThinking
       ? pickTurnThinkingLevel({
           message,
-          previousReply: managed.messages.findLast(m => m.role === 'assistant' && !m.isIntermediate)?.content,
+          previousReply,
           attachments: turn.attachments?.map(a => `${a.name} (${a.type}, ${Math.max(1, Math.round(a.size / 1024))} KB)`),
         }, managed.thinkingLevel ?? DEFAULT_THINKING_LEVEL, { sessionId: managed.id, log })
           .then(({ level, result }) => {
@@ -1883,10 +1917,27 @@ export class SessionManager implements ISessionManager {
         })
       : Promise.resolve(null)
 
-    return Promise.all([thinking, suggestion]).then(([thinkingOverride, suggestionHint]) => {
+    // Team routing: remind the chief to assign work that fits a team, or to say why not.
+    // Advice only: any failure leaves the turn as it was.
+    const routing = route
+      ? (async () => {
+          const { hint, trace } = await pickTeamRouting({ message, previousReply }, routingTeams, { sessionId: managed.id, log, busyTeams: this.busyTeamSlugs(managed) })
+          // Kept until the request is over, to record whether a team was assigned.
+          if (trace) managed.teamRoutingTrace = { trace, assigned: new Set() }
+          if (!hint) return null
+          sessionLog.info(`[team-routing] Session ${managed.id}: hint for ${trace?.verdict?.teams.map(t => t.slug).join(', ')}`)
+          return hint
+        })().catch((e) => {
+          sessionLog.warn(`[team-routing] Check failed for session ${managed.id}:`, e)
+          return null
+        })
+      : Promise.resolve(null)
+
+    return Promise.all([thinking, suggestion, routing]).then(([thinkingOverride, suggestionHint, routingHint]) => {
       managed.turnThinkingOverride = thinkingOverride
       managed.turnSuggestionHint = suggestionHint
-      return { thinkingOverride, suggestionHint }
+      managed.turnRoutingHint = routingHint
+      return { thinkingOverride, suggestionHint, routingHint }
     })
   }
 
@@ -7462,7 +7513,8 @@ export class SessionManager implements ISessionManager {
         }, managed.workspace.id)
       }
 
-      const { thinkingOverride, suggestionHint } = preTurnDecisions ? await preTurnDecisions : { thinkingOverride: null, suggestionHint: null }
+      // Test stubs may leave out `routingHint`.
+      const { thinkingOverride, suggestionHint, routingHint = null } = preTurnDecisions ? await preTurnDecisions : { thinkingOverride: null, suggestionHint: null, routingHint: null }
       // Stopped, superseded or deleted while the agent was set up or the pre-turn checks ran: do not
       // start the turn.
       const stoppedMeanwhile = (managed.stopEpoch ?? 0) !== turnStopEpoch
@@ -7477,6 +7529,7 @@ export class SessionManager implements ISessionManager {
         return
       }
       if (suggestionHint) turnContext.push(suggestionHint)
+      if (routingHint) turnContext.push(routingHint)
       // A /compact turn takes no context: text around it would become compaction instructions (a
       // task's spec then goes with the next turn).
       const sessionContext = isCompactCommand ? null : [
@@ -8011,6 +8064,7 @@ export class SessionManager implements ISessionManager {
       // The request is over unless a source activation is about to re-send it.
       if (!managed.autoRetryTimer && managed.pendingActivationResend === undefined) {
         this.finishSuggestionTrace(managed)
+        this.finishTeamRoutingTrace(managed)
         finishLargeResultExcerpts(managed.id)
       }
 
@@ -9211,7 +9265,10 @@ export class SessionManager implements ISessionManager {
         if (!team) throw new Error(`No team matches "${ref}". Use list_teams to see the teams.`)
         const lead = leadOf(team)
         if (!lead) throw new Error(`Team "${team.name}" has no lead profile.`)
-        return this.startDelegation(managed, managed, { team, profile: lead, kind: 'team', task, title, permissionMode })
+        const started = await this.startDelegation(managed, managed, { team, profile: lead, kind: 'team', task, title, permissionMode })
+        // Team routing follow-up: this request assigned the team.
+        managed.teamRoutingTrace?.assigned.add(team.slug)
+        return started
       },
       delegateToMember: async ({ member, task, title, permissionMode }) => {
         if (!managed.team) throw new Error('delegate_to_member is for team sessions. Use assign_team to give work to a team.')

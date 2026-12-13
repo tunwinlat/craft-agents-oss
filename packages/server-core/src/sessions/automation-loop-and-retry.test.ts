@@ -111,7 +111,7 @@ describe('source-activation auto-retry', () => {
 
     managed.turnThinkingOverride = 'high'
     const kept = await (sm as any).startPreTurnDecisions(managed, 'Plan the trip\n\n[openweather activated]', { hidden: true }, { activationResend: true })
-    expect(kept).toEqual({ thinkingOverride: 'high', suggestionHint: null })
+    expect(kept).toEqual({ thinkingOverride: 'high', suggestionHint: null, routingHint: null })
 
     managed.turnThinkingOverride = null
     expect((sm as any).startPreTurnDecisions(managed, 'x\n\n[a activated]', { hidden: true }, { activationResend: true })).toBeNull()
@@ -127,12 +127,12 @@ describe('source-activation auto-retry', () => {
     managed.thinkingLevel = 'max'
 
     expect(await (sm as any).startPreTurnDecisions(managed, 'Author the task.yaml', { thinkingLevel: 'medium' }))
-      .toEqual({ thinkingOverride: 'medium', suggestionHint: null })
+      .toEqual({ thinkingOverride: 'medium', suggestionHint: null, routingHint: null })
     expect(managed.thinkingLevel).toBe('max')
     expect(asked).toBe(0)
     // A source-activation retry of that turn keeps the level
     expect(await (sm as any).startPreTurnDecisions(managed, 'x\n\n[a activated]', { hidden: true }, { activationResend: true }))
-      .toEqual({ thinkingOverride: 'medium', suggestionHint: null })
+      .toEqual({ thinkingOverride: 'medium', suggestionHint: null, routingHint: null })
   })
 
   // Found in the 2026-09-30 decision log: every "OAuth token revoked" 401 re-ran both turn-start
@@ -149,7 +149,7 @@ describe('source-activation auto-retry', () => {
     managed.suggestionTrace = trace
 
     const kept = await (sm as any).startPreTurnDecisions(managed, 'Update the DRI board', undefined, { authRetry: true })
-    expect(kept).toEqual({ thinkingOverride: 'low', suggestionHint: '<system-reminder>Use the dri-board skill.</system-reminder>' })
+    expect(kept).toEqual({ thinkingOverride: 'low', suggestionHint: '<system-reminder>Use the dri-board skill.</system-reminder>', routingHint: null })
     expect(managed.suggestionTrace).toBe(trace)
     expect(asked).toBe(0)
   })
