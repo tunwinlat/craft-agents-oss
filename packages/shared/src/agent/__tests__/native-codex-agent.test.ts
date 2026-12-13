@@ -9,6 +9,8 @@ import type { GuardedModeCall, GuardedModeCheck } from '../core/guarded-mode.ts'
 import { permissionsConfigCache } from '../permissions-config.ts';
 import { codexEffort, codexPolicy, describeAdditionalPermissions, fileChangeChecks, NativeCodexAgent, parseCodexFileChanges, setNativeCodexHost } from '../native-codex-agent.ts';
 import { CRAFT_CODEX_RULES } from '../backend/codex/setup.ts';
+import { CodexTurnEventMapper } from '../backend/codex/event-mapper.ts';
+import { EventQueue } from '../backend/event-queue.ts';
 import { hasMediaModels } from '../../media/service.ts';
 import { getSessionDataPath, getSessionPath, getSessionPlansPath } from '../../sessions/storage.ts';
 import { collectEvents, createMockBackendConfig, createMockSession, createMockWorkspace } from './test-utils.ts';
@@ -16,6 +18,8 @@ import { collectEvents, createMockBackendConfig, createMockSession, createMockWo
 const THREAD = '01a263b5-a144-7103-af44-1830a1c1b3e8';
 const TURN = '01a263b5-a162-7e83-8f01-c164de4d9811';
 const FORK = '01a263b5-ffff-7e83-8f01-c164de4d9811';
+/** A saved thread the fake app-server can no longer resume. */
+const GONE = '01a263b5-0000-7e83-8f01-c164de4d9811';
 const SESSION = 'native-codex-agent-test';
 
 let dir: string;
@@ -26,19 +30,57 @@ const BUNDLED_PERMISSIONS = join(import.meta.dir, '../../../../../apps/electron/
 
 // A minimal stand-in for `codex app-server`: logs every client message to $CODEX_HOME/log.jsonl.
 const FAKE_SERVER = String.raw`
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, existsSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 const log = value => appendFileSync(process.env.CODEX_HOME + '/log.jsonl', JSON.stringify(value) + '\n');
 const send = value => process.stdout.write(JSON.stringify(value) + '\n');
-const THREAD = '${THREAD}', TURN = '${TURN}', FORK = '${FORK}';
+const THREAD = '${THREAD}', TURN = '${TURN}', FORK = '${FORK}', GONE = '${GONE}';
+// Behavior switches: files in $CODEX_HOME.
+const flag = name => existsSync(process.env.CODEX_HOME + '/' + name);
 let pendingTool, approvalsLeft = 0;
-log({ argv: process.argv.slice(2), env: Object.keys(process.env).sort(), tmpdir: process.env.TMPDIR, cwd: process.cwd() });
+log({ argv: process.argv.slice(2), pid: process.pid, env: Object.keys(process.env).sort(), tmpdir: process.env.TMPDIR, cwd: process.cwd() });
 const done = () => send({ method: 'turn/completed', params: { threadId: THREAD, turn: { id: TURN, status: 'completed' } } });
 createInterface({ input: process.stdin }).on('line', line => {
   const msg = JSON.parse(line);
   log(msg);
   const { id, method } = msg;
-  if (method === 'initialize') return send({ id, result: {} });
+  if (method === 'initialize') return flag('slow-init') ? setTimeout(() => send({ id, result: {} }), 5000) : send({ id, result: {} });
+  if (method === 'model/list' && flag('slow-model-list')) return setTimeout(() => send({ id, result: { data: [] } }), 400);
+  if (method === 'thread/resume' && msg.params.threadId === GONE) return setTimeout(() => send({ id, error: { code: -32600, message: 'no rollout found' } }), flag('slow-thread') ? 300 : 0);
+  if ((method === 'thread/start' || method === 'thread/resume') && flag('slow-thread')) return setTimeout(() => send({ id, result: { thread: { id: THREAD } } }), 300);
+  if (method === 'thread/compact/start') {
+    send({ id, result: {} });
+    send({ method: 'turn/started', params: { threadId: msg.params.threadId, turn: { id: 'compact-turn', status: 'inProgress' } } });
+    return send({ method: 'turn/completed', params: { threadId: msg.params.threadId, turn: { id: 'compact-turn', status: 'completed' } } });
+  }
+  if (method === 'turn/interrupt') {
+    send({ id, result: {} });
+    return send({ method: 'turn/completed', params: { threadId: msg.params.threadId, turn: { id: msg.params.turnId, status: 'interrupted' } } });
+  }
+  if (method === 'turn/start' && msg.params.input[0].text.includes('FAIL_START')) {
+    return send({ id, error: { code: -32600, message: 'turn could not start' } });
+  }
+  if (method === 'turn/start' && msg.params.input[0].text.includes('SLOW_START')) {
+    // Answers after Craft's 2 s stop grace, then escalates right away.
+    return setTimeout(() => {
+      send({ id, result: { turn: { id: TURN, status: 'inProgress' } } });
+      send({ method: 'turn/started', params: { threadId: THREAD, turn: { id: TURN, status: 'inProgress' } } });
+      send({ id: 'approve-late', method: 'item/commandExecution/requestApproval', params: { threadId: THREAD, turnId: TURN, itemId: 'late', startedAtMs: 1, kind: 'command', environmentId: null, command: 'touch late' } });
+    }, 2300);
+  }
+  if (method === 'turn/start' && msg.params.input[0].text.includes('STALE')) {
+    // A previous turn's late turn/completed arrives before this turn's ID is known.
+    send({ method: 'turn/completed', params: { threadId: THREAD, turn: { id: 'old-turn', status: 'interrupted' } } });
+    send({ id, result: { turn: { id: TURN, status: 'inProgress' } } });
+    send({ method: 'turn/started', params: { threadId: THREAD, turn: { id: TURN, status: 'inProgress' } } });
+    send({ method: 'item/completed', params: { threadId: THREAD, turnId: TURN, item: { type: 'agentMessage', id: 'm', phase: 'final_answer', text: 'fresh' } } });
+    return done();
+  }
+  if (method === 'turn/steer' && msg.params.input[0].text.includes('REFUSE')) {
+    // The turn ends first; Codex then refuses the steer.
+    done();
+    return send({ id, error: { code: -32600, message: 'no active turn to steer' } });
+  }
   if (method === 'thread/start' || method === 'thread/resume') return send({ id, result: { thread: { id: THREAD } } });
   if (method === 'thread/fork') return send({ id, result: { thread: { id: FORK } } });
   if (id === 'tool-1') {
@@ -141,6 +183,16 @@ function agentFor(overrides: Record<string, unknown> = {}) {
     session: createMockSession({ id: SESSION, workspaceRootPath: workspace.rootPath, workingDirectory }),
     ...overrides,
   }));
+}
+
+/** Make `agent` look like it is running Codex turn TURN on THREAD (for direct server-request calls). */
+function liveTurn(agent: NativeCodexAgent): void {
+  const internals = agent as unknown as { active: unknown; threadId: string | null };
+  internals.threadId = THREAD;
+  internals.active = {
+    events: new EventQueue(), mapper: new CodexTurnEventMapper(THREAD, TURN), turnId: TURN, threadId: THREAD,
+    early: [], stopped: false, settled: false, turnKnown: Promise.resolve(), markTurnKnown: () => {}, resolve: () => {},
+  };
 }
 
 beforeEach(() => {
@@ -361,6 +413,7 @@ test('steers a running turn with a mid-turn message', async () => {
 
 test('Codex approval requests for rm follow the session mode (Execute approves, Ask prompts, Explore blocks)', async () => {
   const agent = agentFor();
+  liveTurn(agent);
   const ask = (command: string) => (agent as unknown as { handleServerRequest(m: string, p: unknown): Promise<{ decision: string }> })
     .handleServerRequest('item/commandExecution/requestApproval', { command, itemId: 'i', threadId: THREAD, turnId: TURN, startedAtMs: 1 });
   const prompts: string[] = [];
@@ -946,6 +999,7 @@ test('D7′: a mid-turn drop in mode denies open prompts and cleans background t
 
 test('D12: permission requests, stdin writes, and Explore sandbox widening are declined', async () => {
   const agent = agentFor();
+  liveTurn(agent);
   const request = (method: string, params: Record<string, unknown>) =>
     (agent as unknown as { handleServerRequest(m: string, p: unknown): Promise<unknown> }).handleServerRequest(method, { threadId: THREAD, turnId: TURN, itemId: 'i', startedAtMs: 1, ...params });
   const prompts: string[] = [];
@@ -1016,6 +1070,7 @@ function serverRequest(agent: NativeCodexAgent, method: string, params: Record<s
 
 test('a switch to a stricter mode while authorize() waits is decided again under the live mode', async () => {
   const agent = agentFor();
+  liveTurn(agent);
   let release!: (risky: boolean) => void;
   let checking!: () => void;
   const checkStarted = new Promise<void>(resolve => { checking = resolve; });
@@ -1040,6 +1095,7 @@ test('a switch to a stricter mode while authorize() waits is decided again under
 
     // A prompt approved after a switch to Explore is decided again (and declined) under Explore.
     agent.setPermissionMode('guarded');
+    release = undefined as never; // wait for this call's guarded check, not the previous one
     const pushed = approve('git push origin main');
     await waitFor(() => !!release);
     release(true);
@@ -1118,6 +1174,7 @@ test('craft.rules is repaired at every app-server start', async () => {
 
 test('Ask prompts show the extra sandbox permissions a command requests', async () => {
   const agent = agentFor();
+  liveTurn(agent);
   const descriptions: string[] = [];
   agent.onPermissionRequest = req => { descriptions.push(req.description); setTimeout(() => agent.respondToPermission(req.requestId, false), 0); };
   agent.setPermissionMode('ask');
@@ -1132,5 +1189,350 @@ test('Ask prompts show the extra sandbox permissions a command requests', async 
     expect(describeAdditionalPermissions({ network: null, fileSystem: null })).toBe('Also requests extra sandbox permissions');
   } finally {
     agent.destroy();
+  }
+});
+
+// ---------------------------------------------------------------------------------------------
+// #18: turn lifecycle
+// ---------------------------------------------------------------------------------------------
+
+function alive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch { return false; }
+}
+
+test('#18 M1: a late turn/completed of an earlier turn, buffered before the turn ID, does not end the turn', async () => {
+  const agent = agentFor();
+  agent.setPermissionMode('allow-all');
+  try {
+    const events = await collectEvents(agent.chat('STALE'));
+    expect(events.find(e => e.type === 'text_complete')).toMatchObject({ text: 'fresh', turnId: TURN });
+    expect(events.filter(e => e.type === 'complete')).toHaveLength(1);
+    expect(events.at(-1)!.type).toBe('complete');
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#18 M2: Stop while turn/start is in flight still interrupts the turn, and its approvals are declined', async () => {
+  const agent = agentFor();
+  agent.setPermissionMode('allow-all'); // Execute would approve anything that got through
+  try {
+    const events: Array<Record<string, any>> = [];
+    const run = (async () => { for await (const e of agent.chat('SLOW_START')) events.push(e as never); })();
+    await waitFor(() => existsSync(join(profile, 'log.jsonl')) && messages().some(m => m.method === 'turn/start'));
+    expect(agent.stopTurn()).toBe(true);
+    await run; // the Craft stream ends after the 2 s grace, before Codex answers turn/start
+    expect(events.at(-1)!.type).toBe('complete');
+    expect(messages().some(m => m.method === 'turn/interrupt')).toBe(false);
+    await waitFor(() => messages().some(m => m.method === 'turn/interrupt') && messages().some(m => m.id === 'approve-late' && m.result));
+    expect(messages().find(m => m.method === 'turn/interrupt')!.params).toEqual({ threadId: THREAD, turnId: TURN });
+    expect(messages().find(m => m.id === 'approve-late')!.result).toEqual({ decision: 'decline' });
+  } finally {
+    agent.destroy();
+  }
+}, 15_000); // waits out the 2 s stop grace and the slow turn/start
+
+test('#18 M2: Stop while model/list runs never starts the turn', async () => {
+  writeFileSync(join(profile, 'slow-model-list'), '');
+  const agent = agentFor({ thinkingLevel: 'ultra' });
+  agent.setPermissionMode('allow-all');
+  try {
+    const run = collectEvents(agent.chat('QUICK', undefined, { thinkingOverride: 'ultra' }));
+    await waitFor(() => existsSync(join(profile, 'log.jsonl')) && messages().some(m => m.method === 'model/list'));
+    expect(agent.stopTurn()).toBe(true);
+    const events = await run;
+    expect(events.at(-1)!.type).toBe('complete');
+    await new Promise(r => setTimeout(r, 500)); // model/list answers after 400 ms
+    expect(messages().some(m => m.method === 'turn/start')).toBe(false);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#18 M2: approvals for no turn, another turn, an unknown thread, or a stopped turn are declined', async () => {
+  const agent = agentFor();
+  agent.setPermissionMode('allow-all');
+  const command = { kind: 'command', environmentId: null, command: shellWrap('touch x') };
+  const CHILD = '01a263b5-cccc-7e83-8f01-c164de4d9811';
+  try {
+    // No turn at all.
+    expect(await serverRequest(agent, 'item/commandExecution/requestApproval', command)).toEqual({ decision: 'decline' });
+    expect(await serverRequest(agent, 'item/fileChange/requestApproval', {})).toEqual({ decision: 'decline' });
+    expect(await serverRequest(agent, 'item/permissions/requestApproval', { environmentId: null, cwd: dir, reason: null, permissions: { network: { enabled: true } } }))
+      .toEqual({ permissions: {}, scope: 'turn' });
+
+    liveTurn(agent);
+    expect(await serverRequest(agent, 'item/commandExecution/requestApproval', command)).toEqual({ decision: 'accept' });
+    expect(await serverRequest(agent, 'item/commandExecution/requestApproval', { ...command, turnId: 'old-turn' })).toEqual({ decision: 'decline' });
+    expect(await serverRequest(agent, 'item/commandExecution/requestApproval', { ...command, threadId: CHILD, turnId: 'child-turn' })).toEqual({ decision: 'decline' });
+    // A sub-agent thread of the running turn is accepted (it runs its own turn IDs).
+    const active = (agent as unknown as { active: { mapper: CodexTurnEventMapper } }).active;
+    active.mapper.map('item/started', { threadId: THREAD, turnId: TURN, item: { type: 'subAgentActivity', id: 'a', kind: 'started', agentThreadId: CHILD } });
+    expect(await serverRequest(agent, 'item/commandExecution/requestApproval', { ...command, threadId: CHILD, turnId: 'child-turn' })).toEqual({ decision: 'accept' });
+
+    // After Stop, nothing from the turn is approved.
+    agent.stopTurn();
+    expect(await serverRequest(agent, 'item/commandExecution/requestApproval', command)).toEqual({ decision: 'decline' });
+    expect(await serverRequest(agent, 'item/commandExecution/requestApproval', { ...command, threadId: CHILD, turnId: 'child-turn' })).toEqual({ decision: 'decline' });
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#18 M2: a Stop while Craft decides an approval declines it', async () => {
+  const agent = agentFor();
+  liveTurn(agent);
+  agent.setPermissionMode('ask');
+  let requested!: () => void;
+  const prompted = new Promise<void>(resolve => { requested = resolve; });
+  let requestId = '';
+  agent.onPermissionRequest = req => { requestId = req.requestId; requested(); };
+  try {
+    const pending = serverRequest(agent, 'item/commandExecution/requestApproval', { kind: 'command', environmentId: null, command: shellWrap('git push origin main') });
+    await prompted;
+    agent.stopTurn();
+    agent.respondToPermission(requestId, true); // too late: the prompt was already denied by Stop
+    expect(await pending).toEqual({ decision: 'decline' });
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#18 review: Craft tool calls and MCP elicitations run only for the live, unstopped turn', async () => {
+  const agent = agentFor();
+  agent.setPermissionMode('allow-all'); // Execute would run or accept anything that got through
+  const ran: string[] = [];
+  (agent as unknown as { runCraftTool(n: string): Promise<unknown> }).runCraftTool = async (name: string) => { ran.push(name); return { text: 'ran', isError: false }; };
+  const bridge = (name: string) => (agent as unknown as { runBridgeTool(n: string, a: object): Promise<{ text: string; isError: boolean }> }).runBridgeTool(name, {});
+  const toolCall = (params: Record<string, unknown> = {}) => serverRequest(agent, 'item/tool/call', {
+    callId: 'c', namespace: null, tool: 'craft_call_tool', arguments: { tool: 'mcp__session__create_task', arguments: {} }, ...params,
+  });
+  const elicit = (params: Record<string, unknown> = {}) => serverRequest(agent, 'mcpServer/elicitation/request', {
+    turnId: null, serverName: 'craft', environmentId: null, mode: 'form', _meta: { codex_approval_kind: 'mcp_tool_call' }, message: 'x', requestedSchema: {}, ...params,
+  });
+  const refusedTool = { success: false, contentItems: [{ type: 'inputText', text: 'The turn was stopped; tool not run.' }] };
+  const declined = { action: 'decline', content: null };
+  try {
+    // No turn.
+    expect(await toolCall()).toEqual(refusedTool);
+    expect(await elicit()).toEqual(declined);
+    expect(await bridge('session__create_task')).toMatchObject({ isError: true });
+    expect(ran).toEqual([]);
+
+    liveTurn(agent);
+    // Another turn, or a thread the turn does not own.
+    expect(await toolCall({ turnId: 'old-turn' })).toEqual(refusedTool);
+    expect(await elicit({ turnId: 'old-turn' })).toEqual(declined);
+    expect(await elicit({ threadId: FORK })).toEqual(declined);
+    expect(ran).toEqual([]);
+    // The live turn: runs; an elicitation without a correlated turn ID is fine on the turn's thread.
+    expect(await toolCall()).toEqual({ success: true, contentItems: [{ type: 'inputText', text: 'ran' }] });
+    expect(await elicit()).toEqual({ action: 'accept', content: null });
+    expect(await elicit({ turnId: TURN })).toEqual({ action: 'accept', content: null });
+    expect(await bridge('session__create_task')).toEqual({ text: 'ran', isError: false });
+    expect(ran).toEqual(['mcp__session__create_task', 'mcp__session__create_task']);
+
+    // Stopped: nothing runs, through either path.
+    agent.stopTurn();
+    expect(await toolCall()).toEqual(refusedTool);
+    expect(await elicit()).toEqual(declined);
+    expect(await bridge('session__create_task')).toMatchObject({ isError: true });
+    expect(ran).toHaveLength(2);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#18 review: a sub-agent from an earlier turn re-engaged in this turn is owned for approvals', async () => {
+  const agent = agentFor();
+  agent.setPermissionMode('allow-all');
+  liveTurn(agent);
+  const OLD_CHILD = '01a263b5-cccc-7e83-8f01-c164de4d9811';
+  const GRANDCHILD = '01a263b5-dddd-7e83-8f01-c164de4d9811';
+  const command = { kind: 'command', environmentId: null, command: shellWrap('touch x'), turnId: 'child-turn' };
+  const mapper = (agent as unknown as { active: { mapper: CodexTurnEventMapper } }).active.mapper;
+  try {
+    expect(await serverRequest(agent, 'item/commandExecution/requestApproval', { ...command, threadId: OLD_CHILD })).toEqual({ decision: 'decline' });
+    // `interacted` (no card is created for a sub-agent started in an earlier turn).
+    expect(mapper.map('item/started', { threadId: THREAD, turnId: TURN, item: { type: 'subAgentActivity', id: 'a', kind: 'interacted', agentThreadId: OLD_CHILD } })).toEqual([]);
+    expect(await serverRequest(agent, 'item/commandExecution/requestApproval', { ...command, threadId: OLD_CHILD })).toEqual({ decision: 'accept' });
+    // The re-engaged sub-agent spawns its own: owned too.
+    mapper.map('item/started', { threadId: OLD_CHILD, turnId: 'child-turn', item: { type: 'collabAgentToolCall', id: 'c', tool: 'spawnAgent', receiverThreadIds: [GRANDCHILD] } });
+    expect(await serverRequest(agent, 'item/commandExecution/requestApproval', { ...command, threadId: GRANDCHILD })).toEqual({ decision: 'accept' });
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#18 review: a thread that loads after clearHistory or setSessionId is neither recorded nor persisted', async () => {
+  writeFileSync(join(profile, 'slow-thread'), '');
+  for (const reset of ['clearHistory', 'setSessionId'] as const) {
+    const persisted: string[] = [];
+    const cleared: number[] = [];
+    const agent = agentFor({ onSdkSessionIdUpdate: (id: string) => persisted.push(id), onSdkSessionIdCleared: () => cleared.push(1) });
+    agent.setPermissionMode('allow-all');
+    const other = `codex:${FORK}`;
+    try {
+      rmSync(join(profile, 'log.jsonl'), { force: true });
+      const run = collectEvents(agent.chat('QUICK'));
+      await waitFor(() => existsSync(join(profile, 'log.jsonl')) && messages().some(m => m.method === 'thread/start'));
+      if (reset === 'clearHistory') agent.clearHistory();
+      else agent.setSessionId(other);
+      await run;
+      await new Promise(r => setTimeout(r, 400)); // thread/start answers after 300 ms
+      expect(persisted).toEqual([]);
+      expect(agent.getSessionId()).toBe(reset === 'clearHistory' ? null : other);
+      expect((agent as unknown as { loadedThreadId: string | null }).loadedThreadId).toBeNull();
+      expect(messages().some(m => m.method === 'turn/start')).toBe(false);
+    } finally {
+      agent.destroy();
+    }
+  }
+
+  // A failed resume that returns after setSessionId(X) must not clear X.
+  const cleared: number[] = [];
+  const gone = agentFor({
+    session: createMockSession({ id: SESSION, workspaceRootPath: join(dir, 'workspace'), workingDirectory: join(dir, 'project'), sdkSessionId: `codex:${GONE}` }),
+    onSdkSessionIdCleared: () => cleared.push(1),
+  });
+  gone.setPermissionMode('allow-all');
+  try {
+    rmSync(join(profile, 'log.jsonl'), { force: true });
+    const run = collectEvents(gone.chat('QUICK'));
+    await waitFor(() => existsSync(join(profile, 'log.jsonl')) && messages().some(m => m.method === 'thread/resume'));
+    gone.setSessionId(`codex:${FORK}`);
+    await run;
+    await new Promise(r => setTimeout(r, 400));
+    expect(cleared).toEqual([]);
+    expect(gone.getSessionId()).toBe(`codex:${FORK}`);
+    expect(messages().some(m => m.method === 'thread/start')).toBe(false);
+  } finally {
+    gone.destroy();
+  }
+});
+
+test('#18 review: a runtime released while thread/resume is in flight keeps the session thread', async () => {
+  writeFileSync(join(profile, 'slow-thread'), '');
+  const cleared: number[] = [];
+  const persisted: string[] = [];
+  const agent = agentFor({
+    session: createMockSession({ id: SESSION, workspaceRootPath: join(dir, 'workspace'), workingDirectory: join(dir, 'project'), sdkSessionId: `codex:${THREAD}` }),
+    onSdkSessionIdCleared: () => cleared.push(1),
+    onSdkSessionIdUpdate: (id: string) => persisted.push(id),
+  });
+  agent.setPermissionMode('allow-all');
+  try {
+    const run = collectEvents(agent.chat('QUICK'));
+    await waitFor(() => existsSync(join(profile, 'log.jsonl')) && messages().some(m => m.method === 'thread/resume'));
+    await agent.releaseClientForAuthChange(); // sign-in change: the resume fails with "disconnected"
+    await run;
+    expect(cleared).toEqual([]);
+    expect(persisted).toEqual([]);
+    expect(agent.getSessionId()).toBe(`codex:${THREAD}`);
+    expect(messages().some(m => m.method === 'thread/start')).toBe(false);
+
+    // The next message resumes the same thread on a fresh runtime.
+    rmSync(join(profile, 'slow-thread'));
+    await collectEvents(agent.chat('QUICK'));
+    expect(messages().filter(m => m.method === 'thread/resume').map(m => m.params.threadId)).toEqual([THREAD, THREAD]);
+    expect(messages().some(m => m.method === 'thread/start')).toBe(false);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#18 M3: destroy, dispose, or a workspace switch while the app-server starts kills the process', async () => {
+  writeFileSync(join(profile, 'slow-init'), '');
+  for (const close of ['destroy', 'disposeForRestart', 'setWorkspace'] as const) {
+    rmSync(join(profile, 'log.jsonl'), { force: true });
+    const agent = agentFor();
+    agent.setPermissionMode('allow-all');
+    try {
+      const run = collectEvents(agent.chat('QUICK'));
+      await waitFor(() => existsSync(join(profile, 'log.jsonl')) && clientStarts().length === 1);
+      const pid = clientStarts()[0]!.pid as number;
+      expect(alive(pid)).toBe(true);
+      if (close === 'destroy') agent.destroy();
+      else if (close === 'disposeForRestart') await agent.disposeForRestart();
+      else agent.setWorkspace(createMockWorkspace({ rootPath: join(dir, 'workspace') }));
+      // initialize answers only after 5 s: the start is aborted, not waited out.
+      await waitFor(() => !alive(pid));
+      expect(alive(pid)).toBe(false);
+      const events = await run;
+      expect(events.at(-1)!.type).toBe('complete');
+      expect(messages().some(m => m.method === 'thread/start')).toBe(false);
+      expect((agent as unknown as { client?: unknown }).client).toBeUndefined();
+      expect(clientStarts()).toHaveLength(1);
+    } finally {
+      agent.destroy();
+    }
+  }
+});
+
+test('#18 L1: a failed turn/start in an auxiliary completion leaves no unhandled rejection', async () => {
+  const agent = agentFor();
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    await expect(agent.queryLlm({ prompt: 'FAIL_START' })).rejects.toThrow();
+    expect(await agent.runMiniCompletion('FAIL_START')).toBeNull();
+    await new Promise(r => setTimeout(r, 100));
+    expect(unhandled).toEqual([]);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+    agent.destroy();
+  }
+});
+
+test('#18 L2: a steer Codex refuses because the turn ended is handed back before complete', async () => {
+  const agent = agentFor();
+  agent.setPermissionMode('allow-all');
+  try {
+    const events: Array<Record<string, any>> = [];
+    const run = (async () => { for await (const e of agent.chat('WAIT_FOR_STEER')) events.push(e as never); })();
+    await waitFor(() => agent.canSteerNow());
+    expect(agent.redirect('REFUSE: also do Y', { messageId: 'm2' })).toBe(true);
+    await run;
+    const undelivered = events.findIndex(e => e.type === 'steer_undelivered');
+    expect(events[undelivered]).toEqual({ type: 'steer_undelivered', message: 'REFUSE: also do Y', messageId: 'm2' });
+    expect(undelivered).toBeLessThan(events.findIndex(e => e.type === 'complete'));
+    expect(agent.takePendingSteers()).toEqual([]);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#18 L3: a failed turn/start keeps the new thread, and /compact after a failed resume uses the new thread', async () => {
+  const persisted: string[] = [];
+  const agent = agentFor({ onSdkSessionIdUpdate: (id: string) => persisted.push(id) });
+  agent.setPermissionMode('allow-all');
+  try {
+    const events = await collectEvents(agent.chat('FAIL_START'));
+    expect(events.find(e => e.type === 'error')).toMatchObject({ message: expect.stringContaining('turn could not start') });
+    expect(persisted).toEqual([`codex:${THREAD}`]);
+    expect(agent.getSessionId()).toBe(`codex:${THREAD}`);
+    // The next message continues the same thread (resume), not a new one.
+    await collectEvents(agent.chat('QUICK'));
+    expect(messages().filter(m => m.method === 'thread/start')).toHaveLength(1);
+  } finally {
+    agent.destroy();
+  }
+
+  const cleared: number[] = [];
+  const gone = agentFor({
+    session: createMockSession({ id: SESSION, workspaceRootPath: join(dir, 'workspace'), workingDirectory: join(dir, 'project'), sdkSessionId: `codex:${GONE}` }),
+    onSdkSessionIdCleared: () => cleared.push(1),
+  });
+  gone.setPermissionMode('allow-all');
+  try {
+    const events = await collectEvents(gone.chat('/compact'));
+    expect(events.find(e => e.type === 'error')).toBeUndefined();
+    expect(cleared).toEqual([1]);
+    const compact = messages().filter(m => m.method === 'thread/compact/start');
+    expect(compact.at(-1)!.params).toEqual({ threadId: THREAD });
+    expect(gone.getSessionId()).toBe(`codex:${THREAD}`);
+  } finally {
+    gone.destroy();
   }
 });

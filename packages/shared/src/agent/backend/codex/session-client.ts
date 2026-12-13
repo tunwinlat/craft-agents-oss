@@ -48,9 +48,10 @@ export function startCodexSessionClient(
   host: NativeCodexHost,
   cwd: string,
   onServerRequest?: CodexServerRequestHandler,
-  opts: CodexEnvOptions = {},
+  opts: CodexEnvOptions & { signal?: AbortSignal } = {},
 ): Promise<CodexAppServerClient> {
   return CodexAppServerClient.start({
+    signal: opts.signal,
     executable: host.executable,
     cwd,
     env: buildCodexEnv(host, process.env, opts),
