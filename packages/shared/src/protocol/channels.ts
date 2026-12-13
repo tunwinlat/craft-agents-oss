@@ -297,6 +297,8 @@ export const RPC_CHANNELS = {
     PRIVATE_DISABLE: 'workspacePrivate:disable',
     /** Check the PIN to open the Private list */
     PRIVATE_UNLOCK: 'workspacePrivate:unlock',
+    /** Lock the Private list again for this connection (clears the server-side unlock) */
+    PRIVATE_LOCK: 'workspacePrivate:lock',
     PRIVATE_CHANGE_PIN: 'workspacePrivate:changePin',
   },
   permissions: {

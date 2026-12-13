@@ -811,6 +811,14 @@ export interface SessionSearchResult {
   matches: SessionSearchMatch[]
 }
 
+export interface SessionSearchOptions {
+  /**
+   * Search private sessions too. Only honoured while this connection has Private unlocked for the
+   * workspace; otherwise private session files are never scanned or returned.
+   */
+  includePrivate?: boolean
+}
+
 // ---------------------------------------------------------------------------
 // Session result types
 // ---------------------------------------------------------------------------

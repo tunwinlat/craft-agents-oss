@@ -404,6 +404,7 @@ export const REMOTE_ELIGIBLE_CHANNELS = new Set<string>([
   RPC_CHANNELS.workspace.PRIVATE_ENABLE,
   RPC_CHANNELS.workspace.PRIVATE_DISABLE,
   RPC_CHANNELS.workspace.PRIVATE_UNLOCK,
+  RPC_CHANNELS.workspace.PRIVATE_LOCK,
   RPC_CHANNELS.workspace.PRIVATE_CHANGE_PIN,
 
   // permissions — workspace permissions

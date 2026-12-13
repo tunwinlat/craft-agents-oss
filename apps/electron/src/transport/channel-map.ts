@@ -201,6 +201,7 @@ export const CHANNEL_MAP = {
   enablePrivateSessions: invoke(RPC_CHANNELS.workspace.PRIVATE_ENABLE),
   disablePrivateSessions: invoke(RPC_CHANNELS.workspace.PRIVATE_DISABLE),
   unlockPrivateSessions: invoke(RPC_CHANNELS.workspace.PRIVATE_UNLOCK),
+  lockPrivateSessions: invoke(RPC_CHANNELS.workspace.PRIVATE_LOCK),
   changePrivateSessionsPin: invoke(RPC_CHANNELS.workspace.PRIVATE_CHANGE_PIN),
 
   // Folder dialog

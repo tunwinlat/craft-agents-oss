@@ -17,6 +17,7 @@ export const HANDLED_CHANNELS = [
   RPC_CHANNELS.workspace.PRIVATE_ENABLE,
   RPC_CHANNELS.workspace.PRIVATE_DISABLE,
   RPC_CHANNELS.workspace.PRIVATE_UNLOCK,
+  RPC_CHANNELS.workspace.PRIVATE_LOCK,
   RPC_CHANNELS.workspace.PRIVATE_CHANGE_PIN,
   RPC_CHANNELS.preferences.READ,
   RPC_CHANNELS.preferences.WRITE,
@@ -188,6 +189,9 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
     const { workspace, config } = await loadPrivate(workspaceId)
     return checkPrivatePin(workspace.id, String(pin ?? ''), config.privateSessions)
   })
+
+  // Contract stub: the server-side unlock state lands with #14
+  server.handle(RPC_CHANNELS.workspace.PRIVATE_LOCK, async (_ctx, _workspaceId: string): Promise<void> => {})
 
   server.handle(RPC_CHANNELS.workspace.PRIVATE_CHANGE_PIN, async (_ctx, workspaceId: string, pin: string, newPin: string): Promise<PrivatePinResult> => {
     const { checkPrivatePin, hashPrivatePin, isValidPrivatePin } = await import('@craft-agent/shared/workspaces')
