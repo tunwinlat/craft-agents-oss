@@ -409,6 +409,7 @@ const EXPECTED_CHANNELS: string[] = [
   'workspacePrivate:changePin',
   'workspacePrivate:disable',
   'workspacePrivate:enable',
+  'workspacePrivate:lock',
   'workspacePrivate:unlock',
   'workspaceSettings:get',
   'workspaceSettings:update',

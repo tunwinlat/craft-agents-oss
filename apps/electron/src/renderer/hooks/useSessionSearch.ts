@@ -1,4 +1,5 @@
 import { useState, useCallback, useEffect, useRef, useMemo } from "react"
+import { useAtomValue } from "jotai"
 import { startOfDay } from "date-fns"
 
 import { searchLog } from "@/lib/logger"
@@ -11,6 +12,8 @@ import type { SessionMeta } from "@/atoms/sessions"
 import type { ViewConfig } from "@craft-agent/shared/views"
 import type { SessionFilter } from "@/contexts/NavigationContext"
 import { inPrimaryFilter, isPrivateSession } from "@/utils/session-buckets"
+import { isPrivateUnlockedFor, privateUnlockedWorkspacesAtom } from "@/atoms/private-sessions"
+import type { SessionSearchResult } from "../../shared/types"
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -311,6 +314,100 @@ export function sessionMatchesCurrentFilter(
 }
 
 // ---------------------------------------------------------------------------
+// Private sessions in search (#13)
+// ---------------------------------------------------------------------------
+
+/**
+ * Private sessions are searchable only from the workspace's Private list while it is unlocked in
+ * this window. Everywhere else they are left out of the results (main and "other") and the server
+ * is asked not to scan them.
+ */
+export function canSearchPrivate(
+  currentFilter: SessionFilter | undefined,
+  workspaceId: string | undefined,
+  privateUnlocked: ReadonlySet<string>,
+): boolean {
+  return currentFilter?.kind === 'private' && isPrivateUnlockedFor(privateUnlocked, workspaceId)
+}
+
+type SearchContentApi = Pick<typeof window.electronAPI, 'searchSessionContent'>
+
+/**
+ * Full-text search through the server. `includePrivate` is sent only from the unlocked Private
+ * list (the server also checks this connection's unlock); outside it, private sessions are
+ * dropped from the answer here as well, in case a server doesn't honour the option.
+ */
+export async function fetchContentSearchResults(
+  api: SearchContentApi,
+  workspaceId: string,
+  query: string,
+  searchId: string,
+  includePrivate: boolean,
+  isPrivateId: (sessionId: string) => boolean,
+): Promise<Map<string, ContentSearchResult>> {
+  const results: SessionSearchResult[] = await api.searchSessionContent(workspaceId, query, searchId, { includePrivate })
+  const resultMap = new Map<string, ContentSearchResult>()
+  for (const result of results) {
+    if (!includePrivate && isPrivateId(result.sessionId)) continue
+    resultMap.set(result.sessionId, {
+      matchCount: result.matchCount,
+      snippet: result.matches[0]?.snippet || '',
+    })
+  }
+  return resultMap
+}
+
+export interface GroupSearchResultsOptions extends FilterMatchOptions {
+  currentFilter?: SessionFilter
+  isSearchMode: boolean
+  /** From `canSearchPrivate`: false leaves private sessions out of both groups */
+  includePrivate: boolean
+}
+
+export interface GroupedSearchResults {
+  matchingFilterItems: SessionMeta[]
+  otherResultItems: SessionMeta[]
+  exceededSearchLimit: boolean
+}
+
+export function hasActiveSearchFilters(
+  currentFilter: SessionFilter | undefined,
+  statusFilter?: Map<string, FilterMode>,
+  labelFilterMap?: Map<string, FilterMode>,
+): boolean {
+  return (!!currentFilter && currentFilter.kind !== 'allSessions') ||
+    (!!statusFilter && statusFilter.size > 0) ||
+    (!!labelFilterMap && labelFilterMap.size > 0)
+}
+
+/**
+ * Split the (already searched and sorted) items into "in the current view" and "other results".
+ * Without active filters everything is in the first group. Either way private sessions are left
+ * out unless `includePrivate`.
+ */
+export function groupSearchResults(items: SessionMeta[], options: GroupSearchResultsOptions): GroupedSearchResults {
+  const { currentFilter, isSearchMode, includePrivate, evaluateViews, statusFilter, labelFilterMap, labelConfigs } = options
+  const visible = includePrivate ? items : items.filter(item => !isPrivateSession(item))
+  const exceeded = visible.length > MAX_SEARCH_RESULTS
+
+  if (!isSearchMode || !hasActiveSearchFilters(currentFilter, statusFilter, labelFilterMap)) {
+    return { matchingFilterItems: visible.slice(0, MAX_SEARCH_RESULTS), otherResultItems: [], exceededSearchLimit: exceeded }
+  }
+
+  const matching: SessionMeta[] = []
+  const others: SessionMeta[] = []
+  for (const item of visible) {
+    if (matching.length + others.length >= MAX_SEARCH_RESULTS) break
+    if (sessionMatchesCurrentFilter(item, currentFilter, { evaluateViews, statusFilter, labelFilterMap, labelConfigs })) {
+      matching.push(item)
+    } else {
+      others.push(item)
+    }
+  }
+  return { matchingFilterItems: matching, otherResultItems: others, exceededSearchLimit: exceeded }
+}
+
+// ---------------------------------------------------------------------------
 // Hook
 // ---------------------------------------------------------------------------
 
@@ -336,6 +433,12 @@ export function useSessionSearch({
   const [displayLimit, setDisplayLimit] = useState(INITIAL_DISPLAY_LIMIT)
   const searchInputRef = useRef<HTMLInputElement>(null)
 
+  // Private sessions are searched only from the unlocked Private list (#13)
+  const privateUnlocked = useAtomValue(privateUnlockedWorkspacesAtom)
+  const includePrivate = canSearchPrivate(currentFilter, workspaceId, privateUnlocked)
+  const privateIdsRef = useRef<ReadonlySet<string>>(new Set())
+  privateIdsRef.current = useMemo(() => new Set(items.filter(isPrivateSession).map(item => item.id)), [items])
+
   // Search mode is active when search is open AND query has 2+ characters
   const isSearchMode = searchActive && searchQuery.length >= 2
   const highlightQuery = isSearchMode ? searchQuery : undefined
@@ -360,23 +463,23 @@ export function useSessionSearch({
         searchLog.info('ipc:call', { searchId })
         const ipcStart = performance.now()
 
-        const results = await window.electronAPI.searchSessionContent(workspaceId, searchQuery, searchId)
+        const resultMap = await fetchContentSearchResults(
+          window.electronAPI,
+          workspaceId,
+          searchQuery,
+          searchId,
+          includePrivate,
+          id => privateIdsRef.current.has(id),
+        )
 
         if (cancelled) return
 
         searchLog.info('ipc:received', {
           searchId,
           durationMs: Math.round(performance.now() - ipcStart),
-          resultCount: results.length,
+          resultCount: resultMap.size,
         })
 
-        const resultMap = new Map<string, ContentSearchResult>()
-        for (const result of results) {
-          resultMap.set(result.sessionId, {
-            matchCount: result.matchCount,
-            snippet: result.matches[0]?.snippet || '',
-          })
-        }
         setContentSearchResults(resultMap)
 
         requestAnimationFrame(() => {
@@ -405,7 +508,7 @@ export function useSessionSearch({
       clearTimeout(timer)
       setIsSearchingContent(false)
     }
-  }, [workspaceId, isSearchMode, searchQuery])
+  }, [workspaceId, isSearchMode, searchQuery, includePrivate])
 
   // --- Focus search input when search activates ---
 
@@ -435,7 +538,7 @@ export function useSessionSearch({
     }
 
     return sortedItems
-      .filter(item => contentSearchResults.has(item.id))
+      .filter(item => contentSearchResults.has(item.id) && (includePrivate || !isPrivateSession(item)))
       .sort((a, b) => {
         const aScore = fuzzyScore(getSessionTitle(a), searchQuery)
         const bScore = fuzzyScore(getSessionTitle(b), searchQuery)
@@ -448,59 +551,29 @@ export function useSessionSearch({
         const countB = contentSearchResults.get(b.id)?.matchCount || 0
         return countB - countA
       })
-  }, [sortedItems, isSearchMode, searchQuery, contentSearchResults, currentFilter, evaluateViews, statusFilter, labelFilterMap, labelConfigs])
+  }, [sortedItems, isSearchMode, searchQuery, contentSearchResults, includePrivate, currentFilter, evaluateViews, statusFilter, labelFilterMap, labelConfigs])
 
-  // Split search results: matching current filter vs others
+  // Split search results: matching current filter vs others (never private ones outside the
+  // unlocked Private list, whether or not a filter is active)
   const { matchingFilterItems, otherResultItems, exceededSearchLimit } = useMemo(() => {
-    const hasActiveFilters =
-      (currentFilter && currentFilter.kind !== 'allSessions') ||
-      (statusFilter && statusFilter.size > 0) ||
-      (labelFilterMap && labelFilterMap.size > 0)
+    const grouped = groupSearchResults(searchFilteredItems, {
+      currentFilter, isSearchMode, includePrivate, evaluateViews, statusFilter, labelFilterMap, labelConfigs,
+    })
 
-    if (searchQuery.trim() && searchFilteredItems.length > 0) {
-      searchLog.info('search:grouping', {
+    if (isSearchMode && searchQuery.trim() && searchFilteredItems.length > 0) {
+      searchLog.info('search:grouping:result', {
         searchQuery,
         currentFilterKind: currentFilter?.kind,
-        currentFilterStateId: currentFilter?.kind === 'state' ? currentFilter.stateId : undefined,
-        hasActiveFilters,
-        statusFilterSize: statusFilter?.size ?? 0,
-        labelFilterSize: labelFilterMap?.size ?? 0,
+        hasActiveFilters: hasActiveSearchFilters(currentFilter, statusFilter, labelFilterMap),
         itemCount: searchFilteredItems.length,
+        matchingCount: grouped.matchingFilterItems.length,
+        othersCount: grouped.otherResultItems.length,
+        exceeded: grouped.exceededSearchLimit,
       })
     }
 
-    const totalCount = searchFilteredItems.length
-    const exceeded = totalCount > MAX_SEARCH_RESULTS
-
-    if (!isSearchMode || !hasActiveFilters) {
-      const limitedItems = searchFilteredItems.slice(0, MAX_SEARCH_RESULTS)
-      return { matchingFilterItems: limitedItems, otherResultItems: [] as SessionMeta[], exceededSearchLimit: exceeded }
-    }
-
-    const matching: SessionMeta[] = []
-    const others: SessionMeta[] = []
-
-    for (const item of searchFilteredItems) {
-      if (matching.length + others.length >= MAX_SEARCH_RESULTS) break
-
-      const matches = sessionMatchesCurrentFilter(item, currentFilter, { evaluateViews, statusFilter, labelFilterMap, labelConfigs })
-      if (matches) {
-        matching.push(item)
-      } else {
-        others.push(item)
-      }
-    }
-
-    if (searchFilteredItems.length > 0) {
-      searchLog.info('search:grouping:result', {
-        matchingCount: matching.length,
-        othersCount: others.length,
-        exceeded,
-      })
-    }
-
-    return { matchingFilterItems: matching, otherResultItems: others, exceededSearchLimit: exceeded }
-  }, [searchFilteredItems, currentFilter, evaluateViews, isSearchMode, statusFilter, labelFilterMap, labelConfigs, searchQuery])
+    return grouped
+  }, [searchFilteredItems, currentFilter, evaluateViews, isSearchMode, includePrivate, statusFilter, labelFilterMap, labelConfigs, searchQuery])
 
   // --- Pagination ---
 

@@ -16,6 +16,7 @@ import type {
 } from '@craft-agent/session-tools-core'
 import { pushTyped, type RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
+import { assertCanSeeSession, privateUnlocks as defaultPrivateUnlocks } from '../../sessions/private-access'
 import { AUTO_FIX_CLIENT_ID, createAutoFixMonitor, type AutoFixMonitor } from '../../pr-watch/auto-fix'
 import { createPrWatchOps } from '../../pr-watch/operations'
 import { githubGraphql } from '../../services/pr-watch/github-client'
@@ -113,8 +114,15 @@ export function registerPrWatchHandlers(server: RpcServer, deps: HandlerDeps): v
     .then(() => armed.armAll())
     .catch(error => log.warn?.(`[pr-auto-fix] re-arming at start failed: ${error instanceof Error ? error.message : String(error)}`))
 
+  // Private sessions (#14): a locked connection can't watch, bind or drive the PRs of a private
+  // session (the push filter also drops prWatch:changed for it)
+  const privateUnlocks = deps.privateUnlocks ?? defaultPrivateUnlocks
+  const guardSession = (ctx: { clientId: string }, sessionId: string) =>
+    assertCanSeeSession(ctx, deps.sessionManager.getSessionSnapshot(sessionId), privateUnlocks)
+
   server.handle(RPC_CHANNELS.prWatch.SUBSCRIBE, async (ctx, sessionId: string): Promise<{ subscriptionId: string | null; state: PrWatchSessionState }> => {
     const session = deps.sessionManager.getSessionSnapshot(sessionId)
+    assertCanSeeSession(ctx, session, privateUnlocks)
     if (!session?.codingMode) return { subscriptionId: null, state: { kind: 'unavailable', reason: 'not-git' } }
     const dir = deps.sessionManager.getSessionWorkingDirectory(sessionId) ?? session.workingDirectory
     const workspaceRootPath = resolveWorkspaceRootPath(session.workspaceId)
@@ -134,26 +142,32 @@ export function registerPrWatchHandlers(server: RpcServer, deps: HandlerDeps): v
   })
 
   server.handle(RPC_CHANNELS.prWatch.REFRESH, async (ctx, sessionId: string) => {
+    guardSession(ctx, sessionId)
     await current.nudge(sessionId, ctx.clientId)
   })
 
   server.handle(RPC_CHANNELS.prWatch.GET_DETAILS, async (ctx, sessionId: string, prId: string): Promise<PrDetails | null> => {
+    guardSession(ctx, sessionId)
     return current.getDetails(sessionId, prId, ctx.clientId)
   })
 
-  server.handle(RPC_CHANNELS.prWatch.BIND, async (_ctx, sessionId: string, ref: string): Promise<PrBindToolResult> => {
+  server.handle(RPC_CHANNELS.prWatch.BIND, async (ctx, sessionId: string, ref: string): Promise<PrBindToolResult> => {
+    guardSession(ctx, sessionId)
     return ops.bind(sessionId, ref)
   })
 
-  server.handle(RPC_CHANNELS.prWatch.UNBIND, async (_ctx, sessionId: string, ref: string): Promise<PrUnbindToolResult> => {
+  server.handle(RPC_CHANNELS.prWatch.UNBIND, async (ctx, sessionId: string, ref: string): Promise<PrUnbindToolResult> => {
+    guardSession(ctx, sessionId)
     return ops.unbind(sessionId, ref)
   })
 
-  server.handle(RPC_CHANNELS.prWatch.SET_AUTO_MERGE, async (_ctx, sessionId: string, ref: string, enabled: boolean, method?: PrMergeMethod): Promise<PrAutoMergeToolResult> => {
+  server.handle(RPC_CHANNELS.prWatch.SET_AUTO_MERGE, async (ctx, sessionId: string, ref: string, enabled: boolean, method?: PrMergeMethod): Promise<PrAutoMergeToolResult> => {
+    guardSession(ctx, sessionId)
     return ops.setAutoMerge(sessionId, ref, enabled, method)
   })
 
-  server.handle(RPC_CHANNELS.prWatch.SET_AUTO_FIX, async (_ctx, sessionId: string, prId: string, enabled: boolean): Promise<PrAutoFixResult> => {
+  server.handle(RPC_CHANNELS.prWatch.SET_AUTO_FIX, async (ctx, sessionId: string, prId: string, enabled: boolean): Promise<PrAutoFixResult> => {
+    guardSession(ctx, sessionId)
     return ops.setAutoFix(sessionId, prId, enabled)
   })
 }

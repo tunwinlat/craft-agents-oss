@@ -218,6 +218,7 @@ import type {
   ProjectMoveResult,
   FileSearchResult,
   SessionSearchResult,
+  SessionSearchOptions,
   LlmConnectionSetup,
   TestLlmConnectionParams,
   TestLlmConnectionResult,
@@ -505,7 +506,10 @@ export interface ElectronAPI {
   enablePrivateSessions(workspaceId: string, pin: string): Promise<PrivatePinResult>
   /** Needs the PIN; private sessions move back to the regular list. */
   disablePrivateSessions(workspaceId: string, pin: string): Promise<PrivatePinResult & { moved?: number }>
+  /** Checks the PIN and, on success, unlocks Private for this connection on the server (with a TTL). */
   unlockPrivateSessions(workspaceId: string, pin: string): Promise<PrivatePinResult>
+  /** Locks Private again for this connection on the server. */
+  lockPrivateSessions(workspaceId: string): Promise<void>
   changePrivateSessionsPin(workspaceId: string, pin: string, newPin: string): Promise<PrivatePinResult>
 
   // Folder dialog
@@ -547,7 +551,7 @@ export interface ElectronAPI {
   oauthRevoke(sourceSlug: string): Promise<{ success: boolean }>
 
   // Session content search (full-text search via ripgrep)
-  searchSessionContent(workspaceId: string, query: string, searchId?: string): Promise<SessionSearchResult[]>
+  searchSessionContent(workspaceId: string, query: string, searchId?: string, options?: SessionSearchOptions): Promise<SessionSearchResult[]>
 
   // Sources change listener (live updates when sources are added/removed)
   onSourcesChanged(callback: (workspaceId: string, sources: LoadedSource[]) => void): () => void

@@ -28,3 +28,14 @@ The production Codex provider uses the bundled app-server runtime and a Craft-ow
 - **Rules at every app-server start:** symlinks and other non-regular entries in `rules/` (including a symlinked `craft.rules`) are quarantined, and `craft.rules` is rewritten if its content changed.
 - **Unwrapping** happens only for an absolute shell path in `/bin`, `/usr/bin`, `/usr/local/bin`, or the login shell's directory. A relative `./zsh` stays wrapped.
 - **Not handled here:** the profile's `config.toml` is not rewritten. Craft's shared read-only classifier has known gaps that affect every backend; they are tracked separately.
+
+## Craft MCP socket
+
+Craft's session and source tools reach Codex as the `craft` MCP server: Codex launches `mcp-bridge.mjs`, which relays stdio to a per-agent Unix socket served by `CraftCodexMcpServer` (`mcp-server.ts`).
+
+- **Location:** `<Craft config dir>/run/m-XXXXXX/s`. `run/` and each `m-XXXXXX/` are mode 0700 and owned by the user; `m-XXXXXX/` is removed when the agent stops. If that path is too long for a Unix socket (107 bytes on Linux, 103 on macOS) it uses `$XDG_RUNTIME_DIR/craft-agent/`, and as a last resort the system temp dir (with a warning).
+- **Token:** every connection must first send `{"craft_mcp_auth":"<token>"}\n`. A missing, wrong or other server's token closes the connection before any MCP request is served. Tokens are 256-bit random, compared in constant time, minted for each `thread/start` / `resume` / `fork` request and revoked when that app-server closes. A token serves one live connection at a time; a relaunched bridge can reconnect once the old connection closed.
+- **Not in argv:** the token reaches the bridge as `CRAFT_MCP_SECRET` in the `env` of the `mcp_servers.craft` entry. Craft sends that entry to the app-server over JSON-RPC (the `config` param), never as `-c` CLI args, so it is in no process's argv and not in the app-server's own env (Codex shells don't inherit it). The bridge's argv carries only the socket path.
+- **Sandbox reach (Codex 0.177.1, Linux bubblewrap, checked by hand):** the socket dir is never a writable root or the cwd, so sandboxed commands can't create or replace anything in it. The sandbox has its own PID namespace, so it can't read the bridge's `/proc/<pid>/environ`. Explore (`readOnly`, no network) can't `connect()` to the socket at all (`EPERM`). Ask/Guarded (`workspaceWrite` with network) **can** `connect()` if they know the path; the token is what keeps them out. Execute has no sandbox.
+- **Residual risk:** an unsandboxed process of the same user (an Execute shell, any other local program) can read the bridge's `/proc/<pid>/environ`. While the bridge is connected the token is useless to it (one live connection per token), but it could kill the bridge and reconnect with the token before the app-server closes. Same-user unsandboxed code is outside this boundary anyway.
+

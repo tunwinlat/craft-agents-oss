@@ -4,9 +4,10 @@ import { formatDistanceToNowStrict, type Locale } from "date-fns"
 import type { Session, Message } from "../../shared/types"
 import type { SessionMeta } from "../atoms/sessions"
 import type { SessionStatusId } from "../config/session-status-config"
+import { isRedactedPrivateSession } from "../atoms/private-sessions"
 
 /** Common session fields used by getSessionTitle */
-type SessionLike = Pick<Session, 'name' | 'preview'> & { messages?: Session['messages'] }
+type SessionLike = Pick<Session, 'name' | 'preview'> & { messages?: Session['messages']; isPrivate?: boolean }
 
 /**
  * Sanitize content for display as session title.
@@ -31,10 +32,16 @@ function normalizeTitleCasing(title: string): string {
 
 /**
  * Get display title for a session.
- * Priority: custom name > first user message > preview (from metadata) > "New chat"
+ * Priority: "Private session" for a redacted private session > custom name > first user message >
+ * preview (from metadata) > "New chat"
  * Works with both Session (full) and SessionMeta (lightweight)
  */
 export function getSessionTitle(session: SessionLike | SessionMeta): string {
+  // A private session the server sent without its content (Private locked on this connection)
+  if (isRedactedPrivateSession(session)) {
+    return i18next.t('session.privateTitle', 'Private session')
+  }
+
   if (session.name) {
     return normalizeTitleCasing(session.name)
   }
@@ -70,6 +77,7 @@ export function getSessionTitle(session: SessionLike | SessionMeta): string {
  * Prefers the stored preview/first user message, but avoids duplicating the title.
  */
 export function getSessionPreviewText(session: SessionLike | SessionMeta, maxLength = 88): string | null {
+  if (isRedactedPrivateSession(session)) return null
   const source = session.preview
     || (('messages' in session && session.messages)
       ? session.messages.find(m => m.role === 'user')?.content

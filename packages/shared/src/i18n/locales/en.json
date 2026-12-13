@@ -1136,6 +1136,7 @@
   "session.noSessionsYet": "No sessions yet",
   "session.noSessionsYetDesc": "Sessions with your agent appear here. Start one to get going.",
   "session.otherConversations": "Other Conversations",
+  "session.privateTitle": "Private session",
   "session.readGroup": "Read ({{count}})",
   "session.renameSession": "Rename Session",
   "session.results": "{{count}} results",

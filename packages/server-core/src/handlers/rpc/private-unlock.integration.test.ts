@@ -1,0 +1,150 @@
+/**
+ * The Private PIN flow against a real workspace config and real ripgrep (#14, #13 server part):
+ * unlock with the PIN per connection, wrong PIN, lock, change PIN and disable clearing every
+ * connection, content search excluding private session files unless unlocked + includePrivate,
+ * and drafts of locked private sessions left out.
+ *
+ * Config paths are captured at import time, so this runs in a subprocess with its own
+ * CRAFT_CONFIG_DIR (same pattern as sessions/project-inheritance.test.ts).
+ */
+import { expect, it } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+it('enforces the Private PIN per connection for unlock, lock, PIN change, disable, search and drafts', () => {
+  const configDir = mkdtempSync(join(tmpdir(), 'private-unlock-'))
+  try {
+    const result = Bun.spawnSync([process.execPath, '-e', `
+      import assert from 'node:assert/strict'
+      import { mkdirSync, writeFileSync } from 'node:fs'
+      import { join } from 'node:path'
+      import { addWorkspace, saveConfig, setSessionDraft } from '@craft-agent/shared/config'
+      import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
+      import { setSearchPlatform, sessionExcludeGlobArgs } from './packages/server-core/src/services/search.ts'
+      import { registerSettingsHandlers } from './packages/server-core/src/handlers/rpc/settings.ts'
+      import { registerSessionsHandlers } from './packages/server-core/src/handlers/rpc/sessions.ts'
+      import { registerFilesHandlers } from './packages/server-core/src/handlers/rpc/files.ts'
+      import { PrivateUnlockStore } from './packages/server-core/src/sessions/private-access.ts'
+
+      saveConfig({ workspaces: [], activeWorkspaceId: null, activeSessionId: null })
+      const workspace = addWorkspace({ name: 'Test', rootPath: join(process.env.CRAFT_CONFIG_DIR, 'workspace') })
+      const sessionsDir = join(workspace.rootPath, 'sessions')
+      const sessions = new Map()
+      const addSession = (id, isPrivate) => {
+        const dir = join(sessionsDir, id)
+        mkdirSync(dir, { recursive: true })
+        writeFileSync(join(dir, 'session.jsonl'), JSON.stringify({ id }) + '\\n' + JSON.stringify({ type: 'user', content: 'the needle is here' }) + '\\n')
+        sessions.set(id, { id, workspaceId: workspace.id, workspaceName: 'Test', name: id + ' name', isPrivate: isPrivate || undefined, lastMessageAt: 1, messages: [], isProcessing: false, sessionFolderPath: dir })
+      }
+      addSession('pub-1', false)
+      addSession('priv-1', true)
+
+      const moved = []
+      let loadFailed = false
+      const sessionManager = {
+        async waitForSessionsLoaded() { if (loadFailed) throw new Error('load failed') },
+        getSessionPath: (id) => sessions.get(id)?.sessionFolderPath ?? null,
+        getSessions: (wsId) => [...sessions.values()].filter(s => !wsId || s.workspaceId === wsId).map(s => ({ ...s })),
+        getSessionSnapshot: (id) => sessions.has(id) ? { ...sessions.get(id) } : null,
+        async getSession(id) { return sessions.has(id) ? { ...sessions.get(id) } : null },
+        async clearPrivateSessions(wsId) { for (const s of sessions.values()) if (s.isPrivate) { s.isPrivate = undefined; moved.push(s.id) } return moved.length },
+      }
+      const handlers = new Map()
+      const server = { handle: (c, h) => handlers.set(c, h), push() {}, async invokeClient() {}, hasClientCapability: () => false, findClientsWithCapability: () => [] }
+      const logger = { info() {}, warn() {}, error() {}, debug() {} }
+      const store = new PrivateUnlockStore()
+      const deps = { sessionManager, platform: { logger }, privateUnlocks: store }
+      registerSettingsHandlers(server, deps)
+      registerSessionsHandlers(server, deps)
+      registerFilesHandlers(server, deps)
+      setSearchPlatform({ appRootPath: process.cwd(), resourcesPath: process.cwd(), isPackaged: false, logger })
+      const call = (clientId, channel, ...args) => handlers.get(channel)({ clientId, workspaceId: workspace.id, webContentsId: null }, ...args)
+      const isLocked = (p) => p.then(() => false, e => e.code === 'PRIVATE_LOCKED' && /\\bPRIVATE_LOCKED\\b/.test(e.message))
+      const searchIds = async (clientId, options) => (await call(clientId, RPC_CHANNELS.sessions.SEARCH_CONTENT, workspace.id, 'needle', undefined, options)).map(r => r.sessionId).sort()
+
+      assert.deepEqual(await call('a', RPC_CHANNELS.workspace.PRIVATE_ENABLE, workspace.id, '123456'), { ok: true })
+      // Enabling does not unlock anything
+      assert.equal(await isLocked(call('a', RPC_CHANNELS.sessions.GET_MESSAGES, 'priv-1')), true)
+
+      // Search while locked: private files are not scanned or returned, with or without includePrivate
+      assert.deepEqual(await searchIds('a'), ['pub-1'])
+      assert.deepEqual(await searchIds('a', { includePrivate: true }), ['pub-1'])
+
+      // Wrong PIN: still locked
+      assert.equal((await call('a', RPC_CHANNELS.workspace.PRIVATE_UNLOCK, workspace.id, '000000')).ok, false)
+      assert.equal(await isLocked(call('a', RPC_CHANNELS.sessions.GET_MESSAGES, 'priv-1')), true)
+
+      // Right PIN: this connection only
+      assert.deepEqual(await call('a', RPC_CHANNELS.workspace.PRIVATE_UNLOCK, workspace.id, '123456'), { ok: true })
+      assert.equal((await call('a', RPC_CHANNELS.sessions.GET_MESSAGES, 'priv-1')).id, 'priv-1')
+      assert.equal(await isLocked(call('b', RPC_CHANNELS.sessions.GET_MESSAGES, 'priv-1')), true)
+      // After unlock, sessions:get returns the real name to this connection (the client refetches)
+      assert.equal((await call('a', RPC_CHANNELS.sessions.GET)).find(s => s.id === 'priv-1').name, 'priv-1 name')
+      assert.equal((await call('b', RPC_CHANNELS.sessions.GET)).find(s => s.id === 'priv-1').privateLocked, true)
+
+      // Search: only an unlocked connection that asks for private sessions gets them
+      assert.deepEqual(await searchIds('a', { includePrivate: true }), ['priv-1', 'pub-1'])
+      assert.deepEqual(await searchIds('a'), ['pub-1'])
+      assert.deepEqual(await searchIds('b', { includePrivate: true }), ['pub-1'])
+
+      // Drafts: GET_ALL leaves out a locked private session's draft
+      setSessionDraft('priv-1', { text: 'secret draft' })
+      setSessionDraft('pub-1', { text: 'public draft' })
+      assert.deepEqual(Object.keys(await call('b', RPC_CHANNELS.drafts.GET_ALL)).sort(), ['pub-1'])
+      assert.deepEqual(Object.keys(await call('a', RPC_CHANNELS.drafts.GET_ALL)).sort(), ['priv-1', 'pub-1'])
+
+      // Lock: this connection only
+      await call('a', RPC_CHANNELS.workspace.PRIVATE_LOCK, workspace.id)
+      assert.equal(await isLocked(call('a', RPC_CHANNELS.sessions.GET_MESSAGES, 'priv-1')), true)
+
+      // Changing the PIN ends every connection's unlock, including the caller's
+      await call('a', RPC_CHANNELS.workspace.PRIVATE_UNLOCK, workspace.id, '123456')
+      await call('b', RPC_CHANNELS.workspace.PRIVATE_UNLOCK, workspace.id, '123456')
+      assert.deepEqual(await call('b', RPC_CHANNELS.workspace.PRIVATE_CHANGE_PIN, workspace.id, '123456', '654321'), { ok: true })
+      assert.equal(await isLocked(call('a', RPC_CHANNELS.sessions.GET_MESSAGES, 'priv-1')), true)
+      assert.equal(await isLocked(call('b', RPC_CHANNELS.sessions.GET_MESSAGES, 'priv-1')), true)
+      assert.equal((await call('a', RPC_CHANNELS.workspace.PRIVATE_UNLOCK, workspace.id, '123456')).ok, false)
+      assert.deepEqual(await call('a', RPC_CHANNELS.workspace.PRIVATE_UNLOCK, workspace.id, '654321'), { ok: true })
+
+      // Disabling Private clears every connection's unlock for the workspace
+      assert.deepEqual(await call('b', RPC_CHANNELS.workspace.PRIVATE_DISABLE, workspace.id, '654321'), { ok: true, moved: 1 })
+      assert.equal(store.size(), 0)
+
+      // The exclusion is applied by ripgrep itself: list the files it would read
+      const rg = join(process.cwd(), 'node_modules', '@vscode', 'ripgrep', 'bin', process.platform === 'win32' ? 'rg.exe' : 'rg')
+      const listed = Bun.spawnSync([rg, '--files', '-g', '**/session.jsonl', ...sessionExcludeGlobArgs(['priv-1']), sessionsDir]).stdout.toString()
+      assert.ok(listed.includes(join('pub-1', 'session.jsonl')), listed)
+      assert.ok(!listed.includes('priv-1'), listed)
+      assert.throws(() => sessionExcludeGlobArgs(['../x']), /unexpected id/)
+      assert.throws(() => sessionExcludeGlobArgs(['a*']), /unexpected id/)
+
+      // If the session map couldn't load, nothing tells private sessions apart: fail closed
+      loadFailed = true
+      sessions.get('priv-1').isPrivate = true
+      assert.deepEqual(await searchIds('a', { includePrivate: true }), [])
+      assert.deepEqual(await call('a', RPC_CHANNELS.drafts.GET_ALL), {})
+      assert.equal(await isLocked(call('a', RPC_CHANNELS.drafts.GET, 'pub-1')), true)
+      assert.equal(await isLocked(call('a', RPC_CHANNELS.file.READ, join(sessionsDir, 'pub-1', 'session.jsonl'))), true)
+      assert.equal(await isLocked(call('a', RPC_CHANNELS.fs.LIST_DIRECTORY, join(sessionsDir, 'priv-1'))), true)
+      // Files outside the sessions folder still read
+      writeFileSync(join(workspace.rootPath, 'readme.md'), 'ok')
+      assert.equal(await call('a', RPC_CHANNELS.file.READ, join(workspace.rootPath, 'readme.md')), 'ok')
+      loadFailed = false
+      assert.equal((await call('a', RPC_CHANNELS.file.READ, join(sessionsDir, 'pub-1', 'session.jsonl'))).includes('needle'), true)
+      assert.equal(await isLocked(call('a', RPC_CHANNELS.file.READ, join(sessionsDir, 'priv-1', 'session.jsonl'))), true)
+      console.log('PRIVATE_FLOW_OK')
+    `], {
+      cwd: fileURLToPath(new URL('../../../../../', import.meta.url)),
+      env: { ...process.env, CRAFT_CONFIG_DIR: configDir },
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+    expect(result.stderr.toString()).not.toContain('AssertionError')
+    expect(result.exitCode).toBe(0)
+    expect(result.stdout.toString()).toContain('PRIVATE_FLOW_OK')
+  } finally {
+    rmSync(configDir, { recursive: true, force: true })
+  }
+}, 30_000)

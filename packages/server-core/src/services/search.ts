@@ -76,6 +76,32 @@ export interface SearchOptions {
   ignoreCase?: boolean;
   /** Search ID for correlating logs across stages */
   searchId?: string;
+  /**
+   * Session folders ripgrep must not enter (e.g. private sessions the caller hasn't unlocked).
+   * Excluded at the ripgrep level, so their files are never read, and dropped from the results too.
+   */
+  excludeSessionIds?: Iterable<string>;
+}
+
+/** Session ids are server-generated folder names; anything else can't be expressed as a safe glob. */
+const SAFE_SESSION_ID = /^[A-Za-z0-9._-]+$/;
+
+/**
+ * ripgrep `-g` exclusions for whole session folders. A `!<id>` glob (no slash) matches the folder's
+ * basename, so ripgrep skips the directory without reading it (it would also skip a same-named
+ * entry deeper down, which only ever narrows the search). Must come after the include glob: with
+ * several matching globs the later one wins.
+ * Throws for an id that isn't a plain folder name rather than risk scanning it.
+ */
+export function sessionExcludeGlobArgs(sessionIds: Iterable<string>): string[] {
+  const args: string[] = [];
+  for (const id of new Set(sessionIds)) {
+    if (!SAFE_SESSION_ID.test(id) || id === '.' || id === '..') {
+      throw new Error(`Cannot exclude session from search: unexpected id ${JSON.stringify(id)}`);
+    }
+    args.push('-g', `!${id}`);
+  }
+  return args;
 }
 
 /**
@@ -196,6 +222,9 @@ export async function searchSessions(
     ignoreCase = true,
     searchId = Date.now().toString(36),
   } = options;
+  const excluded = new Set(options.excludeSessionIds ?? []);
+  // Built before spawning: an id that can't be excluded fails the search instead of scanning it
+  const excludeArgs = sessionExcludeGlobArgs(excluded);
 
   if (!query.trim()) {
     return [];
@@ -226,6 +255,7 @@ export async function searchSessions(
       '--json',           // JSON output format (NDJSON)
       '--max-count', '10', // Limit matches per file to prevent huge results
       '-g', '**/session.jsonl', // Only search session.jsonl files
+      ...excludeArgs,      // Never enter excluded session folders (after the include: later globs win)
     ];
 
     if (ignoreCase) {
@@ -298,6 +328,8 @@ export async function searchSessions(
 
           const sessionId = pathParts[jsonlIndex - 1];
           if (!sessionId) continue;
+          // Defence in depth: ripgrep already skipped excluded folders
+          if (excluded.has(sessionId)) continue;
 
           // Skip header line (line 1)
           const lineNumber = data.line_number;

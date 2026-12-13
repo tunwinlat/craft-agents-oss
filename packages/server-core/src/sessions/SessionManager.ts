@@ -1,4 +1,5 @@
 import type { EventSink, RpcServer } from '@craft-agent/server-core/transport'
+import type { PrivateSessionRef } from './private-access'
 import { CLIENT_BROWSER_INVOKE } from '@craft-agent/server-core/transport'
 import type { ISessionManager, IBrowserPaneManager, ExecutePromptAutomationInput, AdmittedMessage, MessageAdmission } from '@craft-agent/server-core/handlers'
 import { RemoteBrowserPaneManager } from './RemoteBrowserPaneManager'
@@ -132,6 +133,7 @@ import { spawnedSessionOptions, spawnRequestError } from './spawn-options'
 import { loadTeams, validateTeam, getTeamSetupInfo } from '@craft-agent/shared/teams'
 import type { AgentTeam, SessionDelegation, SessionTeamBinding, TeamProfile } from '@craft-agent/shared/teams/types'
 import type { TeamsCapability, TeamDelegationReport, TeamDelegationStarted } from '@craft-agent/session-tools-core'
+import { resolveDelegationPermissionMode } from '@craft-agent/shared/agent'
 import {
   buildAssignmentMessage, buildChiefContext, buildProfileContext, buildReportMessage, delegationTitle, describeTeams,
   formatTranscript, isDelegationStalled, leadOf, resolveProfile, resolveTeam, summarize, type SkillRef,
@@ -1276,6 +1278,10 @@ function managedToSession(m: ManagedSession, overrides?: Partial<Session>): Sess
 
 // Performance: Batch IPC delta events to reduce renderer load
 const DELTA_BATCH_INTERVAL_MS = 50  // Flush batched deltas every 50ms
+/** How many deleted private sessions getSessionPrivacy keeps reporting as private. */
+const DELETED_PRIVATE_SESSIONS_KEPT = 256
+/** Shared result of getSessionPrivacy for a session that isn't private (no allocation per event). */
+const NOT_PRIVATE: PrivateSessionRef = Object.freeze({ isPrivate: false, workspaceId: '' })
 
 /**
  * How long the first turn of a session continued from another one (Coding mode switch) waits for
@@ -1398,6 +1404,8 @@ export function canSteerTextPayload(
 
 export class SessionManager implements ISessionManager {
   private sessions: Map<string, ManagedSession> = new Map()
+  /** Recently deleted private sessions → workspace id (bounded), see getSessionPrivacy. */
+  private deletedPrivateSessions: Map<string, string> = new Map()
   /** Test seam for HANDOFF_SUMMARY_WAIT_MS. */
   private handoffSummaryWaitMs = HANDOFF_SUMMARY_WAIT_MS
   // Delta batching for performance - reduces IPC events from 50+/sec to ~20/sec
@@ -6904,6 +6912,13 @@ export class SessionManager implements ISessionManager {
     managed.autoRetryPending = undefined
 
     this.sessions.delete(sessionId)
+    if (managed.isPrivate === true) {
+      this.deletedPrivateSessions.set(sessionId, managed.workspace.id)
+      if (this.deletedPrivateSessions.size > DELETED_PRIVATE_SESSIONS_KEPT) {
+        const oldest = this.deletedPrivateSessions.keys().next().value
+        if (oldest !== undefined) this.deletedPrivateSessions.delete(oldest)
+      }
+    }
 
     // Clean up session metadata in AutomationSystem (prevents memory leak)
     const automationSystem = this.automationSystems.get(workspaceRootPath)
@@ -9336,17 +9351,9 @@ export class SessionManager implements ISessionManager {
   ): Promise<TeamDelegationStarted> {
     const { team, profile } = req
     const callerMode = getPermissionMode(caller.id)
-    const requested = parsePermissionMode(req.permissionMode ?? '') ?? undefined
-    let permissionMode: PermissionMode
-    let permissionNote: string | undefined
-    if (requested && callerMode === 'ask') {
-      permissionMode = requested
-    } else {
-      permissionMode = clampPermissionMode(requested ?? callerMode, callerMode)
-      if (requested && permissionMode !== requested) {
-        permissionNote = `Requested permission mode ${requested} was lowered to ${permissionMode} (yours). Only an Ask-mode session can ask the user for a looser one.`
-      }
-    }
+    // Ask-mode bypass only for the exact mode keys the pre-tool-use gate approved; every other
+    // spelling is clamped to the caller's mode (#12).
+    const { mode: permissionMode, note: permissionNote } = resolveDelegationPermissionMode(callerMode, req.permissionMode)
 
     const connection = profile.llmConnection ? getLlmConnection(profile.llmConnection) : null
     const title = delegationTitle(req.title, req.task)
@@ -9748,6 +9755,18 @@ export class SessionManager implements ISessionManager {
   getSessionSnapshot(sessionId: string): Session | null {
     const managed = this.sessions.get(sessionId)
     return managed ? managedToSession(managed) : null
+  }
+
+  /**
+   * Whether a session is private and its workspace, for the Private push filter (#14): runs for
+   * every pushed event and recipient, so map lookups only. A private session deleted recently is
+   * still reported private, so late events about it stay filtered; an unknown id returns null.
+   */
+  getSessionPrivacy(sessionId: string): PrivateSessionRef | null {
+    const managed = this.sessions.get(sessionId)
+    if (managed) return managed.isPrivate === true ? { isPrivate: true, workspaceId: managed.workspace.id } : NOT_PRIVATE
+    const workspaceId = this.deletedPrivateSessions.get(sessionId)
+    return workspaceId ? { isPrivate: true, workspaceId } : null
   }
 
   /**

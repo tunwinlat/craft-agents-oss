@@ -1,5 +1,13 @@
 import { describe, it, expect } from 'bun:test'
-import { computeCollapsedPagination, paginateFamilies } from '../useSessionSearch'
+import {
+  canSearchPrivate,
+  computeCollapsedPagination,
+  fetchContentSearchResults,
+  groupSearchResults,
+  hasActiveSearchFilters,
+  paginateFamilies,
+} from '../useSessionSearch'
+import type { SessionSearchResult } from '../../../shared/types'
 import { buildSessionFamilies } from '@/utils/session-tree'
 import type { SessionMeta } from '@/atoms/sessions'
 
@@ -187,5 +195,145 @@ describe('paginateFamilies', () => {
 
     expect(page.rows.map(r => r.item.id)).toEqual(['parent', 'solo'])
     expect(page.rows[0]).toMatchObject({ collapsed: true, descendantCount: 2 })
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Private sessions in search (#13)
+// ---------------------------------------------------------------------------
+
+describe('private sessions in search (#13)', () => {
+  const regular = makeSession('regular', { sessionStatus: 'todo' })
+  const regularDone = makeSession('regular-done', { sessionStatus: 'done' })
+  const secret = makeSession('secret', { isPrivate: true, sessionStatus: 'todo' })
+  const secretDone = makeSession('secret-done', { isPrivate: true, sessionStatus: 'done' })
+  const results = [regular, regularDone, secret, secretDone]
+  const ids = (items: SessionMeta[]) => items.map(s => s.id)
+
+  describe('canSearchPrivate', () => {
+    const unlocked = new Set(['ws-1'])
+    it('is true only in the Private list of an unlocked workspace', () => {
+      expect(canSearchPrivate({ kind: 'private' }, 'ws-1', unlocked)).toBe(true)
+    })
+    it('is false in the Private list while locked', () => {
+      expect(canSearchPrivate({ kind: 'private' }, 'ws-1', new Set())).toBe(false)
+      expect(canSearchPrivate({ kind: 'private' }, 'ws-2', unlocked)).toBe(false)
+      expect(canSearchPrivate({ kind: 'private' }, undefined, unlocked)).toBe(false)
+    })
+    it('is false outside the Private list even when unlocked', () => {
+      expect(canSearchPrivate({ kind: 'allSessions' }, 'ws-1', unlocked)).toBe(false)
+      expect(canSearchPrivate({ kind: 'state', stateId: 'todo' }, 'ws-1', unlocked)).toBe(false)
+      expect(canSearchPrivate(undefined, 'ws-1', unlocked)).toBe(false)
+    })
+  })
+
+  describe('groupSearchResults', () => {
+    it('All Sessions without filters (hasActiveFilters false): no private session', () => {
+      const out = groupSearchResults(results, { currentFilter: { kind: 'allSessions' }, isSearchMode: true, includePrivate: false })
+      expect(ids(out.matchingFilterItems)).toEqual(['regular', 'regular-done'])
+      expect(out.otherResultItems).toEqual([])
+    })
+
+    it('no filter at all (hasActiveFilters false): no private session', () => {
+      const out = groupSearchResults(results, { currentFilter: undefined, isSearchMode: true, includePrivate: false })
+      expect(ids(out.matchingFilterItems)).toEqual(['regular', 'regular-done'])
+      expect(out.otherResultItems).toEqual([])
+    })
+
+    it('status filter (hasActiveFilters true): private sessions are in neither group', () => {
+      const out = groupSearchResults(results, {
+        currentFilter: { kind: 'allSessions' },
+        statusFilter: new Map([['todo', 'include' as const]]),
+        isSearchMode: true,
+        includePrivate: false,
+      })
+      expect(ids(out.matchingFilterItems)).toEqual(['regular'])
+      expect(ids(out.otherResultItems)).toEqual(['regular-done'])
+    })
+
+    it('label filter and a status view (hasActiveFilters true): private sessions are not "other results"', () => {
+      const out = groupSearchResults(results, {
+        currentFilter: { kind: 'state', stateId: 'done' },
+        labelFilterMap: new Map([['x', 'exclude' as const]]),
+        isSearchMode: true,
+        includePrivate: false,
+      })
+      expect(ids(out.matchingFilterItems)).toEqual(['regular-done'])
+      expect(ids(out.otherResultItems)).toEqual(['regular'])
+    })
+
+    it('a locked Private list (includePrivate false) finds nothing private', () => {
+      const out = groupSearchResults(results, { currentFilter: { kind: 'private' }, isSearchMode: true, includePrivate: false })
+      expect([...ids(out.matchingFilterItems), ...ids(out.otherResultItems)]).not.toContain('secret')
+      expect([...ids(out.matchingFilterItems), ...ids(out.otherResultItems)]).not.toContain('secret-done')
+    })
+
+    it('the unlocked Private list still finds private sessions', () => {
+      const out = groupSearchResults(results, { currentFilter: { kind: 'private' }, isSearchMode: true, includePrivate: true })
+      expect(ids(out.matchingFilterItems)).toEqual(['secret', 'secret-done'])
+      expect(ids(out.otherResultItems)).toEqual(['regular', 'regular-done'])
+    })
+
+    it('counts the search limit without private sessions', () => {
+      const many = Array.from({ length: 101 }, (_, i) => makeSession(`p${i}`, { isPrivate: true }))
+      const out = groupSearchResults([regular, ...many], { currentFilter: { kind: 'allSessions' }, isSearchMode: true, includePrivate: false })
+      expect(out.exceededSearchLimit).toBe(false)
+      expect(ids(out.matchingFilterItems)).toEqual(['regular'])
+    })
+  })
+
+  describe('hasActiveSearchFilters', () => {
+    it('is false for All Sessions without status or label filters', () => {
+      expect(hasActiveSearchFilters({ kind: 'allSessions' })).toBe(false)
+      expect(hasActiveSearchFilters(undefined, new Map(), new Map())).toBe(false)
+    })
+    it('is true for other views or any status/label filter', () => {
+      expect(hasActiveSearchFilters({ kind: 'flagged' })).toBe(true)
+      expect(hasActiveSearchFilters({ kind: 'allSessions' }, new Map([['todo', 'include' as const]]))).toBe(true)
+      expect(hasActiveSearchFilters({ kind: 'allSessions' }, undefined, new Map([['x', 'include' as const]]))).toBe(true)
+    })
+  })
+
+  describe('fetchContentSearchResults', () => {
+    const serverResults = [
+      { sessionId: 'regular', sessionName: 'r', matchCount: 2, matches: [{ snippet: 'hit' }] },
+      { sessionId: 'secret', sessionName: 's', matchCount: 5, matches: [{ snippet: 'secret hit' }] },
+    ] as unknown as SessionSearchResult[]
+
+    function fakeApi() {
+      const calls: unknown[][] = []
+      return {
+        calls,
+        api: {
+          searchSessionContent: async (...args: unknown[]) => {
+            calls.push(args)
+            return serverResults
+          },
+        } as unknown as Parameters<typeof fetchContentSearchResults>[0],
+      }
+    }
+    const isPrivateId = (id: string) => id === 'secret'
+
+    it('asks the server to leave private sessions out, and drops any it returns', async () => {
+      const { api, calls } = fakeApi()
+      const map = await fetchContentSearchResults(api, 'ws-1', 'hit', 'sid', false, isPrivateId)
+      expect(calls).toEqual([['ws-1', 'hit', 'sid', { includePrivate: false }]])
+      expect([...map.keys()]).toEqual(['regular'])
+    })
+
+    it('sends includePrivate: true only when searching the unlocked Private list', async () => {
+      const { api, calls } = fakeApi()
+      const includePrivate = canSearchPrivate({ kind: 'private' }, 'ws-1', new Set(['ws-1']))
+      const map = await fetchContentSearchResults(api, 'ws-1', 'hit', 'sid', includePrivate, isPrivateId)
+      expect(calls).toEqual([['ws-1', 'hit', 'sid', { includePrivate: true }]])
+      expect(map.get('secret')).toEqual({ matchCount: 5, snippet: 'secret hit' })
+    })
+
+    it('sends includePrivate: false from All Sessions even when Private is unlocked', async () => {
+      const { api, calls } = fakeApi()
+      const includePrivate = canSearchPrivate({ kind: 'allSessions' }, 'ws-1', new Set(['ws-1']))
+      await fetchContentSearchResults(api, 'ws-1', 'hit', 'sid', includePrivate, isPrivateId)
+      expect(calls[0]?.[3]).toEqual({ includePrivate: false })
+    })
   })
 })

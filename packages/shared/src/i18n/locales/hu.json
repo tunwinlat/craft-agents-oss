@@ -1136,6 +1136,7 @@
   "session.noSessionsYet": "Még nincsenek munkamenetek",
   "session.noSessionsYetDesc": "Az ügynökkel folytatott munkamenetek itt jelennek meg. Kezdj egyet az induláshoz.",
   "session.otherConversations": "Egyéb beszélgetések",
+  "session.privateTitle": "Privát munkamenet",
   "session.readGroup": "Olvasott ({{count}})",
   "session.renameSession": "Munkamenet átnevezése",
   "session.results": "{{count}} találat",

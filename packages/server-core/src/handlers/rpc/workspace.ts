@@ -7,6 +7,7 @@ import { perf } from '@craft-agent/shared/utils'
 import { pushTyped, type RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
 import { isValidWorkspaceRootPath } from '../../utils/path-validation'
+import { assertPathReadable, privateUnlocks as defaultPrivateUnlocks } from '../../sessions/private-access'
 
 export const CORE_HANDLED_CHANNELS = [
   RPC_CHANNELS.workspaces.GET,
@@ -147,7 +148,7 @@ export function registerWorkspaceCoreHandlers(server: RpcServer, deps: HandlerDe
   // ============================================================
 
   // Generic workspace image loading (for source icons, status icons, etc.)
-  server.handle(RPC_CHANNELS.workspace.READ_IMAGE, async (_ctx, workspaceId: string, relativePath: string) => {
+  server.handle(RPC_CHANNELS.workspace.READ_IMAGE, async (ctx, workspaceId: string, relativePath: string) => {
     const workspace = getWorkspaceByNameOrId(workspaceId)
     if (!workspace) throw new Error('Workspace not found')
 
@@ -175,6 +176,8 @@ export function registerWorkspaceCoreHandlers(server: RpcServer, deps: HandlerDe
     if (!absolutePath.startsWith(workspace.rootPath)) {
       throw new Error('Invalid path: outside workspace directory')
     }
+    // Images inside a private session's folder need Private unlocked on this connection
+    await assertPathReadable(ctx, absolutePath, deps.sessionManager, deps.privateUnlocks ?? defaultPrivateUnlocks)
 
     if (!existsSync(absolutePath)) {
       return null  // Missing optional files - silent fallback to default icons

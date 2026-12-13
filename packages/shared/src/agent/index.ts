@@ -53,6 +53,7 @@ export {
   isAutonomousPermissionMode,
   isPermissionMode,
   clampPermissionMode,
+  resolveDelegationPermissionMode,
   type PermissionMode,
   getModeState,
   hydratePreviousPermissionMode,

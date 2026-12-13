@@ -76,6 +76,7 @@ import { getSessionToolProxyDefs, SESSION_TOOL_NAMES } from './backend/pi/sessio
 import {
   SESSION_BACKEND_TOOL_NAMES,
   SESSION_TOOL_REGISTRY,
+  parseSessionToolArgs,
   type ToolResult as SessionToolResult,
 } from '@craft-agent/session-tools-core';
 import { createClaudeContext, type SessionToolContext } from './claude-context.ts';
@@ -1712,8 +1713,13 @@ export class PiAgent extends BaseAgent {
         };
       }
 
+      // Provider-side JSON-schema enums are advisory; enforce the Zod schema here as the
+      // Claude SDK path does (e.g. team permissionMode aliases, #12).
+      const validated = parseSessionToolArgs(def, args);
+      if (!validated.ok) return { content: validated.error, isError: true };
+
       const ctx = this.getSessionToolContext();
-      const result: SessionToolResult = await def.handler(ctx, args);
+      const result: SessionToolResult = await def.handler(ctx, validated.args);
 
       // Convert ToolResult to subprocess response format
       const text = result.content.map(c => c.text).join('\n');

@@ -12,6 +12,15 @@ import { atom } from 'jotai'
 import type { Getter, Setter } from 'jotai/vanilla'
 import { atomFamily } from 'jotai-family'
 import type { Session, Message } from '../../shared/types'
+import {
+  isPrivateLockedError,
+  isPrivateUnlockedFor,
+  isRedactedPrivateSession,
+  mergePrivateSessionContent,
+  privateUnlockedWorkspacesAtom,
+  redactPrivateSession,
+  withoutWorkspaces,
+} from './private-sessions'
 
 /**
  * Session metadata for list display (lightweight, no messages)
@@ -79,6 +88,11 @@ export interface SessionMeta {
   archivedAt?: number
   /** In the workspace's Private list (hidden elsewhere; opened with the workspace PIN) */
   isPrivate?: boolean
+  /**
+   * A private session without its name and preview: sent so by the server while Private is locked
+   * for this connection, or redacted here on relock. Shown as "Private session" (#14).
+   */
+  privateLocked?: boolean
   /** Agent Teams: the profile this session acts as (team lead or member) */
   team?: import('@craft-agent/shared/teams/types').SessionTeamBinding
   /** Agent Teams: set on a session started by another one through the team tools */
@@ -370,7 +384,8 @@ export const refreshSessionsMetadataAtom = atom(
     set,
     payload: { sessions: Session[]; loadedSessionIds: Set<string>; removeMissing?: boolean }
   ): Map<string, SessionMeta> => {
-    const { sessions, loadedSessionIds, removeMissing = true } = payload
+    const { loadedSessionIds, removeMissing = true } = payload
+    let { sessions } = payload
 
     // Remove stale sessions only for authoritative refreshes. Stale reconnect
     // recovery can receive a transient partial list immediately after sleep/wake;
@@ -386,6 +401,17 @@ export const refreshSessionsMetadataAtom = atom(
         }
       }
     }
+
+    // Private sessions (#14): a redacted copy never replaces a name this window already has, and
+    // a real copy for a workspace that is locked here (a refresh that was in flight when Private
+    // was locked again) is redacted before it is stored.
+    const privateUnlocked = get(privateUnlockedWorkspacesAtom)
+    const metaBefore = get(sessionMetaMapAtom)
+    sessions = sessions.map(session => {
+      if (session.isPrivate !== true) return session
+      if (!isPrivateUnlockedFor(privateUnlocked, session.workspaceId)) return redactPrivateSession(session)
+      return mergePrivateSessionContent(session, get(sessionAtomFamily(session.id)) ?? metaBefore.get(session.id))
+    })
 
     // Update each session atom, preserving messages for loaded sessions
     const unloadedIds: string[] = []
@@ -429,6 +455,93 @@ export const refreshSessionsMetadataAtom = atom(
     set(sessionIdsAtom, nextIds)
 
     return nextMetaMap
+  }
+)
+
+// ---------------------------------------------------------------------------
+// Private sessions and the server-side lock (#14)
+// ---------------------------------------------------------------------------
+
+/**
+ * The server refused a private session because Private is locked for this connection (the unlock
+ * expired, or was never made on this connection). Locks the session's workspace in this window too,
+ * so the UI shows the locked view / PIN prompt instead of an error, and marks the session private in
+ * case this window hadn't heard it was moved into Private.
+ */
+export const markSessionPrivateLockedAtom = atom(
+  null,
+  (get, set, sessionId: string) => {
+    const meta = get(sessionMetaMapAtom).get(sessionId)
+    if (!meta) return
+    if (meta.isPrivate !== true) {
+      const next = new Map(get(sessionMetaMapAtom))
+      next.set(sessionId, { ...meta, isPrivate: true })
+      set(sessionMetaMapAtom, next)
+    }
+    set(privateUnlockedWorkspacesAtom, prev => withoutWorkspaces(prev, [meta.workspaceId]))
+  }
+)
+
+/**
+ * Private was locked again in this window: drop the name, preview and loaded messages of every
+ * private session whose workspace is not unlocked, so they don't stay in memory (readable from
+ * devtools) while locked. Sessions that are still running keep their messages, because streaming
+ * appends to them; their name and preview go all the same. Opening one again needs the PIN, and
+ * the unlock refetches them.
+ */
+export const redactLockedPrivateSessionsAtom = atom(
+  null,
+  (get, set) => {
+    const unlocked = get(privateUnlockedWorkspacesAtom)
+    const metaMap = get(sessionMetaMapAtom)
+    let nextMetaMap: Map<string, SessionMeta> | null = null
+    let nextLoaded: Set<string> | null = null
+
+    for (const meta of metaMap.values()) {
+      if (meta.isPrivate !== true || isPrivateUnlockedFor(unlocked, meta.workspaceId)) continue
+
+      if (!isRedactedPrivateSession(meta) || meta.name !== undefined || meta.preview !== undefined) {
+        nextMetaMap ??= new Map(metaMap)
+        nextMetaMap.set(meta.id, redactPrivateSession(meta))
+      }
+
+      const session = get(sessionAtomFamily(meta.id))
+      if (session) {
+        const keepMessages = session.isProcessing === true
+        set(sessionAtomFamily(meta.id), {
+          ...redactPrivateSession(session),
+          messages: keepMessages ? session.messages : [],
+        })
+        if (!keepMessages && get(loadedSessionsAtom).has(meta.id)) {
+          nextLoaded ??= new Set(get(loadedSessionsAtom))
+          nextLoaded.delete(meta.id)
+        }
+      }
+    }
+
+    if (nextMetaMap) set(sessionMetaMapAtom, nextMetaMap)
+    if (nextLoaded) set(loadedSessionsAtom, nextLoaded)
+  }
+)
+
+/**
+ * After the PIN is accepted: fetch the session list again so private sessions get their real name
+ * and preview (a locked connection only received redacted copies). Only private sessions are
+ * upserted; nothing is removed. Returns false when the server still sent redacted copies or the
+ * workspace was locked again before the answer arrived.
+ */
+export const refreshPrivateSessionsAfterUnlockAtom = atom(
+  null,
+  async (get, set, workspaceId: string): Promise<boolean> => {
+    const sessions = await window.electronAPI.getSessions()
+    if (!get(privateUnlockedWorkspacesAtom).has(workspaceId)) return false
+    const privateSessions = sessions.filter(session => session.isPrivate === true)
+    set(refreshSessionsMetadataAtom, {
+      sessions: privateSessions,
+      loadedSessionIds: get(loadedSessionsAtom),
+      removeMissing: false,
+    })
+    return !privateSessions.some(isRedactedPrivateSession)
   }
 )
 
@@ -612,7 +725,14 @@ async function loadSessionMessages(
   // Create the loading promise with all the fetch and update logic
   const loadPromise = (async (): Promise<Session | null> => {
     // Fetch messages from main process
-    const loadedSession = await window.electronAPI.getSessionMessages(sessionId)
+    let loadedSession: Session | null
+    try {
+      loadedSession = await window.electronAPI.getSessionMessages(sessionId)
+    } catch (error) {
+      // The server has Private locked for this connection: show the locked view (#14)
+      if (isPrivateLockedError(error)) set(markSessionPrivateLockedAtom, sessionId)
+      throw error
+    }
     if (!loadedSession) {
       return get(sessionAtomFamily(sessionId))
     }
@@ -646,6 +766,11 @@ async function loadSessionMessages(
               : loadedSession.messages,
           tokenUsage: loadedSession.tokenUsage ?? existingSession.tokenUsage,
           sessionFolderPath: loadedSession.sessionFolderPath ?? existingSession.sessionFolderPath,
+          // The server sent the full session, so this connection is unlocked: replace a redacted
+          // copy's missing name and preview (#14)
+          ...(isRedactedPrivateSession(existingSession) && !isRedactedPrivateSession(loadedSession)
+            ? { name: loadedSession.name, preview: loadedSession.preview, privateLocked: undefined }
+            : {}),
         }
       : loadedSession
     set(sessionAtomFamily(sessionId), mergedSession)
@@ -653,6 +778,13 @@ async function loadSessionMessages(
     // Update only lastFinalMessageId in metadata (now computable from loaded messages).
     // Don't replace the full meta entry — other fields are maintained through
     // optimistic updates and IPC events, and may be ahead of disk state.
+    const existingMetaForPrivate = get(sessionMetaMapAtom).get(sessionId)
+    if (existingMetaForPrivate && isRedactedPrivateSession(existingMetaForPrivate) && !isRedactedPrivateSession(loadedSession)) {
+      const newMetaMap = new Map(get(sessionMetaMapAtom))
+      newMetaMap.set(sessionId, { ...existingMetaForPrivate, name: loadedSession.name, preview: loadedSession.preview, privateLocked: undefined })
+      set(sessionMetaMapAtom, newMetaMap)
+    }
+
     const lastFinalMessageId = findLastFinalMessageId(loadedSession.messages)
     if (lastFinalMessageId) {
       const metaMap = get(sessionMetaMapAtom)

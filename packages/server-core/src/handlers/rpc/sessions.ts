@@ -1,6 +1,6 @@
 import { readFile, writeFile, stat } from 'fs/promises'
 import { join } from 'path'
-import { RPC_CHANNELS, type FileAttachment, type SendMessageOptions, type SessionEvent } from '@craft-agent/shared/protocol'
+import { RPC_CHANNELS, type FileAttachment, type SendMessageOptions, type SessionEvent, type SessionSearchOptions } from '@craft-agent/shared/protocol'
 import type { StoredAttachment } from '@craft-agent/core/types'
 import { getWorkspaceByNameOrId } from '@craft-agent/shared/config'
 import { perf } from '@craft-agent/shared/utils'
@@ -12,6 +12,13 @@ import { pushTyped, type RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
 import { setTransferableHandler } from './transfer'
 import { projectMoveDestination, projectMoveSelection, projectRestoreStates } from '../../sessions/project-move'
+import {
+  assertCanSeeSession,
+  canSeeSession,
+  privateUnlocks as defaultPrivateUnlocks,
+  sessionForViewer,
+  sessionsLoaded,
+} from '../../sessions/private-access'
 
 interface ClientSessionWatchState {
   watcher: import('fs').FSWatcher
@@ -138,9 +145,38 @@ export const HANDLED_CHANNELS = [
   RPC_CHANNELS.sessions.IMPORT_REMOTE_TRANSFER,
 ] as const
 
+/**
+ * Session commands a connection may run on a private session while Private is locked for it: list
+ * mechanics that neither read nor send the session's content. Everything else is refused with
+ * PRIVATE_LOCKED (deny by default, so a new command is guarded until it is listed here).
+ */
+const COMMANDS_ALLOWED_WHILE_PRIVATE_LOCKED: ReadonlySet<string> = new Set([
+  'flag', 'unflag', 'archive', 'unarchive', 'setSessionStatus', 'markRead', 'markUnread',
+  'setActiveViewing', 'setLabels', 'setProjectId', 'restoreProjectIds', 'setKanbanColumn',
+  // Revoking a share only takes content off the viewer
+  'revokeShare',
+])
+
 export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): void {
   const { sessionManager, platform } = deps
   const log = platform.logger
+  const privateUnlocks = deps.privateUnlocks ?? defaultPrivateUnlocks
+  /** PRIVATE_LOCKED unless this connection may see the session (no-op for a non-private or unknown one). */
+  const guardSession = (ctx: { clientId: string }, sessionId: string) =>
+    assertCanSeeSession(ctx, sessionManager.getSessionSnapshot(sessionId), privateUnlocks)
+  /**
+   * Move a session made from a private one (branch, continuation) into Private. If that fails the
+   * copy is deleted rather than left readable outside the PIN.
+   */
+  const keepInPrivate = async (newSessionId: string) => {
+    try {
+      await sessionManager.setSessionPrivate(newSessionId, true)
+    } catch (error) {
+      log.error(`Could not keep session ${newSessionId} in Private; deleting it`, error)
+      await sessionManager.deleteSession(newSessionId).catch(() => {})
+      throw error
+    }
+  }
 
   // Get all sessions for the calling window's workspace
   // Waits for initialization to complete so sessions are never returned empty during startup
@@ -155,7 +191,9 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
       ? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId)
       : undefined
     const workspaceId = ctx.workspaceId ?? windowWorkspaceId
+    // Private sessions this connection hasn't unlocked come back redacted (privateLocked: true)
     const sessions = sessionManager.getSessions(workspaceId ?? undefined)
+      .map(session => sessionForViewer(ctx, session, privateUnlocks))
     end()
 
     log.info('[sessions:get] result', {
@@ -181,8 +219,9 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
     return sessionManager.getUnreadSummary()
   })
 
-  server.handle(RPC_CHANNELS.sessions.GET_PROVIDER_USAGE, async (_ctx, sessionId: string) => {
+  server.handle(RPC_CHANNELS.sessions.GET_PROVIDER_USAGE, async (ctx, sessionId: string) => {
     if (typeof sessionId !== 'string' || !sessionId) return null
+    guardSession(ctx, sessionId)
     return sessionManager.getProviderUsage(sessionId)
   })
 
@@ -191,7 +230,8 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
   })
 
   // Get a single session with messages (for lazy loading)
-  server.handle(RPC_CHANNELS.sessions.GET_MESSAGES, async (_ctx, sessionId: string) => {
+  server.handle(RPC_CHANNELS.sessions.GET_MESSAGES, async (ctx, sessionId: string) => {
+    guardSession(ctx, sessionId)
     const end = perf.start('rpc.getSessionMessages')
     const session = await sessionManager.getSession(sessionId)
     end()
@@ -199,19 +239,29 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
   })
 
   // One session's metadata without its messages (cheap, unlike GET_MESSAGES); null for an unknown id
-  server.handle(RPC_CHANNELS.sessions.GET_METADATA, async (_ctx, sessionId: string) => {
+  server.handle(RPC_CHANNELS.sessions.GET_METADATA, async (ctx, sessionId: string) => {
     try {
       await sessionManager.waitForSessionsLoaded()
     } catch (error) {
       log.error('GET_METADATA continuing after initialization failure:', error)
     }
-    return sessionManager.getSessionSnapshot(sessionId)
+    return sessionForViewer(ctx, sessionManager.getSessionSnapshot(sessionId), privateUnlocks)
   })
 
   // Create a new session
   server.handle(RPC_CHANNELS.sessions.CREATE, async (ctx, workspaceId: string, options?: import('@craft-agent/shared/protocol').CreateSessionOptions) => {
     const end = perf.start('rpc.createSession', { workspaceId })
-    const session = await sessionManager.createSession(workspaceId, options, { emitCreatedEvent: false })
+    // A branch copies its source's messages: branching a private session needs it unlocked, and
+    // the branch stays in Private (otherwise it would be a readable copy outside the PIN)
+    const branchSource = typeof options?.branchFromSessionId === 'string' && options.branchFromSessionId
+      ? sessionManager.getSessionSnapshot(options.branchFromSessionId)
+      : null
+    assertCanSeeSession(ctx, branchSource, privateUnlocks)
+    let session = await sessionManager.createSession(workspaceId, options, { emitCreatedEvent: false })
+    if (branchSource?.isPrivate === true) {
+      await keepInPrivate(session.id)
+      session = { ...session, isPrivate: true }
+    }
     // The caller adds the session from this return value (App.tsx handleCreateSession), so it skips
     // the announcement and its hydrate round-trip; every other client of the workspace (another
     // window, Crafty, another device on this server) needs it to list the session.
@@ -240,7 +290,9 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
   })
 
   // Delete a session
-  server.handle(RPC_CHANNELS.sessions.DELETE, async (_ctx, sessionId: string) => {
+  server.handle(RPC_CHANNELS.sessions.DELETE, async (ctx, sessionId: string) => {
+    // A locked connection can't delete a private session it can't see (#14)
+    guardSession(ctx, sessionId)
     return sessionManager.deleteSession(sessionId)
   })
 
@@ -259,6 +311,8 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
   //     event stream as today.
   // attachments: FileAttachment[] for Claude (has content), storedAttachments: StoredAttachment[] for persistence (has thumbnailBase64)
   server.handle(RPC_CHANNELS.sessions.SEND_MESSAGE, async (ctx, sessionId: string, message: string, attachments?: FileAttachment[], storedAttachments?: StoredAttachment[], options?: SendMessageOptions) => {
+    // Refused before anything is persisted or admitted
+    guardSession(ctx, sessionId)
     // Capture the caller's clientId for error routing
     const callerClientId = ctx.clientId
 
@@ -311,7 +365,8 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
 
   // Background tasks: what one has written so far (the task chip's card), and stopping one.
   // `sessions:killShell` is the older name of the stop channel (shells only).
-  server.handle(RPC_CHANNELS.sessions.GET_BACKGROUND_TASK_OUTPUT, async (_ctx, sessionId: string, taskId: string, kind?: 'agent' | 'shell' | 'workflow') => {
+  server.handle(RPC_CHANNELS.sessions.GET_BACKGROUND_TASK_OUTPUT, async (ctx, sessionId: string, taskId: string, kind?: 'agent' | 'shell' | 'workflow') => {
+    guardSession(ctx, sessionId)
     return sessionManager.getBackgroundTaskOutput(sessionId, taskId, kind)
   })
   server.handle(RPC_CHANNELS.sessions.STOP_BACKGROUND_TASK, async (_ctx, sessionId: string, taskId: string) => {
@@ -323,13 +378,15 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
 
   // Respond to a permission request (bash command approval)
   // Returns true if the response was delivered, false if agent/session is gone
-  server.handle(RPC_CHANNELS.sessions.RESPOND_TO_PERMISSION, async (_ctx, sessionId: string, requestId: string, allowed: boolean, alwaysAllow: boolean) => {
+  server.handle(RPC_CHANNELS.sessions.RESPOND_TO_PERMISSION, async (ctx, sessionId: string, requestId: string, allowed: boolean, alwaysAllow: boolean) => {
+    guardSession(ctx, sessionId)
     return sessionManager.respondToPermission(sessionId, requestId, allowed, alwaysAllow)
   })
 
   // Respond to a credential request (secure auth input)
   // Returns true if the response was delivered, false if agent/session is gone
-  server.handle(RPC_CHANNELS.sessions.RESPOND_TO_CREDENTIAL, async (_ctx, sessionId: string, requestId: string, response: import('@craft-agent/shared/protocol').CredentialResponse) => {
+  server.handle(RPC_CHANNELS.sessions.RESPOND_TO_CREDENTIAL, async (ctx, sessionId: string, requestId: string, response: import('@craft-agent/shared/protocol').CredentialResponse) => {
+    guardSession(ctx, sessionId)
     return sessionManager.respondToCredential(sessionId, requestId, response)
   })
 
@@ -339,10 +396,14 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
 
   // Session commands - consolidated handler for session operations
   server.handle(RPC_CHANNELS.sessions.COMMAND, async (
-    _ctx,
+    ctx,
     sessionId: string,
     command: import('@craft-agent/shared/protocol').SessionCommand
   ) => {
+    // A locked connection may only run list mechanics on a private session. Moving one out of
+    // Private (setPrivate false), sharing it, reading its plan/files or changing how it runs all
+    // need this connection to have unlocked Private for the session's workspace.
+    if (!COMMANDS_ALLOWED_WHILE_PRIVATE_LOCKED.has(command?.type)) guardSession(ctx, sessionId)
     switch (command.type) {
       case 'flag':
         return sessionManager.flagSession(sessionId)
@@ -389,8 +450,12 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
           throw new Error(`Invalid coding mode value: ${String(command.enabled)}. Expected a boolean`)
         }
         return sessionManager.setSessionCodingMode(sessionId, command.enabled)
-      case 'continueInNewSession':
-        return sessionManager.continueSessionInNewSession(sessionId, command.codingMode === true)
+      case 'continueInNewSession': {
+        // The continuation gets a summary of this conversation: a private session's stays in Private
+        const result = await sessionManager.continueSessionInNewSession(sessionId, command.codingMode === true)
+        if (sessionManager.getSessionSnapshot(sessionId)?.isPrivate === true) await keepInPrivate(result.sessionId)
+        return result
+      }
       case 'updateWorkingDirectory':
         return sessionManager.updateWorkingDirectory(sessionId, command.dir)
       case 'setSources':
@@ -455,9 +520,10 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
 
   // Get pending plan execution state (for reload recovery)
   server.handle(RPC_CHANNELS.sessions.GET_PENDING_PLAN_EXECUTION, async (
-    _ctx,
+    ctx,
     sessionId: string
   ) => {
+    guardSession(ctx, sessionId)
     return sessionManager.getPendingPlanExecution(sessionId)
   })
 
@@ -474,7 +540,10 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
   // ============================================================
 
   // Search session content using ripgrep
-  server.handle(RPC_CHANNELS.sessions.SEARCH_CONTENT, async (_ctx, workspaceId: string, query: string, searchId?: string) => {
+  // Private sessions are searched only when the caller asks for them (options.includePrivate, the
+  // unlocked Private list) AND this connection has Private unlocked for the workspace. Otherwise
+  // their folders are excluded from the ripgrep run itself, not just filtered from the results.
+  server.handle(RPC_CHANNELS.sessions.SEARCH_CONTENT, async (ctx, workspaceId: string, query: string, searchId?: string, options?: SessionSearchOptions) => {
     const id = searchId || Date.now().toString(36)
     log.info('[search]','ipc:request', { searchId: id, query })
 
@@ -490,19 +559,37 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
     const sessionsDir = getWorkspaceSessionsPath(workspace.rootPath)
     log.debug(`SEARCH_SESSIONS: Searching "${query}" in ${sessionsDir}`)
 
+    // Which sessions are private is only known once the session map is loaded: wait for it, and
+    // don't search at all if it couldn't load (every private folder would be scanned)
+    if (!(await sessionsLoaded(sessionManager))) {
+      log.warn('[search]', 'sessions not loaded; refusing content search', { searchId: id })
+      return []
+    }
+    const workspaceSessions = sessionManager.getSessions(workspace.id)
+    const includePrivate = options?.includePrivate === true && privateUnlocks.isUnlocked(ctx.clientId, workspace.id)
+    if (includePrivate) privateUnlocks.touch(ctx.clientId, workspace.id)
+    const excludeSessionIds = includePrivate
+      ? []
+      : workspaceSessions.filter(s => s.isPrivate === true).map(s => s.id)
+
     const results = await searchSessions(query, sessionsDir, {
       timeout: 5000,
       maxMatchesPerSession: 3,
       maxSessions: 50,
       searchId: id,
+      excludeSessionIds,
     })
 
-    // Filter out hidden sessions (e.g., mini edit sessions)
-    const allSessions = await sessionManager.getSessions()
+    // Filter out hidden sessions (e.g., mini edit sessions) and, again, any private session this
+    // connection can't see (one moved into Private while ripgrep ran)
+    const allSessions = sessionManager.getSessions()
     const hiddenSessionIds = new Set(
       allSessions.filter(s => s.hidden).map(s => s.id)
     )
-    const filteredResults = results.filter(r => !hiddenSessionIds.has(r.sessionId))
+    const lockedPrivateIds = new Set(
+      allSessions.filter(s => s.isPrivate === true && (!includePrivate || !canSeeSession(ctx, s, privateUnlocks))).map(s => s.id)
+    )
+    const filteredResults = results.filter(r => !hiddenSessionIds.has(r.sessionId) && !lockedPrivateIds.has(r.sessionId))
 
     log.info('[search]','ipc:response', { searchId: id, resultCount: filteredResults.length, totalFound: results.length })
     return filteredResults
@@ -513,7 +600,8 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
   // ============================================================
 
   // Get files in session directory (recursive tree structure)
-  server.handle(RPC_CHANNELS.sessions.GET_FILES, async (_ctx, sessionId: string) => {
+  server.handle(RPC_CHANNELS.sessions.GET_FILES, async (ctx, sessionId: string) => {
+    guardSession(ctx, sessionId)
     const sessionPath = sessionManager.getSessionPath(sessionId)
     if (!sessionPath) return []
 
@@ -528,6 +616,7 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
   // Start watching a session directory for file changes (per client)
   server.handle(RPC_CHANNELS.sessions.WATCH_FILES, async (ctx, sessionId: string) => {
     const clientId = ctx.clientId
+    guardSession(ctx, sessionId)
     cleanupSessionFileWatchForClient(clientId)
 
     const sessionPath = sessionManager.getSessionPath(sessionId)
@@ -570,7 +659,8 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
   })
 
   // Get session notes (reads notes.md from session directory)
-  server.handle(RPC_CHANNELS.sessions.GET_NOTES, async (_ctx, sessionId: string) => {
+  server.handle(RPC_CHANNELS.sessions.GET_NOTES, async (ctx, sessionId: string) => {
+    guardSession(ctx, sessionId)
     const sessionPath = sessionManager.getSessionPath(sessionId)
     if (!sessionPath) return ''
 
@@ -585,7 +675,8 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
   })
 
   // Set session notes (writes to notes.md in session directory)
-  server.handle(RPC_CHANNELS.sessions.SET_NOTES, async (_ctx, sessionId: string, content: string) => {
+  server.handle(RPC_CHANNELS.sessions.SET_NOTES, async (ctx, sessionId: string, content: string) => {
+    guardSession(ctx, sessionId)
     const sessionPath = sessionManager.getSessionPath(sessionId)
     if (!sessionPath) {
       throw new Error(`Session not found: ${sessionId}`)
@@ -609,6 +700,7 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
     await sessionManager.waitForInit()
     const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
     if (!workspaceId) throw new Error('No workspace context')
+    guardSession(ctx, sessionId)
 
     const bundle = await sessionManager.exportSession(sessionId, workspaceId)
     if (!bundle) throw new Error(`Failed to export session ${sessionId}`)
@@ -634,6 +726,7 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
     await sessionManager.waitForInit()
     const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
     if (!workspaceId) throw new Error('No workspace context')
+    guardSession(ctx, sessionId)
 
     const payload = await sessionManager.exportRemoteSessionTransfer(sessionId, workspaceId)
     if (!payload) throw new Error(`Failed to export remote transfer for session ${sessionId}`)

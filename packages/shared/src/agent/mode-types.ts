@@ -86,6 +86,36 @@ export function clampPermissionMode(requested: PermissionMode | undefined, ceili
 }
 
 /**
+ * Permission mode for a session started by a team tool (`assign_team`, `delegate_to_member`,
+ * `handover_to_team`) on behalf of a session in `callerMode`.
+ *
+ * The caller's mode is the ceiling. The one exception is an Ask-mode caller requesting a looser
+ * mode: the pre-tool-use gate asked the user to approve that. The exception applies only when
+ * `raw` is exactly an internal mode key (`guarded`, `allow-all`, as the tool schema allows):
+ * an alias, other casing or whitespace is clamped like any other request, so a spelling the
+ * gate might not have recognised can never start a looser session (#12).
+ */
+export function resolveDelegationPermissionMode(
+  callerMode: PermissionMode,
+  raw: unknown,
+): { mode: PermissionMode; note?: string } {
+  if (raw === undefined || raw === null || raw === '') return { mode: callerMode };
+  if (callerMode === 'ask' && isPermissionMode(raw)) return { mode: raw };
+  const requested = typeof raw === 'string' ? parsePermissionMode(raw) : null;
+  if (!requested) {
+    return { mode: callerMode, note: `Requested permission mode ${JSON.stringify(raw)} is not recognised; using ${callerMode} (yours).` };
+  }
+  const mode = clampPermissionMode(requested, callerMode);
+  if (mode === requested) return { mode };
+  return {
+    mode,
+    note: callerMode === 'ask'
+      ? `Requested permission mode ${JSON.stringify(raw)} was lowered to ${mode} (yours). Ask the user for a looser mode with exactly "guarded" or "allow-all".`
+      : `Requested permission mode ${requested} was lowered to ${mode} (yours). Only an Ask-mode session can ask the user for a looser one.`,
+  };
+}
+
+/**
  * Internal -> canonical mapping.
  */
 export const PERMISSION_MODE_TO_CANONICAL: Record<PermissionMode, PermissionModeCanonical> = {

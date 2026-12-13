@@ -27,7 +27,10 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
+import { useSetAtom } from 'jotai'
 import { navigate, routes } from '@/lib/navigate'
+import { isPrivateLockedError } from '@/atoms/private-sessions'
+import { markSessionPrivateLockedAtom } from '@/atoms/sessions'
 import { extractLabelId, toggleLabelInList } from '@craft-agent/shared/labels'
 import type { SessionMeta } from '@/atoms/sessions'
 
@@ -127,8 +130,20 @@ export function useSessionMenuActions({
     onLabelsChange(next)
   }, [onLabelsChange])
 
+  // The server refuses to share a private session while Private is locked for this connection
+  // (#14): lock it here too, so the locked view / PIN prompt shows, and report the failure
+  const markPrivateLocked = useSetAtom(markSessionPrivateLockedAtom)
+  const sendShareCommand = React.useCallback(async (type: 'shareToViewer' | 'updateShare') => {
+    try {
+      return await window.electronAPI.sessionCommand(sessionId, { type }) as { success: boolean; url?: string; error?: string } | undefined
+    } catch (error) {
+      if (isPrivateLockedError(error)) markPrivateLocked(sessionId)
+      return { success: false, error: error instanceof Error ? error.message : String(error) }
+    }
+  }, [sessionId, markPrivateLocked])
+
   const share = React.useCallback(async () => {
-    const result = await window.electronAPI.sessionCommand(sessionId, { type: 'shareToViewer' }) as { success: boolean; url?: string; error?: string } | undefined
+    const result = await sendShareCommand('shareToViewer')
     if (result?.success && result.url) {
       await navigator.clipboard.writeText(result.url)
       toast.success(t('toast.linkCopied'), {
@@ -141,7 +156,7 @@ export function useSessionMenuActions({
     } else {
       toast.error(t('toast.failedToShare'), { description: result?.error || t('toast.unknownError') })
     }
-  }, [sessionId, t])
+  }, [sendShareCommand, t])
 
   const showInFinder = React.useCallback(() => {
     window.electronAPI.sessionCommand(sessionId, { type: 'showInFinder' })
@@ -180,14 +195,14 @@ export function useSessionMenuActions({
   }, [sharedUrl, t])
 
   const updateShare = React.useCallback(async () => {
-    const result = await window.electronAPI.sessionCommand(sessionId, { type: 'updateShare' })
+    const result = await sendShareCommand('updateShare')
     if (result && 'success' in result && result.success) {
       toast.success(t('chat.shareUpdated'))
     } else {
       const errorMsg = result && 'error' in result ? result.error : undefined
       toast.error(t('chat.failedToUpdateShare'), { description: errorMsg })
     }
-  }, [sessionId, t])
+  }, [sendShareCommand, t])
 
   const revokeShare = React.useCallback(async () => {
     const result = await window.electronAPI.sessionCommand(sessionId, { type: 'revokeShare' })

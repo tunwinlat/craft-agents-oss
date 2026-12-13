@@ -8,6 +8,7 @@ import type { ServerStatus, ServerHealth } from '@craft-agent/core/types'
 import type { RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
 import type { ServerHandlerContext } from '../../bootstrap/headless-start'
+import { canSeeSession, privateUnlocks as defaultPrivateUnlocks } from '../../sessions/private-access'
 
 export const HANDLED_CHANNELS = [
   RPC_CHANNELS.server.GET_WORKSPACES,
@@ -110,8 +111,15 @@ export function registerServerHandlers(
   // Active Session Discovery
   // -----------------------------------------------------------------------
 
-  server.handle(RPC_CHANNELS.server.GET_ACTIVE_SESSIONS, async () => {
-    return sessionManager.getActiveSessionsInfo()
+  // A private session's title is left out for a connection that hasn't unlocked Private
+  server.handle(RPC_CHANNELS.server.GET_ACTIVE_SESSIONS, async (rpcCtx) => {
+    const privateUnlocks = deps.privateUnlocks ?? defaultPrivateUnlocks
+    return sessionManager.getActiveSessionsInfo().map(info => {
+      const session = sessionManager.getSessionSnapshot(info.sessionId)
+      if (!session || canSeeSession(rpcCtx, session, privateUnlocks)) return info
+      const { title: _title, ...rest } = info
+      return rest
+    })
   })
 
   // -----------------------------------------------------------------------

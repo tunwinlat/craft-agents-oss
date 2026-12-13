@@ -339,6 +339,8 @@ export {
   getSessionSafeBlockedToolNames,
   // JSON Schema converter
   getToolDefsAsJsonSchema,
+  // Argument validation for backends that call handlers directly (Pi, native Codex)
+  parseSessionToolArgs,
 } from './tool-defs.ts';
 
 export type {
