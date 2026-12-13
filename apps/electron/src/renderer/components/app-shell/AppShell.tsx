@@ -138,6 +138,7 @@ import { APP_EVENTS, AGENT_EVENTS, type AutomationFilterKind, AUTOMATION_TYPE_TO
 import { useAutomations } from "@/hooks/useAutomations"
 import { useProjects } from "@/hooks/useProjects"
 import { usePages } from "@/hooks/usePages"
+import { canSearchPrivate } from "@/hooks/useSessionSearch"
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog"
 import { PanelHeader } from "./PanelHeader"
 import { FabNewChat } from "./FabNewChat"
@@ -1219,6 +1220,12 @@ function AppShellContent({
   const privateSessionMetas = useMemo(
     () => (isPrivateUnlocked ? workspaceSessionMetas.filter(isPrivateSession) : []),
     [workspaceSessionMetas, isPrivateUnlocked],
+  )
+  // What search runs over: private sessions only from the unlocked Private list (#13)
+  const searchIncludesPrivate = canSearchPrivate(sessionFilter ?? undefined, activeWorkspaceId ?? undefined, privateUnlocked)
+  const searchableSessionMetas = useMemo(
+    () => (searchIncludesPrivate ? workspaceSessionMetas : workspaceSessionMetas.filter(s => !isPrivateSession(s))),
+    [workspaceSessionMetas, searchIncludesPrivate],
   )
 
   const refreshWorkspaceUnreadMap = useCallback(async () => {
@@ -2772,7 +2779,7 @@ function AppShellContent({
                 {/* Key on sidebarMode forces full remount when switching views, skipping animations */}
                 <SessionList
                   key={sessionFilter?.kind}
-                  items={searchActive ? workspaceSessionMetas : filteredSessionMetas}
+                  items={searchActive ? searchableSessionMetas : filteredSessionMetas}
                   onDelete={handleDeleteSession}
                   onFlag={onFlagSession}
                   onUnflag={onUnflagSession}
