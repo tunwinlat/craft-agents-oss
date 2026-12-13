@@ -645,8 +645,37 @@ export interface PreToolUseInput {
   keepSourceToolIntent?: boolean;
   /** RTK Bash-rewrite context (undefined when toggle is off or rtk binary missing) */
   rtkContext?: import('./rtk-rewrite.ts').RtkContext;
+  /**
+   * Set by the host (never from tool input) when a file write deletes or moves a file
+   * (Codex patches): Ask never remembers it, Guarded checks it inside the project too.
+   */
+  fileOperation?: FileOperation;
   /** Debug callback */
   onDebug?: (message: string) => void;
+}
+
+/** A file change that removes or relocates a file, beyond writing its content. */
+export type FileOperation =
+  | { kind: 'delete' }
+  /** The source side of a move: the file disappears from `file_path`. */
+  | { kind: 'move-from'; to: string }
+  /** The destination side of a move: `from` arrives at `file_path`. */
+  | { kind: 'move-to'; from: string };
+
+/** Prompt text for a delete or move of `path` (`undefined` for a plain write). */
+export function describeFileOperation(path: string, op: FileOperation | undefined): string | undefined {
+  if (!op) return undefined;
+  if (op.kind === 'delete') return `Delete: ${path}`;
+  if (op.kind === 'move-from') return `Move: ${path} → ${op.to}`;
+  return `Move: ${op.from} → ${path}`;
+}
+
+/**
+ * Whether the call removes a file from `file_path` (a delete, or the source of a move).
+ * Like `rm` and `mv`, these are never covered by "Always Allow": the user approves each one.
+ */
+export function removesFile(op: FileOperation | undefined): boolean {
+  return op?.kind === 'delete' || op?.kind === 'move-from';
 }
 
 /**
@@ -891,6 +920,7 @@ export function runPreToolUseChecks(ctx: PreToolUseInput): PreToolUseCheckResult
       permissionsContext,
       plansFolderPath,
       onDebug,
+      ctx.fileOperation,
     );
     if (promptInfo) {
       const adminWrappedInput =
@@ -1037,6 +1067,7 @@ export function shouldPromptInAskMode(
   permissionsContext: PermissionsContext,
   plansFolderPath?: string,
   onDebug?: (message: string) => void,
+  fileOperation?: FileOperation,
 ): PromptInfo | null {
 
   // --- Image/video generation: spends provider credits, so Ask mode asks first ---
@@ -1090,7 +1121,9 @@ export function shouldPromptInAskMode(
   if (FILE_WRITE_TOOLS.has(toolName)) {
     const filePath = (input.file_path as string) || (input.notebook_path as string) || 'unknown';
     // "Always Allow" covers writes into the same folder, never other paths (~/.ssh, ~/.zshrc).
-    const rememberKey = filePath !== 'unknown' ? getFileWriteRememberKey(filePath) : null;
+    // A delete or the source of a move has no key: a remembered write never covers it, and
+    // it is asked about every time, like `rm`/`mv` (DANGEROUS_COMMANDS).
+    const rememberKey = filePath !== 'unknown' && !removesFile(fileOperation) ? getFileWriteRememberKey(filePath) : null;
     if (rememberKey && permissionManager.isCommandWhitelisted(rememberKey)) {
       onDebug?.(`Auto-allowing "${toolName}" to "${filePath}" (folder previously approved)`);
       return null;
@@ -1107,7 +1140,7 @@ export function shouldPromptInAskMode(
     }
     return {
       promptType: 'file_write',
-      description: `${toolName}: ${filePath}`,
+      description: describeFileOperation(filePath, fileOperation) ?? `${toolName}: ${filePath}`,
       command: filePath,
       remember: rememberKey ? { kind: 'command', key: rememberKey } : undefined,
     };

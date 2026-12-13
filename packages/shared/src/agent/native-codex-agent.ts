@@ -62,7 +62,7 @@ import { createClaudeContext, type SessionToolContext } from './claude-context.t
 import { applyGuardedModeCheck, needsGuardedModeCheck } from './core/guarded-mode.ts';
 import { getProtectedReadPaths } from './core/protected-paths.ts';
 import type { PermissionRemember } from './core/permission-remember.ts';
-import { runPreToolUseChecks, type PreToolUseInput } from './core/pre-tool-use.ts';
+import { runPreToolUseChecks, type FileOperation, type PreToolUseInput } from './core/pre-tool-use.ts';
 import { getRtkPath } from './core/rtk-detector.ts';
 import type { RtkContext } from './core/rtk-rewrite.ts';
 import { LLM_QUERY_TIMEOUT_MS, type LLMQueryRequest, type LLMQueryResult } from './llm-tool.ts';
@@ -159,6 +159,8 @@ interface SteerInFlight {
 interface PendingPermission {
   resolve: (allowed: boolean) => void;
   remember?: PermissionRemember;
+  /** Collects an "Always Allow" answer instead of applying it (applied once the whole request passes). */
+  deferRemember?: PermissionRemember[];
 }
 
 type Authorization = { ok: true; input: Record<string, unknown> } | { ok: false; reason: string };
@@ -336,14 +338,15 @@ export function parseCodexFileChanges(raw: unknown): CodexFileChange[] | null {
   return changes;
 }
 
-/** One Craft authorization a file change needs; `note` is added to the prompt. */
-export interface FileChangeCheck { toolName: 'Edit' | 'Write'; path: string; note?: string }
+/** One Craft authorization a file change needs; `operation` marks a delete or either side of a move. */
+export interface FileChangeCheck { toolName: 'Edit' | 'Write'; path: string; operation?: FileOperation }
 
 /**
- * The Craft checks that approve a set of file changes: the source of an update or move as
- * `Edit`, a move destination and a new file as `Write`, a delete as `Edit` with a note saying
- * the file is deleted. Paths are resolved (`..` removed). `null` (decline) when there is nothing
- * to check or a path is relative.
+ * The Craft checks that approve a set of file changes: an update as `Edit`, a new file as
+ * `Write`, a delete as `Edit` marked `delete`, a move as `Edit` of the source (`move-from`) and
+ * `Write` of the destination (`move-to`). The operation reaches the prompt text, keeps a delete
+ * or move source out of "Always Allow", and has Guarded check it inside the project too. Paths
+ * are resolved (`..` removed). `null` (decline) when there is nothing to check or a path is relative.
  */
 export function fileChangeChecks(changes: CodexFileChange[]): FileChangeCheck[] | null {
   if (changes.length === 0 || changes.some(c => !isAbsolute(c.path) || (c.movePath !== undefined && !isAbsolute(c.movePath)))) return null;
@@ -351,12 +354,12 @@ export function fileChangeChecks(changes: CodexFileChange[]): FileChangeCheck[] 
   const checks = changes.flatMap((c): FileChangeCheck[] => {
     const path = resolve(c.path);
     if (c.kind === 'add') return [{ toolName: 'Write', path }];
-    if (c.kind === 'delete') return [{ toolName: 'Edit', path, note: 'Codex deletes this file' }];
+    if (c.kind === 'delete') return [{ toolName: 'Edit', path, operation: { kind: 'delete' } }];
     if (c.movePath === undefined) return [{ toolName: 'Edit', path }];
     const dest = resolve(c.movePath);
     return [
-      { toolName: 'Edit', path, note: `Codex moves this file to ${dest}` },
-      { toolName: 'Write', path: dest, note: `Codex moves ${path} here` },
+      { toolName: 'Edit', path, operation: { kind: 'move-from', to: dest } },
+      { toolName: 'Write', path: dest, operation: { kind: 'move-to', from: path } },
     ];
   });
   const keys = checks.map(c => JSON.stringify(c));
@@ -1556,10 +1559,16 @@ export class NativeCodexAgent extends BaseAgent {
         const changes = this.fileChanges.get(String(params.itemId));
         const checks = changes ? fileChangeChecks(changes) : null;
         if (!checks) return { decision: 'decline' };
+        // "Always Allow" answers count only if the whole patch is approved: a declined patch
+        // must not leave earlier parts of it remembered.
+        const remembered: PermissionRemember[] = [];
         for (const check of checks) {
-          const auth = await this.authorize(check.toolName, { file_path: check.path }, { escalation: true, ...(check.note && { promptNote: check.note }) });
+          const auth = await this.authorize(check.toolName, { file_path: check.path }, {
+            escalation: true, deferRemember: remembered, ...(check.operation && { fileOperation: check.operation }),
+          });
           if (!auth.ok) return { decision: 'decline' };
         }
+        for (const entry of remembered) this.permissionManager.remember(entry);
         return { decision: 'accept' };
       }
       case 'item/permissions/requestApproval': {
@@ -1633,7 +1642,8 @@ export class NativeCodexAgent extends BaseAgent {
 
   /** Craft's pre-tool pipeline: mode rules, source activation, prerequisites, guarded check, prompts. */
   private async authorize(
-    toolName: string, input: Record<string, unknown>, options: { escalation: boolean; promptNote?: string }, depth = 0,
+    toolName: string, input: Record<string, unknown>,
+    options: { escalation: boolean; promptNote?: string; fileOperation?: FileOperation; deferRemember?: PermissionRemember[] }, depth = 0,
   ): Promise<Authorization> {
     // A decision made under a looser mode must not survive a switch to a stricter one while this
     // call waited (source activation, the guarded check, the user's answer): decide again under the
@@ -1663,6 +1673,7 @@ export class NativeCodexAgent extends BaseAgent {
       permissionManager: this.permissionManager,
       prerequisiteManager: this.prerequisiteManager,
       rtkContext,
+      ...(options.fileOperation && { fileOperation: options.fileOperation }),
       onDebug: msg => this.debug(`CodexPreToolUse(${sessionId}): ${msg}`),
     });
 
@@ -1706,7 +1717,7 @@ export class NativeCodexAgent extends BaseAgent {
         if (!this.onPermissionRequest) return { ok: false, reason: 'Permission required, but nobody can answer the prompt. Denied for safety.' };
         const requestId = `codex-perm-${Date.now()}-${++this.permissionCounter}`;
         const allowed = await new Promise<boolean>(resolve => {
-          this.pendingPermissions.set(requestId, { resolve, remember: check.remember });
+          this.pendingPermissions.set(requestId, { resolve, remember: check.remember, deferRemember: options.deferRemember });
           this.onPermissionRequest!({
             requestId,
             toolName,
@@ -1736,7 +1747,10 @@ export class NativeCodexAgent extends BaseAgent {
     const pending = this.pendingPermissions.get(requestId);
     if (!pending) return;
     this.pendingPermissions.delete(requestId);
-    if (alwaysAllow && allowed && pending.remember) this.permissionManager.remember(pending.remember);
+    if (alwaysAllow && allowed && pending.remember) {
+      if (pending.deferRemember) pending.deferRemember.push(pending.remember);
+      else this.permissionManager.remember(pending.remember);
+    }
     pending.resolve(allowed);
   }
 

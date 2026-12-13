@@ -865,7 +865,7 @@ test('#17: file changes are parsed with their kind; malformed or unknown kinds p
     .toEqual([{ kind: 'update', path: '/a', movePath: '/b' }]);
 });
 
-test('#17: each change kind maps to its own check: update/move source Edit, destination and add Write, delete Edit with a note', () => {
+test('#17: each change kind maps to its own check: update/move source Edit, destination and add Write, delete Edit marked delete', () => {
   expect(fileChangeChecks([
     { kind: 'add', path: '/new' },
     { kind: 'update', path: '/same' },
@@ -875,19 +875,19 @@ test('#17: each change kind maps to its own check: update/move source Edit, dest
   ])).toEqual([
     { toolName: 'Write', path: '/new' },
     { toolName: 'Edit', path: '/same' },
-    { toolName: 'Edit', path: '/src', note: 'Codex moves this file to /dst' },
-    { toolName: 'Write', path: '/dst', note: 'Codex moves /src here' },
-    { toolName: 'Edit', path: '/gone', note: 'Codex deletes this file' },
+    { toolName: 'Edit', path: '/src', operation: { kind: 'move-from', to: '/dst' } },
+    { toolName: 'Write', path: '/dst', operation: { kind: 'move-to', from: '/src' } },
+    { toolName: 'Edit', path: '/gone', operation: { kind: 'delete' } },
   ]);
   expect(fileChangeChecks([])).toBeNull();
   expect(fileChangeChecks([{ kind: 'update', path: '/src', movePath: 'relative' }])).toBeNull();
   expect(fileChangeChecks([{ kind: 'delete', path: 'relative' }])).toBeNull();
-  // `..` is resolved in both the checked path and the prompt note.
+  // `..` is resolved in both the checked path and the operation.
   expect(fileChangeChecks([{ kind: 'update', path: '/s/plans/./a.md', movePath: '/s/plans/../../home/u/.bashrc' }])).toEqual([
-    { toolName: 'Edit', path: '/s/plans/a.md', note: 'Codex moves this file to /home/u/.bashrc' },
-    { toolName: 'Write', path: '/home/u/.bashrc', note: 'Codex moves /s/plans/a.md here' },
+    { toolName: 'Edit', path: '/s/plans/a.md', operation: { kind: 'move-from', to: '/home/u/.bashrc' } },
+    { toolName: 'Write', path: '/home/u/.bashrc', operation: { kind: 'move-to', from: '/s/plans/a.md' } },
   ]);
-  expect(fileChangeChecks([{ kind: 'delete', path: '/s/plans/../x' }])).toEqual([{ toolName: 'Edit', path: '/s/x', note: 'Codex deletes this file' }]);
+  expect(fileChangeChecks([{ kind: 'delete', path: '/s/plans/../x' }])).toEqual([{ toolName: 'Edit', path: '/s/x', operation: { kind: 'delete' } }]);
 });
 
 test('#17: move destinations and deletes are authorized; unknown kinds are declined in every mode', async () => {
@@ -928,11 +928,11 @@ test('#17: move destinations and deletes are authorized; unknown kinds are decli
     // Approvals run concurrently, so only the order within one change is fixed.
     expect(prompts).toHaveLength(3);
     expect(prompts).toEqual(expect.arrayContaining([
-      { toolName: 'Edit', description: `Edit: ${planFile} · Codex moves this file to ${bashrc}` },
-      { toolName: 'Write', description: `Write: ${bashrc} · Codex moves ${planFile} here` },
-      { toolName: 'Edit', description: `Edit: ${projectFile} · Codex deletes this file` },
+      { toolName: 'Edit', description: `Move: ${planFile} → ${bashrc}` },
+      { toolName: 'Write', description: `Move: ${planFile} → ${bashrc}` },
+      { toolName: 'Edit', description: `Delete: ${projectFile}` },
     ]));
-    expect(prompts.findIndex(p => p.toolName === 'Edit' && p.description.includes('moves this file')))
+    expect(prompts.findIndex(p => p.toolName === 'Edit' && p.description.startsWith('Move:')))
       .toBeLessThan(prompts.findIndex(p => p.toolName === 'Write'));
 
     // Execute accepts known changes but still declines what it cannot recognize.
@@ -943,6 +943,51 @@ test('#17: move destinations and deletes are authorized; unknown kinds are decli
       { changes: [{ path: planFile, kind: { type: 'chmod' } }] },
     ])).decisions).toEqual(['accept', 'decline']);
     expect(prompts.length).toBe(3);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#17: "Always Allow" on an edit never covers a delete, and a declined patch remembers nothing', async () => {
+  const agent = agentFor();
+  const bashrc = join(homedir(), '.bashrc');
+  const prompts: string[] = [];
+  // "Always Allow" for everything except the shell profile, which is declined.
+  agent.onPermissionRequest = req => {
+    prompts.push(req.description);
+    setTimeout(() => agent.respondToPermission(req.requestId, req.command !== bashrc, true), 0);
+  };
+  const project = join(dir, 'project');
+  const other = join(dir, 'other');
+  mkdirSync(other);
+  try {
+    agent.setPermissionMode('ask');
+    expect((await approvalTurn(agent, [{ changes: [{ path: join(project, 'a.ts'), kind: { type: 'update', move_path: null } }] }])).decisions).toEqual(['accept']);
+    expect(prompts).toEqual([`Edit: ${join(project, 'a.ts')}`]);
+
+    // Same folder: another edit is remembered, a delete still asks with the delete text.
+    rmSync(join(profile, 'log.jsonl'));
+    expect((await approvalTurn(agent, [
+      { changes: [{ path: join(project, 'c.ts'), kind: { type: 'update', move_path: null } }] },
+    ])).decisions).toEqual(['accept']);
+    rmSync(join(profile, 'log.jsonl'));
+    expect((await approvalTurn(agent, [{ changes: [{ path: join(project, 'b.ts'), kind: { type: 'delete' } }] }])).decisions).toEqual(['accept']);
+    expect(prompts).toEqual([`Edit: ${join(project, 'a.ts')}`, `Delete: ${join(project, 'b.ts')}`]);
+    // ...every time: a delete is never remembered.
+    rmSync(join(profile, 'log.jsonl'));
+    expect((await approvalTurn(agent, [{ changes: [{ path: join(project, 'b.ts'), kind: { type: 'delete' } }] }])).decisions).toEqual(['accept']);
+    expect(prompts).toHaveLength(3);
+
+    // A patch declined overall leaves its approved first part unremembered.
+    rmSync(join(profile, 'log.jsonl'));
+    expect((await approvalTurn(agent, [{ changes: [
+      { path: join(other, 'x.ts'), kind: { type: 'update', move_path: null } },
+      { path: bashrc, kind: { type: 'update', move_path: null } },
+    ] }])).decisions).toEqual(['decline']);
+    expect(prompts.slice(3)).toEqual([`Edit: ${join(other, 'x.ts')}`, `Edit: ${bashrc}`]);
+    rmSync(join(profile, 'log.jsonl'));
+    expect((await approvalTurn(agent, [{ changes: [{ path: join(other, 'y.ts'), kind: { type: 'update', move_path: null } }] }])).decisions).toEqual(['accept']);
+    expect(prompts.slice(5)).toEqual([`Edit: ${join(other, 'y.ts')}`]); // asked again
   } finally {
     agent.destroy();
   }

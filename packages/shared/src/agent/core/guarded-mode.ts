@@ -7,7 +7,10 @@
  * API call) is described to it first; if the check reports a risk, the call
  * becomes an ordinary permission prompt. A file write outside the working
  * directory and the session's plans/data folders always prompts, without asking
- * the model. File writes inside the project run as in Execute.
+ * the model. File writes inside the project run as in Execute, except a delete or
+ * move (`fileOperation`, from Codex patches), which the check judges like any
+ * other change. "Inside" follows symlinks (real paths), so a link in the project
+ * that points elsewhere is outside.
  * Execute mode itself is never checked: it always runs without prompts.
  *
  * Tighten-only by construction: the check can turn an allow into a prompt,
@@ -20,11 +23,12 @@
  */
 
 import { homedir } from 'node:os';
-import { isAbsolute, relative, resolve } from 'node:path';
+import { existsSync, realpathSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { getPermissionModeDiagnostics, isReadOnlyBashCommandWithConfig, shouldAllowToolInMode } from '../mode-manager.ts';
 import { permissionsConfigCache, type PermissionsContext } from '../permissions-config.ts';
 import { evaluateApiEndpointPolicy } from '../source-policy.ts';
-import { runPreToolUseChecks, type PreToolUseCheckResult, type PreToolUseInput } from './pre-tool-use.ts';
+import { describeFileOperation, runPreToolUseChecks, type PreToolUseCheckResult, type PreToolUseInput } from './pre-tool-use.ts';
 
 /** `unchecked`: the check gave no usable answer, so the call asks rather than runs unjudged. */
 export type GuardedModeRisk = 'irreversible' | 'outside_workspace' | 'external' | 'unchecked';
@@ -74,9 +78,30 @@ const FILE_WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
 /** Session bookkeeping the agent does constantly; not worth a model call in Guarded mode. */
 const BOOKKEEPING_SESSION_TOOLS = new Set(['mcp__session__set_session_status', 'mcp__session__set_session_labels']);
 
+/**
+ * `path` with symlinks followed: the real path of its nearest existing ancestor plus the
+ * rest (a new file, or a folder not created yet). Like Explore's `isPathWithinDirectory`.
+ */
+function realPathOrAncestor(path: string): string {
+  let current = resolve(path);
+  for (;;) {
+    if (existsSync(current)) {
+      try {
+        return join(realpathSync.native(current), relative(current, resolve(path)));
+      } catch {
+        return resolve(path);
+      }
+    }
+    const parent = dirname(current);
+    if (parent === current) return resolve(path);
+    current = parent;
+  }
+}
+
+/** `target` is `base` or inside it, by real path: a symlink in the project that points elsewhere is outside. */
 function isInside(base: string | undefined, target: string): boolean {
   if (!base) return false;
-  const rel = relative(resolve(base), target);
+  const rel = relative(realPathOrAncestor(base), realPathOrAncestor(target));
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
@@ -95,7 +120,7 @@ function writeTarget(input: Record<string, unknown>, workingDirectory: string): 
 export function getGuardedModeCall(
   toolName: string,
   input: Record<string, unknown>,
-  ctx: Pick<PreToolUseInput, 'workspaceRootPath' | 'activeSourceSlugs' | 'plansFolderPath' | 'dataFolderPath' | 'workingDirectory'>,
+  ctx: Pick<PreToolUseInput, 'workspaceRootPath' | 'activeSourceSlugs' | 'plansFolderPath' | 'dataFolderPath' | 'workingDirectory' | 'fileOperation'>,
 ): GuardedModeCall | null {
   const permissionsContext: PermissionsContext = { workspaceRootPath: ctx.workspaceRootPath, activeSourceSlugs: ctx.activeSourceSlugs };
   // Without a session working directory the agent runs in the workspace root.
@@ -104,8 +129,18 @@ export function getGuardedModeCall(
   if (FILE_WRITE_TOOLS.has(toolName)) {
     const target = writeTarget(input, workingDirectory);
     if (!target) return null;
-    if (isInside(workingDirectory, target) || isInside(ctx.plansFolderPath, target) || isInside(ctx.dataFolderPath, target)) return null;
-    return { toolName, promptType: 'file_write', description: `${toolName}: ${target}`, command: target, workingDirectory, alwaysAsk: 'outside_workspace' };
+    const op = ctx.fileOperation;
+    const description = describeFileOperation(target, op) ?? `${toolName}: ${target}`;
+    if (!(isInside(workingDirectory, target) || isInside(ctx.plansFolderPath, target) || isInside(ctx.dataFolderPath, target))) {
+      return { toolName, promptType: 'file_write', description, command: target, workingDirectory, alwaysAsk: 'outside_workspace' };
+    }
+    // A plain write inside the project runs; a delete or move there is judged by the check,
+    // which sees the operation in the arguments (it does not see the description).
+    if (!op) return null;
+    const operation = op.kind === 'delete'
+      ? { operation: 'delete' }
+      : { operation: 'move', from: op.kind === 'move-from' ? target : op.from, to: op.kind === 'move-from' ? op.to : target };
+    return { toolName, promptType: 'file_write', description, command: target, arguments: { file_path: target, ...operation }, workingDirectory };
   }
 
   // Monitor runs its `command` in a shell as Bash does; without one it watches a WebSocket (a read)

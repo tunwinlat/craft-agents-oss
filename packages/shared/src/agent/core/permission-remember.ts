@@ -24,6 +24,8 @@
  * (`git -C dir push`) or `gh api` (its method is a flag).
  *
  * File writes are keyed by folder, curl/wget by every host the call contacts.
+ * A file change that deletes a file or moves it away (`fileOperation`) has no key,
+ * like `rm`/`mv`: a remembered write into the folder never covers it.
  */
 
 import { dirname, resolve } from 'node:path';
