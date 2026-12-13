@@ -267,6 +267,40 @@ test('runs a full turn: tools, streamed text, Craft tool calls, usage, and threa
   }
 });
 
+// #11: every app-server launch gets its own bridge token, and the token dies with that app-server.
+test('Craft MCP bridge tokens are per app-server: the old token is refused after a restart, the new one works', async () => {
+  /** What a bridge launched by Codex does: connect, present the token, ask for the tool list. */
+  const listTools = (path: string, token: string) => new Promise<string>(resolve => {
+    const raw = connect(path);
+    let got = '';
+    raw.setEncoding('utf8');
+    raw.on('data', (chunk: string) => { got += chunk; });
+    raw.on('error', () => {});
+    raw.on('close', () => resolve(got));
+    raw.write(`${JSON.stringify({ craft_mcp_auth: token })}\n${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} })}\n`);
+    setTimeout(() => { raw.destroy(); }, 500);
+  });
+  const agent = agentFor();
+  try {
+    agent.setPermissionMode('allow-all');
+    await collectEvents(agent.chat('QUICK'));
+    const first = messages().find(m => m.method === 'thread/start')!.params.config.mcp_servers.craft;
+    expect(await listTools(first.args[1], first.env.CRAFT_MCP_SECRET)).toContain('session__SubmitPlan');
+
+    // A mode change into Explore restarts the app-server and resumes the thread with a new config.
+    agent.setPermissionMode('safe');
+    await collectEvents(agent.chat('QUICK'));
+    const second = messages().filter(m => m.method === 'thread/resume').at(-1)!.params.config.mcp_servers.craft;
+    expect(clientStarts().length).toBe(2);
+    expect(second.env.CRAFT_MCP_SECRET).not.toBe(first.env.CRAFT_MCP_SECRET);
+    expect(second.args[1]).toBe(first.args[1]); // one socket per agent, a new token per launch
+    expect(await listTools(first.args[1], first.env.CRAFT_MCP_SECRET)).toBe('');
+    expect(await listTools(second.args[1], second.env.CRAFT_MCP_SECRET)).toContain('session__SubmitPlan');
+  } finally {
+    agent.destroy();
+  }
+});
+
 test('resumes the saved thread with the session mode, model, and thinking level', async () => {
   const agent = agentFor({
     session: createMockSession({
