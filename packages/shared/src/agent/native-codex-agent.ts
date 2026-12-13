@@ -213,6 +213,32 @@ export interface CodexPolicyRoots {
   tmp?: string;
   /** Never readable or writable by commands (getProtectedReadPaths), in literal and real form. */
   protectedPaths?: readonly string[];
+  /** Ask/Guarded only: sockets of more-privileged services, denied (serviceSocketDenyPaths). */
+  serviceSockets?: readonly string[];
+}
+
+/**
+ * Unix sockets that let an approved Ask/Guarded command act outside the sandbox: the Docker daemon
+ * (`docker run -v <profile>:/x …` reads anything) and the user's runtime dir (`systemd-run --user`
+ * through the session bus or systemd's private socket, rootless docker/podman, ssh-agent,
+ * gpg-agent). Denied by real path in `craft-workspace`: bubblewrap aborts on a deny entry under
+ * the symlinked /var/run. Paths that don't exist (a headless boot without lingering) are fine.
+ * Explore needs none of this: its sandbox has no network, so connect() is refused.
+ */
+export function serviceSocketDenyPaths(
+  uid: number | undefined = process.getuid?.(),
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  const real = (path: string): string | undefined => {
+    try { return realpathSync(path); } catch { return undefined; }
+  };
+  const paths = new Set<string>(['/run/docker.sock']);
+  const docker = real('/var/run/docker.sock');
+  if (docker) paths.add(docker);
+  if (uid !== undefined) paths.add(real(`/run/user/${uid}`) ?? `/run/user/${uid}`);
+  const runtimeDir = env.XDG_RUNTIME_DIR;
+  if (runtimeDir && isAbsolute(runtimeDir)) paths.add(real(runtimeDir) ?? runtimeDir);
+  return [...paths];
 }
 
 /**
@@ -231,7 +257,11 @@ export function codexPermissionProfiles(roots: CodexPolicyRoots): Record<string,
       network: { enabled: false },
     },
     [CODEX_WORKSPACE_PROFILE]: {
-      filesystem: { ':root': 'read', ...write([roots.cwd, roots.plans, roots.data, roots.tmp]), ...deny },
+      filesystem: {
+        ':root': 'read', ...write([roots.cwd, roots.plans, roots.data, roots.tmp]),
+        ...Object.fromEntries(sandboxDenyPaths(roots.serviceSockets ?? []).map(path => [path, 'deny'])),
+        ...deny,
+      },
       network: { enabled: true },
     },
   };
@@ -853,6 +883,7 @@ export class NativeCodexAgent extends BaseAgent {
       data: getSessionDataPath(root, this._sessionId),
       tmp: this.clientTmpDir,
       protectedPaths: codexProtectedPaths(),
+      serviceSockets: serviceSocketDenyPaths(),
     });
   }
 

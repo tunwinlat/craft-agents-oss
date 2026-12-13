@@ -7,7 +7,7 @@ import { CONFIG_DIR } from '../../config/paths.ts';
 import { cleanupModeState, setGuardedModeActiveResolver } from '../mode-manager.ts';
 import type { GuardedModeCall, GuardedModeCheck } from '../core/guarded-mode.ts';
 import { permissionsConfigCache } from '../permissions-config.ts';
-import { codexEffort, codexPermissionProfiles, codexPolicy, codexTurnPermissions, describeAdditionalPermissions, fileChangeChecks, NativeCodexAgent, parseCodexFileChanges, sandboxDenyPaths, setNativeCodexHost } from '../native-codex-agent.ts';
+import { codexEffort, codexPermissionProfiles, codexPolicy, codexTurnPermissions, describeAdditionalPermissions, fileChangeChecks, NativeCodexAgent, parseCodexFileChanges, sandboxDenyPaths, serviceSocketDenyPaths, setNativeCodexHost } from '../native-codex-agent.ts';
 import { CRAFT_CODEX_RULES } from '../backend/codex/setup.ts';
 import { beginNativeCodexAuthChange, liveNativeCodexClientCount } from '../backend/codex/auth-change.ts';
 import { CodexTurnEventMapper } from '../backend/codex/event-mapper.ts';
@@ -2007,6 +2007,33 @@ test('#20 S1: symlinked config entries and a symlinked credentials dir never rea
   } finally {
     if (saved === undefined) delete process.env.CREDENTIALS_DIRECTORY;
     else process.env.CREDENTIALS_DIRECTORY = saved;
+    agent.destroy();
+  }
+});
+
+test('#20 S2: Ask/Guarded deny the Docker socket and the user runtime dir by real path; Explore needs no entries', async () => {
+  const sockets = serviceSocketDenyPaths(4242, { XDG_RUNTIME_DIR: '/x/runtime' });
+  expect(sockets).toContain('/run/docker.sock');
+  expect(sockets).toContain('/run/user/4242'); // need not exist (headless boot without lingering)
+  expect(sockets).toContain('/x/runtime');
+  expect(sockets).not.toContain('/var/run/docker.sock'); // bwrap aborts on a deny under the /var/run symlink
+  if (existsSync('/var/run/docker.sock')) expect(sockets).toContain(realpathSync('/var/run/docker.sock'));
+
+  const profiles = codexPermissionProfiles({ cwd: '/w', serviceSockets: ['/run/docker.sock', '/run/user/4242'], protectedPaths: ['/cfg/codex'] });
+  expect(profiles['craft-workspace']!.filesystem).toMatchObject({ '/run/docker.sock': 'deny', '/run/user/4242': 'deny', '/cfg/codex': 'deny', '/w': 'write' });
+  expect((profiles['craft-explore']!.filesystem as Record<string, string>)['/run/user/4242']).toBeUndefined();
+
+  // The session's threads carry this user's entries in craft-workspace.
+  const agent = agentFor();
+  agent.setPermissionMode('ask');
+  try {
+    await collectEvents(agent.chat('QUICK'));
+    const config = messages().find(m => m.method === 'thread/start')!.params.config.permissions;
+    const uid = process.getuid!();
+    expect(config['craft-workspace'].filesystem[`/run/user/${uid}`] ?? config['craft-workspace'].filesystem[realpathSync(`/run/user/${uid}`)]).toBe('deny');
+    expect(config['craft-workspace'].filesystem['/run/docker.sock']).toBe('deny');
+    expect(config['craft-explore'].filesystem['/run/docker.sock']).toBeUndefined();
+  } finally {
     agent.destroy();
   }
 });
