@@ -1,5 +1,8 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { basename, isAbsolute, join } from 'node:path';
+import {
+  chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync,
+  rmSync, symlinkSync, writeFileSync,
+} from 'node:fs';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { resolveCodexRuntime } from './runtime-resolver.ts';
 import {
   NATIVE_CODEX_SESSION_DISABLED_FEATURES, NATIVE_CODEX_SESSION_ENABLED_FEATURES, setNativeCodexHost, type NativeCodexHost,
@@ -114,6 +117,72 @@ export function nativeCodexProfileDir(configDir: string, env: NodeJS.ProcessEnv 
   return override && isAbsolute(override) ? override : join(configDir, 'codex');
 }
 
+/** File operations used by the legacy profile move; injectable so tests can simulate EXDEV. */
+export interface ProfileMoveOps {
+  rename: (from: string, to: string) => void;
+  copyFile: (from: string, to: string) => void;
+}
+const defaultMoveOps: ProfileMoveOps = {
+  rename: renameSync,
+  copyFile: (from, to) => copyFileSync(from, to, constants.COPYFILE_EXCL),
+};
+
+/** Copy a profile tree: symlinks stay symlinks (never followed), modes are kept, special files are skipped. */
+function copyProfileTree(from: string, to: string, ops: ProfileMoveOps): void {
+  const stat = lstatSync(from);
+  if (stat.isSymbolicLink()) {
+    symlinkSync(readlinkSync(from), to);
+  } else if (stat.isDirectory()) {
+    mkdirSync(to, { mode: 0o700 });
+    for (const name of readdirSync(from)) copyProfileTree(join(from, name), join(to, name), ops);
+    chmodSync(to, stat.mode & 0o7777);
+  } else if (stat.isFile()) {
+    ops.copyFile(from, to);
+    chmodSync(to, stat.mode & 0o7777);
+  }
+}
+
+/**
+ * Move the earlier opt-in profile (sign-in, threads) to `profileDir`. A plain rename fails with
+ * EXDEV across filesystems, so fall back to copying into a private sibling staging dir, renaming it
+ * into place (same filesystem, atomic), then removing the old profile. `profileDir` therefore never
+ * holds a partial copy. Any other failure skips the move and leaves the old profile untouched.
+ * Never throws. Returns whether the profile was moved.
+ */
+export function migrateLegacyProfile(
+  legacy: string, profileDir: string, warn: Warn = defaultWarn, ops: ProfileMoveOps = defaultMoveOps,
+): boolean {
+  const skip = (error: unknown): false => {
+    warn(`[native-codex] Could not move the Codex profile ${legacy} → ${profileDir}; it was left in place and a new profile is used (sign in again): ${error instanceof Error ? error.message : error}`);
+    return false;
+  };
+  try {
+    mkdirSync(dirname(profileDir), { recursive: true });
+    ops.rename(legacy, profileDir);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EXDEV') return skip(error);
+  }
+  const staging = `${profileDir}.migrating`;
+  try {
+    rmSync(staging, { recursive: true, force: true }); // leftover of an interrupted earlier attempt
+    // Private until complete (auth.json is 0600, but other files are briefly created with default modes).
+    mkdirSync(staging, { mode: 0o700 });
+    for (const name of readdirSync(legacy)) copyProfileTree(join(legacy, name), join(staging, name), ops);
+    chmodSync(staging, 0o700);
+    ops.rename(staging, profileDir);
+  } catch (error) {
+    try { rmSync(staging, { recursive: true, force: true }); } catch { /* best effort */ }
+    return skip(error);
+  }
+  try {
+    rmSync(legacy, { recursive: true, force: true });
+  } catch (error) {
+    warn(`[native-codex] Copied the Codex profile to ${profileDir} but could not remove ${legacy}: ${error instanceof Error ? error.message : error}`);
+  }
+  return true;
+}
+
 export interface NativeCodexSetupResult {
   host?: NativeCodexHost;
   version?: string;
@@ -136,8 +205,7 @@ export function configureNativeCodex(configDir: string, env: NodeJS.ProcessEnv =
   // One-time move of the profile used by the earlier opt-in setup (keeps sign-in and threads).
   const legacy = env.CRAFT_CODEX_PILOT_PROFILE;
   if (!existsSync(profileDir) && legacy && isAbsolute(legacy) && legacy !== profileDir && existsSync(legacy)) {
-    renameSync(legacy, profileDir);
-    migratedFrom = legacy;
+    if (migrateLegacyProfile(legacy, profileDir)) migratedFrom = legacy;
   }
   mkdirSync(profileDir, { recursive: true, mode: 0o700 });
   chmodSync(profileDir, 0o700);
