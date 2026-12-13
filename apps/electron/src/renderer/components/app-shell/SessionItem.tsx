@@ -17,7 +17,8 @@ import { useProjectColorTreatment } from "@/hooks/useProjectColorTreatment"
 import { getSessionTitle, getSessionPreviewText, highlightMatch, hasUnreadMeta, formatShortAge } from "@/utils/session"
 import { useSessionListContext } from "@/context/SessionListContext"
 import { useAppShellContext } from "@/context/AppShellContext"
-import { navigate, routes } from "@/lib/navigate"
+import { navigate } from "@/lib/navigate"
+import { sessionRouteForFilter } from "@/lib/private-navigation"
 import type { SessionMeta } from "@/atoms/sessions"
 import { messagingBindingsBySessionAtom } from "@/atoms/messaging"
 import { useAtomValue } from "jotai"
@@ -139,9 +140,11 @@ export function SessionItem({
       return
     }
     if ((e.metaKey || e.ctrlKey) && e.shiftKey) {
-      // Cmd+Shift+Click: open session in a new panel
+      // Cmd+Shift+Click: open session in a new panel, in the list it was clicked in (so one opened
+      // from the Private list stays in Private and doesn't lock it, #28)
       e.preventDefault()
-      navigate(routes.view.allSessions(item.id), { newPanel: true })
+      if (ctx.onOpenInNewPanel) ctx.onOpenInNewPanel(item.id)
+      else navigate(sessionRouteForFilter(item.isPrivate === true ? { kind: 'private' } : undefined, item.id), { newPanel: true })
       return
     }
     if ((e.metaKey || e.ctrlKey) && onToggleSelect) {

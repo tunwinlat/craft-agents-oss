@@ -19,6 +19,7 @@ import { EntityList, type EntityListGroup } from "@/components/ui/entity-list"
 import { RenameDialog } from "@/components/ui/rename-dialog"
 import { SessionSearchHeader } from "./SessionSearchHeader"
 import { SessionItem } from "./SessionItem"
+import { sessionRouteForFilter } from "@/lib/private-navigation"
 import { SessionListProvider, type SessionListContextValue } from "@/context/SessionListContext"
 import { useSessionSelection, useSessionSelectionStore } from "@/hooks/useSession"
 import { useSessionSearch, type FilterMode } from "@/hooks/useSessionSearch"
@@ -774,6 +775,13 @@ export function SessionList({
   // --- Context value (shared across all SessionItems) ---
   const handleFocusZone = useCallback(() => focusZone('navigator', { intent: 'click', moveFocus: false }), [focusZone])
   const handleOpenInNewWindow = useCallback((item: SessionMeta) => onOpenInNewWindow?.(item), [onOpenInNewWindow])
+  // Cmd+Shift+Click opens the session in a new panel in this list (a Private route from the Private
+  // list, so Private stays unlocked, #28). Reads the filter from a ref to keep the context stable.
+  const currentFilterRef = useRef(currentFilter)
+  currentFilterRef.current = currentFilter
+  const handleOpenInNewPanel = useCallback((sessionId: string) => {
+    navigate(sessionRouteForFilter(currentFilterRef.current, sessionId), { newPanel: true })
+  }, [navigate])
   const resolvedSearchQuery = isSearchMode ? highlightQuery : searchQuery
 
   const listContext = useMemo((): SessionListContextValue => ({
@@ -790,6 +798,7 @@ export function SessionList({
     onSetProjectId,
     onSelectSessionById: handleSelectSessionById,
     onOpenInNewWindow: handleOpenInNewWindow,
+    onOpenInNewPanel: handleOpenInNewPanel,
     onSendToWorkspace: (ids: string[]) => setSendToWorkspace(ids),
     onFocusZone: handleFocusZone,
     onKeyDown: handleKeyDown,
@@ -809,7 +818,7 @@ export function SessionList({
     onArchive, handleArchiveWithToast, onUnarchive, handleUnarchiveWithToast,
     onMarkUnread, handleDeleteWithToast, onLabelsChange,
     projects, onSetProjectId,
-    handleSelectSessionById, handleOpenInNewWindow, setSendToWorkspace, handleFocusZone, handleKeyDown,
+    handleSelectSessionById, handleOpenInNewWindow, handleOpenInNewPanel, setSendToWorkspace, handleFocusZone, handleKeyDown,
     sessionStatuses, flatLabels, labels, resolvedSearchQuery,
     highlightedSessionId, isMultiSelectActive,
     sessionOptions, contentSearchResults, activeChatMatchInfo, hasPendingPrompt,

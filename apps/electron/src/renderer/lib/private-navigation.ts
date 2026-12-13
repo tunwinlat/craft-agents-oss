@@ -1,10 +1,25 @@
 /**
- * Pure helpers for navigating the Private list (#28): whether Private is on for the active
- * workspace, and what to do when the Private list is shown while locked. Kept free of React so
- * they can be unit tested.
+ * Pure helpers for navigating the Private list (#28): which route a session opens on from the
+ * current list, what to do when the Private list is shown while locked, and when it locks again.
+ * Kept free of React so they can be unit tested.
  */
 
+import { buildRouteFromNavigationState } from '../../shared/route-parser'
+import type { ViewRoute } from '../../shared/routes'
 import type { SessionFilter } from '../../shared/types'
+
+/**
+ * The route that shows `sessionId` inside the list described by `filter` (All Sessions when there
+ * is none). Used for "open in new panel" so a session opened from the Private list stays in a
+ * Private route and doesn't lock Private by leaving it.
+ */
+export function sessionRouteForFilter(filter: SessionFilter | null | undefined, sessionId: string): ViewRoute {
+  return buildRouteFromNavigationState({
+    navigator: 'sessions',
+    filter: filter ?? { kind: 'allSessions' },
+    details: { type: 'session', sessionId },
+  }) as ViewRoute
+}
 
 /**
  * Whether Private sessions are on for the active workspace: `undefined` until the active
@@ -47,4 +62,12 @@ export function privateArrivalAction(state: PrivateArrivalState): PrivateArrival
   if (state.unlocked || state.promptOpen || state.promptDismissed) return 'none'
   if (state.privateEnabled === undefined) return 'none'
   return state.privateEnabled ? 'prompt' : 'redirect'
+}
+
+/**
+ * Private locks again when the last panel showing the Private list leaves it (navigates away or
+ * closes), not whenever the focused panel is something else.
+ */
+export function shouldRelockPrivate(previouslyShown: boolean, nowShown: boolean): boolean {
+  return previouslyShown && !nowShown
 }

@@ -56,6 +56,7 @@ import { parsePermissionMode } from '@craft-agent/shared/agent/mode-types'
 import { NAVIGATE_EVENT, type NavigateOptions } from '../lib/navigate'
 import { normalizePanelRouteForReconcile } from './navigation-reconcile'
 import { buildSemanticHistoryKey, canRunInitialRestore } from './navigation-history'
+import { sessionRouteForFilter } from '@/lib/private-navigation'
 import * as storage from '@/lib/local-storage'
 import type {
   DeepLinkNavigation,
@@ -752,9 +753,11 @@ export function NavigationProvider({
             { kind: 'allSessions' }
 
           if (options?.newPanel) {
-            // Open the new session in a new panel using lane-aware routing (pushPanel auto-focuses it)
+            // Open the new session in a new panel using lane-aware routing (pushPanel auto-focuses it).
+            // Same list as the focused panel would use, so one started in Private opens in a Private
+            // route and doesn't lock Private by leaving it (#28).
             pushPanel({
-              route: routes.view.allSessions(session.id) as ViewRoute,
+              route: sessionRouteForFilter(filter, session.id),
               targetLaneId: options.targetLaneId,
               intent: 'explicit',
             })

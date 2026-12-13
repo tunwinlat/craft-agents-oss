@@ -5,11 +5,16 @@ import {
   isPrivateLockedError,
   isRedactedPrivateSession,
   mergePrivateSessionContent,
+  panelsShowPrivate,
+  privateListVisibleAtom,
   privateUnlockedWorkspacesAtom,
   redactPrivateSession,
   relockedWorkspaces,
+  routeShowsPrivate,
   withoutWorkspaces,
 } from '../private-sessions'
+import { panelStackAtom, type PanelStackEntry } from '../panel-stack'
+import { routes, type ViewRoute } from '../../../shared/routes'
 import {
   ensureSessionMessagesLoadedAtom,
   extractSessionMeta,
@@ -288,5 +293,40 @@ describe('loading a redacted session once unlocked', () => {
     expect((store.get(sessionAtomFamily('p1')) as { privateLocked?: boolean } | null)?.privateLocked).toBeUndefined()
     expect(store.get(sessionMetaMapAtom).get('p1')).toMatchObject({ name: 'Tax return', preview: 'my SSN' })
     expect(store.get(sessionMetaMapAtom).get('p1')?.privateLocked).toBeUndefined()
+  })
+})
+
+describe('Private stays unlocked while any panel shows it (#28)', () => {
+  function panel(id: string, route: string): PanelStackEntry {
+    return { id, route: route as ViewRoute, proportion: 1, panelType: 'session', laneId: 'main' }
+  }
+
+  it('recognises the Private list with and without a session open', () => {
+    expect(routeShowsPrivate(routes.view.private())).toBe(true)
+    expect(routeShowsPrivate(routes.view.private('s1'))).toBe(true)
+    expect(routeShowsPrivate(routes.view.allSessions('s1'))).toBe(false)
+    expect(routeShowsPrivate(routes.view.archived())).toBe(false)
+    expect(routeShowsPrivate(null)).toBe(false)
+  })
+
+  it('is true when an unfocused panel still shows Private', () => {
+    expect(panelsShowPrivate([panel('a', routes.view.private('s1')), panel('b', routes.view.allSessions('s2'))])).toBe(true)
+    expect(panelsShowPrivate([panel('a', routes.view.allSessions('s1')), panel('b', routes.view.flagged())])).toBe(false)
+    expect(panelsShowPrivate([])).toBe(false)
+  })
+
+  it('privateListVisibleAtom follows the whole panel stack, not the focused panel', () => {
+    const store = createStore()
+    store.set(panelStackAtom, [panel('a', routes.view.private('s1'))])
+    expect(store.get(privateListVisibleAtom)).toBe(true)
+    // A second panel opened from Private on a Private route (Cmd+Shift+Click, New chat in panel)
+    store.set(panelStackAtom, [panel('a', routes.view.private('s1')), panel('b', routes.view.private('s2'))])
+    expect(store.get(privateListVisibleAtom)).toBe(true)
+    // The first panel moves to All Sessions while the second still shows Private
+    store.set(panelStackAtom, [panel('a', routes.view.allSessions()), panel('b', routes.view.private('s2'))])
+    expect(store.get(privateListVisibleAtom)).toBe(true)
+    // The last Private panel closes
+    store.set(panelStackAtom, [panel('a', routes.view.allSessions())])
+    expect(store.get(privateListVisibleAtom)).toBe(false)
   })
 })

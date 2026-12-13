@@ -1,9 +1,37 @@
 import { describe, expect, it } from 'bun:test'
+import { routes } from '../../../shared/routes'
+import { parseRouteToNavigationState } from '../../../shared/route-parser'
 import {
   privateArrivalAction,
   privateEnabledFor,
+  sessionRouteForFilter,
+  shouldRelockPrivate,
   type PrivateArrivalState,
 } from '../private-navigation'
+
+describe('sessionRouteForFilter (open in new panel, #28)', () => {
+  it('keeps a session opened from the Private list in a Private route', () => {
+    expect(sessionRouteForFilter({ kind: 'private' }, 'abc')).toBe(routes.view.private('abc'))
+  })
+
+  it('falls back to All Sessions without a filter', () => {
+    expect(sessionRouteForFilter(undefined, 'abc')).toBe(routes.view.allSessions('abc'))
+    expect(sessionRouteForFilter(null, 'abc')).toBe(routes.view.allSessions('abc'))
+  })
+
+  it('keeps the other lists the session was opened from', () => {
+    expect(sessionRouteForFilter({ kind: 'allSessions' }, 'abc')).toBe(routes.view.allSessions('abc'))
+    expect(sessionRouteForFilter({ kind: 'flagged' }, 'abc')).toBe(routes.view.flagged('abc'))
+    expect(sessionRouteForFilter({ kind: 'automationRuns' }, 'abc')).toBe(routes.view.automationRuns('abc'))
+    expect(sessionRouteForFilter({ kind: 'state', stateId: 'todo' }, 'abc')).toBe(routes.view.state('todo', 'abc'))
+    expect(sessionRouteForFilter({ kind: 'label', labelId: 'bug' }, 'abc')).toBe(routes.view.label('bug', 'abc'))
+  })
+
+  it('builds a route that parses back to the same list and session', () => {
+    const state = parseRouteToNavigationState(sessionRouteForFilter({ kind: 'private' }, 'abc'))
+    expect(state).toMatchObject({ navigator: 'sessions', filter: { kind: 'private' }, details: { type: 'session', sessionId: 'abc' } })
+  })
+})
 
 describe('privateEnabledFor (three-state, #28)', () => {
   it('is undefined until the settings load', () => {
@@ -53,5 +81,14 @@ describe('privateArrivalAction (reload / deep link to Private, #28)', () => {
     expect(privateArrivalAction({ ...locked, unlocked: true })).toBe('none')
     expect(privateArrivalAction({ ...locked, promptOpen: true })).toBe('none')
     expect(privateArrivalAction({ ...locked, promptDismissed: true })).toBe('none')
+  })
+})
+
+describe('shouldRelockPrivate (#28)', () => {
+  it('relocks only when the last panel showing Private stops showing it', () => {
+    expect(shouldRelockPrivate(true, false)).toBe(true)
+    expect(shouldRelockPrivate(true, true)).toBe(false)
+    expect(shouldRelockPrivate(false, true)).toBe(false)
+    expect(shouldRelockPrivate(false, false)).toBe(false)
   })
 })

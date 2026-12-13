@@ -93,8 +93,8 @@ import { getSessionTitle } from "@/utils/session"
 import { useSetAtom } from "jotai"
 import type { Session, Workspace, FileAttachment, PermissionRequest, LoadedSource, LoadedSkill, PermissionMode, SourceFilter, AutomationFilter } from "../../../shared/types"
 import { sessionMetaMapAtom, sendToWorkspaceAtom, type SessionMeta } from "@/atoms/sessions"
-import { privateEnabledWorkspacesAtom, privatePinPromptAtom, privateUnlockedWorkspacesAtom, relockedWorkspaces } from "@/atoms/private-sessions"
-import { privateArrivalAction, privateEnabledFor, type LoadedPrivateEnabled } from "@/lib/private-navigation"
+import { privateEnabledWorkspacesAtom, privateListVisibleAtom, privatePinPromptAtom, privateUnlockedWorkspacesAtom, relockedWorkspaces } from "@/atoms/private-sessions"
+import { privateArrivalAction, privateEnabledFor, shouldRelockPrivate, type LoadedPrivateEnabled } from "@/lib/private-navigation"
 import { compactLayoutAtom } from "@/atoms/layout"
 import { PrivatePinDialog } from "@/components/private/PrivatePinDialog"
 import { inPrimaryFilter, isPrivateSession, isAutomationRun } from "@/utils/session-buckets"
@@ -1614,17 +1614,19 @@ function AppShellContent({
     setPrivatePinPrompt({ workspaceId: activeWorkspaceId, onUnlocked: () => navigate(routes.view.private()) })
   }, [activeWorkspaceId, privateUnlocked, setPrivatePinPrompt])
 
-  // Leaving the Private list locks it again (on the transition away, so unlocking just before
-  // navigating in doesn't race with it)
-  const previousFilterKindRef = useRef(sessionFilter?.kind)
+  // Leaving the Private list locks it again: when the last panel showing it navigates away or
+  // closes, not when focus moves to (or a new panel opens on) something else (#28). Runs on the
+  // transition away, so unlocking just before navigating in doesn't race with it.
+  const privateListVisible = useAtomValue(privateListVisibleAtom)
+  const previousPrivateListVisibleRef = useRef(privateListVisible)
   useEffect(() => {
-    const previous = previousFilterKindRef.current
-    previousFilterKindRef.current = sessionFilter?.kind
-    if (previous === 'private' && sessionFilter?.kind !== 'private') {
+    const previous = previousPrivateListVisibleRef.current
+    previousPrivateListVisibleRef.current = privateListVisible
+    if (shouldRelockPrivate(previous, privateListVisible)) {
       setPrivateUnlocked(new Set())
       privatePromptDismissedRef.current = false
     }
-  }, [sessionFilter?.kind, setPrivateUnlocked])
+  }, [privateListVisible, setPrivateUnlocked])
 
   // Whenever a workspace leaves the unlocked set (leaving the Private list, or the server answering
   // PRIVATE_LOCKED), lock it on the server for this connection too and drop private session names
