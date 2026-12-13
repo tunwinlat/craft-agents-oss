@@ -48,6 +48,7 @@ import {
 } from '../mode-manager.ts';
 import { evaluateApiEndpointPolicy, evaluateMcpToolPolicy } from '../source-policy.ts';
 import { permissionsConfigCache, type PermissionsContext } from '../permissions-config.ts';
+import { parsePermissionMode, PERMISSION_MODE_ORDER } from '../mode-types.ts';
 import type { PrerequisiteCheckResult } from './prerequisite-manager.ts';
 import { getBashRememberKey, getFileWriteRememberKey, getNetworkCommandHosts, type PermissionRemember } from './permission-remember.ts';
 import { rewriteBashWithRtk } from './rtk-rewrite.ts';
@@ -1062,8 +1063,11 @@ export function shouldPromptInAskMode(
   // --- Agent Teams: starting a team with a looser permission mode than Ask needs approval ---
   const teamTool = /^mcp__session__(assign_team|delegate_to_member|handover_to_team)$/.exec(toolName)?.[1];
   if (teamTool) {
-    const requested = input.permissionMode;
-    if (requested !== 'guarded' && requested !== 'allow-all') return null;
+    // Normalise once, with the same parser startDelegation uses, so aliases, casing and
+    // whitespace ("execute", "Allow-All", " allow-all", "GUARDED") can't skip the prompt (#12).
+    // The remember key uses the internal mode key, never the raw spelling.
+    const requested = typeof input.permissionMode === 'string' ? parsePermissionMode(input.permissionMode) : null;
+    if (!requested || PERMISSION_MODE_ORDER.indexOf(requested) <= PERMISSION_MODE_ORDER.indexOf('ask')) return null;
     const rememberKey = `teams:escalate:${requested}`;
     if (permissionManager.isCommandWhitelisted(rememberKey)) {
       onDebug?.(`Auto-allowing ${teamTool} in ${requested} (previously approved)`);

@@ -132,6 +132,7 @@ import { spawnedSessionOptions, spawnRequestError } from './spawn-options'
 import { loadTeams, validateTeam, getTeamSetupInfo } from '@craft-agent/shared/teams'
 import type { AgentTeam, SessionDelegation, SessionTeamBinding, TeamProfile } from '@craft-agent/shared/teams/types'
 import type { TeamsCapability, TeamDelegationReport, TeamDelegationStarted } from '@craft-agent/session-tools-core'
+import { resolveDelegationPermissionMode } from '@craft-agent/shared/agent'
 import {
   buildAssignmentMessage, buildChiefContext, buildProfileContext, buildReportMessage, delegationTitle, describeTeams,
   formatTranscript, isDelegationStalled, leadOf, resolveProfile, resolveTeam, summarize, type SkillRef,
@@ -9336,17 +9337,9 @@ export class SessionManager implements ISessionManager {
   ): Promise<TeamDelegationStarted> {
     const { team, profile } = req
     const callerMode = getPermissionMode(caller.id)
-    const requested = parsePermissionMode(req.permissionMode ?? '') ?? undefined
-    let permissionMode: PermissionMode
-    let permissionNote: string | undefined
-    if (requested && callerMode === 'ask') {
-      permissionMode = requested
-    } else {
-      permissionMode = clampPermissionMode(requested ?? callerMode, callerMode)
-      if (requested && permissionMode !== requested) {
-        permissionNote = `Requested permission mode ${requested} was lowered to ${permissionMode} (yours). Only an Ask-mode session can ask the user for a looser one.`
-      }
-    }
+    // Ask-mode bypass only for the exact mode keys the pre-tool-use gate approved; every other
+    // spelling is clamped to the caller's mode (#12).
+    const { mode: permissionMode, note: permissionNote } = resolveDelegationPermissionMode(callerMode, req.permissionMode)
 
     const connection = profile.llmConnection ? getLlmConnection(profile.llmConnection) : null
     const title = delegationTitle(req.title, req.task)

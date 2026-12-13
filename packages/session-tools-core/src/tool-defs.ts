@@ -1170,6 +1170,27 @@ export const SESSION_SAFE_BLOCKED_TOOL_NAMES = new Set(
 /** Map from tool name → definition for O(1) lookup. */
 export const SESSION_TOOL_REGISTRY = new Map(SESSION_TOOL_DEFS.map(d => [d.name, d]));
 
+/**
+ * Validate raw tool arguments against a session tool's Zod input schema.
+ *
+ * The Claude SDK path validates through the MCP tool registration; backends that call
+ * `def.handler(ctx, args)` themselves (Pi, native Codex) must call this first — provider-side
+ * JSON-schema enums are only advisory, so the model can send any value. On success the parsed
+ * value is returned (unknown keys stripped, as on the Claude path).
+ */
+export function parseSessionToolArgs(
+  def: Pick<SessionToolDef, 'name' | 'inputSchema'>,
+  args: unknown,
+): { ok: true; args: Record<string, unknown> } | { ok: false; error: string } {
+  const parsed = def.inputSchema.safeParse(args ?? {});
+  if (parsed.success) return { ok: true, args: parsed.data as Record<string, unknown> };
+  const issues = parsed.error.issues
+    .slice(0, 5)
+    .map(issue => `${issue.path.length ? issue.path.join('.') : '(arguments)'}: ${issue.message}`)
+    .join('; ');
+  return { ok: false, error: `Invalid arguments for ${def.name}: ${issues}` };
+}
+
 // ============================================================
 // JSON Schema Converter (for MCP / Pi consumers)
 // ============================================================

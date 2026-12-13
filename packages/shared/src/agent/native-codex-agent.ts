@@ -25,6 +25,7 @@ import { isAbsolute, join, resolve, sep } from 'node:path';
 import type { AgentEvent } from '@craft-agent/core/types';
 import {
   SESSION_TOOL_REGISTRY,
+  parseSessionToolArgs,
   type ToolResult as SessionToolResult,
 } from '@craft-agent/session-tools-core';
 import { CONFIG_DIR } from '../config/paths.ts';
@@ -1299,7 +1300,10 @@ export class NativeCodexAgent extends BaseAgent {
       }
       const def = SESSION_TOOL_REGISTRY.get(toolName);
       if (!def?.handler) return { content: `Session tool ${toolName} is not available in Codex sessions.`, isError: true };
-      const result: SessionToolResult = await def.handler(this.getSessionToolContext(), args);
+      // Codex does not enforce the advertised JSON schema; validate as the Claude SDK path does (#12).
+      const validated = parseSessionToolArgs(def, args);
+      if (!validated.ok) return { content: validated.error, isError: true };
+      const result: SessionToolResult = await def.handler(this.getSessionToolContext(), validated.args);
       return { content: result.content.map(c => c.text).join('\n'), isError: !!result.isError };
     } catch (error) {
       return { content: `Session tool error: ${error instanceof Error ? error.message : String(error)}`, isError: true };
