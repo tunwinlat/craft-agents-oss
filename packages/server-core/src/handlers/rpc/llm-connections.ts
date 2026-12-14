@@ -19,7 +19,33 @@ import { CLIENT_OPEN_EXTERNAL } from '@craft-agent/server-core/transport'
 import { loadStoredConfig, saveConfig } from '@craft-agent/shared/config'
 import { discoverMediaModels, mediaApiFor, MEDIA_ROLES, type MediaApiConfig, type MediaModelDefinition } from '@craft-agent/shared/media'
 import { NATIVE_CODEX_CONNECTION_SLUG, prepareNativeCodexConnection } from '../../webui/native-codex-default'
-import { cancelNativeCodexSignIn, getNativeCodexAccountStatus, signInNativeCodex, signOutNativeCodex } from '../../services/native-codex-account'
+import {
+  cancelNativeCodexSignIn, getCachedNativeCodexAccountStatus, getNativeCodexAccountStatus, signInNativeCodex, signOutNativeCodex,
+  type NativeCodexAccountStatus,
+} from '../../services/native-codex-account'
+
+/** Shown when the Native Codex runtime is ready but no ChatGPT account is signed in. */
+export const NATIVE_CODEX_SIGNED_OUT_ERROR = 'Not signed in to ChatGPT. Sign in again to use Codex.'
+
+/**
+ * Native Codex connection status: local readiness first (routing, runtime), then the runtime's own
+ * account (ChatGPT sign-in). `fresh` reads the account now instead of from the short-lived cache.
+ */
+async function nativeCodexConnectionStatus(
+  connection: LlmConnection,
+  options: { fresh?: boolean } = {},
+): Promise<{ success: boolean; error?: string }> {
+  const ready = validateNativeCodexConnection(connection)
+  if (!ready.success) return { success: false, error: ready.error }
+  const status: NativeCodexAccountStatus = options.fresh
+    ? await getNativeCodexAccountStatus()
+    : await getCachedNativeCodexAccountStatus()
+  if (!status.available) return { success: false, error: 'The Codex runtime is not available on this server.' }
+  if (!status.signedIn) {
+    return { success: false, error: status.error ? `Could not read the ChatGPT sign-in: ${status.error}` : NATIVE_CODEX_SIGNED_OUT_ERROR }
+  }
+  return { success: true }
+}
 
 // Local OAuth state
 let copilotOAuthAbort: AbortController | null = null
@@ -455,8 +481,8 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
 
     return Promise.all(connections.map(async (conn): Promise<LlmConnectionWithStatus> => {
       if (conn.providerType === 'codex') {
-        // Readiness only: the runtime validates its own account, not the Craft vault.
-        const { success, error } = validateNativeCodexConnection(conn)
+        // The runtime keeps its own account (not the Craft vault): readiness plus its sign-in status.
+        const { success, error } = await nativeCodexConnectionStatus(conn)
         return { ...conn, isAuthenticated: success, authError: error, isDefault: conn.slug === defaultSlug }
       }
       // Check if credentials exist for this connection
@@ -560,6 +586,14 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
         slug,
         hostRuntime: buildBackendHostRuntimeContext(deps.platform),
       })
+      if (result.success) {
+        // Native Codex validation above is readiness only; also require a ChatGPT sign-in.
+        const connection = getLlmConnection(slug)
+        if (connection?.providerType === 'codex') {
+          const account = await nativeCodexConnectionStatus(connection, { fresh: true })
+          if (!account.success) return { success: false, error: account.error }
+        }
+      }
 
       if (!result.success) {
         return { success: false, error: result.error }
@@ -916,7 +950,7 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
           server.invokeClient(ctx.clientId, CLIENT_OPEN_EXTERNAL, verificationUri).catch(err => {
             deps.platform.logger?.warn(`Failed to open browser for Codex sign-in: ${err}`)
           })
-        })
+        }, { releaseSessions: () => sessionManager.releaseNativeCodexClients() })
       }
       const current = loadStoredConfig()
       if (!current) return { success: false, error: 'Craft configuration is unavailable.' }
@@ -940,10 +974,14 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
 
   server.handle(RPC_CHANNELS.codex.LOGOUT, async (): Promise<{ success: boolean; error?: string }> => {
     try {
-      await signOutNativeCodex()
+      await signOutNativeCodex({ releaseSessions: () => sessionManager.releaseNativeCodexClients() })
+      deps.platform.logger?.info('Signed out of ChatGPT (Native Codex); live Codex sessions released')
       return { success: true }
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : 'Sign-out failed' }
+    } finally {
+      // The sign-in is not in config.json, so nothing else tells clients to re-read the status.
+      pushTyped(server, RPC_CHANNELS.llmConnections.CHANGED, { to: 'all' })
     }
   })
 

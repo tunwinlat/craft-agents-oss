@@ -52,6 +52,9 @@ import { parsePermissionMode, PERMISSION_MODE_ORDER } from '../mode-types.ts';
 import type { PrerequisiteCheckResult } from './prerequisite-manager.ts';
 import { getBashRememberKey, getFileWriteRememberKey, getNetworkCommandHosts, type PermissionRemember } from './permission-remember.ts';
 import { rewriteBashWithRtk } from './rtk-rewrite.ts';
+import { currentProtectedReadPaths } from './current-protected-paths.ts';
+import { findProtectedRead, type ProtectedReadHit } from './protected-reads.ts';
+import { getSessionPath } from '../../sessions/storage.ts';
 
 // ============================================================
 // TYPES
@@ -645,8 +648,51 @@ export interface PreToolUseInput {
   keepSourceToolIntent?: boolean;
   /** RTK Bash-rewrite context (undefined when toggle is off or rtk binary missing) */
   rtkContext?: import('./rtk-rewrite.ts').RtkContext;
+  /**
+   * Set by the host (never from tool input) when a file write deletes or moves a file
+   * (Codex patches): Ask never remembers it, Guarded checks it inside the project too.
+   */
+  fileOperation?: FileOperation;
   /** Debug callback */
   onDebug?: (message: string) => void;
+}
+
+/** Why a protected read is stopped, in words for the agent and the user. */
+function describeProtectedRead(hit: ProtectedReadHit): string {
+  switch (hit.reason) {
+    case 'working-directory':
+      return `This searches ${hit.path} recursively, and that folder contains Craft's private settings or credentials. Narrow the search to a specific project folder (pass that path instead of a parent folder or the home folder).`;
+    case 'unresolvable':
+      return `Craft cannot tell which files this reads (${hit.path}: a previous directory, popd, /proc/self or a similar indirection), so it is treated as reading Craft's private settings or credentials. Use plain absolute paths.`;
+    case 'too-complex':
+      return 'This is too long or complex for Craft to check for reads of its private settings or credentials. Split it into smaller commands.';
+    default:
+      return `This reads ${hit.path}, which holds Craft's private settings or credentials.`;
+  }
+}
+
+/** A file change that removes or relocates a file, beyond writing its content. */
+export type FileOperation =
+  | { kind: 'delete' }
+  /** The source side of a move: the file disappears from `file_path`. */
+  | { kind: 'move-from'; to: string }
+  /** The destination side of a move: `from` arrives at `file_path`. */
+  | { kind: 'move-to'; from: string };
+
+/** Prompt text for a delete or move of `path` (`undefined` for a plain write). */
+export function describeFileOperation(path: string, op: FileOperation | undefined): string | undefined {
+  if (!op) return undefined;
+  if (op.kind === 'delete') return `Delete: ${path}`;
+  if (op.kind === 'move-from') return `Move: ${path} → ${op.to}`;
+  return `Move: ${op.from} → ${path}`;
+}
+
+/**
+ * Whether the call removes a file from `file_path` (a delete, or the source of a move).
+ * Like `rm` and `mv`, these are never covered by "Always Allow": the user approves each one.
+ */
+export function removesFile(op: FileOperation | undefined): boolean {
+  return op?.kind === 'delete' || op?.kind === 'move-from';
 }
 
 /**
@@ -740,6 +786,48 @@ export function runPreToolUseChecks(ctx: PreToolUseInput): PreToolUseCheckResult
       `[ModeSync] sessionId=${sessionId} incomingMode=${permissionMode} effectiveMode=${effectivePermissionMode} ` +
       `modeVersion=${diagnostics.modeVersion} changedBy=${diagnostics.lastChangedBy} changedAt=${diagnostics.lastChangedAt}`
     );
+  }
+
+  // ============================================================
+  // 0. PROTECTED READS (#20)
+  // ============================================================
+  // Commands and read tools must not read Craft's secrets or the Codex profile without the user
+  // seeing it, even when they are otherwise auto-allowed (read-only `cat`/`grep` patterns, which
+  // live in the user's own permissions/default.json, or a remembered command). Explore denies;
+  // Ask and Guarded always prompt (never remembered, never left to the decision model). Execute
+  // runs everything without prompts by definition and is not checked here: for Codex, the
+  // sandbox's deny-read is the guarantee in every mode.
+  // Session tools that read files in the server (call_llm attachments, ...) are checked here,
+  // before call_llm's intercept below.
+  if (effectivePermissionMode !== 'allow-all') {
+    const hit = findProtectedRead(toolName, input, {
+      protectedPaths: currentProtectedReadPaths(),
+      cwd: workingDirectory ?? workspaceRootPath,
+      sessionDir: getSessionPath(workspaceRootPath, sessionId),
+    });
+    if (hit) {
+      onDebug?.(`Protected read (${hit.reason}): ${toolName} → ${hit.path}`);
+      const why = describeProtectedRead(hit);
+      if (effectivePermissionMode === 'safe') {
+        return {
+          type: 'block',
+          reason: withPermissionModeContext(
+            `${why} Explore mode does not run it. If it is really needed, ask the user to switch to Ask mode.`,
+            sessionId, effectivePermissionMode,
+          ),
+        };
+      }
+      const shell = toolName === 'Bash' || toolName === 'Monitor';
+      const command = shell && typeof input.command === 'string' ? input.command : hit.path;
+      const label = hit.reason === 'too-complex' ? 'too complex to check' : hit.reason === 'unresolvable' ? 'reads unknown files' : `reads protected ${hit.path}`;
+      return {
+        type: 'prompt',
+        promptType: shell ? 'bash' : 'file_write',
+        description: shell ? `Execute: ${command} · ${label}` : `${toolName}: ${hit.path} · ${hit.reason === 'protected' ? 'protected' : label}`,
+        command,
+        reason: why,
+      };
+    }
   }
 
   // ============================================================
@@ -891,6 +979,7 @@ export function runPreToolUseChecks(ctx: PreToolUseInput): PreToolUseCheckResult
       permissionsContext,
       plansFolderPath,
       onDebug,
+      ctx.fileOperation,
     );
     if (promptInfo) {
       const adminWrappedInput =
@@ -1037,6 +1126,7 @@ export function shouldPromptInAskMode(
   permissionsContext: PermissionsContext,
   plansFolderPath?: string,
   onDebug?: (message: string) => void,
+  fileOperation?: FileOperation,
 ): PromptInfo | null {
 
   // --- Image/video generation: spends provider credits, so Ask mode asks first ---
@@ -1090,7 +1180,9 @@ export function shouldPromptInAskMode(
   if (FILE_WRITE_TOOLS.has(toolName)) {
     const filePath = (input.file_path as string) || (input.notebook_path as string) || 'unknown';
     // "Always Allow" covers writes into the same folder, never other paths (~/.ssh, ~/.zshrc).
-    const rememberKey = filePath !== 'unknown' ? getFileWriteRememberKey(filePath) : null;
+    // A delete or the source of a move has no key: a remembered write never covers it, and
+    // it is asked about every time, like `rm`/`mv` (DANGEROUS_COMMANDS).
+    const rememberKey = filePath !== 'unknown' && !removesFile(fileOperation) ? getFileWriteRememberKey(filePath) : null;
     if (rememberKey && permissionManager.isCommandWhitelisted(rememberKey)) {
       onDebug?.(`Auto-allowing "${toolName}" to "${filePath}" (folder previously approved)`);
       return null;
@@ -1107,7 +1199,7 @@ export function shouldPromptInAskMode(
     }
     return {
       promptType: 'file_write',
-      description: `${toolName}: ${filePath}`,
+      description: describeFileOperation(filePath, fileOperation) ?? `${toolName}: ${filePath}`,
       command: filePath,
       remember: rememberKey ? { kind: 'command', key: rememberKey } : undefined,
     };

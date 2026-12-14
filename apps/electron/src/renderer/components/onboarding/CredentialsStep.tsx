@@ -18,6 +18,7 @@ import {
   type OAuthStatus,
 } from "../apisetup"
 import type { CustomEndpointApi } from '@config/llm-connections'
+import { nativeCodexVerificationUrl } from '@/lib/native-codex-auth'
 
 export type CredentialStatus = ApiKeyStatus | OAuthStatus
 
@@ -133,17 +134,23 @@ export function CredentialsStep({
 
   // --- Native Codex sign-in (ChatGPT device flow) ---
   if (isCodexNative) {
+    // The server can only open the sign-in page on Electron clients (the Web UI has no
+    // openExternal capability), so always show the page itself — it may be on another device.
+    const verificationUrl = nativeCodexVerificationUrl(copilotDeviceCode?.verificationUri)
+    const waiting = status === 'validating'
     return (
       <StepFormLayout
         title={t("onboarding.credentials.connectCodex")}
         description={t("onboarding.credentials.connectCodexDesc")}
         actions={
           <>
-            <BackButton onClick={onBack} disabled={status === 'validating'} />
+            {waiting && onCancelOAuth
+              ? <BackButton onClick={onCancelOAuth}>{t("common.cancel")}</BackButton>
+              : <BackButton onClick={onBack} disabled={waiting} />}
             <ContinueButton
               onClick={() => onStartOAuth?.()}
               className="gap-2"
-              loading={status === 'validating'}
+              loading={waiting}
               loadingText={t("onboarding.credentials.waitingForAuth")}
             >
               <ExternalLink className="size-4" />
@@ -171,9 +178,23 @@ export function CredentialsStep({
                   {t("onboarding.credentials.copiedToClipboard")}
                 </span>
               </div>
-              <p className="text-tertiary text-label-sm text-center">
-                {t("onboarding.credentials.browserOpenedChatGPT")}
-              </p>
+              {verificationUrl && (
+                <p className="text-tertiary text-label-sm text-center">
+                  {t("onboarding.credentials.openChatGPTSignInPage")}{' '}
+                  <a
+                    href={verificationUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(event) => {
+                      event.preventDefault()
+                      void window.electronAPI.openUrl(verificationUrl)
+                    }}
+                    className="font-medium text-accent underline underline-offset-2 break-all"
+                  >
+                    {verificationUrl}
+                  </a>
+                </p>
+              )}
             </div>
           ) : (
             <div className="rounded-lg bg-sunken p-4 text-label text-secondary text-center">

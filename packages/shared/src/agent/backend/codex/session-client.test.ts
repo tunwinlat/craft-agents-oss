@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { buildCodexEnv } from './session-client.ts';
+import { buildCodexEnv, NATIVE_CODEX_THREAD_CONFIG } from './session-client.ts';
 
 const host = { executable: '/x/codex', profileDir: '/p/codex', pathDirs: ['/x'], disabledFeatures: [] };
 const source = {
@@ -29,4 +29,12 @@ test('restricted env is an allowlist: no ssh-agent, session bus, runtime dir, di
   expect(buildCodexEnv(host, source, { restricted: true }).TMPDIR).toBeUndefined();
   // A private TMPDIR overrides the inherited one in the standard profile too.
   expect(buildCodexEnv(host, source, { tmpDir: '/tmp/craft-codex-def' }).TMPDIR).toBe('/tmp/craft-codex-def');
+});
+
+test('#20: thread config hides CODEX_HOME from command envs; the app-server env keeps it', () => {
+  // Codex 0.177.1 `shell_environment_policy.exclude`: the app-server needs the profile, its commands do not.
+  expect(NATIVE_CODEX_THREAD_CONFIG).toEqual({ shell_environment_policy: { exclude: ['CODEX_HOME'] } });
+  expect(Object.isFrozen(NATIVE_CODEX_THREAD_CONFIG.shell_environment_policy.exclude)).toBe(true);
+  expect(buildCodexEnv(host, source).CODEX_HOME).toBe('/p/codex');
+  expect(buildCodexEnv(host, source, { restricted: true }).CODEX_HOME).toBe('/p/codex');
 });

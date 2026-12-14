@@ -1,10 +1,15 @@
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import {
-  getNativeCodexHost, startCodexSessionClient, startNativeCodexDeviceLogin, type NativeCodexHost,
+  beginNativeCodexAuthChange, getNativeCodexHost, startCodexSessionClient, startNativeCodexDeviceLogin, type NativeCodexHost,
 } from '@craft-agent/shared/agent/codex'
 
 /**
  * Native Codex account (ChatGPT sign-in) for the AI settings / onboarding flow. Runs short-lived
- * app-servers on Craft's Codex profile; sessions pick the sign-in up on their next start.
+ * app-servers on Craft's Codex profile. Every app-server keeps the tokens it started with, so a
+ * sign-in change holds the start gate (auth-change.ts), releases live sessions (`releaseSessions`:
+ * a running turn ends with a notice) and closes every other app-server, waiting for each to exit.
+ * Sessions restart on the next message with the current sign-in.
  */
 
 export interface NativeCodexAccountStatus {
@@ -25,9 +30,12 @@ function requireHost(): NativeCodexHost {
   return host
 }
 
-async function withClient<T>(run: (client: Awaited<ReturnType<typeof startCodexSessionClient>>) => Promise<T>): Promise<T> {
+async function withClient<T>(
+  run: (client: Awaited<ReturnType<typeof startCodexSessionClient>>) => Promise<T>,
+  authChange?: symbol,
+): Promise<T> {
   const host = requireHost()
-  const client = await startCodexSessionClient(host, host.profileDir)
+  const client = await startCodexSessionClient(host, host.profileDir, undefined, { authChange })
   try {
     return await run(client)
   } finally {
@@ -35,8 +43,50 @@ async function withClient<T>(run: (client: Awaited<ReturnType<typeof startCodexS
   }
 }
 
-export async function getNativeCodexAccountStatus(): Promise<NativeCodexAccountStatus> {
-  if (!getNativeCodexHost()) return { available: false, signedIn: false }
+/** How long a status read backs the connection list and "Validate connection". */
+export const NATIVE_CODEX_STATUS_TTL_MS = 15_000
+
+let cachedStatus: { status: NativeCodexAccountStatus; at: number; host: NativeCodexHost } | undefined
+let inflightStatus: { promise: Promise<NativeCodexAccountStatus>; generation: number } | undefined
+/** Bumped by invalidation: a read that started before it never fills the cache. */
+let statusGeneration = 0
+
+/** Forget the cached status (sign-in, sign-out, or anything else that changes the account). */
+export function invalidateNativeCodexAccountStatus(): void {
+  statusGeneration++
+  cachedStatus = undefined
+  inflightStatus = undefined
+}
+
+/** The account status, read from the runtime at most once per `maxAgeMs` (concurrent reads share one). */
+export async function getCachedNativeCodexAccountStatus(
+  options: { maxAgeMs?: number; now?: () => number } = {},
+): Promise<NativeCodexAccountStatus> {
+  const { maxAgeMs = NATIVE_CODEX_STATUS_TTL_MS, now = Date.now } = options
+  const host = getNativeCodexHost()
+  if (!host) return { available: false, signedIn: false }
+  if (cachedStatus && cachedStatus.host === host && now() - cachedStatus.at < maxAgeMs) return cachedStatus.status
+  if (inflightStatus?.generation === statusGeneration) return inflightStatus.promise
+  return getNativeCodexAccountStatus({ now })
+}
+
+/** Read the account status from the runtime now (and refresh the cache). */
+export async function getNativeCodexAccountStatus(options: { now?: () => number } = {}): Promise<NativeCodexAccountStatus> {
+  const host = getNativeCodexHost()
+  if (!host) return { available: false, signedIn: false }
+  const generation = statusGeneration
+  const promise = readNativeCodexAccountStatus()
+  inflightStatus = { promise, generation }
+  try {
+    const status = await promise
+    if (generation === statusGeneration) cachedStatus = { status, at: (options.now ?? Date.now)(), host }
+    return status
+  } finally {
+    if (inflightStatus?.promise === promise) inflightStatus = undefined
+  }
+}
+
+async function readNativeCodexAccountStatus(): Promise<NativeCodexAccountStatus> {
   try {
     return await withClient(async client => {
       const account = object(object(await client.request('account/read', { refreshToken: false }, 30_000))?.account)
@@ -55,12 +105,45 @@ export async function getNativeCodexAccountStatus(): Promise<NativeCodexAccountS
 
 let activeLogin: { cancel(): Promise<void> } | null = null
 
+export interface NativeCodexAuthChangeOptions {
+  /**
+   * Close every live session app-server (resolves once they have exited); a running turn ends with
+   * a notice. Called while the start gate is held, so no session restarts on the old tokens.
+   */
+  releaseSessions?: () => Promise<void>
+}
+
+export const NATIVE_CODEX_SIGN_OUT_INCOMPLETE_ERROR =
+  'Sign-out did not complete: Codex still has a ChatGPT sign-in on this server. Try again.'
+
 /**
  * ChatGPT device sign-in: reports the code via `onDeviceCode`, then waits for the user to approve
  * it in the browser. Resolves when signed in; rejects on cancel/expiry/failure.
  */
-export async function signInNativeCodex(onDeviceCode: (code: { userCode: string; verificationUri: string }) => void): Promise<void> {
+export async function signInNativeCodex(
+  onDeviceCode: (code: { userCode: string; verificationUri: string }) => void,
+  options: NativeCodexAuthChangeOptions = {},
+): Promise<void> {
   await cancelNativeCodexSignIn()
+  try {
+    // No gate while the user approves the code (up to 15 minutes): the profile is signed out
+    // (sign-in only runs then), so nothing running has tokens to write back.
+    await signInWithDeviceCode(onDeviceCode)
+  } finally {
+    invalidateNativeCodexAccountStatus()
+  }
+  // Signed in: app-servers started on another (or no) account restart with this one.
+  const change = await beginNativeCodexAuthChange()
+  try {
+    await options.releaseSessions?.()
+    await change.closeOtherClients()
+  } finally {
+    change.end()
+    invalidateNativeCodexAccountStatus()
+  }
+}
+
+async function signInWithDeviceCode(onDeviceCode: (code: { userCode: string; verificationUri: string }) => void): Promise<void> {
   await withClient(async client => {
     const flow = await startNativeCodexDeviceLogin(client)
     activeLogin = flow
@@ -84,6 +167,30 @@ export async function cancelNativeCodexSignIn(): Promise<void> {
   await login?.cancel().catch(() => undefined)
 }
 
-export async function signOutNativeCodex(): Promise<void> {
-  await withClient(client => client.request('account/logout', {}, 30_000))
+export async function signOutNativeCodex(options: NativeCodexAuthChangeOptions = {}): Promise<void> {
+  // A pending device sign-in would write auth.json again when approved.
+  await cancelNativeCodexSignIn()
+  const host = requireHost()
+  // Hold the gate from before the first close until the result is verified: no app-server can start
+  // on the old tokens in between, so none can refresh them and write auth.json back after the logout.
+  const change = await beginNativeCodexAuthChange()
+  try {
+    await options.releaseSessions?.()
+    await change.closeOtherClients()
+    await withClient(client => client.request('account/logout', {}, 30_000), change.token)
+    await change.closeOtherClients()
+    await verifySignedOut(host, change.token)
+  } finally {
+    change.end()
+    invalidateNativeCodexAccountStatus()
+  }
+}
+
+/** Fresh `account/read` on a new app-server, plus the profile's auth.json: both must be gone. */
+async function verifySignedOut(host: NativeCodexHost, authChange: symbol): Promise<void> {
+  const account = await withClient(
+    async client => object(await client.request('account/read', { refreshToken: false }, 15_000))?.account,
+    authChange,
+  )
+  if (account || existsSync(join(host.profileDir, 'auth.json'))) throw new Error(NATIVE_CODEX_SIGN_OUT_INCOMPLETE_ERROR)
 }

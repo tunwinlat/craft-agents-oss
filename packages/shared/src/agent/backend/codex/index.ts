@@ -5,9 +5,13 @@ export {
   setNativeCodexHost, type NativeCodexHost,
 } from './session-runtime.ts';
 export {
-  buildCodexEnv, listNativeCodexModels, NATIVE_CODEX_MODEL_PREFIX, readNativeCodexUsage, startCodexSessionClient, toNativeCodexModel,
-  type NativeCodexModelInfo,
+  buildCodexEnv, listNativeCodexModels, NATIVE_CODEX_MODEL_PREFIX, NATIVE_CODEX_THREAD_CONFIG, readNativeCodexUsage, startCodexSessionClient, toNativeCodexModel,
+  type CodexSessionClientOptions, type NativeCodexModelInfo,
 } from './session-client.ts';
+export {
+  beginNativeCodexAuthChange, closeNativeCodexClients, liveNativeCodexClientCount, NATIVE_CODEX_AUTH_CHANGE_BUSY_ERROR,
+  NATIVE_CODEX_AUTH_CHANGE_WAIT_MS, NATIVE_CODEX_CLOSE_WAIT_MS, type NativeCodexAuthChange,
+} from './auth-change.ts';
 export { resolveCodexRuntime, type ResolvedCodexRuntime } from './runtime-resolver.ts';
 export { CraftCodexMcpServer, CRAFT_MCP_BRIDGE_PATH, CRAFT_MCP_SERVER_NAME, fromCraftMcpToolName, toCraftMcpToolName, type CraftMcpTool } from './mcp-server.ts';
 export { configureNativeCodex, nativeCodexProfileDir, type NativeCodexSetupResult } from './setup.ts';

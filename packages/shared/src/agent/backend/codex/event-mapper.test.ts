@@ -119,3 +119,31 @@ test('Craft tools called through the craft MCP server keep their Craft names and
   expect(n('item/completed', { type: 'mcpToolCall', id: 'm', server: 'craft', tool: 'linear__list_issues', result: { content: [{ type: 'text', text: '3 issues' }] } }))
     .toEqual([{ type: 'tool_result', toolUseId: 'm', toolName: 'mcp__linear__list_issues', result: '3 issues', isError: false, turnId: TURN }]);
 });
+
+test('sub-agent threads a turn re-engages (interacted, sendInput, followupTask, resumeAgent) belong to it without a card (#18)', () => {
+  const mapper = new CodexTurnEventMapper(T, TURN);
+  const root = (item: Record<string, unknown>, turnId = TURN) => mapper.map('item/started', { threadId: T, turnId, item });
+  const [A, B, C, D, E] = ['a', 'b', 'c', 'd', 'e'].map(x => `01a263b5-${x.repeat(4)}-7e83-8f01-c164de4d9811`);
+  expect(mapper.ownsThread(A)).toBe(false);
+  expect(root({ type: 'subAgentActivity', id: '1', kind: 'interacted', agentThreadId: A })).toEqual([]);
+  expect(root({ type: 'collabAgentToolCall', id: '2', tool: 'sendInput', receiverThreadIds: [B] })).toEqual([]);
+  root({ type: 'collabAgentToolCall', id: '3', tool: 'followupTask', receiverThreadIds: [C] });
+  root({ type: 'collabAgentToolCall', id: '4', tool: 'resumeAgent', receiverThreadIds: [D] });
+  expect([A, B, C, D].map(id => mapper.ownsThread(id))).toEqual([true, true, true, true]);
+  // An item from another (earlier) root turn engages nothing for this one.
+  root({ type: 'subAgentActivity', id: '5', kind: 'interacted', agentThreadId: E }, 'old-turn');
+  expect(mapper.ownsThread(E)).toBe(false);
+  // A linked thread's events stay hidden (no card), but the threads it engages are followed.
+  expect(mapper.map('item/started', { threadId: A, turnId: 'x', item: { type: 'collabAgentToolCall', id: '6', tool: 'spawnAgent', receiverThreadIds: [E] } })).toEqual([]);
+  expect(mapper.ownsThread(E)).toBe(true);
+});
+
+test('a late turn/completed or turn/started of a previous turn does not change the current turn (#18 M1)', () => {
+  const mapper = new CodexTurnEventMapper(T, 'turn-2');
+  // turn/started and turn/completed carry `turn: { id }`, not `turnId`.
+  expect(mapper.map('turn/completed', { threadId: T, turn: { id: TURN, status: 'interrupted' } })).toEqual([]);
+  expect(mapper.map('turn/started', { threadId: T, turn: { id: TURN, status: 'inProgress' } })).toEqual([]);
+  expect(mapper.outcome).toBeUndefined();
+  mapper.map('turn/completed', { threadId: T, turn: { id: 'turn-2', status: 'completed' } });
+  expect(mapper.outcome).toEqual({ status: 'completed' });
+});

@@ -9,7 +9,7 @@
  * 4. Credentials (API Key or Claude OAuth)
  * 5. Complete
  */
-import { useState, useCallback, useEffect } from 'react'
+import { useState, useCallback, useEffect, useRef } from 'react'
 import type {
   OnboardingState,
   OnboardingStep,
@@ -20,6 +20,7 @@ import type { LocalModelSubmitData } from '@/components/onboarding/LocalModelSte
 import type { ApiKeySubmitData } from '@/components/apisetup'
 import type { CustomEndpointConfig } from '@config/llm-connections'
 import type { SetupNeeds, LlmConnectionSetup, ClaudeOAuthIdentityDto } from '../../shared/types'
+import { signOutOfNativeCodex } from '@/lib/native-codex-auth'
 
 interface UseOnboardingOptions {
   /** Called when onboarding is complete */
@@ -41,6 +42,11 @@ interface UseOnboardingOptions {
   existingSlugs?: Set<string>
 }
 
+export interface StartOAuthOptions {
+  /** Native Codex re-authentication: sign out of ChatGPT first, and stop with its error if that fails. */
+  signOutCodexFirst?: boolean
+}
+
 interface UseOnboardingReturn {
   // State
   state: OnboardingState
@@ -60,7 +66,7 @@ interface UseOnboardingReturn {
 
   // Local model
   handleSubmitLocalModel: (data: LocalModelSubmitData) => void
-  handleStartOAuth: (methodOverride?: ApiSetupMethod, connectionSlugOverride?: string) => void
+  handleStartOAuth: (methodOverride?: ApiSetupMethod, connectionSlugOverride?: string, options?: StartOAuthOptions) => void
 
   // Claude OAuth (two-step flow)
   isWaitingForCode: boolean
@@ -530,8 +536,23 @@ export function useOnboarding({
   // Copilot device code (displayed during device flow)
   const [copilotDeviceCode, setCopilotDeviceCode] = useState<{ userCode: string; verificationUri: string } | undefined>()
 
+  // Native Codex sign-in attempts. Cancel/close bumps the generation so a late outcome (e.g. the
+  // server's "Sign-in was cancelled.") is ignored, and cancels the server's device flow if one is
+  // still waiting — otherwise it stays open (and approvable) until the code expires.
+  const codexAttemptRef = useRef(0)
+  const codexSignInActiveRef = useRef(false)
+  const abandonCodexSignIn = useCallback(() => {
+    codexAttemptRef.current++
+    setCopilotDeviceCode(undefined)
+    if (codexSignInActiveRef.current) {
+      codexSignInActiveRef.current = false
+      window.electronAPI.cancelCodexOAuth().catch(() => undefined)
+    }
+  }, [])
+  useEffect(() => abandonCodexSignIn, [abandonCodexSignIn])
+
   // Start OAuth flow (Claude or ChatGPT depending on selected method)
-  const handleStartOAuth = useCallback(async (methodOverride?: ApiSetupMethod, connectionSlugOverride?: string) => {
+  const handleStartOAuth = useCallback(async (methodOverride?: ApiSetupMethod, connectionSlugOverride?: string, options?: StartOAuthOptions) => {
     const effectiveMethod = methodOverride ?? state.apiSetupMethod
 
     if (methodOverride && methodOverride !== state.apiSetupMethod) {
@@ -578,22 +599,41 @@ export function useOnboarding({
       // Native Codex (ChatGPT device sign-in for the bundled Codex runtime). The server creates the
       // connection itself, so there is no credential to save here.
       if (effectiveMethod === 'codex_native') {
+        const attempt = ++codexAttemptRef.current
+        const isCurrent = () => codexAttemptRef.current === attempt
+        // Re-authenticate: a failed sign-out must not fall through to START_OAUTH, which would
+        // see the old account still signed in and report success without a new sign-in.
+        if (options?.signOutCodexFirst) {
+          const signOut = await signOutOfNativeCodex(window.electronAPI)
+          if (!isCurrent()) return
+          if (!signOut.ok) {
+            setState(s => ({ ...s, credentialStatus: 'error', errorMessage: `Could not sign out of ChatGPT: ${signOut.error}` }))
+            return
+          }
+        }
         const cleanup = window.electronAPI.onCodexDeviceCode((data) => {
-          setCopilotDeviceCode(data)
+          if (isCurrent()) setCopilotDeviceCode(data)
         })
+        codexSignInActiveRef.current = true
         try {
           const result = await window.electronAPI.startCodexOAuth()
+          if (!isCurrent()) return
+          codexSignInActiveRef.current = false
           if (!result.success) {
             setState(s => ({ ...s, credentialStatus: 'error', errorMessage: result.error || 'Codex sign-in failed' }))
             return
           }
           const test = await window.electronAPI.testLlmConnection(result.connectionSlug ?? 'chatgpt-codex-native')
+          if (!isCurrent()) return
           setState(s => test.success
             ? { ...s, credentialStatus: 'success', step: 'complete' }
             : { ...s, credentialStatus: 'error', errorMessage: test.error || 'Codex is not ready on this server' })
         } finally {
           cleanup()
-          setCopilotDeviceCode(undefined)
+          if (isCurrent()) {
+            codexSignInActiveRef.current = false
+            setCopilotDeviceCode(undefined)
+          }
         }
         return
       }
@@ -758,11 +798,12 @@ export function useOnboarding({
 
   // Cancel OAuth flow
   const handleCancelOAuth = useCallback(async () => {
+    abandonCodexSignIn()
     setIsWaitingForCode(false)
     setState(s => ({ ...s, credentialStatus: 'idle', errorMessage: undefined }))
     // Clear OAuth state on backend
     await window.electronAPI.clearClaudeOAuthState()
-  }, [])
+  }, [abandonCodexSignIn])
 
   // Git Bash handlers (Windows only)
   const handleBrowseGitBash = useCallback(async () => {
@@ -850,11 +891,12 @@ export function useOnboarding({
       errorMessage: undefined,
     })
     setIsWaitingForCode(false)
+    abandonCodexSignIn()
     // Clean up any pending OAuth state
     window.electronAPI.clearClaudeOAuthState().catch(() => {
       // Ignore errors - state may not exist
     })
-  }, [initialStep, initialApiSetupMethod])
+  }, [initialStep, initialApiSetupMethod, abandonCodexSignIn])
 
   return {
     state,

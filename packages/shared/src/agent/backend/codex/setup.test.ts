@@ -1,15 +1,22 @@
 import { afterEach, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync, chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync,
+  renameSync, rmSync, statSync, symlinkSync, writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { configureNativeCodex, CRAFT_CODEX_RULES, enforceCraftRules, nativeCodexProfileDir, quarantineForeignRules } from './setup.ts';
+import {
+  configureNativeCodex, CRAFT_CODEX_RULES, enforceCraftRules, migrateLegacyProfile, nativeCodexProfileDir, quarantineForeignRules,
+  type ProfileMoveOps,
+} from './setup.ts';
 import { resolveCodexRuntime } from './runtime-resolver.ts';
 import { getNativeCodexHost, setNativeCodexHost } from './session-runtime.ts';
 
 let dir: string | undefined;
 afterEach(() => {
   setNativeCodexHost(undefined);
+  if (dir) chmodSync(dir, 0o700);
   if (dir) rmSync(dir, { recursive: true, force: true });
   dir = undefined;
 });
@@ -129,4 +136,99 @@ test('a tampered or symlinked craft.rules is repaired; other symlinks are quaran
   expect(readdirSync(rules)).toEqual(['craft.rules']);
   expect(existsSync(join(elsewhere, 'x.rules'))).toBe(true);
   expect(quarantineForeignRules(profile, quiet)).toEqual([]);
+});
+
+// A legacy profile on another filesystem: rename() fails with EXDEV.
+function legacyProfile(root: string): string {
+  const legacy = join(root, 'legacy-profile');
+  mkdirSync(join(legacy, 'sessions', '2026'), { recursive: true });
+  writeFileSync(join(legacy, 'auth.json'), '{"token":"t"}', { mode: 0o600 });
+  writeFileSync(join(legacy, 'config.toml'), 'model = "x"\n', { mode: 0o644 });
+  writeFileSync(join(legacy, 'sessions', '2026', 'thread.jsonl'), '{}\n', { mode: 0o640 });
+  // Explicit modes: writeFileSync's mode is filtered by the umask.
+  chmodSync(join(legacy, 'config.toml'), 0o644);
+  chmodSync(join(legacy, 'sessions', '2026', 'thread.jsonl'), 0o640);
+  symlinkSync('sessions/2026', join(legacy, 'latest'));
+  symlinkSync('/nonexistent/target', join(legacy, 'dangling'));
+  return legacy;
+}
+const exdev = (legacy: string, copyFile: ProfileMoveOps['copyFile'] = copyFileSync): ProfileMoveOps => ({
+  rename: (from, to) => {
+    if (from === legacy) throw Object.assign(new Error(`EXDEV: cross-device link not permitted, rename '${from}'`), { code: 'EXDEV' });
+    renameSync(from, to);
+  },
+  copyFile,
+});
+
+test('a cross-filesystem (EXDEV) profile move falls back to copy + remove, keeping modes and symlinks', () => {
+  dir = mkdtempSync(join(tmpdir(), 'craft-codex-exdev-'));
+  const legacy = legacyProfile(dir);
+  const profile = join(dir, 'config', 'codex');
+  const warnings: string[] = [];
+
+  expect(migrateLegacyProfile(legacy, profile, m => warnings.push(m), exdev(legacy))).toBe(true);
+  expect(warnings).toEqual([]);
+  expect(existsSync(legacy)).toBe(false);
+  expect(existsSync(`${profile}.migrating`)).toBe(false);
+  expect(readFileSync(join(profile, 'auth.json'), 'utf8')).toBe('{"token":"t"}');
+  expect(statSync(join(profile, 'auth.json')).mode & 0o777).toBe(0o600);
+  expect(statSync(join(profile, 'config.toml')).mode & 0o777).toBe(0o644);
+  expect(statSync(join(profile, 'sessions', '2026', 'thread.jsonl')).mode & 0o777).toBe(0o640);
+  expect(readFileSync(join(profile, 'sessions', '2026', 'thread.jsonl'), 'utf8')).toBe('{}\n');
+  // Symlinks are recreated verbatim, not followed (a dangling one included).
+  expect(lstatSync(join(profile, 'latest')).isSymbolicLink()).toBe(true);
+  expect(readlinkSync(join(profile, 'latest'))).toBe('sessions/2026');
+  expect(readlinkSync(join(profile, 'dangling'))).toBe('/nonexistent/target');
+});
+
+test('a failed EXDEV copy skips the move: no partial profile, old profile intact, setup still enables Native Codex', () => {
+  dir = mkdtempSync(join(tmpdir(), 'craft-codex-exdev-fail-'));
+  const legacy = legacyProfile(dir);
+  const config = join(dir, 'config');
+  const profile = join(config, 'codex');
+  const warnings: string[] = [];
+  let copied = 0;
+  const failing = exdev(legacy, (from, to) => {
+    if (++copied === 2) throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+    copyFileSync(from, to);
+  });
+
+  expect(migrateLegacyProfile(legacy, profile, m => warnings.push(m), failing)).toBe(false);
+  expect(copied).toBe(2);
+  expect(existsSync(profile)).toBe(false);
+  expect(existsSync(`${profile}.migrating`)).toBe(false);
+  expect(readFileSync(join(legacy, 'auth.json'), 'utf8')).toBe('{"token":"t"}');
+  expect(readFileSync(join(legacy, 'sessions', '2026', 'thread.jsonl'), 'utf8')).toBe('{}\n');
+  expect(warnings).toHaveLength(1);
+  expect(warnings[0]).toContain('left in place');
+  expect(warnings[0]).toContain('ENOSPC');
+});
+
+// Any other move failure (here: the old profile's parent is read-only) is skipped the same way, and
+// configureNativeCodex still completes. Root ignores directory permissions, so skip there.
+test.skipIf(process.getuid?.() === 0)('configureNativeCodex stays enabled when the profile move fails', () => {
+  dir = mkdtempSync(join(tmpdir(), 'craft-codex-move-fail-'));
+  const config = join(dir, 'config');
+  mkdirSync(config);
+  const legacyParent = join(dir, 'readonly');
+  mkdirSync(legacyParent);
+  const legacy = legacyProfile(legacyParent);
+  chmodSync(legacyParent, 0o500);
+  const warnings: string[] = [];
+  const originalWarn = console.warn;
+  console.warn = (m: string) => { warnings.push(m); };
+  let result;
+  try {
+    result = configureNativeCodex(config, { CRAFT_CODEX_PILOT_PROFILE: legacy, CRAFT_CODEX_BINARY: process.execPath });
+  } finally {
+    console.warn = originalWarn;
+    chmodSync(legacyParent, 0o700);
+  }
+  expect(result.host?.profileDir).toBe(join(config, 'codex'));
+  expect(result.migratedFrom).toBeUndefined();
+  expect(getNativeCodexHost()).toBe(result.host);
+  expect(readFileSync(join(config, 'codex', 'rules', 'craft.rules'), 'utf8')).toBe(CRAFT_CODEX_RULES);
+  expect(existsSync(join(config, 'codex', 'auth.json'))).toBe(false);
+  expect(readFileSync(join(legacy, 'auth.json'), 'utf8')).toBe('{"token":"t"}');
+  expect(warnings.some(w => w.includes('Could not move the Codex profile'))).toBe(true);
 });

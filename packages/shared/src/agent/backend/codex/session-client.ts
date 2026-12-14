@@ -2,6 +2,7 @@ import { homedir, tmpdir } from 'node:os';
 import type { ModelDefinition } from '../../../config/models.ts';
 import { CodexAppServerClient, type CodexServerRequestHandler } from './app-server-client.ts';
 import type { NativeCodexHost } from './session-runtime.ts';
+import { isNativeCodexAuthChangeBlocking, NATIVE_CODEX_AUTH_CHANGE_WAIT_MS, trackNativeCodexClient, waitForNativeCodexAuthChange } from './auth-change.ts';
 import { codexRateLimitsToUsage, type ProviderUsage } from '../../provider-usage.ts';
 
 /** Craft model IDs for Native Codex are `codex/<codex model slug>`. */
@@ -28,6 +29,18 @@ export interface CodexEnvOptions {
   tmpDir?: string;
 }
 
+/**
+ * Config every Craft thread passes on thread/start, thread/resume and thread/fork (`config`).
+ *
+ * `shell_environment_policy.exclude` (Codex 0.177.1) drops CODEX_HOME from the environment of the
+ * commands Codex runs, so a command can't find the profile (and its auth.json) through the
+ * environment. The app-server itself still needs CODEX_HOME (buildCodexEnv). This hides the path;
+ * it does not deny reads (see the Native Codex README).
+ */
+export const NATIVE_CODEX_THREAD_CONFIG: Readonly<{ shell_environment_policy: { exclude: readonly string[] } }> = Object.freeze({
+  shell_environment_policy: Object.freeze({ exclude: Object.freeze(['CODEX_HOME']) }),
+});
+
 export function buildCodexEnv(host: NativeCodexHost, source: NodeJS.ProcessEnv = process.env, opts: CodexEnvOptions = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(source)) {
@@ -44,13 +57,28 @@ export function buildCodexEnv(host: NativeCodexHost, source: NodeJS.ProcessEnv =
   };
 }
 
-export function startCodexSessionClient(
+export interface CodexSessionClientOptions extends CodexEnvOptions {
+  signal?: AbortSignal;
+  /** The account service's own app-server during a sign-in change: passes the gate (auth-change.ts). */
+  authChange?: symbol;
+}
+
+/**
+ * The one place Craft starts a Codex app-server. While a ChatGPT sign-in change is running the start
+ * waits (up to NATIVE_CODEX_AUTH_CHANGE_WAIT_MS, or until `signal` aborts), then reads the new
+ * credentials; the process is registered as soon as it spawns so a sign-in change can close it.
+ */
+export async function startCodexSessionClient(
   host: NativeCodexHost,
   cwd: string,
   onServerRequest?: CodexServerRequestHandler,
-  opts: CodexEnvOptions = {},
+  opts: CodexSessionClientOptions = {},
 ): Promise<CodexAppServerClient> {
+  const deadline = Date.now() + NATIVE_CODEX_AUTH_CHANGE_WAIT_MS;
+  // Re-checked synchronously before the spawn: no await between this check and the registration.
+  while (isNativeCodexAuthChangeBlocking(opts.authChange)) await waitForNativeCodexAuthChange(deadline, opts.signal);
   return CodexAppServerClient.start({
+    signal: opts.signal,
     executable: host.executable,
     cwd,
     env: buildCodexEnv(host, process.env, opts),
@@ -59,6 +87,7 @@ export function startCodexSessionClient(
     enabledFeatures: host.enabledFeatures,
     // Without a handler, server requests are refused (safe for model listing / mini completions).
     onServerRequest: onServerRequest ?? (async () => { throw new Error('Not supported in this context'); }),
+    onSpawn: client => trackNativeCodexClient(client, opts.authChange),
   });
 }
 

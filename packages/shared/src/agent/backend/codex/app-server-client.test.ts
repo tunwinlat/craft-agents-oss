@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CodexAppServerClient } from './app-server-client.ts';
@@ -83,4 +83,28 @@ test('rejects malformed feature names before spawning', async () => {
   await expect(CodexAppServerClient.start({
     executable: '/bin/false', cwd: tmpdir(), env: {}, disabledFeatures: ['plugins --enable x'],
   })).rejects.toThrow('Invalid Codex feature name');
+});
+
+test('an aborted start rejects only after the process has exited', async () => {
+  home = mkdtempSync(join(tmpdir(), 'craft-codex-rpc-test-'));
+  const executable = join(home, 'codex');
+  const pidFile = join(home, 'pid');
+  // Never answers initialize; ignores SIGTERM for a moment so the exit is observably later.
+  writeFileSync(executable, `#!${process.execPath}\n${String.raw`
+import { writeFileSync } from 'node:fs';
+process.on('SIGTERM', () => setTimeout(() => process.exit(0), 200));
+writeFileSync(process.env.PID_FILE, String(process.pid));
+setInterval(() => {}, 1000);
+`}`, { mode: 0o700 });
+  const abort = new AbortController();
+  const start = CodexAppServerClient.start({ executable, cwd: home, env: { PID_FILE: pidFile }, signal: abort.signal });
+  let pid = 0;
+  for (let i = 0; i < 300 && !pid; i++) {
+    await new Promise(r => setTimeout(r, 10));
+    try { pid = Number(readFileSync(pidFile, 'utf8')) || 0; } catch { /* not yet */ }
+  }
+  expect(pid).toBeGreaterThan(0);
+  abort.abort();
+  await expect(start).rejects.toThrow();
+  expect(() => process.kill(pid, 0)).toThrow(); // already gone, not just signalled
 });

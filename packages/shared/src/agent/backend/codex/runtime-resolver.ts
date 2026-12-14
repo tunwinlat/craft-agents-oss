@@ -22,6 +22,17 @@ const PLATFORM_PACKAGES: Record<string, string> = {
   'win32-arm64': '@openai/codex-win32-arm64',
 };
 
+/** The `@openai/codex` optional dependency that carries the binary for a platform/arch, if any. */
+export function codexPlatformPackage(platform: string, arch: string): string | undefined {
+  return PLATFORM_PACKAGES[`${platform}-${arch}`];
+}
+
+/** Platform/arch whose package to look up; defaults to this process (build checks pass the target). */
+export interface CodexRuntimeTarget {
+  platform?: string;
+  arch?: string;
+}
+
 interface CodexPackageLayout {
   entrypoint?: string;
   pathDir?: string;
@@ -48,10 +59,13 @@ function fromExecutable(executable: string): ResolvedCodexRuntime | undefined {
   return { executable, pathDirs: [binDir, ...(existsSync(pathDir) ? [pathDir] : [])] };
 }
 
-export function resolveCodexRuntime(env: NodeJS.ProcessEnv = process.env): ResolvedCodexRuntime | undefined {
+export function resolveCodexRuntime(
+  env: NodeJS.ProcessEnv = process.env,
+  target: CodexRuntimeTarget = {},
+): ResolvedCodexRuntime | undefined {
   const override = env.CRAFT_CODEX_BINARY;
   if (override) return fromExecutable(override);
-  const pkg = PLATFORM_PACKAGES[`${process.platform}-${process.arch}`];
+  const pkg = codexPlatformPackage(target.platform ?? process.platform, target.arch ?? process.arch);
   if (!pkg) return undefined;
   try {
     const require = createRequire(import.meta.url);

@@ -522,6 +522,13 @@ export interface AgentBackend {
    */
   disposeForRestart?(): Promise<void>;
 
+  /**
+   * The provider's own sign-in changed outside this backend (Native Codex: ChatGPT sign-out or
+   * sign-in). Drop any runtime process holding the old credentials, stopping a running turn, so the
+   * next message starts with the current ones. Resolves once the process has exited.
+   */
+  releaseClientForAuthChange?(): Promise<void>;
+
   /** Get current thinking level */
   getThinkingLevel(): ThinkingLevel;
 

@@ -194,6 +194,11 @@ export class CodexTurnEventMapper {
   private readonly startedTools = new Map<string, string | undefined>();
   /** child thread ID → its Agent card. */
   private readonly agents = new Map<string, SubAgentCard>();
+  /**
+   * Sub-agent threads this turn engaged without a card (e.g. spawned in an earlier turn and re-engaged
+   * with `interacted` / sendInput / followupTask / resumeAgent): owned for approvals, not shown.
+   */
+  private readonly linkedThreads = new Set<string>();
   private startTotals?: CodexTokenTotals;
   private lastTotals?: CodexTokenTotals;
   private lastInput = 0;
@@ -225,7 +230,19 @@ export class CodexTurnEventMapper {
 
   /** Whether a thread belongs to this turn (root or one of its sub-agents). */
   ownsThread(threadId: unknown): boolean {
-    return threadId === this.threadId || (typeof threadId === 'string' && this.agents.has(threadId));
+    return threadId === this.threadId
+      || (typeof threadId === 'string' && (this.agents.has(threadId) || this.linkedThreads.has(threadId)));
+  }
+
+  /** Record the sub-agent threads an item engages (any collab call's receivers, an `interacted` activity). */
+  private linkThreads(item: Json): void {
+    const ids = item.type === 'subAgentActivity'
+      ? (item.kind === 'started' || item.kind === 'interacted' ? [item.agentThreadId] : [])
+      : item.type === 'collabAgentToolCall' && Array.isArray(item.receiverThreadIds) ? item.receiverThreadIds : [];
+    for (const id of ids) {
+      if (typeof id !== 'string' || id === this.threadId || this.agents.has(id) || this.linkedThreads.size >= MAX_CHILD_TURNS) continue;
+      this.linkedThreads.add(id);
+    }
   }
 
   map(method: string, raw: unknown): AgentEvent[] {
@@ -235,7 +252,12 @@ export class CodexTurnEventMapper {
     const item = object(params.item);
     const root = threadId === this.threadId;
     const agent = typeof threadId === 'string' ? this.agents.get(threadId) : undefined;
-    if (!root && !agent) return [];
+    if (!root && !agent) {
+      // A linked sub-agent thread (no card): only follow the threads it engages in turn.
+      if (typeof threadId === 'string' && this.linkedThreads.has(threadId) && item
+        && (method === 'item/started' || method === 'item/completed')) this.linkThreads(item);
+      return [];
+    }
 
     if (root && method === 'thread/tokenUsage/updated') {
       const usage = object(params.tokenUsage);
@@ -248,8 +270,13 @@ export class CodexTurnEventMapper {
       return [{ type: 'usage_update', usage: { inputTokens: this.lastInput, contextWindow: this.contextWindow } }];
     }
 
-    // Root items must belong to this turn; sub-agent threads run their own turns.
-    if (root && this.turnId && params.turnId !== undefined && params.turnId !== this.turnId) return [];
+    // Root items must belong to this turn; sub-agent threads run their own turns. turn/started and
+    // turn/completed carry the turn as `turn: { id }`, not `turnId` (a late one from a previous turn
+    // must not end this one).
+    if (root && this.turnId) {
+      const eventTurnId = params.turnId !== undefined ? params.turnId : object(params.turn)?.id;
+      if (eventTurnId !== undefined && eventTurnId !== this.turnId) return [];
+    }
     const parent = agent?.toolUseId;
 
     switch (method) {
@@ -273,7 +300,9 @@ export class CodexTurnEventMapper {
       case 'item/completed':
         if (!item) return [];
         if (item.type === 'subAgentActivity' || item.type === 'collabAgentToolCall') {
-          return this.subAgentItem(method, item, parent);
+          const events = this.subAgentItem(method, item, parent);
+          this.linkThreads(item);
+          return events;
         }
         if (!root) {
           // A sub-agent's answer is its card's result, not a root reply.

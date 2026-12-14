@@ -134,6 +134,8 @@ export {
   // Centralized pipeline
   runPreToolUseChecks,
   shouldPromptInAskMode,
+  describeFileOperation,
+  removesFile,
 } from './pre-tool-use.ts';
 
 // Prerequisite Manager

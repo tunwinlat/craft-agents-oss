@@ -363,6 +363,11 @@ export interface ISessionManager {
    * `getOrCreateAgent`.
    */
   refreshConnectionRuntime(connectionSlug: string): Promise<void>
+  /**
+   * The Native Codex (ChatGPT) sign-in changed: every live Native Codex agent closes its app-server
+   * (stopping a running turn) so none keeps the old tokens. Resolves once those processes exited.
+   */
+  releaseNativeCodexClients(): Promise<void>
   completeAuthRequest(sessionId: string, result: AuthResult): Promise<void>
   /**
    * After a successful OAuth sign-in for a source, complete the auth request of every session

@@ -46,6 +46,10 @@ export interface CodexAppServerOptions {
   enabledFeatures?: readonly string[];
   /** Server-request handler. Omitted: every server request is refused (read-only pilot behavior). */
   onServerRequest?: CodexServerRequestHandler;
+  /** Aborting closes the process, including while it is still initializing. */
+  signal?: AbortSignal;
+  /** Called synchronously right after the process is spawned, before `initialize` (live-client registry). */
+  onSpawn?: (client: CodexAppServerClient) => void;
 }
 
 const FEATURE_NAME = /^[a-z][a-z0-9_]*$/;
@@ -61,6 +65,8 @@ export class CodexAppServerClient {
   private readonly processExited: Promise<void>;
 
   get isClosed(): boolean { return this.closed; }
+  /** Resolves once the app-server process has exited. */
+  get exited(): Promise<void> { return this.processExited; }
 
   private constructor(
     private readonly child: ChildProcessWithoutNullStreams,
@@ -95,6 +101,10 @@ export class CodexAppServerClient {
       windowsHide: true,
     });
     const client = new CodexAppServerClient(child, options.onServerRequest);
+    options.onSpawn?.(client);
+    const abort = () => client.close();
+    if (options.signal?.aborted) abort();
+    options.signal?.addEventListener('abort', abort, { once: true });
     try {
       await client.request('initialize', {
         clientInfo: { name: 'craft_agents', title: 'Craft Agents', version: '0.1.0' },
@@ -105,8 +115,12 @@ export class CodexAppServerClient {
       client.write({ method: 'initialized' });
       return client;
     } catch (error) {
-      client.close();
+      // Wait for the exit (SIGTERM, then SIGKILL): a caller that aborted a start relies on the
+      // process being gone once start rejects.
+      await client.closeAndWait();
       throw error;
+    } finally {
+      options.signal?.removeEventListener('abort', abort);
     }
   }
 

@@ -14,10 +14,10 @@
 /// <reference path="../types/incr-regex-package.d.ts" />
 
 import { homedir } from 'os';
-import { existsSync, realpathSync } from 'fs';
 import { debug } from '../utils/debug.ts';
+import { resolvePhysical, resolvePhysicalPath } from './core/physical-path.ts';
 import { isReadOnlyMcpToolName } from './mcp-tool-names.ts';
-import { dirname, isAbsolute, relative, resolve } from 'path';
+import { isAbsolute, relative, resolve } from 'path';
 import { getSessionSafeAllowedToolNames } from '@craft-agent/session-tools-core';
 import { FEATURE_FLAGS } from '../feature-flags.ts';
 import { isBrowserToolNameOrAlias } from './browser-tool-names.ts';
@@ -221,27 +221,13 @@ function isPathWithinDirectory(targetPath: string, baseDir: string): boolean {
     return false;
   }
 
-  const realBase = existsSync(resolvedBase) ? realpathSync.native(resolvedBase) : resolvedBase;
-
-  if (existsSync(resolvedTarget)) {
-    const realTarget = realpathSync.native(resolvedTarget);
-    return isWithin(realBase, realTarget);
-  }
-
-  // Target may be a new file path. Validate using nearest existing ancestor
-  // to prevent symlink escapes while still allowing legitimate new files.
-  let current = dirname(resolvedTarget);
-  while (true) {
-    if (existsSync(current)) {
-      const realCurrent = realpathSync.native(current);
-      return isWithin(realBase, realCurrent);
-    }
-    const parent = dirname(current);
-    if (parent === current) {
-      return false;
-    }
-    current = parent;
-  }
+  // Then as the kernel resolves both, segment by segment on disk: symlinks (including a dangling
+  // `<plans>/link -> ~/.ssh/authorized_keys` whose target does not exist yet), `..` after them,
+  // and new files or folders appended as written. A per-process path (`/proc/self/...`) is never
+  // inside.
+  const physicalTarget = resolvePhysical(expandedTarget);
+  if (physicalTarget.opaque) return false;
+  return isWithin(resolvePhysicalPath(expandedBase), physicalTarget.path);
 }
 
 // ============================================================

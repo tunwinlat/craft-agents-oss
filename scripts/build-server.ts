@@ -30,7 +30,8 @@ process.on('unhandledRejection', (reason) => {
 });
 
 import { parseArgs } from 'util';
-import { dirname, join } from 'path';
+import { spawnSync } from 'child_process';
+import { dirname, join, sep } from 'path';
 import { fileURLToPath } from 'url';
 import {
   existsSync,
@@ -44,6 +45,8 @@ import {
   writeFileSync,
   chmodSync,
   symlinkSync,
+  realpathSync,
+  statSync,
 } from 'fs';
 import { $ } from 'bun';
 import {
@@ -57,6 +60,7 @@ import {
   buildSubprocessServers,
   getPlatformKey,
 } from './build/common';
+import { codexPlatformPackage } from '../packages/shared/src/agent/backend/codex/runtime-resolver';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -383,6 +387,9 @@ function copyProductionDeps(config: ServerBuildConfig): void {
   // 0.2.113 the SDK ships only sdk.mjs in the main package; the native
   // `claude` binary lives in this per-platform optional dep. The server runs
   // on its host platform/arch so we ship only the matching one.
+  // `@openai/codex-<platform>-<arch>` is the same pattern for Native Codex: the
+  // `codex` binary and its helpers live in this optional dep, not in
+  // `@openai/codex`. assertCodexRuntime() fails the build if it is missing.
   const sdkPlatformPkg = platform === 'win32'
     ? `@anthropic-ai/claude-agent-sdk-win32-${arch}`
     : `@anthropic-ai/claude-agent-sdk-${platform}-${arch}`;
@@ -392,6 +399,7 @@ function copyProductionDeps(config: ServerBuildConfig): void {
     `@img/sharp-libvips-${platform === 'darwin' ? 'darwin' : 'linux'}-${arch}`,
     '@img/colour',
     sdkPlatformPkg,
+    requireCodexPlatformPackage(platform, arch),
     '@vscode/ripgrep',
   ];
 
@@ -412,6 +420,65 @@ function copyProductionDeps(config: ServerBuildConfig): void {
   }
 
   console.log(`  Total: ${copied.size} packages copied to node_modules`);
+}
+
+/** Name of the Codex platform package, from the same table the runtime resolver uses. */
+function requireCodexPlatformPackage(platform: string, arch: string): string {
+  const pkg = codexPlatformPackage(platform, arch);
+  if (!pkg) throw new Error(`No @openai/codex platform package is known for ${platform}-${arch}`);
+  return pkg;
+}
+
+// ---------------------------------------------------------------------------
+// Codex runtime check
+// ---------------------------------------------------------------------------
+
+/**
+ * Fail the build unless the packaged output can run Native Codex. Loads the
+ * runtime resolver shipped in the output (so `@openai/codex-*` resolves from
+ * the bundle's own node_modules, exactly as at runtime), resolves the target
+ * platform/arch, and rejects a hit outside the bundle (module resolution walks
+ * up into the repo's node_modules when the output lives under the repo).
+ * Native builds also run `codex --version`; cross-target builds can only
+ * check presence, layout, and the executable bit.
+ */
+async function assertCodexRuntime(config: ServerBuildConfig): Promise<void> {
+  const { outputDir, platform, arch } = config;
+  const pkg = requireCodexPlatformPackage(platform, arch);
+  const resolverPath = join(outputDir, 'packages', 'shared', 'src', 'agent', 'backend', 'codex', 'runtime-resolver.ts');
+  const fail = (why: string): never => {
+    throw new Error(
+      `Native Codex runtime check failed for ${platform}-${arch}: ${why}\n` +
+      `  The bundle needs ${pkg} (an optional dependency of @openai/codex).\n` +
+      `  bun only installs the host's optional deps. For a cross-target build, add the target's with\n` +
+      `  \`bun install --frozen-lockfile --os=${platform} --cpu=${arch}\`, then run \`bun install --frozen-lockfile\`\n` +
+      `  again to restore the host's build tools (esbuild); both sets stay installed.`,
+    );
+  };
+  if (!existsSync(resolverPath)) fail(`runtime resolver not found at ${resolverPath}`);
+
+  const { resolveCodexRuntime } = await import(resolverPath) as typeof import('../packages/shared/src/agent/backend/codex/runtime-resolver');
+  // Empty env: ignore any CRAFT_CODEX_BINARY override on the build host.
+  const runtime = resolveCodexRuntime({}, { platform, arch });
+  if (!runtime) fail(`resolveCodexRuntime() found nothing in ${join(outputDir, 'node_modules', pkg)}`);
+
+  const bundleModules = realpathSync(join(outputDir, 'node_modules')) + sep;
+  const executable = realpathSync(runtime!.executable);
+  if (!executable.startsWith(bundleModules)) {
+    fail(`resolved ${executable}, which is outside the bundle (${bundleModules})`);
+  }
+  if ((statSync(executable).mode & 0o111) === 0) fail(`${executable} is not executable`);
+
+  const rel = executable.slice(realpathSync(outputDir).length + 1);
+  if (platform === process.platform && arch === process.arch) {
+    const probe = spawnSync(executable, ['--version'], { encoding: 'utf8', timeout: 30_000, env: {} });
+    if (probe.status !== 0) {
+      fail(`\`${rel} --version\` exited ${probe.status ?? probe.signal}: ${(probe.stderr || String(probe.error ?? '')).trim()}`);
+    }
+    console.log(`  Native Codex OK: ${rel} (${probe.stdout.trim()})`);
+  } else {
+    console.log(`  Native Codex OK: ${rel} (${runtime!.version ?? 'unknown version'}; cross-target, not executed)`);
+  }
 }
 
 function getDirSize(dir: string): number {
@@ -856,6 +923,9 @@ async function main(): Promise<void> {
   console.log('\n[7/8] Copying workspace packages...');
   copyWorkspacePackages(config);
   createRootConfig(config);
+
+  console.log('  Checking the bundled Native Codex runtime...');
+  await assertCodexRuntime(config);
 
   // Step 8: Create entry scripts + Docker files
   console.log('\n[8/8] Creating entry scripts...');

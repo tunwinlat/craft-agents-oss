@@ -4,31 +4,37 @@
  * One long-lived `codex app-server` per Craft session runs in the session's real working
  * directory. Craft's session tools and source tools reach Codex through a per-session MCP server
  * (`craft`, see mcp-server.ts) whose tool list follows sources as they are toggled, and run here
- * through the same permission pipeline as Pi. Permission modes map to Codex policies (codexPolicy):
- *   Explore     → read-only sandbox, network off, approval `untrusted`, restricted env (allowlist:
- *                 no ssh-agent, session bus, XDG runtime dir, display, or GIT_*).
- *   Ask/Guarded → workspace-write sandbox (writable: plans, data, a private TMPDIR; never /tmp),
- *                 network on, approval `untrusted`.
- *   Execute     → danger-full-access, approval `on-request` (yolo): Craft answers requests at once.
- * Under `untrusted` every command (even `ls`) and every patch escalates to Craft's `authorize()`,
- * which applies the live mode: Explore's validator, Ask's prompt, Guarded's risk check. That is
- * the gate. Codex reruns an approved action outside the sandbox if the sandbox denies it, so the
- * sandbox only constrains actions Craft has not approved. Projects are never trusted (no repo
- * .codex config, rules, or hooks), and foreign profile rules files are quarantined.
+ * through the same permission pipeline as Pi. Permission modes map to Codex permission profiles
+ * (codexPolicy, codexPermissionProfiles), defined on every thread:
+ *   Explore     → `craft-explore`: read everywhere, write plans/data/private TMPDIR, network off,
+ *                 `granular` approvals (CODEX_EXPLORE_APPROVAL_POLICY: commands run in the sandbox
+ *                 without asking, escalation and rules prompts refused by Codex), restricted env
+ *                 (allowlist: no ssh-agent, session bus, XDG runtime dir, display, or GIT_*).
+ *   Ask/Guarded → `craft-workspace`: read everywhere, write cwd/plans/data/private TMPDIR (never
+ *                 /tmp), network on, approval `untrusted`.
+ *   Execute     → no sandbox (danger-full-access), approval `on-request` (yolo).
+ * Both profiles deny reads (and writes) of Craft's secrets and the Codex profile
+ * (core/protected-paths.ts). In Ask/Guarded, under `untrusted`, every command (even `ls`) and
+ * every patch escalates to Craft's `authorize()`, which applies the live mode: Ask's prompt,
+ * Guarded's risk check. Approved commands still run in the profile's sandbox; one the model runs
+ * with `require_escalated` (approved again) drops the write limits but keeps the deny-read entries.
+ * In Explore the sandbox itself is the gate and can't be widened.
+ * Projects are never trusted (no repo .codex config, rules, or hooks), and foreign profile rules
+ * files are quarantined.
  * A mode change mid-turn stops an Execute turn (it can't be restricted) or, otherwise, applies to
  * Craft's checks at once and to Codex's sandbox from the next turn, with a notice either way.
  * Mid-turn messages steer the running turn (turn/steer). Idle app-servers shut down and resume later.
  */
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { isAbsolute, join, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import type { AgentEvent } from '@craft-agent/core/types';
 import {
   SESSION_TOOL_REGISTRY,
   parseSessionToolArgs,
   type ToolResult as SessionToolResult,
 } from '@craft-agent/session-tools-core';
-import { CONFIG_DIR } from '../config/paths.ts';
+import { CONFIG_DIR, resolveConfigDir } from '../config/paths.ts';
 import type { Workspace } from '../config/storage.ts';
 import { getRtkEnabled, getRtkExcludeCommands } from '../config/storage.ts';
 import { formatPreferencesForPrompt, getCoAuthorPreference } from '../config/preferences.ts';
@@ -45,7 +51,7 @@ import { CodexRpcError } from './backend/codex/app-server-client.ts';
 import { CRAFT_CALL_TOOL, CodexTurnEventMapper, fromCodexToolName, tokenTotals, type CodexTokenTotals } from './backend/codex/event-mapper.ts';
 import { CRAFT_MCP_BRIDGE_PATH, CRAFT_MCP_SECRET_ENV, CRAFT_MCP_SERVER_NAME, CraftCodexMcpServer, defaultCraftMcpRuntimeDirs, fromCraftMcpToolName, toCraftMcpToolName } from './backend/codex/mcp-server.ts';
 import { unwrapShellCommand } from './backend/codex/command-unwrap.ts';
-import { NATIVE_CODEX_MODEL_PREFIX, readNativeCodexUsage, startCodexSessionClient } from './backend/codex/session-client.ts';
+import { NATIVE_CODEX_MODEL_PREFIX, NATIVE_CODEX_THREAD_CONFIG, readNativeCodexUsage, startCodexSessionClient } from './backend/codex/session-client.ts';
 import { enforceCraftRules } from './backend/codex/setup.ts';
 import { codexRateLimitsToUsage, type ProviderUsage } from './provider-usage.ts';
 import { hasMediaModels } from '../media/service.ts';
@@ -56,8 +62,9 @@ import { BaseAgent } from './base-agent.ts';
 import { executeBrowserToolCommand } from './browser-tool-runtime.ts';
 import { createClaudeContext, type SessionToolContext } from './claude-context.ts';
 import { applyGuardedModeCheck, needsGuardedModeCheck } from './core/guarded-mode.ts';
+import { getProtectedReadPaths } from './core/protected-paths.ts';
 import type { PermissionRemember } from './core/permission-remember.ts';
-import { runPreToolUseChecks, type PreToolUseInput } from './core/pre-tool-use.ts';
+import { runPreToolUseChecks, type FileOperation, type PreToolUseInput } from './core/pre-tool-use.ts';
 import { getRtkPath } from './core/rtk-detector.ts';
 import type { RtkContext } from './core/rtk-rewrite.ts';
 import { LLM_QUERY_TIMEOUT_MS, type LLMQueryRequest, type LLMQueryResult } from './llm-tool.ts';
@@ -103,9 +110,32 @@ interface ActiveTurn {
   events: EventQueue;
   mapper: CodexTurnEventMapper;
   turnId?: string;
+  /** Root thread the turn runs on (set with turnId). */
+  threadId?: string;
   early: Array<{ method: string; params: unknown }>;
   stopped: boolean;
+  /** Craft's stream for this turn ended (UI side). Independent of `codexEnded`. */
   settled: boolean;
+  /** Codex reported the turn's turn/completed. */
+  codexEnded?: boolean;
+  /** turn/steer requests still awaiting Codex's answer (completion waits for them). */
+  steersInFlight?: number;
+  /** turn/interrupt was sent for this turn. */
+  interruptSent?: boolean;
+  /** turn/steer requests sent in this turn (handed back if the turn is force-ended before Codex answers). */
+  steers?: SteerInFlight[];
+  /** After a stop: resolves true once Codex confirmed the turn ended (turn/completed or the interrupt's answer). */
+  codexStopped?: Promise<boolean>;
+  markCodexStopped?: (confirmed: boolean) => void;
+  /** Runtime the turn was interrupted on (a turn ends with its runtime). */
+  client?: CodexAppServerClient;
+  /** runTurn returned (turn/start was sent, refused, or never needed). */
+  runFinished?: boolean;
+  /** Craft MCP tool calls (mcpToolCall items) of this turn not yet matched by a bridge call: item id → tool. */
+  bridgeCalls?: Map<string, string>;
+  /** Resolves once turnId is known or the turn settles (approvals that arrive first wait for it). */
+  turnKnown: Promise<void>;
+  markTurnKnown: () => void;
   /** /compact: adopt the next turn Codex starts on this thread. */
   acceptAnyTurn?: boolean;
   /** Permission mode whose policy was sent with turn/start (Codex keeps it for the whole turn). */
@@ -117,9 +147,22 @@ interface ActiveTurn {
   resolve: () => void;
 }
 
+interface SteerInFlight {
+  message: string;
+  messageId?: string;
+  /** Codex answered the turn/steer request. */
+  answered: boolean;
+  /** Reported to the session as steer_undelivered (the turn was force-ended first). */
+  reported: boolean;
+  /** Handed to the session by takePendingSteers(). */
+  transferred: boolean;
+}
+
 interface PendingPermission {
   resolve: (allowed: boolean) => void;
   remember?: PermissionRemember;
+  /** Collects an "Always Allow" answer instead of applying it (applied once the whole request passes). */
+  deferRemember?: PermissionRemember[];
 }
 
 type Authorization = { ok: true; input: Record<string, unknown> } | { ok: false; reason: string };
@@ -140,42 +183,254 @@ const envProfileFor = (mode: PermissionMode): EnvProfile => (mode === 'safe' ? '
 /** Runtime restarts allowed before turn/start when the mode keeps flipping between env profiles. */
 const MAX_RUNTIME_RESTARTS = 3;
 
+/** Server requests that act for a turn (approvals, Craft tool calls, MCP elicitations), and the answer that refuses each. */
+const TURN_REQUEST_DECLINED = new Map<string, Json>([
+  ['item/commandExecution/requestApproval', { decision: 'decline' }],
+  ['item/fileChange/requestApproval', { decision: 'decline' }],
+  ['item/permissions/requestApproval', { permissions: {}, scope: 'turn' }],
+  ['item/tool/call', { success: false, contentItems: [{ type: 'inputText', text: 'No matching live turn; tool not run.' }] }],
+  ['mcpServer/elicitation/request', { action: 'decline', content: null }],
+]);
+
+/** How long a bridge call without identity in `_meta` waits for its mcpToolCall item on the app-server stream. */
+const BRIDGE_ITEM_WAIT_MS = 2_000;
+
 /** Mode rank: a mid-turn change to a lower rank denies prompts opened under the higher mode. */
 const MODE_RANK: Record<PermissionMode, number> = { safe: 0, ask: 1, guarded: 2, 'allow-all': 3 };
 
+/** Codex permission profiles Craft defines on every thread (`config.permissions`). */
+export const CODEX_EXPLORE_PROFILE = 'craft-explore';
+export const CODEX_WORKSPACE_PROFILE = 'craft-workspace';
+/** Codex's built-in profile for Execute: no sandbox (sudo needs that: bubblewrap sets no_new_privs). */
+export const CODEX_FULL_ACCESS_PROFILE = ':danger-full-access';
+
+export interface CodexPolicyRoots {
+  /** The run cwd (Ask/Guarded write it, as legacy workspace-write did). */
+  cwd?: string;
+  plans?: string;
+  data?: string;
+  /** The runtime's private TMPDIR. */
+  tmp?: string;
+  /** Never readable or writable by commands (getProtectedReadPaths), in literal and real form. */
+  protectedPaths?: readonly string[];
+  /** Sockets of more-privileged services, denied in both profiles (serviceSocketDenyPaths). */
+  serviceSockets?: readonly string[];
+  /** Desktop session credentials (X11/ICE cookies), denied in both profiles. */
+  desktopSecrets?: readonly string[];
+  /** Ask/Guarded only: the X11 socket dir (Explore has no network, so connect() fails anyway). */
+  x11Sockets?: readonly string[];
+}
+
+/** The X11 server's socket dir. bubblewrap accepts the entry whether or not the dir exists. */
+export const X11_SOCKET_DIR = '/tmp/.X11-unix';
+
 /**
- * Craft permission mode → Codex sandbox and approval policy (per turn).
- *
- * Under `untrusted`, Codex escalates every command (there is no built-in safe list) and every patch
- * to Craft (`authorize()`), which applies the live mode: Explore's validator, Ask's prompt,
- * Guarded's risk check. Craft's decision is the control: Codex reruns an approved action outside the
- * sandbox (without asking again) if the sandbox denies it. The sandbox is defense in depth for
- * actions Craft has not approved.
- * Ask/Guarded keep the network on: turning it off would protect nothing (approved actions rerun
- * unsandboxed), and a network failure is not treated as a sandbox denial, so approved installs and
- * pushes would just fail. Explore turns it off.
+ * Desktop session cookies: `~/.Xauthority` (or `$XAUTHORITY` as the server sees it) and
+ * `~/.ICEauthority`. Denied in every sandboxed mode so the X11 cookie never reaches the model.
+ * Partial hardening only: the X server also trusts the uid itself (`SI:localuser`) and listens on
+ * an abstract socket, which stays reachable while network is on (see the README).
  */
-export function codexPolicy(mode: PermissionMode, roots: { plans?: string; data?: string; tmp?: string }): {
-  sandbox: 'read-only' | 'workspace-write' | 'danger-full-access';
-  sandboxPolicy: Json;
-  approvalPolicy: 'untrusted' | 'on-request';
+export function desktopCredentialDenyPaths(home: string = homedir(), env: NodeJS.ProcessEnv = process.env): string[] {
+  const paths = new Set<string>([join(home, '.Xauthority'), join(home, '.ICEauthority')]);
+  if (env.XAUTHORITY && isAbsolute(env.XAUTHORITY)) paths.add(env.XAUTHORITY);
+  return [...paths];
+}
+
+/**
+ * Unix sockets that let an approved Ask/Guarded command act outside the sandbox: the Docker daemon
+ * (`docker run -v <profile>:/x …` reads anything) and the user's runtime dir (`systemd-run --user`
+ * through the session bus or systemd's private socket, rootless docker/podman, ssh-agent,
+ * gpg-agent). Denied by real path: bubblewrap aborts on a deny entry under the symlinked /var/run.
+ * Paths that don't exist (a headless boot without lingering) are fine. Explore can't connect()
+ * anyway (no network) but denies them too, so it can't list the runtime dir either.
+ */
+export function serviceSocketDenyPaths(
+  uid: number | undefined = process.getuid?.(),
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  const real = (path: string): string | undefined => {
+    try { return realpathSync(path); } catch { return undefined; }
+  };
+  const paths = new Set<string>(['/run/docker.sock']);
+  const docker = real('/var/run/docker.sock');
+  if (docker) paths.add(docker);
+  if (uid !== undefined) paths.add(real(`/run/user/${uid}`) ?? `/run/user/${uid}`);
+  const runtimeDir = env.XDG_RUNTIME_DIR;
+  if (runtimeDir && isAbsolute(runtimeDir)) paths.add(real(runtimeDir) ?? runtimeDir);
+  return [...paths];
+}
+
+/**
+ * The Codex permission profiles for a thread (Codex 0.177.1 `[permissions.<id>]`, passed as
+ * `config.permissions`). Paths not listed are read-only (`:root` read). Deny entries come last and
+ * are more specific than any grant, so they hold inside writable roots and for escalated commands.
+ * /tmp and the shared $TMPDIR are never writable: Codex's TMPDIR is a private per-runtime dir.
+ */
+export function codexPermissionProfiles(roots: CodexPolicyRoots): Record<string, Json> {
+  const writable = (paths: Array<string | undefined>) => paths.filter((p): p is string => !!p && isAbsolute(p));
+  const exploreWrites = writable([roots.plans, roots.data, roots.tmp]);
+  const workspaceWrites = writable([roots.cwd, roots.plans, roots.data, roots.tmp]);
+  const common = [...roots.protectedPaths ?? [], ...roots.serviceSockets ?? [], ...roots.desktopSecrets ?? []];
+  const filesystem = (writes: string[], deny: readonly string[]) => ({
+    ':root': 'read',
+    ...Object.fromEntries(writes.map(path => [path, 'write'])),
+    // Deny last: a protected path that is also a writable root stays denied.
+    ...Object.fromEntries(sandboxDenyPaths(deny, { keepClearOf: writes }).map(path => [path, 'deny'])),
+  });
+  return {
+    [CODEX_EXPLORE_PROFILE]: {
+      filesystem: filesystem(exploreWrites, common),
+      network: { enabled: false },
+    },
+    [CODEX_WORKSPACE_PROFILE]: {
+      filesystem: filesystem(workspaceWrites, [...common, ...roots.x11Sockets ?? []]),
+      network: { enabled: true },
+    },
+  };
+}
+
+/**
+ * Explore's Codex approval policy (0.177.1 `granular`). Commands and patches run in `craft-explore`'s
+ * sandbox without asking: read everywhere but the protected paths, write only plans/data/private
+ * TMPDIR, no network. Nothing can widen that sandbox: `sandbox_approval: false` makes Codex refuse
+ * `require_escalated` (and sandbox-denied retries) itself, `rules`, `request_permissions` and
+ * `skill_approval` are refused the same way. Only MCP elicitations still reach Craft, which accepts
+ * them for its own `craft` server (its tools are authorized inside the call).
+ *
+ * Why not `untrusted` here: under `untrusted` an escalated request looks exactly like an ordinary
+ * one (same kind, no additionalPermissions, same decisions; only the model's `reason` differs), so
+ * approving a read-only command could also lift the write limit. No 0.177.1 policy both asks about
+ * every command and refuses escalation; for Explore the sandbox is the stronger gate.
+ */
+export const CODEX_EXPLORE_APPROVAL_POLICY = Object.freeze({
+  granular: Object.freeze({
+    sandbox_approval: false, rules: false, request_permissions: false, skill_approval: false, mcp_elicitations: true,
+  }),
+});
+
+export type CodexApprovalPolicy = 'untrusted' | 'on-request' | typeof CODEX_EXPLORE_APPROVAL_POLICY;
+
+/**
+ * Deny entries as the sandbox can take them. bubblewrap aborts every command (`Can't mount on
+ * symlink destination`) when a deny path is itself a symlink, so such an entry is replaced by the
+ * path it points to: a config-dir entry, a CODEX_HOME or a credentials dir given as a symlink.
+ * Denying the target covers reads through the link too. A dangling link is denied at its
+ * would-be target. Paths that only pass through a symlinked ancestor, or don't exist, are fine as
+ * they are. Craft's own checks keep both forms (getProtectedReadPaths).
+ *
+ * A link target that contains another deny entry or a writable root (or is one) is skipped and
+ * logged: nested deny entries make bubblewrap abort every command ("Can't create file … Read-only
+ * file system"), and denying a writable root would take the session's own folders away. Such a
+ * link (e.g. a config-dir entry pointing at the home dir) stays in Craft's own check list.
+ *
+ * Any other nesting (plain entries too, e.g. a desktop's $XAUTHORITY inside the denied
+ * /run/user/<uid>) keeps only the outermost entry: the parent already denies the child.
+ */
+export function sandboxDenyPaths(
+  paths: readonly string[],
+  options: { keepClearOf?: readonly string[]; warn?: (message: string) => void } = {},
+): string[] {
+  const out = new Set<string>();
+  const targets = new Map<string, string>(); // link target → the link it came from
+  for (const path of paths) {
+    let isLink = false;
+    try { isLink = lstatSync(path).isSymbolicLink(); } catch { /* missing: deny as is */ }
+    if (!isLink) {
+      out.add(path);
+      continue;
+    }
+    let target: string | undefined;
+    try {
+      target = realpathSync(path);
+    } catch {
+      // Dangling (or a loop): deny where the link points, if that is an absolute path.
+      try { target = resolve(dirname(path), readlinkSync(path)); } catch { target = undefined; }
+    }
+    if (target && isAbsolute(target)) {
+      let targetIsLink = false;
+      try { targetIsLink = lstatSync(target).isSymbolicLink(); } catch { /* missing target: fine */ }
+      if (!targetIsLink) targets.set(target, path);
+    }
+  }
+  // A link's target may also be in the list already as a plain entry (getProtectedReadPaths adds
+  // the real form of every path), so check it wherever it came from.
+  const within = (child: string, parent: string) => child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
+  const all = new Set([...out, ...targets.keys()]);
+  for (const [target, link] of targets) {
+    const nests = [...all].some(other => other !== target && within(other, target));
+    const coversWritable = (options.keepClearOf ?? []).some(root => within(root, target));
+    if (nests || coversWritable) {
+      out.delete(target);
+      warnOnce(options.warn, `[native-codex] Not denying ${target} (target of the symlink ${link}) in the Codex sandbox: it contains ${nests ? 'other protected paths' : 'a writable root'}. Craft's own checks still cover ${link}.`);
+      continue;
+    }
+    out.add(target);
+  }
+  const kept = [...out];
+  return kept.filter(path => !kept.some(other => other !== path && within(path, other)));
+}
+
+const warnedSandboxSkips = new Set<string>();
+function warnOnce(warn: ((message: string) => void) | undefined, message: string): void {
+  if (warnedSandboxSkips.has(message)) return;
+  warnedSandboxSkips.add(message);
+  (warn ?? (m => console.warn(m)))(message);
+}
+
+/**
+ * Craft permission mode → Codex permission profile and approval policy (per turn).
+ *
+ * Ask/Guarded: under `untrusted`, Codex escalates every command (there is no built-in safe list)
+ * and every patch to Craft (`authorize()`), which applies the live mode: Ask's prompt, Guarded's
+ * risk check. An approved command runs in the profile's sandbox; if the model asks for
+ * `require_escalated` (approved again), the write limits are lifted but the deny entries are not.
+ * Ask/Guarded keep the network on: a network failure is not treated as a sandbox denial, so
+ * approved installs and pushes would just fail.
+ * Explore: CODEX_EXPLORE_APPROVAL_POLICY, no network, and the sandbox can't be widened.
+ */
+export function codexPolicy(mode: PermissionMode): {
+  permissions: string;
+  approvalPolicy: CodexApprovalPolicy;
 } {
   if (mode === 'allow-all') {
     // 'on-request', not 'never': Codex refuses rules-flagged commands (rm -f style) outright under
     // 'never'. Here it asks, and Craft's Execute mode approves without prompting the user.
-    return { sandbox: 'danger-full-access', sandboxPolicy: { type: 'dangerFullAccess' }, approvalPolicy: 'on-request' };
+    return { permissions: CODEX_FULL_ACCESS_PROFILE, approvalPolicy: 'on-request' };
   }
-  if (mode === 'safe') {
-    return { sandbox: 'read-only', sandboxPolicy: { type: 'readOnly', networkAccess: false }, approvalPolicy: 'untrusted' };
+  if (mode === 'safe') return { permissions: CODEX_EXPLORE_PROFILE, approvalPolicy: CODEX_EXPLORE_APPROVAL_POLICY };
+  return { permissions: CODEX_WORKSPACE_PROFILE, approvalPolicy: 'untrusted' };
+}
+
+/**
+ * turn/start fields for a policy. Execute uses the legacy `sandboxPolicy`: in Codex 0.177.1,
+ * switching a thread to `:danger-full-access` with `permissions` fails the turn (its AGENTS.md
+ * loader tries to mount over `/.git`), while `dangerFullAccess` works and a later `permissions`
+ * turn restores the profile.
+ */
+export function codexTurnPermissions(policy: ReturnType<typeof codexPolicy>): Json {
+  return policy.permissions === CODEX_FULL_ACCESS_PROFILE
+    ? { approvalPolicy: policy.approvalPolicy, sandboxPolicy: { type: 'dangerFullAccess' } }
+    : { approvalPolicy: policy.approvalPolicy, permissions: policy.permissions };
+}
+
+/**
+ * What commands Codex runs must never read: Craft's config-dir secrets, the Codex profile, and the
+ * server's systemd credentials. Listed again for every thread so new config-dir entries are covered.
+ */
+function codexProtectedPaths(): string[] {
+  return getProtectedReadPaths({
+    configDir: resolveConfigDir(),
+    codexHome: getNativeCodexHost()?.profileDir,
+    credentialsDir: process.env.CREDENTIALS_DIRECTORY || undefined,
+  });
+}
+
+/** Codex must report the profile Craft asked for; anything else (legacy sandbox_mode in a config) fails closed. */
+function checkActiveProfile(result: unknown, expected: string): void {
+  const active = object(object(result)?.activePermissionProfile)?.id;
+  if (active !== expected) {
+    throw new Error(`Codex did not apply Craft's permission profile (${expected}; got ${typeof active === 'string' ? active : 'none'}). Check the Codex profile's config.toml for sandbox settings.`);
   }
-  const writableRoots = [roots.plans, roots.data, roots.tmp].filter((r): r is string => !!r);
-  return {
-    sandbox: 'workspace-write',
-    // /tmp and $TMPDIR are excluded (other sessions' temp files). Codex's TMPDIR is a private
-    // per-runtime dir, listed explicitly (an explicit writable root wins over excludeTmpdirEnvVar).
-    sandboxPolicy: { type: 'workspaceWrite', writableRoots, networkAccess: true, excludeTmpdirEnvVar: true, excludeSlashTmp: true },
-    approvalPolicy: 'untrusted',
-  };
 }
 
 /** Short prompt note for a command approval's extra sandbox permissions (undefined if none). */
@@ -194,6 +449,67 @@ export function describeAdditionalPermissions(raw: unknown): string | undefined 
   return `Also requests ${parts.join('; ')}`;
 }
 
+/** One entry of a Codex `fileChange` item (app-server `FileUpdateChange`). */
+export interface CodexFileChange {
+  kind: 'add' | 'delete' | 'update';
+  path: string;
+  /** Rename destination of an `update` (`kind.move_path`). */
+  movePath?: string;
+}
+
+/**
+ * Parse a `fileChange` item's `changes` (`{path, kind: {type: 'add'} | {type: 'delete'} |
+ * {type: 'update', move_path}}`). Returns `null` when anything is malformed (missing path,
+ * missing or unknown kind, a move on a non-update), so the approval is declined.
+ */
+export function parseCodexFileChanges(raw: unknown): CodexFileChange[] | null {
+  if (!Array.isArray(raw)) return null;
+  const changes: CodexFileChange[] = [];
+  for (const entry of raw) {
+    const change = object(entry);
+    const kindObj = object(change?.kind);
+    const kind = typeof change?.kind === 'string' ? change.kind : kindObj?.type;
+    const path = change?.path;
+    if (typeof path !== 'string' || !path || (kind !== 'add' && kind !== 'delete' && kind !== 'update')) return null;
+    const snake = kindObj?.move_path;
+    const camel = kindObj?.movePath;
+    // Two different destinations are ambiguous: which one Codex applies is unknown.
+    if (snake != null && camel != null && snake !== camel) return null;
+    const move = snake ?? camel;
+    if (move != null && (typeof move !== 'string' || !move || kind !== 'update')) return null;
+    changes.push({ kind, path, ...(typeof move === 'string' && move !== path && { movePath: move }) });
+  }
+  return changes;
+}
+
+/** One Craft authorization a file change needs; `operation` marks a delete or either side of a move. */
+export interface FileChangeCheck { toolName: 'Edit' | 'Write'; path: string; operation?: FileOperation }
+
+/**
+ * The Craft checks that approve a set of file changes: an update as `Edit`, a new file as
+ * `Write`, a delete as `Edit` marked `delete`, a move as `Edit` of the source (`move-from`) and
+ * `Write` of the destination (`move-to`). The operation reaches the prompt text, keeps a delete
+ * or move source out of "Always Allow", and has Guarded check it inside the project too. Paths
+ * are resolved (`..` removed). `null` (decline) when there is nothing to check or a path is relative.
+ */
+export function fileChangeChecks(changes: CodexFileChange[]): FileChangeCheck[] | null {
+  if (changes.length === 0 || changes.some(c => !isAbsolute(c.path) || (c.movePath !== undefined && !isAbsolute(c.movePath)))) return null;
+  // Checked and shown normalized, so `<plans>/../../home/u/.bashrc` reads as what it is.
+  const checks = changes.flatMap((c): FileChangeCheck[] => {
+    const path = resolve(c.path);
+    if (c.kind === 'add') return [{ toolName: 'Write', path }];
+    if (c.kind === 'delete') return [{ toolName: 'Edit', path, operation: { kind: 'delete' } }];
+    if (c.movePath === undefined) return [{ toolName: 'Edit', path }];
+    const dest = resolve(c.movePath);
+    return [
+      { toolName: 'Edit', path, operation: { kind: 'move-from', to: dest } },
+      { toolName: 'Write', path: dest, operation: { kind: 'move-to', from: path } },
+    ];
+  });
+  const keys = checks.map(c => JSON.stringify(c));
+  return checks.filter((_, i) => keys.indexOf(keys[i]!) === i);
+}
+
 function realPath(path: string): string {
   try { return realpathSync(path); } catch { return resolve(path); }
 }
@@ -210,17 +526,31 @@ export class NativeCodexAgent extends BaseAgent {
   private threadId: string | null;
   /** Thread ID currently loaded in `client` (resume/start already done). */
   private loadedThreadId: string | null = null;
+  /** Bumped when the session's thread is reset (setSessionId/clearHistory): a thread load in flight is stale. */
+  private threadEpoch = 0;
   private client?: CodexAppServerClient;
   private clientStarting?: Promise<CodexAppServerClient>;
+  /** Bumped by closeClient()/disposeForRestart(): an app-server still starting from an older generation is closed. */
+  private clientGeneration = 0;
+  /** Aborts the app-server start in progress (kills the process while it initializes). */
+  private clientStartAbort?: AbortController;
   /** Env profile, cwd, and private TMPDIR of the running app-server. */
   private clientProfile?: EnvProfile;
   private clientCwd?: string;
   private clientTmpDir?: string;
   private active?: ActiveTurn;
   private destroyed = false;
+  /** disposeForRestart() ran: the session drops this agent; nothing may start a runtime for it again. */
+  private disposed = false;
+  /** A turn Craft stopped whose end Codex has not confirmed: the next turn/start waits for it. */
+  private stoppingTurn?: ActiveTurn;
+  /** Bound on that wait; then the runtime restarts so the new input can't join the stopped turn. */
+  private stopConfirmMs = 10_000;
+  /** Turn whose turn/steer requests may still be unanswered (see takePendingSteers). */
+  private steerTurn?: ActiveTurn;
   private readonly pendingPermissions = new Map<string, PendingPermission>();
-  /** fileChange item id → paths, captured from notifications for approval checks. */
-  private readonly fileChangePaths = new Map<string, string[]>();
+  /** fileChange item id → its changes (`null`: malformed), captured from notifications for approval checks. */
+  private readonly fileChanges = new Map<string, CodexFileChange[] | null>();
   private sessionToolContext: SessionToolContext | null = null;
   private lastTotals?: CodexTokenTotals;
   private permissionCounter = 0;
@@ -253,6 +583,7 @@ export class NativeCodexAgent extends BaseAgent {
 
   override setSessionId(sessionId: string | null): void {
     this.forceAbort(AbortReason.UserStop);
+    this.threadEpoch++;
     this.threadId = this.parseSdkId(sessionId);
     this.loadedThreadId = null;
   }
@@ -316,6 +647,7 @@ export class NativeCodexAgent extends BaseAgent {
   }
 
   private async ensureClient(): Promise<CodexAppServerClient> {
+    if (this.destroyed || this.disposed) throw new Error('Native Codex agent is closed.');
     this.clearIdle();
     const profile = envProfileFor(this.permissionManager.getPermissionMode());
     const cwd = this.runCwd();
@@ -332,7 +664,10 @@ export class NativeCodexAgent extends BaseAgent {
     }
     const host = getNativeCodexHost();
     if (!host) throw new Error('Native Codex runtime is not configured on this host.');
-    this.clientStarting = (async () => {
+    const generation = this.clientGeneration;
+    const startAbort = new AbortController();
+    this.clientStartAbort = startAbort;
+    const starting = (async () => {
       // With Craft media models set up, images come from the user's chosen provider (generate_image /
       // edit_image), not Codex's built-in image generation, which Craft neither shows nor saves.
       const sessionHost = hasMediaModels()
@@ -347,11 +682,17 @@ export class NativeCodexAgent extends BaseAgent {
       let client: CodexAppServerClient;
       try {
         client = await startCodexSessionClient(sessionHost, cwd, (method, params) => this.handleServerRequest(method, params), {
-          restricted: profile === 'restricted', tmpDir,
+          restricted: profile === 'restricted', tmpDir, signal: startAbort.signal,
         });
       } catch (error) {
         rmSync(tmpDir, { recursive: true, force: true });
         throw error;
+      }
+      // Closed (destroy, dispose, workspace switch) while it started: never adopt the process.
+      if (this.destroyed || this.disposed || generation !== this.clientGeneration) {
+        await client.closeAndWait().catch(() => undefined);
+        rmSync(tmpDir, { recursive: true, force: true });
+        throw new Error('The Codex runtime was closed while it started.');
       }
       client.onNotification((method, params) => this.onNotification(method, params));
       client.onClose(() => {
@@ -372,20 +713,59 @@ export class NativeCodexAgent extends BaseAgent {
       this.clientTmpDir = tmpDir;
       return client;
     })();
+    this.clientStarting = starting;
     try {
-      return await this.clientStarting;
+      return await starting;
     } finally {
-      this.clientStarting = undefined;
+      if (this.clientStarting === starting) this.clientStarting = undefined;
+      if (this.clientStartAbort === startAbort) this.clientStartAbort = undefined;
     }
   }
 
+  /** Close the app-server, including one still starting (its start is aborted and never adopted). */
   private closeClient(): void {
+    this.clientGeneration++;
+    this.clientStartAbort?.abort();
+    this.clientStartAbort = undefined;
+    this.clientStarting = undefined;
     this.clearIdle();
     const client = this.client;
     this.client = undefined;
     this.loadedThreadId = null;
     client?.close();
     this.removeClientTmpDir();
+  }
+
+  /**
+   * The ChatGPT sign-in changed (sign-out, or sign-in to an account): the app-server holds the old
+   * tokens in memory and could write refreshed ones back to auth.json. Stop a running turn (with a
+   * notice) and close the app-server; resolves once its process has exited. The next message starts
+   * a fresh app-server with the current credentials, and the thread resumes.
+   */
+  async releaseClientForAuthChange(): Promise<void> {
+    // An app-server still starting may have read the old credentials. closeClient() aborts that
+    // start; wait for it to settle so its process has exited too, then drop anything started since.
+    const starting = this.clientStarting;
+    await this.dropClientForAuthChange();
+    if (!starting) return;
+    await starting.catch(() => undefined);
+    await this.dropClientForAuthChange();
+  }
+
+  private async dropClientForAuthChange(): Promise<void> {
+    const active = this.active;
+    if (active && !active.settled) {
+      active.events.enqueue({
+        type: 'info',
+        message: 'The ChatGPT sign-in for Codex changed, so Craft stopped this turn. Send a message to continue with the current sign-in.',
+      });
+      active.stopped = true;
+    }
+    const client = this.client;
+    // closeClient() detaches the client first (its onClose no longer settles the turn): settle here.
+    this.closeClient();
+    if (active && !active.settled) this.settle(active);
+    await client?.closeAndWait().catch(() => undefined);
   }
 
   private removeClientTmpDir(): void {
@@ -420,7 +800,7 @@ export class NativeCodexAgent extends BaseAgent {
   private async craftMcpConfig(client: CodexAppServerClient): Promise<Json> {
     this.mcp ??= new CraftCodexMcpServer({
       listTools: () => this.availableTools().map(t => ({ name: toCraftMcpToolName(t.name), description: t.description, inputSchema: t.inputSchema })),
-      callTool: (name, args) => this.runCraftTool(fromCraftMcpToolName(name), args),
+      callTool: (name, args, meta) => this.runBridgeTool(name, args, meta),
     }, { onRejected: reason => this.debug(`Craft MCP socket refused a connection: ${reason}`) });
     const mcp = this.mcp;
     const socket = await mcp.start();
@@ -547,11 +927,21 @@ export class NativeCodexAgent extends BaseAgent {
   }
 
   private policy(mode: PermissionMode = this.permissionManager.getPermissionMode()): ReturnType<typeof codexPolicy> {
+    return codexPolicy(mode);
+  }
+
+  /** The thread's permission profiles: this session's writable roots, Craft's protected paths. */
+  private permissionProfiles(cwd: string): Record<string, Json> {
     const root = this.config.workspace.rootPath;
-    return codexPolicy(mode, {
+    return codexPermissionProfiles({
+      cwd,
       plans: getSessionPlansPath(root, this._sessionId),
       data: getSessionDataPath(root, this._sessionId),
       tmp: this.clientTmpDir,
+      protectedPaths: codexProtectedPaths(),
+      serviceSockets: serviceSocketDenyPaths(),
+      desktopSecrets: desktopCredentialDenyPaths(),
+      x11Sockets: [X11_SOCKET_DIR],
     });
   }
 
@@ -566,6 +956,13 @@ export class NativeCodexAgent extends BaseAgent {
 
   private async ensureThread(client: CodexAppServerClient): Promise<{ threadId: string; recovered: boolean }> {
     if (this.threadId && this.loadedThreadId === this.threadId) return { threadId: this.threadId, recovered: false };
+    // The session's thread may be reset (clearHistory, setSessionId) while a request is in flight:
+    // then nothing here may record or persist a thread.
+    const epoch = this.threadEpoch;
+    const active = this.active;
+    const current = () => {
+      if (this.threadEpoch !== epoch) throw new Error('The Codex conversation was reset while its thread loaded.');
+    };
     const policy = this.policy();
     const cwd = this.clientCwd ?? this.runCwd();
     const developerInstructions = this.buildDeveloperInstructions();
@@ -574,9 +971,16 @@ export class NativeCodexAgent extends BaseAgent {
     // Nested objects, not dotted keys: paths contain dots. Lookup is exact-key (cwd, then realpath).
     const untrusted = { trust_level: 'untrusted' };
     // A fresh bridge token per request (a failed resume must not leave its token to thread/start).
+    // Every profile is defined on the thread, so a mode change between turns only selects another
+    // (turn/start). The protected paths are listed again at every start/resume/fork.
     const common = async () => ({
-      cwd, approvalPolicy: policy.approvalPolicy, sandbox: policy.sandbox, developerInstructions,
-      config: { ...await this.craftMcpConfig(client), projects: { [cwd]: untrusted, [realPath(cwd)]: untrusted } },
+      cwd, approvalPolicy: policy.approvalPolicy, permissions: policy.permissions, developerInstructions,
+      config: {
+        ...NATIVE_CODEX_THREAD_CONFIG, ...await this.craftMcpConfig(client),
+        default_permissions: policy.permissions,
+        permissions: this.permissionProfiles(cwd),
+        projects: { [cwd]: untrusted, [realPath(cwd)]: untrusted },
+      },
     });
 
     // Branch: fork the parent's thread at the branch point.
@@ -586,6 +990,8 @@ export class NativeCodexAgent extends BaseAgent {
       const result = object(await client.request('thread/fork', {
         ...await common(), threadId: parent, ...(lastTurnId && { lastTurnId }), excludeTurns: true,
       }, 60_000));
+      current();
+      checkActiveProfile(result, policy.permissions);
       const threadId = object(result?.thread)?.id;
       if (typeof threadId !== 'string' || !THREAD_ID.test(threadId)) throw new Error('Codex did not return a forked thread.');
       this.loadedThreadId = threadId;
@@ -594,14 +1000,25 @@ export class NativeCodexAgent extends BaseAgent {
     }
 
     if (this.threadId) {
+      const resumeId = this.threadId;
+      let resumed: unknown;
       try {
-        await client.request('thread/resume', { ...await common(), threadId: this.threadId, excludeTurns: true }, 60_000);
-        this.loadedThreadId = this.threadId;
-        return { threadId: this.threadId, recovered: false };
+        resumed = await client.request('thread/resume', { ...await common(), threadId: resumeId, excludeTurns: true }, 60_000);
       } catch (error) {
+        current();
+        // The runtime went away (sign-in change, restart, Stop's hard close) or the turn was stopped:
+        // the thread itself is fine, so keep it. Only a resume Codex refused starts a new thread.
+        if (client.isClosed || this.client !== client || active?.stopped) throw error;
         this.debug(`Codex thread resume failed, starting a new thread: ${error instanceof Error ? error.message : error}`);
         this.threadId = null;
         this.config.onSdkSessionIdCleared?.();
+      }
+      current();
+      if (this.threadId === resumeId) {
+        // Outside the try: a profile mismatch must not throw the thread away.
+        checkActiveProfile(resumed, policy.permissions);
+        this.loadedThreadId = resumeId;
+        return { threadId: resumeId, recovered: false };
       }
     }
 
@@ -610,10 +1027,14 @@ export class NativeCodexAgent extends BaseAgent {
       ...(this.modelSlug() && { model: this.modelSlug() }),
       ephemeral: false,
     }, 60_000));
+    current();
+    checkActiveProfile(result, policy.permissions);
     const threadId = object(result?.thread)?.id;
     if (typeof threadId !== 'string' || !THREAD_ID.test(threadId)) throw new Error('Codex did not return a thread.');
     this.loadedThreadId = threadId;
     const recovered = this.config.session?.sdkSessionId?.startsWith(SDK_ID_PREFIX) === true;
+    // Persist now, not after turn/start: a failed turn/start must not orphan the thread.
+    this.persistThread(threadId);
     return { threadId, recovered };
   }
 
@@ -631,7 +1052,7 @@ export class NativeCodexAgent extends BaseAgent {
   // ============================================================
 
   protected async *chatImpl(message: string, attachments?: FileAttachment[], options?: ChatOptions): AsyncGenerator<AgentEvent> {
-    if (this.destroyed) {
+    if (this.destroyed || this.disposed) {
       yield { type: 'error', message: 'Native Codex agent is closed.' };
       yield { type: 'complete' };
       return;
@@ -654,9 +1075,11 @@ export class NativeCodexAgent extends BaseAgent {
 
     let done!: () => void;
     const finished = new Promise<void>(resolve => { done = resolve; });
+    let markTurnKnown!: () => void;
+    const turnKnown = new Promise<void>(resolve => { markTurnKnown = resolve; });
     const active: ActiveTurn = {
       events: new EventQueue(), mapper: new CodexTurnEventMapper(''), early: [], stopped: false, settled: false,
-      resolve: done,
+      turnKnown, markTurnKnown, resolve: done,
     };
     this.active = active;
 
@@ -665,6 +1088,10 @@ export class NativeCodexAgent extends BaseAgent {
         if (!active.stopped) active.events.enqueue({ type: 'error', message: this.describeError(error) });
         this.settle(active);
       }
+    }).finally(() => {
+      active.runFinished = true;
+      // Stopped before Codex gave it a turn: nothing runs in Codex for it.
+      if (!active.turnId && !active.acceptAnyTurn) active.markCodexStopped?.(true);
     });
 
     try {
@@ -699,15 +1126,19 @@ export class NativeCodexAgent extends BaseAgent {
         active.events.enqueue({ type: 'info', message: 'Nothing to compact yet.' });
         return this.settle(active);
       }
-      await this.ensureThread(client);
-      await client.request('thread/compact/start', { threadId: this.threadId });
-      this.prerequisiteManager.resetReadState();
-      active.events.enqueue({ type: 'info', message: 'Compacting the Codex conversation…', compactionTrigger: 'manual' });
-      active.mapper = new CodexTurnEventMapper(this.threadId);
+      // The thread ensureThread loaded (a failed resume starts a new one): never threadId null.
+      const { threadId } = await this.ensureThread(client);
+      if (active.stopped) return this.settle(active);
+      // Completion arrives as turn/completed on the thread; accept the first turn we see. Armed
+      // before the request: turn/started can arrive in the same read as its answer.
+      active.mapper = new CodexTurnEventMapper(threadId);
+      active.threadId = threadId;
       active.turnId = undefined;
-      // Completion arrives as turn/completed on the thread; accept the first turn we see.
       active.early = [];
       active.acceptAnyTurn = true;
+      active.events.enqueue({ type: 'info', message: 'Compacting the Codex conversation…', compactionTrigger: 'manual' });
+      await client.request('thread/compact/start', { threadId });
+      this.prerequisiteManager.resetReadState();
       return;
     }
 
@@ -755,6 +1186,9 @@ export class NativeCodexAgent extends BaseAgent {
     const level = options?.thinkingOverride ?? this._thinkingLevel;
     const effort = codexEffort(level, level === 'ultra' ? await this.effortsFor(client, this.modelSlug()) : undefined);
     if (active.stopped) return this.settle(active);
+    // A turn stopped just before this one may still be running in Codex: never fold this input into it.
+    await this.awaitStoppedTurn(active);
+    if (active.stopped) return this.settle(active);
     // The mode may have changed into or out of Explore (or the cwd changed) while the runtime and
     // thread loaded: restart until the runtime matches. The final mode read below and the turn/start
     // write happen with no await in between.
@@ -768,6 +1202,8 @@ export class NativeCodexAgent extends BaseAgent {
       threadId = (await this.ensureThread(client)).threadId;
       if (active.stopped) return this.settle(active);
     }
+    // Stopped while the runtime, thread, or model list loaded: never start the turn.
+    if (active.stopped) return this.settle(active);
     const mode = this.permissionManager.getPermissionMode();
     const policy = this.policy(mode);
     active.mode = mode;
@@ -775,22 +1211,38 @@ export class NativeCodexAgent extends BaseAgent {
       threadId,
       input: [{ type: 'text', text, text_elements: [] }, ...images],
       cwd: this.clientCwd ?? this.runCwd(),
-      approvalPolicy: policy.approvalPolicy,
-      sandboxPolicy: policy.sandboxPolicy,
+      ...codexTurnPermissions(policy),
       effort,
       ...(this.modelSlug() && { model: this.modelSlug() }),
     }, 60_000));
     const turnId = object(result?.turn)?.id;
     if (typeof turnId !== 'string') throw new Error('Codex did not start the turn.');
     active.turnId = turnId;
+    active.threadId = threadId;
     active.mapper.setTurnId(turnId);
-    this.persistThread(threadId);
     const early = active.early;
     active.early = [];
-    for (const event of early) this.deliver(active, event.method, event.params);
-    if (active.stopped) this.interruptTurn(active);
+    if (active.stopped) {
+      // Stopped while turn/start was in flight. The Craft stream may already have ended, but Codex
+      // runs the turn until told otherwise: always interrupt it.
+      active.markTurnKnown();
+      this.interruptTurn(active);
+      return;
+    }
+    // Events buffered before the turn ID was known: drop the root thread's events from other
+    // (earlier) turns, e.g. a late turn/completed of a turn Craft stopped.
+    for (const event of early) {
+      if (active.settled) break;
+      const p = object(event.params);
+      const eventTurnId = p?.turnId !== undefined ? p.turnId : object(p?.turn)?.id;
+      if (p?.threadId === threadId && eventTurnId !== undefined && eventTurnId !== turnId) continue;
+      this.deliver(active, event.method, event.params);
+    }
+    // Approvals that arrived before the turn ID wait for it; the replay above ran first, so they
+    // see this turn's sub-agent threads.
+    active.markTurnKnown();
     // The mode may have changed while turn/start was in flight.
-    else this.reconcileTurnMode();
+    this.reconcileTurnMode();
   }
 
   // ============================================================
@@ -859,14 +1311,17 @@ export class NativeCodexAgent extends BaseAgent {
     // Track file-change paths for approval checks and shell reads for source/skill prerequisites.
     const item = object(p?.item);
     if (method === 'item/started' && item?.type === 'fileChange' && typeof item.id === 'string') {
-      // Every touched path, including a rename's destination (kind.move_path).
-      const paths = (Array.isArray(item.changes) ? item.changes : [])
-        .flatMap(c => [object(c)?.path, object(object(c)?.kind)?.move_path])
-        .filter((x): x is string => typeof x === 'string');
-      this.fileChangePaths.set(item.id, paths);
+      // Every change with its kind, including a rename's destination (kind.move_path).
+      this.fileChanges.set(item.id, parseCodexFileChanges(item.changes));
+    }
+    if (method === 'item/fileChange/patchUpdated' && typeof p?.itemId === 'string' && this.fileChanges.has(p.itemId)) {
+      // A patch revised after it started: check what it touched before and after.
+      const before = this.fileChanges.get(p.itemId);
+      const update = parseCodexFileChanges(p.changes);
+      this.fileChanges.set(p.itemId, before && update ? [...before, ...update] : null);
     }
     if (method === 'item/completed' && item?.type === 'fileChange' && typeof item.id === 'string') {
-      this.fileChangePaths.delete(item.id);
+      this.fileChanges.delete(item.id);
     }
     if (method === 'item/started' && item?.type === 'commandExecution') this.trackCommandReads(item);
     if (method === 'thread/tokenUsage/updated' && p?.threadId === this.threadId) {
@@ -881,14 +1336,23 @@ export class NativeCodexAgent extends BaseAgent {
       }
     }
 
+    const stopping = this.stoppingTurn;
+    if (stopping && method === 'turn/completed' && stopping.turnId && p?.threadId === stopping.threadId
+      && object(p?.turn)?.id === stopping.turnId) {
+      stopping.codexEnded = true;
+      stopping.markCodexStopped?.(true);
+      this.stoppingTurn = undefined;
+    }
+
     const active = this.active;
     if (!active || active.settled) return;
     if (!active.turnId) {
       const acceptAny = active.acceptAnyTurn;
       const turn = object(p?.turn);
-      if (acceptAny && method === 'turn/started' && p?.threadId === this.threadId && typeof turn?.id === 'string') {
+      if (acceptAny && method === 'turn/started' && p?.threadId === active.threadId && typeof turn?.id === 'string') {
         active.turnId = turn.id;
         active.mapper.setTurnId(turn.id);
+        active.markTurnKnown();
       } else {
         if (active.early.length < 512) active.early.push({ method, params });
         return;
@@ -908,13 +1372,67 @@ export class NativeCodexAgent extends BaseAgent {
       }
       if (!active.stopped || event.type === 'tool_result') active.events.enqueue(event);
     }
+    this.trackBridgeCall(active, method, params);
     const outcome = active.mapper.outcome;
-    if (outcome) {
+    if (outcome && !active.codexEnded) {
+      active.codexEnded = true;
+      active.markCodexStopped?.(true);
+      if (this.stoppingTurn === active) this.stoppingTurn = undefined;
       if (outcome.status === 'failed' && !active.stopped) {
         active.events.enqueue({ type: 'error', message: `Codex: ${outcome.message}` });
       }
+      // A steer still in flight may be refused because the turn ended: complete once Codex has
+      // answered, so a refused steer reaches the session (steer_undelivered) before `complete`.
+      if ((active.steersInFlight ?? 0) > 0) return;
       this.settle(active);
     }
+  }
+
+  /** Remember this turn's Craft MCP tool calls, for bridge calls that carry no identity (runBridgeTool). */
+  private trackBridgeCall(active: ActiveTurn, method: string, params: unknown): void {
+    if (method !== 'item/started' && method !== 'item/completed') return;
+    const p = object(params);
+    const item = object(p?.item);
+    if (item?.type !== 'mcpToolCall' || item.server !== CRAFT_MCP_SERVER_NAME || typeof item.id !== 'string') return;
+    if (method === 'item/completed') { active.bridgeCalls?.delete(item.id); return; }
+    const owned = p?.threadId === active.threadId ? p?.turnId === active.turnId : active.mapper.ownsThread(p?.threadId);
+    if (!owned || typeof item.tool !== 'string') return;
+    const calls = (active.bridgeCalls ??= new Map());
+    calls.set(item.id, item.tool);
+    if (calls.size > 256) calls.delete(calls.keys().next().value!);
+  }
+
+  /** Start tracking a stopped turn until Codex confirms its end (awaitStoppedTurn). */
+  private trackStop(active: ActiveTurn): void {
+    if (active.codexStopped || active.codexEnded) return;
+    active.codexStopped = new Promise<boolean>(resolve => { active.markCodexStopped = resolve; });
+    // Stopped before Codex gave it a turn, and runTurn is done: nothing is running in Codex.
+    if (active.runFinished && !active.turnId) active.markCodexStopped!(true);
+    this.stoppingTurn = active;
+  }
+
+  /**
+   * A turn Craft stopped may still be running in Codex (its interrupt unanswered): a turn/start now
+   * could fold the new input into it. Wait (bounded) for Codex to confirm the end; otherwise close
+   * the runtime, which ends that turn, and runTurn's restart loop loads a fresh one (the thread resumes).
+   */
+  private async awaitStoppedTurn(active: ActiveTurn): Promise<void> {
+    const stopping = this.stoppingTurn;
+    if (!stopping || stopping === active || !stopping.codexStopped) return;
+    if (stopping.codexEnded || (stopping.client && (stopping.client.isClosed || this.client !== stopping.client))) {
+      this.stoppingTurn = undefined;
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const confirmed = await Promise.race([
+      stopping.codexStopped,
+      new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), this.stopConfirmMs); }),
+    ]);
+    clearTimeout(timer);
+    if (this.stoppingTurn === stopping) this.stoppingTurn = undefined;
+    if (confirmed || !this.client || (stopping.client && this.client !== stopping.client)) return;
+    this.debug('Codex did not confirm that the stopped turn ended; restarting the app-server before the next turn');
+    this.closeClient();
   }
 
   private trackCommandReads(item: Json): void {
@@ -939,23 +1457,50 @@ export class NativeCodexAgent extends BaseAgent {
       this.pendingPermissions.delete(id);
       pending.resolve(false);
     }
+    // Force-ended (Stop's hard close, handoff, clear, runtime loss) with steers Codex has not
+    // answered: hand them back before `complete`, so the session replays them instead of losing them.
+    for (const steer of active.steers ?? []) {
+      if (steer.answered || steer.reported || steer.transferred) continue;
+      steer.reported = true;
+      active.events.enqueue({ type: 'steer_undelivered', message: steer.message, ...(steer.messageId && { messageId: steer.messageId }) });
+    }
     const usage = active.mapper.usage;
     active.events.enqueue({ type: 'complete', ...(usage && { usage }) });
     active.events.complete();
     if (this.active === active) this.active = undefined;
+    active.markTurnKnown();
     active.resolve();
     this.scheduleIdle();
   }
 
+  /**
+   * Stop the turn in Codex. Sent even when Craft's stream already ended (the turn started after
+   * a Stop): "settled" is the UI side only, Codex runs the turn until interrupted.
+   */
   private interruptTurn(active: ActiveTurn): void {
-    if (active.settled) return;
+    if (active.codexEnded) {
+      if (!active.settled) this.settle(active);
+      return;
+    }
     const client = this.client;
-    if (client && active.turnId && this.threadId) {
-      void client.request('turn/interrupt', { threadId: this.threadId, turnId: active.turnId }, 10_000)
-        .catch(() => { if (!active.settled) { this.closeClient(); this.settle(active); } });
+    const threadId = active.threadId ?? this.threadId;
+    if (client && !client.isClosed && active.turnId && threadId) {
+      if (active.interruptSent) return;
+      active.interruptSent = true;
+      active.client = client;
+      this.trackStop(active);
+      void client.request('turn/interrupt', { threadId, turnId: active.turnId }, 10_000)
+        .then(() => active.markCodexStopped?.(true), () => {
+          active.markCodexStopped?.(false);
+          if (!active.settled) { this.closeClient(); this.settle(active); }
+          // Codex refused to stop a turn Craft no longer shows: close its runtime unless a newer
+          // turn is using it (the thread resumes on the next message).
+          else if (!this.active && this.client === client) this.closeClient();
+        });
       // Hard stop if Codex does not confirm promptly.
       setTimeout(() => { if (!active.settled) { this.closeClient(); this.settle(active); } }, 15_000).unref?.();
-    } else if (!active.turnId) {
+    } else if (!active.turnId && !active.settled) {
+      this.trackStop(active);
       // Not started yet; runTurn will notice `stopped`. Make sure the stream ends.
       setTimeout(() => { if (!active.settled) this.settle(active); }, 2_000).unref?.();
     }
@@ -983,6 +1528,7 @@ export class NativeCodexAgent extends BaseAgent {
     if (!active || active.settled) return;
     active.stopped = true;
     if (active.turnId) this.interruptTurn(active);
+    else this.trackStop(active); // turn/start may be in flight: the next turn waits for it (awaitStoppedTurn)
     // Do not wait: end the Craft stream now. A late Codex completion is ignored.
     this.settle(active);
   }
@@ -991,15 +1537,25 @@ export class NativeCodexAgent extends BaseAgent {
     return !!this.active && !this.active.settled;
   }
 
-  /** Steers that failed after their turn ended; the session replays them. */
+  /**
+   * Steers the session must replay: ones Codex refused after their turn ended, plus ones it has not
+   * answered yet (the session calls this synchronously when it stops, hands off, or disposes the
+   * turn). Each is handed over once; a later answer for it is ignored.
+   */
   takePendingSteers(): PendingSteer[] {
-    return this.undeliveredSteers.splice(0);
+    const taken = this.undeliveredSteers.splice(0);
+    for (const steer of this.steerTurn?.steers ?? []) {
+      if (steer.answered || steer.transferred) continue;
+      steer.transferred = true;
+      taken.push({ message: steer.message, ...(steer.messageId && { messageId: steer.messageId }) });
+    }
+    return taken;
   }
 
   /** A turn is running in Codex and can take more input. */
   override canSteerNow(): boolean {
     const active = this.active;
-    return !!active && !active.settled && !active.stopped && !!active.turnId && !active.acceptAnyTurn
+    return !!active && !active.settled && !active.stopped && !active.codexEnded && !!active.turnId && !active.acceptAnyTurn
       && !!this.client && !this.client.isClosed && !!this.threadId;
   }
 
@@ -1012,19 +1568,33 @@ export class NativeCodexAgent extends BaseAgent {
     const active = this.active;
     if (!this.canSteerNow() || !active?.turnId) {
       if (this.isCompactionInFlight()) return false;
+      // Codex ended the turn; Craft completes it once pending steers are answered. Queue instead.
+      if (active && !active.settled && active.codexEnded) return false;
       this.forceAbort(AbortReason.Redirect);
       return false;
     }
     const client = this.client!;
+    active.steersInFlight = (active.steersInFlight ?? 0) + 1;
+    const steer: SteerInFlight = { message, ...(options?.messageId && { messageId: options.messageId }), answered: false, reported: false, transferred: false };
+    (active.steers ??= []).push(steer);
+    this.steerTurn = active;
     void client.request('turn/steer', {
-      threadId: this.threadId,
+      threadId: active.threadId ?? this.threadId,
       expectedTurnId: active.turnId,
       input: [{ type: 'text', text: message, text_elements: [] }],
     }, 30_000).catch(error => {
-      // The turn ended first: hand the message back so the session replays it as a new turn.
+      // The turn ended first: hand the message back so the session replays it as a new turn
+      // (unless it was already handed back: settle() or takePendingSteers()).
       this.debug(`Codex steer not delivered: ${error instanceof Error ? error.message : error}`);
+      if (steer.reported || steer.transferred) return;
+      steer.reported = true;
       if (!active.settled) active.events.enqueue({ type: 'steer_undelivered', message, ...(options?.messageId && { messageId: options.messageId }) });
       else this.undeliveredSteers.push({ message, ...(options?.messageId && { messageId: options.messageId }) });
+    }).finally(() => {
+      steer.answered = true;
+      active.steersInFlight = (active.steersInFlight ?? 1) - 1;
+      // The turn ended while this steer was pending (see deliver): complete it now.
+      if (active.steersInFlight === 0 && active.codexEnded && !active.settled) this.settle(active);
     });
     return true;
   }
@@ -1035,6 +1605,78 @@ export class NativeCodexAgent extends BaseAgent {
 
   private async handleServerRequest(method: string, raw: unknown): Promise<unknown> {
     const params = object(raw) ?? {};
+    const declined = TURN_REQUEST_DECLINED.get(method);
+    if (!declined) return this.answerServerRequest(method, params);
+    // Only for the live, unstopped turn (or its sub-agents). An elicitation's turnId may be null
+    // (app-server could not correlate one): its thread must still belong to the turn.
+    const nullTurnOk = method === 'mcpServer/elicitation/request';
+    if (!(await this.ownsLiveTurn(params, nullTurnOk))) return declined;
+    const answer = await this.answerServerRequest(method, params);
+    // Approvals are checked again after Craft decided: a stop while the user or guarded check
+    // decided must not let the action run. (A tool call already ran; keep its real result.)
+    if (method === 'item/tool/call') return answer;
+    return (await this.ownsLiveTurn(params, nullTurnOk)) ? answer : declined;
+  }
+
+  /** A turn is running in Codex and has not been stopped (waits for a turn ID still in flight). */
+  private async liveTurn(): Promise<ActiveTurn | undefined> {
+    const active = this.active;
+    if (!active) return undefined;
+    // turn/start's answer may still be in flight (the request was read with it): wait for the ID.
+    if (!active.turnId && !active.settled && !active.stopped) await active.turnKnown;
+    if (this.active !== active || active.settled || active.stopped || active.codexEnded || !active.turnId) return undefined;
+    return active;
+  }
+
+  /** The request comes from the running turn: its root turn or one of its sub-agent threads. */
+  private async ownsLiveTurn(params: Json, nullTurnOk = false): Promise<boolean> {
+    const active = await this.liveTurn();
+    if (!active) return false;
+    const threadId = params.threadId;
+    if (typeof threadId !== 'string') return false;
+    if (threadId === active.threadId) return params.turnId === active.turnId || (nullTurnOk && params.turnId == null);
+    return active.mapper.ownsThread(threadId);
+  }
+
+  /**
+   * A Craft tool called through the craft MCP bridge. It runs only for the live turn that made it:
+   * never after Stop, with no turn running, or for another turn (a delayed call from stopped turn A
+   * must not run under turn B). A sub-agent still running after its root turn ended has its Craft
+   * tool calls refused too: there is no live turn to bind them to.
+   */
+  private async runBridgeTool(name: string, args: Record<string, unknown>, meta?: Record<string, unknown>): Promise<{ text: string; isError: boolean }> {
+    const active = await this.liveTurn();
+    if (!active || !(await this.bridgeCallOwned(active, name, meta))) return { text: 'No matching live turn; tool not run.', isError: true };
+    return this.runCraftTool(fromCraftMcpToolName(name), args);
+  }
+
+  /**
+   * Bind a bridge call to the live turn. Codex 0.177.1 puts the caller in `_meta`
+   * (`x-codex-turn-metadata.thread_id/turn_id`, `threadId`, `callId`): the root thread must name the
+   * live turn; another thread must be one of its sub-agents. Without that identity, the call must
+   * match a craft mcpToolCall item of the live turn (the app-server stream may lag the bridge).
+   */
+  private async bridgeCallOwned(active: ActiveTurn, name: string, meta?: Record<string, unknown>): Promise<boolean> {
+    const text = (value: unknown) => (typeof value === 'string' && value ? value : undefined);
+    const turnMeta = object(meta?.['x-codex-turn-metadata']);
+    const threadId = text(turnMeta?.thread_id) ?? text(meta?.threadId);
+    const turnId = text(turnMeta?.turn_id);
+    if (threadId && threadId !== active.threadId) return active.mapper.ownsThread(threadId);
+    if (threadId && turnId) return turnId === active.turnId;
+    const callId = text(meta?.callId);
+    for (let waited = 0; ; waited += 25) {
+      if (this.active !== active || active.settled || active.stopped || active.codexEnded) return false;
+      const match = [...(active.bridgeCalls ?? [])].find(([id, tool]) => (callId ? id === callId : tool === name));
+      if (match && match[1] === name) {
+        active.bridgeCalls!.delete(match[0]);
+        return true;
+      }
+      if (waited >= BRIDGE_ITEM_WAIT_MS) return false;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+  }
+
+  private async answerServerRequest(method: string, params: Json): Promise<unknown> {
     switch (method) {
       case 'item/tool/call':
         return this.runDynamicTool(params);
@@ -1042,8 +1684,13 @@ export class NativeCodexAgent extends BaseAgent {
         const mode = this.permissionManager.getPermissionMode();
         // Input to a running terminal can't be judged as a command.
         if (params.kind === 'writeStdin' && mode !== 'allow-all') return { decision: 'decline' };
-        // Explore never widens the sandbox.
-        if (mode === 'safe' && params.additionalPermissions != null) return { decision: 'decline' };
+        // Explore never approves a command. Its turns run under CODEX_EXPLORE_APPROVAL_POLICY, where
+        // Codex asks nothing, so a request here is a leftover of a turn that started in Ask/Guarded
+        // (`untrusted`, craft-workspace) before a mid-turn switch. Approving it, even a read-only
+        // one the validator allows, could also approve a `require_escalated` request that looks
+        // the same and lift the write limit. (File changes are still checked per path below: every
+        // path must pass Explore's plans-folder rule, so they can't widen anything.)
+        if (mode === 'safe') return { decision: 'decline' };
         const command = typeof params.command === 'string' ? params.command : '';
         // Craft judges the script inside `<shell> -lc '…'`; ambiguous input stays wrapped (and is
         // refused in Explore, shown in full in Ask).
@@ -1060,12 +1707,20 @@ export class NativeCodexAgent extends BaseAgent {
           return { decision: 'decline' };
         }
         // The request carries no paths; they come from the item/started notification before it.
-        const paths = this.fileChangePaths.get(String(params.itemId)) ?? [];
-        if (paths.length === 0 || paths.some(path => !isAbsolute(path))) return { decision: 'decline' };
-        for (const path of paths) {
-          const auth = await this.authorize(existsSync(path) ? 'Edit' : 'Write', { file_path: path }, { escalation: true });
+        // Every source, move destination and delete is checked; anything unrecognized is declined.
+        const changes = this.fileChanges.get(String(params.itemId));
+        const checks = changes ? fileChangeChecks(changes) : null;
+        if (!checks) return { decision: 'decline' };
+        // "Always Allow" answers count only if the whole patch is approved: a declined patch
+        // must not leave earlier parts of it remembered.
+        const remembered: PermissionRemember[] = [];
+        for (const check of checks) {
+          const auth = await this.authorize(check.toolName, { file_path: check.path }, {
+            escalation: true, deferRemember: remembered, ...(check.operation && { fileOperation: check.operation }),
+          });
           if (!auth.ok) return { decision: 'decline' };
         }
+        for (const entry of remembered) this.permissionManager.remember(entry);
         return { decision: 'accept' };
       }
       case 'item/permissions/requestApproval': {
@@ -1139,7 +1794,8 @@ export class NativeCodexAgent extends BaseAgent {
 
   /** Craft's pre-tool pipeline: mode rules, source activation, prerequisites, guarded check, prompts. */
   private async authorize(
-    toolName: string, input: Record<string, unknown>, options: { escalation: boolean; promptNote?: string }, depth = 0,
+    toolName: string, input: Record<string, unknown>,
+    options: { escalation: boolean; promptNote?: string; fileOperation?: FileOperation; deferRemember?: PermissionRemember[] }, depth = 0,
   ): Promise<Authorization> {
     // A decision made under a looser mode must not survive a switch to a stricter one while this
     // call waited (source activation, the guarded check, the user's answer): decide again under the
@@ -1169,6 +1825,7 @@ export class NativeCodexAgent extends BaseAgent {
       permissionManager: this.permissionManager,
       prerequisiteManager: this.prerequisiteManager,
       rtkContext,
+      ...(options.fileOperation && { fileOperation: options.fileOperation }),
       onDebug: msg => this.debug(`CodexPreToolUse(${sessionId}): ${msg}`),
     });
 
@@ -1212,7 +1869,7 @@ export class NativeCodexAgent extends BaseAgent {
         if (!this.onPermissionRequest) return { ok: false, reason: 'Permission required, but nobody can answer the prompt. Denied for safety.' };
         const requestId = `codex-perm-${Date.now()}-${++this.permissionCounter}`;
         const allowed = await new Promise<boolean>(resolve => {
-          this.pendingPermissions.set(requestId, { resolve, remember: check.remember });
+          this.pendingPermissions.set(requestId, { resolve, remember: check.remember, deferRemember: options.deferRemember });
           this.onPermissionRequest!({
             requestId,
             toolName,
@@ -1242,7 +1899,10 @@ export class NativeCodexAgent extends BaseAgent {
     const pending = this.pendingPermissions.get(requestId);
     if (!pending) return;
     this.pendingPermissions.delete(requestId);
-    if (alwaysAllow && allowed && pending.remember) this.permissionManager.remember(pending.remember);
+    if (alwaysAllow && allowed && pending.remember) {
+      if (pending.deferRemember) pending.deferRemember.push(pending.remember);
+      else this.permissionManager.remember(pending.remember);
+    }
     pending.resolve(allowed);
   }
 
@@ -1328,12 +1988,22 @@ export class NativeCodexAgent extends BaseAgent {
     const client = await startCodexSessionClient(host, tmpdir(), undefined, { restricted: true });
     try {
       const model = this.modelSlug(request.model?.startsWith(NATIVE_CODEX_MODEL_PREFIX) ? request.model : this._model);
+      // `untrusted`, never `never`: the model can still call Codex's shell tool here, and under
+      // `never` its commands (a read of the Codex profile included) would run without any check.
+      // Under `untrusted` every command needs an approval, and this client refuses them all.
       const started = object(await client.request('thread/start', {
-        cwd: tmpdir(), ephemeral: true, approvalPolicy: 'never', sandbox: 'read-only',
+        cwd: tmpdir(), ephemeral: true, approvalPolicy: 'untrusted', permissions: CODEX_EXPLORE_PROFILE,
         ...(model && { model }),
         ...(request.systemPrompt && { developerInstructions: request.systemPrompt }),
         dynamicTools: [],
+        // Read-only, no network, no writable roots, Craft's secrets denied.
+        config: {
+          ...NATIVE_CODEX_THREAD_CONFIG,
+          default_permissions: CODEX_EXPLORE_PROFILE,
+          permissions: { [CODEX_EXPLORE_PROFILE]: codexPermissionProfiles({ protectedPaths: codexProtectedPaths() })[CODEX_EXPLORE_PROFILE] },
+        },
       }, 60_000));
+      checkActiveProfile(started, CODEX_EXPLORE_PROFILE);
       const threadId = object(started?.thread)?.id;
       if (typeof threadId !== 'string') throw new Error('Codex did not start a completion thread.');
       let text = '';
@@ -1355,6 +2025,8 @@ export class NativeCodexAgent extends BaseAgent {
         });
         client.onClose(() => { clearTimeout(timer); reject(new Error('Codex runtime closed.')); });
       });
+      // If turn/start throws, nothing awaits `completed`; closing the client then rejects it.
+      completed.catch(() => undefined);
       await client.request('turn/start', {
         threadId,
         input: [{ type: 'text', text: request.prompt, text_elements: [] }],
@@ -1399,14 +2071,23 @@ export class NativeCodexAgent extends BaseAgent {
   }
 
   async disposeForRestart(): Promise<void> {
+    // The session drops this agent after the restart-dispose (SessionManager sets agent = null and
+    // builds a new one): a runTurn still awaiting must not start an untracked runtime afterwards.
+    this.disposed = true;
     this.stopConfigWatcher();
     if (this.config.session?.id) unregisterSessionScopedToolCallbacks(this.config.session.id);
     this.sessionToolContext = null;
     this.clearIdle();
     const client = this.client;
+    // An app-server still starting is aborted (and waited for).
+    const starting = this.clientStarting;
+    this.clientGeneration++;
+    this.clientStartAbort?.abort();
+    this.clientStartAbort = undefined;
+    this.clientStarting = undefined;
     this.client = undefined;
     this.loadedThreadId = null;
-    await client?.closeAndWait().catch(() => undefined);
+    await Promise.all([client?.closeAndWait().catch(() => undefined), starting?.catch(() => undefined)]);
     this.removeClientTmpDir();
     this.mcp?.close();
     this.mcp = undefined;

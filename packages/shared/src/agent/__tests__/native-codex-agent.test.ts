@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -7,8 +7,11 @@ import { CONFIG_DIR } from '../../config/paths.ts';
 import { cleanupModeState, setGuardedModeActiveResolver } from '../mode-manager.ts';
 import type { GuardedModeCall, GuardedModeCheck } from '../core/guarded-mode.ts';
 import { permissionsConfigCache } from '../permissions-config.ts';
-import { codexEffort, codexPolicy, describeAdditionalPermissions, NativeCodexAgent, setNativeCodexHost } from '../native-codex-agent.ts';
+import { codexEffort, codexPermissionProfiles, codexPolicy, codexTurnPermissions, describeAdditionalPermissions, fileChangeChecks, NativeCodexAgent, parseCodexFileChanges, sandboxDenyPaths, serviceSocketDenyPaths, setNativeCodexHost, desktopCredentialDenyPaths, X11_SOCKET_DIR } from '../native-codex-agent.ts';
 import { CRAFT_CODEX_RULES } from '../backend/codex/setup.ts';
+import { beginNativeCodexAuthChange, liveNativeCodexClientCount } from '../backend/codex/auth-change.ts';
+import { CodexTurnEventMapper } from '../backend/codex/event-mapper.ts';
+import { EventQueue } from '../backend/event-queue.ts';
 import { hasMediaModels } from '../../media/service.ts';
 import { getSessionDataPath, getSessionPath, getSessionPlansPath } from '../../sessions/storage.ts';
 import { collectEvents, createMockBackendConfig, createMockSession, createMockWorkspace } from './test-utils.ts';
@@ -16,6 +19,8 @@ import { collectEvents, createMockBackendConfig, createMockSession, createMockWo
 const THREAD = '01a263b5-a144-7103-af44-1830a1c1b3e8';
 const TURN = '01a263b5-a162-7e83-8f01-c164de4d9811';
 const FORK = '01a263b5-ffff-7e83-8f01-c164de4d9811';
+/** A saved thread the fake app-server can no longer resume. */
+const GONE = '01a263b5-0000-7e83-8f01-c164de4d9811';
 const SESSION = 'native-codex-agent-test';
 
 let dir: string;
@@ -26,21 +31,73 @@ const BUNDLED_PERMISSIONS = join(import.meta.dir, '../../../../../apps/electron/
 
 // A minimal stand-in for `codex app-server`: logs every client message to $CODEX_HOME/log.jsonl.
 const FAKE_SERVER = String.raw`
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, existsSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 const log = value => appendFileSync(process.env.CODEX_HOME + '/log.jsonl', JSON.stringify(value) + '\n');
 const send = value => process.stdout.write(JSON.stringify(value) + '\n');
-const THREAD = '${THREAD}', TURN = '${TURN}', FORK = '${FORK}';
+const THREAD = '${THREAD}', TURN = '${TURN}', FORK = '${FORK}', GONE = '${GONE}';
+// Behavior switches: files in $CODEX_HOME.
+const flag = name => existsSync(process.env.CODEX_HOME + '/' + name);
 let pendingTool, approvalsLeft = 0;
-log({ argv: process.argv.slice(2), env: Object.keys(process.env).sort(), tmpdir: process.env.TMPDIR, cwd: process.cwd() });
+log({ argv: process.argv.slice(2), pid: process.pid, env: Object.keys(process.env).sort(), tmpdir: process.env.TMPDIR, cwd: process.cwd() });
 const done = () => send({ method: 'turn/completed', params: { threadId: THREAD, turn: { id: TURN, status: 'completed' } } });
 createInterface({ input: process.stdin }).on('line', line => {
   const msg = JSON.parse(line);
   log(msg);
   const { id, method } = msg;
-  if (method === 'initialize') return send({ id, result: {} });
-  if (method === 'thread/start' || method === 'thread/resume') return send({ id, result: { thread: { id: THREAD } } });
-  if (method === 'thread/fork') return send({ id, result: { thread: { id: FORK } } });
+  if (method === 'initialize') return flag('slow-init') ? setTimeout(() => send({ id, result: {} }), 5000) : send({ id, result: {} });
+  if (method === 'model/list' && flag('slow-model-list')) return setTimeout(() => send({ id, result: { data: [] } }), 400);
+  if (method === 'thread/resume' && msg.params.threadId === GONE) return setTimeout(() => send({ id, error: { code: -32600, message: 'no rollout found' } }), flag('slow-thread') ? 300 : 0);
+  // Like Codex 0.177.1: thread responses report the permission profile they applied.
+  // 'legacy-sandbox': as if a config.toml sandbox_mode won over the profile (Codex then reports none).
+  const profile = { activePermissionProfile: msg.params?.permissions && !flag('legacy-sandbox') ? { id: msg.params.permissions, extends: null } : null };
+  if ((method === 'thread/start' || method === 'thread/resume') && flag('slow-thread')) return setTimeout(() => send({ id, result: { thread: { id: THREAD }, ...profile } }), 300);
+  if (method === 'thread/compact/start') {
+    send({ id, result: {} });
+    send({ method: 'turn/started', params: { threadId: msg.params.threadId, turn: { id: 'compact-turn', status: 'inProgress' } } });
+    return send({ method: 'turn/completed', params: { threadId: msg.params.threadId, turn: { id: 'compact-turn', status: 'completed' } } });
+  }
+  if (method === 'turn/interrupt' && flag('ignore-interrupt')) return; // Codex never confirms the stop
+  if (method === 'turn/interrupt' && flag('slow-interrupt')) {
+    return setTimeout(() => {
+      log({ sent: 'interrupted' });
+      send({ id, result: {} });
+      send({ method: 'turn/completed', params: { threadId: msg.params.threadId, turn: { id: msg.params.turnId, status: 'interrupted' } } });
+    }, 400);
+  }
+  if (method === 'turn/interrupt') {
+    send({ id, result: {} });
+    return send({ method: 'turn/completed', params: { threadId: msg.params.threadId, turn: { id: msg.params.turnId, status: 'interrupted' } } });
+  }
+  if (method === 'turn/start' && msg.params.input[0].text.includes('FAIL_START')) {
+    return send({ id, error: { code: -32600, message: 'turn could not start' } });
+  }
+  if (method === 'turn/start' && msg.params.input[0].text.includes('SLOW_START')) {
+    // Answers after Craft's 2 s stop grace, then escalates right away.
+    return setTimeout(() => {
+      send({ id, result: { turn: { id: TURN, status: 'inProgress' } } });
+      send({ method: 'turn/started', params: { threadId: THREAD, turn: { id: TURN, status: 'inProgress' } } });
+      send({ id: 'approve-late', method: 'item/commandExecution/requestApproval', params: { threadId: THREAD, turnId: TURN, itemId: 'late', startedAtMs: 1, kind: 'command', environmentId: null, command: 'touch late' } });
+    }, 2300);
+  }
+  if (method === 'turn/start' && msg.params.input[0].text.includes('STALE')) {
+    // A previous turn's late turn/completed arrives before this turn's ID is known.
+    send({ method: 'turn/completed', params: { threadId: THREAD, turn: { id: 'old-turn', status: 'interrupted' } } });
+    send({ id, result: { turn: { id: TURN, status: 'inProgress' } } });
+    send({ method: 'turn/started', params: { threadId: THREAD, turn: { id: TURN, status: 'inProgress' } } });
+    send({ method: 'item/completed', params: { threadId: THREAD, turnId: TURN, item: { type: 'agentMessage', id: 'm', phase: 'final_answer', text: 'fresh' } } });
+    return done();
+  }
+  if (method === 'turn/steer' && msg.params.input[0].text.includes('SLOW_STEER')) {
+    return setTimeout(() => send({ id, error: { code: -32600, message: 'no active turn to steer' } }), 300);
+  }
+  if (method === 'turn/steer' && msg.params.input[0].text.includes('REFUSE')) {
+    // The turn ends first; Codex then refuses the steer.
+    done();
+    return send({ id, error: { code: -32600, message: 'no active turn to steer' } });
+  }
+  if (method === 'thread/start' || method === 'thread/resume') return send({ id, result: { thread: { id: THREAD }, ...profile } });
+  if (method === 'thread/fork') return send({ id, result: { thread: { id: FORK }, ...profile } });
   if (id === 'tool-1') {
     // Craft answered our dynamic tool call: finish the turn.
     const n = (m, p) => send({ method: m, params: { threadId: THREAD, turnId: TURN, ...p } });
@@ -74,8 +131,10 @@ createInterface({ input: process.stdin }).on('line', line => {
     requests.forEach((r, i) => {
       const base = { threadId: THREAD, turnId: TURN, itemId: 'item-' + i, startedAtMs: 1 };
       if (r.path || r.changes) {
-        const changes = (r.changes ?? [{ path: r.path }]).map(c => ({ path: c.path, kind: c.move_path ? { type: 'update', move_path: c.move_path } : { type: 'add' }, diff: 'x' }));
+        const change = c => ({ path: c.path, kind: 'kind' in c ? c.kind : c.move_path ? { type: 'update', move_path: c.move_path } : { type: 'add' }, diff: 'x' });
+        const changes = (r.changes ?? [{ path: r.path }]).map(change);
         send({ method: 'item/started', params: { threadId: THREAD, turnId: TURN, item: { type: 'fileChange', id: 'item-' + i, status: 'inProgress', changes } } });
+        if (r.patch) send({ method: 'item/fileChange/patchUpdated', params: { threadId: THREAD, turnId: TURN, itemId: 'item-' + i, changes: r.patch.map(change) } });
         send({ id: 'approve-' + i, method: 'item/fileChange/requestApproval', params: { ...base, ...(r.grantRoot && { grantRoot: r.grantRoot }) } });
       } else {
         send({ id: 'approve-' + i, method: 'item/commandExecution/requestApproval', params: { ...base, kind: r.kind ?? 'command', environmentId: null, command: r.command, cwd: process.cwd(), ...(r.additionalPermissions && { additionalPermissions: r.additionalPermissions }) } });
@@ -92,8 +151,15 @@ createInterface({ input: process.stdin }).on('line', line => {
     return send({ method: 'turn/completed', params: { threadId: THREAD, turn: { id: TURN, status: 'completed' } } });
   }
   if (method === 'turn/start' && msg.params.input[0].text.includes('WAIT_FOR_STEER')) {
-    send({ id, result: { turn: { id: TURN, status: 'inProgress' } } });
-    return send({ method: 'turn/started', params: { threadId: THREAD, turn: { id: TURN, status: 'inProgress' } } });
+    const reply = () => {
+      send({ id, result: { turn: { id: TURN, status: 'inProgress' } } });
+      send({ method: 'turn/started', params: { threadId: THREAD, turn: { id: TURN, status: 'inProgress' } } });
+      // PING_AFTER_START: a server request after the reply. The client reads stdout in order, so its
+      // answer (logged above) proves it has processed the turn/start reply.
+      if (msg.params.input[0].text.includes('PING_AFTER_START')) send({ id: 'ping-after-start', method: 'craft/test/ping', params: {} });
+    };
+    // slow-turn-start: the reply comes 200 ms after the request is logged.
+    return flag('slow-turn-start') ? setTimeout(reply, 200) : reply();
   }
   if (method === 'turn/start') {
     send({ id, result: { turn: { id: TURN, status: 'inProgress' } } });
@@ -141,6 +207,16 @@ function agentFor(overrides: Record<string, unknown> = {}) {
   }));
 }
 
+/** Make `agent` look like it is running Codex turn TURN on THREAD (for direct server-request calls). */
+function liveTurn(agent: NativeCodexAgent): void {
+  const internals = agent as unknown as { active: unknown; threadId: string | null };
+  internals.threadId = THREAD;
+  internals.active = {
+    events: new EventQueue(), mapper: new CodexTurnEventMapper(THREAD, TURN), turnId: TURN, threadId: THREAD,
+    early: [], stopped: false, settled: false, turnKnown: Promise.resolve(), markTurnKnown: () => {}, resolve: () => {},
+  };
+}
+
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'craft-codex-agent-'));
   profile = join(dir, 'profile');
@@ -166,20 +242,31 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-test('maps Craft modes to Codex sandboxes: untrusted approvals outside Execute, yolo for Execute', () => {
-  const roots = { plans: '/p', data: '/d', tmp: '/t' };
-  // Explore: read-only, no network; everything beyond Codex's safe read-only commands escalates.
-  expect(codexPolicy('safe', roots)).toEqual({ sandbox: 'read-only', sandboxPolicy: { type: 'readOnly', networkAccess: false }, approvalPolicy: 'untrusted' });
-  // Ask/Guarded: writable plans/data/private TMPDIR only (never /tmp); every edit and command escalates.
-  const workspaceWrite: ReturnType<typeof codexPolicy> = {
-    sandbox: 'workspace-write',
-    sandboxPolicy: { type: 'workspaceWrite', writableRoots: ['/p', '/d', '/t'], networkAccess: true, excludeTmpdirEnvVar: true, excludeSlashTmp: true },
-    approvalPolicy: 'untrusted',
-  };
-  expect(codexPolicy('ask', roots)).toEqual(workspaceWrite);
-  expect(codexPolicy('guarded', roots)).toEqual(workspaceWrite);
-  expect(codexPolicy('ask', { plans: '/p' }).sandboxPolicy.writableRoots).toEqual(['/p']);
-  expect(codexPolicy('allow-all', roots)).toEqual({ sandbox: 'danger-full-access', sandboxPolicy: { type: 'dangerFullAccess' }, approvalPolicy: 'on-request' });
+test('maps Craft modes to Codex permission profiles: untrusted approvals outside Execute, yolo for Execute', () => {
+  // Explore: Codex asks nothing but MCP elicitations, and refuses escalation, rules and permission requests itself.
+  expect(codexPolicy('safe')).toEqual({ permissions: 'craft-explore', approvalPolicy: { granular: { sandbox_approval: false, rules: false, request_permissions: false, skill_approval: false, mcp_elicitations: true } } });
+  expect(codexTurnPermissions(codexPolicy('safe'))).toEqual({ approvalPolicy: { granular: { sandbox_approval: false, rules: false, request_permissions: false, skill_approval: false, mcp_elicitations: true } }, permissions: 'craft-explore' });
+  expect(codexPolicy('ask')).toEqual({ permissions: 'craft-workspace', approvalPolicy: 'untrusted' });
+  expect(codexPolicy('guarded')).toEqual(codexPolicy('ask'));
+  expect(codexPolicy('allow-all')).toEqual({ permissions: ':danger-full-access', approvalPolicy: 'on-request' });
+  // Turns select the thread's profile; Execute uses dangerFullAccess (see codexTurnPermissions).
+  expect(codexTurnPermissions(codexPolicy('ask'))).toEqual({ approvalPolicy: 'untrusted', permissions: 'craft-workspace' });
+  expect(codexTurnPermissions(codexPolicy('allow-all'))).toEqual({ approvalPolicy: 'on-request', sandboxPolicy: { type: 'dangerFullAccess' } });
+
+  const profiles = codexPermissionProfiles({ cwd: '/w', plans: '/p', data: '/d', tmp: '/t', protectedPaths: ['/cfg/codex', '/cfg/credentials.enc', '/p/secret'] });
+  // Explore: read-only except plans/data/private TMPDIR, no network, secrets denied.
+  expect(profiles['craft-explore']).toEqual({
+    filesystem: { ':root': 'read', '/p': 'write', '/d': 'write', '/t': 'write', '/cfg/codex': 'deny', '/cfg/credentials.enc': 'deny', '/p/secret': 'deny' },
+    network: { enabled: false },
+  });
+  // Ask/Guarded: also the cwd (as legacy workspace-write), network on; never /tmp.
+  expect(profiles['craft-workspace']).toEqual({
+    filesystem: { ':root': 'read', '/w': 'write', '/p': 'write', '/d': 'write', '/t': 'write', '/cfg/codex': 'deny', '/cfg/credentials.enc': 'deny', '/p/secret': 'deny' },
+    network: { enabled: true },
+  });
+  // A protected path that is also a writable root stays denied; relative or missing roots are skipped.
+  expect(codexPermissionProfiles({ cwd: '/cfg/codex', plans: 'rel', protectedPaths: ['/cfg/codex'] })['craft-workspace']!.filesystem)
+    .toEqual({ ':root': 'read', '/cfg/codex': 'deny' });
   expect(['off', 'low', 'medium', 'high', 'xhigh', 'max'].map(level => codexEffort(level as never)))
     .toEqual(['low', 'low', 'medium', 'high', 'xhigh', 'max']);
   // Ultra passes through where supported and clamps down where it is not.
@@ -212,7 +299,8 @@ test('runs a full turn: tools, streamed text, Craft tool calls, usage, and threa
     // Craft's own server secrets are not inherited by Codex.
     expect(log[0]!.env).not.toContain('CRAFT_SERVER_TOKEN');
     const start = log.find(m => m.method === 'thread/start')!.params;
-    expect(start).toMatchObject({ cwd: join(dir, 'project'), sandbox: 'danger-full-access', approvalPolicy: 'on-request', model: 'gpt-6.2-sol', ephemeral: false });
+    expect(start).toMatchObject({ cwd: join(dir, 'project'), permissions: ':danger-full-access', approvalPolicy: 'on-request', model: 'gpt-6.2-sol', ephemeral: false });
+    expect(start.config.default_permissions).toBe(':danger-full-access');
     expect(start.dynamicTools).toBeUndefined();
     expect(start.config.web_search).toBe('live');
     const craft = start.config.mcp_servers.craft;
@@ -314,12 +402,13 @@ test('resumes the saved thread with the session mode, model, and thinking level'
     await collectEvents(agent.chat('again'));
     const log = messages();
     expect(log.some(m => m.method === 'thread/start')).toBe(false);
-    expect(log.find(m => m.method === 'thread/resume')!.params).toMatchObject({ threadId: THREAD, sandbox: 'read-only' });
+    expect(log.find(m => m.method === 'thread/resume')!.params).toMatchObject({ threadId: THREAD, permissions: 'craft-explore' });
     const turn = log.find(m => m.method === 'turn/start')!.params;
     expect(turn.model).toBeUndefined(); // account default
     expect(turn.effort).toBe('low');
-    expect(turn.sandboxPolicy).toEqual({ type: 'readOnly', networkAccess: false });
-    expect(turn.approvalPolicy).toBe('untrusted');
+    expect(turn.permissions).toBe('craft-explore');
+    expect(turn.sandboxPolicy).toBeUndefined();
+    expect(turn.approvalPolicy).toEqual({ granular: { sandbox_approval: false, rules: false, request_permissions: false, skill_approval: false, mcp_elicitations: true } });
   } finally {
     agent.destroy();
   }
@@ -359,6 +448,7 @@ test('steers a running turn with a mid-turn message', async () => {
 
 test('Codex approval requests for rm follow the session mode (Execute approves, Ask prompts, Explore blocks)', async () => {
   const agent = agentFor();
+  liveTurn(agent);
   const ask = (command: string) => (agent as unknown as { handleServerRequest(m: string, p: unknown): Promise<{ decision: string }> })
     .handleServerRequest('item/commandExecution/requestApproval', { command, itemId: 'i', threadId: THREAD, turnId: TURN, startedAtMs: 1 });
   const prompts: string[] = [];
@@ -423,7 +513,8 @@ const RISKY_COMMANDS = [
 ];
 
 /** Run one fake Codex turn that escalates each request; return Craft's decisions in order. */
-type ApprovalSpec = { command?: string; kind?: string; additionalPermissions?: object; path?: string; changes?: Array<{ path: string; move_path?: string }>; grantRoot?: string };
+type ChangeSpec = { path: string; move_path?: string; kind?: unknown };
+type ApprovalSpec = { command?: string; kind?: string; additionalPermissions?: object; path?: string; changes?: ChangeSpec[]; patch?: ChangeSpec[]; grantRoot?: string };
 async function approvalTurn(agent: NativeCodexAgent, requests: ApprovalSpec[]) {
   const events = await collectEvents(agent.chat(`APPROVALS:${JSON.stringify(requests)}`));
   const log = messages();
@@ -531,11 +622,21 @@ test('Ask turns write only to plans, data, and a private TMPDIR; Explore runs wi
     expect(tmp).toStartWith(join(tmpdir(), 'craft-codex-'));
     expect(existsSync(tmp)).toBe(true);
     const root = join(dir, 'workspace');
-    expect(messages().find(m => m.method === 'turn/start')!.params.sandboxPolicy).toEqual({
-      type: 'workspaceWrite',
-      writableRoots: [getSessionPlansPath(root, SESSION), getSessionDataPath(root, SESSION), tmp],
-      networkAccess: true, excludeTmpdirEnvVar: true, excludeSlashTmp: true,
-    });
+    expect(messages().find(m => m.method === 'turn/start')!.params).toMatchObject({ permissions: 'craft-workspace', approvalPolicy: 'untrusted' });
+    // The thread defines the profiles: writable cwd/plans/data/private TMPDIR, never /tmp; secrets denied.
+    const start = messages().find(m => m.method === 'thread/start')!.params;
+    expect(start).toMatchObject({ permissions: 'craft-workspace', config: { default_permissions: 'craft-workspace' } });
+    expect(start.sandbox).toBeUndefined();
+    const fs = start.config.permissions['craft-workspace'].filesystem as Record<string, string>;
+    expect(Object.entries(fs).filter(([, access]) => access === 'write').map(([path]) => path))
+      .toEqual([join(dir, 'project'), getSessionPlansPath(root, SESSION), getSessionDataPath(root, SESSION), tmp]);
+    expect(fs[':root']).toBe('read');
+    expect(fs['/tmp']).toBeUndefined();
+    expect(fs[join(dir, 'config', 'credentials.enc')]).toBe('deny');
+    expect(fs[profile]).toBe('deny');
+    expect(fs[join(dir, 'config', 'permissions')]).toBeUndefined(); // readable
+    expect(start.config.permissions['craft-workspace'].network).toEqual({ enabled: true });
+    expect(start.config.permissions['craft-explore'].network).toEqual({ enabled: false });
 
     // Into Explore: the app-server restarts with the restricted env and resumes the thread.
     agent.setPermissionMode('safe');
@@ -544,7 +645,7 @@ test('Ask turns write only to plans, data, and a private TMPDIR; Explore runs wi
     expect(starts.length).toBe(2);
     for (const key of restricted) expect(starts[1]!.env).not.toContain(key);
     expect(existsSync(tmp)).toBe(false); // the previous runtime's TMPDIR is gone
-    expect(messages().filter(m => m.method === 'thread/resume').at(-1)!.params).toMatchObject({ threadId: THREAD, sandbox: 'read-only', approvalPolicy: 'untrusted' });
+    expect(messages().filter(m => m.method === 'thread/resume').at(-1)!.params).toMatchObject({ threadId: THREAD, permissions: 'craft-explore', approvalPolicy: { granular: { sandbox_approval: false, rules: false, request_permissions: false, skill_approval: false, mcp_elicitations: true } } });
 
     // Same profile: no restart.
     await collectEvents(agent.chat('QUICK'));
@@ -634,7 +735,7 @@ test('mid-turn: leaving Execute stops the turn and its app-server, with a notice
     await collectEvents(agent.chat('QUICK'));
     const log = messages();
     expect(log.filter(m => Array.isArray(m.argv)).length).toBe(2);
-    expect(log.filter(m => m.method === 'thread/resume').at(-1)!.params).toMatchObject({ threadId: THREAD, sandbox: 'workspace-write' });
+    expect(log.filter(m => m.method === 'thread/resume').at(-1)!.params).toMatchObject({ threadId: THREAD, permissions: 'craft-workspace' });
     expect(log.filter(m => m.method === 'turn/start').at(-1)!.params.approvalPolicy).toBe('untrusted');
   } finally {
     agent.destroy();
@@ -675,10 +776,11 @@ test('D9: Craft judges the script inside the login-shell wrapper', async () => {
   const qaForm = `/usr/bin/zsh -lc "grep -rn \\"it's\\" . && cat 'a b.txt'"`;
   const hidden = shellWrap('ls *(e:"rm -rf x":)'); // zsh glob qualifier: never unwrapped
   try {
-    // Explore: read-only scripts run (every command escalates under `untrusted`, ls included).
+    // Explore: Codex asks nothing there (granular); a request is a leftover of an Ask turn and is
+    // declined, read-only or not (#20 R5).
     agent.setPermissionMode('safe');
     expect((await approvalTurn(agent, [{ command: shellWrap('ls -la') }, { command: shellWrap('git status') }, { command: qaForm }, { command: hidden }])).decisions)
-      .toEqual(['accept', 'accept', 'accept', 'decline']);
+      .toEqual(['decline', 'decline', 'decline', 'decline']);
     expect(prompts).toEqual([]);
 
     // Ask: read-only scripts don't prompt; the prompt shows the unwrapped script, or the full command.
@@ -720,7 +822,7 @@ test('D10: file changes authorize every path and rename target; relative paths a
       { changes: [{ path: planFile, move_path: projectFile }] }, // the rename target is asked about
       { path: projectFile, grantRoot: join(dir, 'project') }, // root grant: declined without a prompt
     ])).decisions).toEqual(['accept', 'decline']);
-    expect(prompts).toEqual(['Write', 'Write']); // source and rename target
+    expect(prompts).toEqual(['Edit', 'Write']); // source and rename target
 
     agent.setPermissionMode('allow-all');
     rmSync(join(profile, 'log.jsonl'));
@@ -728,7 +830,210 @@ test('D10: file changes authorize every path and rename target; relative paths a
       { path: projectFile, grantRoot: join(dir, 'project') },
       { changes: [{ path: 'relative.txt' }] }, // relative paths are declined in every mode
     ])).decisions).toEqual(['accept', 'decline']);
-    expect(prompts).toEqual(['Write', 'Write']);
+    expect(prompts).toEqual(['Edit', 'Write']);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#17: file changes are parsed with their kind; malformed or unknown kinds parse to null', () => {
+  expect(parseCodexFileChanges([
+    { path: '/a', kind: { type: 'add' }, diff: '' },
+    { path: '/b', kind: { type: 'delete' }, diff: '' },
+    { path: '/c', kind: { type: 'update', move_path: null }, diff: '' },
+    { path: '/d', kind: { type: 'update', move_path: '/e' }, diff: '' },
+    { path: '/f', kind: { type: 'update', movePath: '/g' }, diff: '' },
+    { path: '/h', kind: { type: 'update', move_path: '/h' }, diff: '' }, // a move onto itself is an update
+    { path: '/i', kind: 'delete' },
+  ])).toEqual([
+    { kind: 'add', path: '/a' },
+    { kind: 'delete', path: '/b' },
+    { kind: 'update', path: '/c' },
+    { kind: 'update', path: '/d', movePath: '/e' },
+    { kind: 'update', path: '/f', movePath: '/g' },
+    { kind: 'update', path: '/h' },
+    { kind: 'delete', path: '/i' },
+  ]);
+  expect(parseCodexFileChanges([])).toEqual([]);
+  for (const bad of [
+    { path: '/a', kind: { type: 'rename', to: '/b' } }, // unknown kind
+    { path: '/a', kind: {} }, // kind without a type
+    { path: '/a' }, // no kind
+    { kind: { type: 'add' } }, // no path
+    { path: '/a', kind: { type: 'delete', move_path: '/b' } }, // a move on a non-update
+    { path: '/a', kind: { type: 'update', move_path: 42 } },
+    { path: '/a', kind: { type: 'update', move_path: '' } }, // empty destination
+    { path: '/a', kind: { type: 'update', movePath: '' } },
+    { path: '/a', kind: { type: 'update', move_path: '/b', movePath: '/c' } }, // two different destinations
+    'nope',
+  ]) {
+    expect(parseCodexFileChanges([{ path: '/ok', kind: { type: 'add' } }, bad])).toBeNull();
+  }
+  expect(parseCodexFileChanges(undefined)).toBeNull();
+  // The same destination under both spellings is fine.
+  expect(parseCodexFileChanges([{ path: '/a', kind: { type: 'update', move_path: '/b', movePath: '/b' } }]))
+    .toEqual([{ kind: 'update', path: '/a', movePath: '/b' }]);
+});
+
+test('#17: each change kind maps to its own check: update/move source Edit, destination and add Write, delete Edit marked delete', () => {
+  expect(fileChangeChecks([
+    { kind: 'add', path: '/new' },
+    { kind: 'update', path: '/same' },
+    { kind: 'update', path: '/src', movePath: '/dst' },
+    { kind: 'delete', path: '/gone' },
+    { kind: 'update', path: '/same' }, // repeated checks collapse
+  ])).toEqual([
+    { toolName: 'Write', path: '/new' },
+    { toolName: 'Edit', path: '/same' },
+    { toolName: 'Edit', path: '/src', operation: { kind: 'move-from', to: '/dst' } },
+    { toolName: 'Write', path: '/dst', operation: { kind: 'move-to', from: '/src' } },
+    { toolName: 'Edit', path: '/gone', operation: { kind: 'delete' } },
+  ]);
+  expect(fileChangeChecks([])).toBeNull();
+  expect(fileChangeChecks([{ kind: 'update', path: '/src', movePath: 'relative' }])).toBeNull();
+  expect(fileChangeChecks([{ kind: 'delete', path: 'relative' }])).toBeNull();
+  // `..` is resolved in both the checked path and the operation.
+  expect(fileChangeChecks([{ kind: 'update', path: '/s/plans/./a.md', movePath: '/s/plans/../../home/u/.bashrc' }])).toEqual([
+    { toolName: 'Edit', path: '/s/plans/a.md', operation: { kind: 'move-from', to: '/home/u/.bashrc' } },
+    { toolName: 'Write', path: '/home/u/.bashrc', operation: { kind: 'move-to', from: '/s/plans/a.md' } },
+  ]);
+  expect(fileChangeChecks([{ kind: 'delete', path: '/s/plans/../x' }])).toEqual([{ toolName: 'Edit', path: '/s/x', operation: { kind: 'delete' } }]);
+});
+
+test('#17: move destinations and deletes are authorized; unknown kinds are declined in every mode', async () => {
+  const agent = agentFor();
+  const prompts: Array<{ toolName: string; description: string }> = [];
+  const bashrc = join(homedir(), '.bashrc'); // only authorized here; the fake server writes nothing
+  // The user approves everything except a write to the shell profile.
+  agent.onPermissionRequest = req => {
+    prompts.push({ toolName: req.toolName, description: req.description });
+    setTimeout(() => agent.respondToPermission(req.requestId, req.command !== bashrc), 0);
+  };
+  const plans = getSessionPlansPath(join(dir, 'workspace'), SESSION);
+  mkdirSync(plans, { recursive: true });
+  const planFile = join(plans, 'notes.md');
+  const projectFile = join(dir, 'project', 'old.txt');
+  try {
+    // Explore: a move out of plans, or a delete outside plans/data, is declined; inside plans it is fine.
+    agent.setPermissionMode('safe');
+    expect((await approvalTurn(agent, [
+      { changes: [{ path: planFile, move_path: bashrc }] },
+      { changes: [{ path: planFile, kind: { type: 'update', movePath: bashrc } }] }, // camelCase too
+      { changes: [{ path: planFile, kind: { type: 'delete' } }] },
+      { changes: [{ path: projectFile, kind: { type: 'delete' } }] },
+      { changes: [{ path: planFile, kind: { type: 'update', move_path: null } }] },
+      { changes: [{ path: planFile, kind: { type: 'chmod' } }] },
+      { changes: [{ path: planFile }, { path: planFile, kind: null }] }, // one change without a kind
+    ])).decisions).toEqual(['decline', 'decline', 'accept', 'decline', 'accept', 'decline', 'decline']);
+    expect(prompts).toEqual([]);
+
+    // Ask: the destination and the delete are spelled out in the prompt.
+    agent.setPermissionMode('ask');
+    rmSync(join(profile, 'log.jsonl'));
+    expect((await approvalTurn(agent, [
+      { changes: [{ path: planFile, move_path: bashrc }] },
+      { changes: [{ path: projectFile, kind: { type: 'delete' } }] },
+      { changes: [{ path: planFile, kind: { type: 'chmod' } }] }, // unknown: declined without a prompt
+    ])).decisions).toEqual(['decline', 'accept', 'decline']);
+    // Approvals run concurrently, so only the order within one change is fixed.
+    expect(prompts).toHaveLength(3);
+    expect(prompts).toEqual(expect.arrayContaining([
+      { toolName: 'Edit', description: `Move: ${planFile} → ${bashrc}` },
+      { toolName: 'Write', description: `Move: ${planFile} → ${bashrc}` },
+      { toolName: 'Edit', description: `Delete: ${projectFile}` },
+    ]));
+    expect(prompts.findIndex(p => p.toolName === 'Edit' && p.description.startsWith('Move:')))
+      .toBeLessThan(prompts.findIndex(p => p.toolName === 'Write'));
+
+    // Execute accepts known changes but still declines what it cannot recognize.
+    agent.setPermissionMode('allow-all');
+    rmSync(join(profile, 'log.jsonl'));
+    expect((await approvalTurn(agent, [
+      { changes: [{ path: planFile, move_path: bashrc }] },
+      { changes: [{ path: planFile, kind: { type: 'chmod' } }] },
+    ])).decisions).toEqual(['accept', 'decline']);
+    expect(prompts.length).toBe(3);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#17: "Always Allow" on an edit never covers a delete, and a declined patch remembers nothing', async () => {
+  const agent = agentFor();
+  const bashrc = join(homedir(), '.bashrc');
+  const prompts: string[] = [];
+  // "Always Allow" for everything except the shell profile, which is declined.
+  agent.onPermissionRequest = req => {
+    prompts.push(req.description);
+    setTimeout(() => agent.respondToPermission(req.requestId, req.command !== bashrc, true), 0);
+  };
+  const project = join(dir, 'project');
+  const other = join(dir, 'other');
+  mkdirSync(other);
+  try {
+    agent.setPermissionMode('ask');
+    expect((await approvalTurn(agent, [{ changes: [{ path: join(project, 'a.ts'), kind: { type: 'update', move_path: null } }] }])).decisions).toEqual(['accept']);
+    expect(prompts).toEqual([`Edit: ${join(project, 'a.ts')}`]);
+
+    // Same folder: another edit is remembered, a delete still asks with the delete text.
+    rmSync(join(profile, 'log.jsonl'));
+    expect((await approvalTurn(agent, [
+      { changes: [{ path: join(project, 'c.ts'), kind: { type: 'update', move_path: null } }] },
+    ])).decisions).toEqual(['accept']);
+    rmSync(join(profile, 'log.jsonl'));
+    expect((await approvalTurn(agent, [{ changes: [{ path: join(project, 'b.ts'), kind: { type: 'delete' } }] }])).decisions).toEqual(['accept']);
+    expect(prompts).toEqual([`Edit: ${join(project, 'a.ts')}`, `Delete: ${join(project, 'b.ts')}`]);
+    // ...every time: a delete is never remembered.
+    rmSync(join(profile, 'log.jsonl'));
+    expect((await approvalTurn(agent, [{ changes: [{ path: join(project, 'b.ts'), kind: { type: 'delete' } }] }])).decisions).toEqual(['accept']);
+    expect(prompts).toHaveLength(3);
+
+    // A patch declined overall leaves its approved first part unremembered.
+    rmSync(join(profile, 'log.jsonl'));
+    expect((await approvalTurn(agent, [{ changes: [
+      { path: join(other, 'x.ts'), kind: { type: 'update', move_path: null } },
+      { path: bashrc, kind: { type: 'update', move_path: null } },
+    ] }])).decisions).toEqual(['decline']);
+    expect(prompts.slice(3)).toEqual([`Edit: ${join(other, 'x.ts')}`, `Edit: ${bashrc}`]);
+    rmSync(join(profile, 'log.jsonl'));
+    expect((await approvalTurn(agent, [{ changes: [{ path: join(other, 'y.ts'), kind: { type: 'update', move_path: null } }] }])).decisions).toEqual(['accept']);
+    expect(prompts.slice(5)).toEqual([`Edit: ${join(other, 'y.ts')}`]); // asked again
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#20: an escalated read of Craft secrets is declined in Explore and asked about in Ask, even for cat', async () => {
+  const agent = agentFor();
+  const prompts: string[] = [];
+  agent.onPermissionRequest = req => { prompts.push(req.description); setTimeout(() => agent.respondToPermission(req.requestId, false), 0); };
+  const secret = join(dir, 'config', 'credentials.enc');
+  try {
+    agent.setPermissionMode('safe');
+    expect((await approvalTurn(agent, [{ command: shellWrap(`cat ${secret}`) }, { command: shellWrap('cat README.md') }])).decisions)
+      .toEqual(['decline', 'decline']); // Explore declines every command approval (#20 R5)
+    expect(prompts).toEqual([]);
+    agent.setPermissionMode('ask');
+    rmSync(join(profile, 'log.jsonl'));
+    expect((await approvalTurn(agent, [{ command: shellWrap(`cat ${secret}`) }])).decisions).toEqual(['decline']);
+    expect(prompts).toEqual([`Execute: cat ${secret} · reads protected ${secret}`]);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#17: a patch revised after it started is checked for what it touches before and after', async () => {
+  const agent = agentFor();
+  const plans = getSessionPlansPath(join(dir, 'workspace'), SESSION);
+  mkdirSync(plans, { recursive: true });
+  const planFile = join(plans, 'notes.md');
+  try {
+    agent.setPermissionMode('safe');
+    expect((await approvalTurn(agent, [
+      { changes: [{ path: planFile }], patch: [{ path: planFile, move_path: join(homedir(), '.bashrc') }] },
+      { changes: [{ path: planFile }], patch: [{ path: planFile, kind: { type: 'chmod' } }] },
+      { changes: [{ path: planFile }], patch: [{ path: join(plans, 'more.md') }] },
+    ])).decisions).toEqual(['decline', 'decline', 'accept']);
   } finally {
     agent.destroy();
   }
@@ -804,6 +1109,7 @@ test('D7′: a mid-turn drop in mode denies open prompts and cleans background t
 
 test('D12: permission requests, stdin writes, and Explore sandbox widening are declined', async () => {
   const agent = agentFor();
+  liveTurn(agent);
   const request = (method: string, params: Record<string, unknown>) =>
     (agent as unknown as { handleServerRequest(m: string, p: unknown): Promise<unknown> }).handleServerRequest(method, { threadId: THREAD, turnId: TURN, itemId: 'i', startedAtMs: 1, ...params });
   const prompts: string[] = [];
@@ -818,7 +1124,7 @@ test('D12: permission requests, stdin writes, and Explore sandbox widening are d
     }
     agent.setPermissionMode('safe');
     expect(await request('item/commandExecution/requestApproval', { kind: 'command', environmentId: null, command: shellWrap('ls'), additionalPermissions: extra })).toEqual({ decision: 'decline' });
-    expect(await request('item/commandExecution/requestApproval', { kind: 'command', environmentId: null, command: shellWrap('ls') })).toEqual({ decision: 'accept' });
+    expect(await request('item/commandExecution/requestApproval', { kind: 'command', environmentId: null, command: shellWrap('ls') })).toEqual({ decision: 'decline' });
     expect(prompts).toEqual([]);
 
     agent.setPermissionMode('allow-all');
@@ -874,6 +1180,7 @@ function serverRequest(agent: NativeCodexAgent, method: string, params: Record<s
 
 test('a switch to a stricter mode while authorize() waits is decided again under the live mode', async () => {
   const agent = agentFor();
+  liveTurn(agent);
   let release!: (risky: boolean) => void;
   let checking!: () => void;
   const checkStarted = new Promise<void>(resolve => { checking = resolve; });
@@ -898,6 +1205,7 @@ test('a switch to a stricter mode while authorize() waits is decided again under
 
     // A prompt approved after a switch to Explore is decided again (and declined) under Explore.
     agent.setPermissionMode('guarded');
+    release = undefined as never; // wait for this call's guarded check, not the previous one
     const pushed = approve('git push origin main');
     await waitFor(() => !!release);
     release(true);
@@ -940,7 +1248,7 @@ test('an Explore turn never starts on a standard-env runtime, even when the mode
     expect(starts.map(s => (s.env as string[]).includes('SSH_AUTH_SOCK'))).toEqual([false, true, false]);
     const turns = messages().filter(m => m.method === 'turn/start');
     expect(turns).toHaveLength(1);
-    expect(turns[0]!.params).toMatchObject({ sandboxPolicy: { type: 'readOnly', networkAccess: false }, approvalPolicy: 'untrusted' });
+    expect(turns[0]!.params).toMatchObject({ permissions: 'craft-explore', approvalPolicy: { granular: { sandbox_approval: false, rules: false, request_permissions: false, skill_approval: false, mcp_elicitations: true } } });
     // The turn went to the last (restricted) runtime: it is the only one still running.
     expect(messages().findLastIndex(m => Array.isArray(m.argv))).toBeLessThan(messages().findIndex(m => m.method === 'turn/start'));
 
@@ -976,6 +1284,7 @@ test('craft.rules is repaired at every app-server start', async () => {
 
 test('Ask prompts show the extra sandbox permissions a command requests', async () => {
   const agent = agentFor();
+  liveTurn(agent);
   const descriptions: string[] = [];
   agent.onPermissionRequest = req => { descriptions.push(req.description); setTimeout(() => agent.respondToPermission(req.requestId, false), 0); };
   agent.setPermissionMode('ask');
@@ -990,5 +1299,870 @@ test('Ask prompts show the extra sandbox permissions a command requests', async 
     expect(describeAdditionalPermissions({ network: null, fileSystem: null })).toBe('Also requests extra sandbox permissions');
   } finally {
     agent.destroy();
+  }
+});
+
+// ---------------------------------------------------------------------------------------------
+// #18: turn lifecycle
+// ---------------------------------------------------------------------------------------------
+
+function alive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch { return false; }
+}
+
+test('#18 M1: a late turn/completed of an earlier turn, buffered before the turn ID, does not end the turn', async () => {
+  const agent = agentFor();
+  agent.setPermissionMode('allow-all');
+  try {
+    const events = await collectEvents(agent.chat('STALE'));
+    expect(events.find(e => e.type === 'text_complete')).toMatchObject({ text: 'fresh', turnId: TURN });
+    expect(events.filter(e => e.type === 'complete')).toHaveLength(1);
+    expect(events.at(-1)!.type).toBe('complete');
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#18 M2: Stop while turn/start is in flight still interrupts the turn, and its approvals are declined', async () => {
+  const agent = agentFor();
+  agent.setPermissionMode('allow-all'); // Execute would approve anything that got through
+  try {
+    const events: Array<Record<string, any>> = [];
+    const run = (async () => { for await (const e of agent.chat('SLOW_START')) events.push(e as never); })();
+    await waitFor(() => existsSync(join(profile, 'log.jsonl')) && messages().some(m => m.method === 'turn/start'));
+    expect(agent.stopTurn()).toBe(true);
+    await run; // the Craft stream ends after the 2 s grace, before Codex answers turn/start
+    expect(events.at(-1)!.type).toBe('complete');
+    expect(messages().some(m => m.method === 'turn/interrupt')).toBe(false);
+    await waitFor(() => messages().some(m => m.method === 'turn/interrupt') && messages().some(m => m.id === 'approve-late' && m.result));
+    expect(messages().find(m => m.method === 'turn/interrupt')!.params).toEqual({ threadId: THREAD, turnId: TURN });
+    expect(messages().find(m => m.id === 'approve-late')!.result).toEqual({ decision: 'decline' });
+  } finally {
+    agent.destroy();
+  }
+}, 15_000); // waits out the 2 s stop grace and the slow turn/start
+
+test('#18 M2: Stop while model/list runs never starts the turn', async () => {
+  writeFileSync(join(profile, 'slow-model-list'), '');
+  const agent = agentFor({ thinkingLevel: 'ultra' });
+  agent.setPermissionMode('allow-all');
+  try {
+    const run = collectEvents(agent.chat('QUICK', undefined, { thinkingOverride: 'ultra' }));
+    await waitFor(() => existsSync(join(profile, 'log.jsonl')) && messages().some(m => m.method === 'model/list'));
+    expect(agent.stopTurn()).toBe(true);
+    const events = await run;
+    expect(events.at(-1)!.type).toBe('complete');
+    await new Promise(r => setTimeout(r, 500)); // model/list answers after 400 ms
+    expect(messages().some(m => m.method === 'turn/start')).toBe(false);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#18 M2: approvals for no turn, another turn, an unknown thread, or a stopped turn are declined', async () => {
+  const agent = agentFor();
+  agent.setPermissionMode('allow-all');
+  const command = { kind: 'command', environmentId: null, command: shellWrap('touch x') };
+  const CHILD = '01a263b5-cccc-7e83-8f01-c164de4d9811';
+  try {
+    // No turn at all.
+    expect(await serverRequest(agent, 'item/commandExecution/requestApproval', command)).toEqual({ decision: 'decline' });
+    expect(await serverRequest(agent, 'item/fileChange/requestApproval', {})).toEqual({ decision: 'decline' });
+    expect(await serverRequest(agent, 'item/permissions/requestApproval', { environmentId: null, cwd: dir, reason: null, permissions: { network: { enabled: true } } }))
+      .toEqual({ permissions: {}, scope: 'turn' });
+
+    liveTurn(agent);
+    expect(await serverRequest(agent, 'item/commandExecution/requestApproval', command)).toEqual({ decision: 'accept' });
+    expect(await serverRequest(agent, 'item/commandExecution/requestApproval', { ...command, turnId: 'old-turn' })).toEqual({ decision: 'decline' });
+    expect(await serverRequest(agent, 'item/commandExecution/requestApproval', { ...command, threadId: CHILD, turnId: 'child-turn' })).toEqual({ decision: 'decline' });
+    // A sub-agent thread of the running turn is accepted (it runs its own turn IDs).
+    const active = (agent as unknown as { active: { mapper: CodexTurnEventMapper } }).active;
+    active.mapper.map('item/started', { threadId: THREAD, turnId: TURN, item: { type: 'subAgentActivity', id: 'a', kind: 'started', agentThreadId: CHILD } });
+    expect(await serverRequest(agent, 'item/commandExecution/requestApproval', { ...command, threadId: CHILD, turnId: 'child-turn' })).toEqual({ decision: 'accept' });
+
+    // After Stop, nothing from the turn is approved.
+    agent.stopTurn();
+    expect(await serverRequest(agent, 'item/commandExecution/requestApproval', command)).toEqual({ decision: 'decline' });
+    expect(await serverRequest(agent, 'item/commandExecution/requestApproval', { ...command, threadId: CHILD, turnId: 'child-turn' })).toEqual({ decision: 'decline' });
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#18 M2: a Stop while Craft decides an approval declines it', async () => {
+  const agent = agentFor();
+  liveTurn(agent);
+  agent.setPermissionMode('ask');
+  let requested!: () => void;
+  const prompted = new Promise<void>(resolve => { requested = resolve; });
+  let requestId = '';
+  agent.onPermissionRequest = req => { requestId = req.requestId; requested(); };
+  try {
+    const pending = serverRequest(agent, 'item/commandExecution/requestApproval', { kind: 'command', environmentId: null, command: shellWrap('git push origin main') });
+    await prompted;
+    agent.stopTurn();
+    agent.respondToPermission(requestId, true); // too late: the prompt was already denied by Stop
+    expect(await pending).toEqual({ decision: 'decline' });
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#18 review: Craft tool calls and MCP elicitations run only for the live, unstopped turn', async () => {
+  const agent = agentFor();
+  agent.setPermissionMode('allow-all'); // Execute would run or accept anything that got through
+  const ran: string[] = [];
+  (agent as unknown as { runCraftTool(n: string): Promise<unknown> }).runCraftTool = async (name: string) => { ran.push(name); return { text: 'ran', isError: false }; };
+  const bridge = (name: string) => (agent as unknown as { runBridgeTool(n: string, a: object, m?: object): Promise<{ text: string; isError: boolean }> })
+    .runBridgeTool(name, {}, { callId: 'c', threadId: THREAD, 'x-codex-turn-metadata': { thread_id: THREAD, turn_id: TURN } });
+  const toolCall = (params: Record<string, unknown> = {}) => serverRequest(agent, 'item/tool/call', {
+    callId: 'c', namespace: null, tool: 'craft_call_tool', arguments: { tool: 'mcp__session__create_task', arguments: {} }, ...params,
+  });
+  const elicit = (params: Record<string, unknown> = {}) => serverRequest(agent, 'mcpServer/elicitation/request', {
+    turnId: null, serverName: 'craft', environmentId: null, mode: 'form', _meta: { codex_approval_kind: 'mcp_tool_call' }, message: 'x', requestedSchema: {}, ...params,
+  });
+  const refusedTool = { success: false, contentItems: [{ type: 'inputText', text: 'No matching live turn; tool not run.' }] };
+  const declined = { action: 'decline', content: null };
+  try {
+    // No turn.
+    expect(await toolCall()).toEqual(refusedTool);
+    expect(await elicit()).toEqual(declined);
+    expect(await bridge('session__create_task')).toMatchObject({ isError: true });
+    expect(ran).toEqual([]);
+
+    liveTurn(agent);
+    // Another turn, or a thread the turn does not own.
+    expect(await toolCall({ turnId: 'old-turn' })).toEqual(refusedTool);
+    expect(await elicit({ turnId: 'old-turn' })).toEqual(declined);
+    expect(await elicit({ threadId: FORK })).toEqual(declined);
+    expect(ran).toEqual([]);
+    // The live turn: runs; an elicitation without a correlated turn ID is fine on the turn's thread.
+    expect(await toolCall()).toEqual({ success: true, contentItems: [{ type: 'inputText', text: 'ran' }] });
+    expect(await elicit()).toEqual({ action: 'accept', content: null });
+    expect(await elicit({ turnId: TURN })).toEqual({ action: 'accept', content: null });
+    expect(await bridge('session__create_task')).toEqual({ text: 'ran', isError: false });
+    expect(ran).toEqual(['mcp__session__create_task', 'mcp__session__create_task']);
+
+    // Stopped: nothing runs, through either path.
+    agent.stopTurn();
+    expect(await toolCall()).toEqual(refusedTool);
+    expect(await elicit()).toEqual(declined);
+    expect(await bridge('session__create_task')).toMatchObject({ isError: true });
+    expect(ran).toHaveLength(2);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#18 review: a sub-agent from an earlier turn re-engaged in this turn is owned for approvals', async () => {
+  const agent = agentFor();
+  agent.setPermissionMode('allow-all');
+  liveTurn(agent);
+  const OLD_CHILD = '01a263b5-cccc-7e83-8f01-c164de4d9811';
+  const GRANDCHILD = '01a263b5-dddd-7e83-8f01-c164de4d9811';
+  const command = { kind: 'command', environmentId: null, command: shellWrap('touch x'), turnId: 'child-turn' };
+  const mapper = (agent as unknown as { active: { mapper: CodexTurnEventMapper } }).active.mapper;
+  try {
+    expect(await serverRequest(agent, 'item/commandExecution/requestApproval', { ...command, threadId: OLD_CHILD })).toEqual({ decision: 'decline' });
+    // `interacted` (no card is created for a sub-agent started in an earlier turn).
+    expect(mapper.map('item/started', { threadId: THREAD, turnId: TURN, item: { type: 'subAgentActivity', id: 'a', kind: 'interacted', agentThreadId: OLD_CHILD } })).toEqual([]);
+    expect(await serverRequest(agent, 'item/commandExecution/requestApproval', { ...command, threadId: OLD_CHILD })).toEqual({ decision: 'accept' });
+    // The re-engaged sub-agent spawns its own: owned too.
+    mapper.map('item/started', { threadId: OLD_CHILD, turnId: 'child-turn', item: { type: 'collabAgentToolCall', id: 'c', tool: 'spawnAgent', receiverThreadIds: [GRANDCHILD] } });
+    expect(await serverRequest(agent, 'item/commandExecution/requestApproval', { ...command, threadId: GRANDCHILD })).toEqual({ decision: 'accept' });
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#18 review: a thread that loads after clearHistory or setSessionId is neither recorded nor persisted', async () => {
+  writeFileSync(join(profile, 'slow-thread'), '');
+  for (const reset of ['clearHistory', 'setSessionId'] as const) {
+    const persisted: string[] = [];
+    const cleared: number[] = [];
+    const agent = agentFor({ onSdkSessionIdUpdate: (id: string) => persisted.push(id), onSdkSessionIdCleared: () => cleared.push(1) });
+    agent.setPermissionMode('allow-all');
+    const other = `codex:${FORK}`;
+    try {
+      rmSync(join(profile, 'log.jsonl'), { force: true });
+      const run = collectEvents(agent.chat('QUICK'));
+      await waitFor(() => existsSync(join(profile, 'log.jsonl')) && messages().some(m => m.method === 'thread/start'));
+      if (reset === 'clearHistory') agent.clearHistory();
+      else agent.setSessionId(other);
+      await run;
+      await new Promise(r => setTimeout(r, 400)); // thread/start answers after 300 ms
+      expect(persisted).toEqual([]);
+      expect(agent.getSessionId()).toBe(reset === 'clearHistory' ? null : other);
+      expect((agent as unknown as { loadedThreadId: string | null }).loadedThreadId).toBeNull();
+      expect(messages().some(m => m.method === 'turn/start')).toBe(false);
+    } finally {
+      agent.destroy();
+    }
+  }
+
+  // A failed resume that returns after setSessionId(X) must not clear X.
+  const cleared: number[] = [];
+  const gone = agentFor({
+    session: createMockSession({ id: SESSION, workspaceRootPath: join(dir, 'workspace'), workingDirectory: join(dir, 'project'), sdkSessionId: `codex:${GONE}` }),
+    onSdkSessionIdCleared: () => cleared.push(1),
+  });
+  gone.setPermissionMode('allow-all');
+  try {
+    rmSync(join(profile, 'log.jsonl'), { force: true });
+    const run = collectEvents(gone.chat('QUICK'));
+    await waitFor(() => existsSync(join(profile, 'log.jsonl')) && messages().some(m => m.method === 'thread/resume'));
+    gone.setSessionId(`codex:${FORK}`);
+    await run;
+    await new Promise(r => setTimeout(r, 400));
+    expect(cleared).toEqual([]);
+    expect(gone.getSessionId()).toBe(`codex:${FORK}`);
+    expect(messages().some(m => m.method === 'thread/start')).toBe(false);
+  } finally {
+    gone.destroy();
+  }
+});
+
+test('#18 review: a runtime released while thread/resume is in flight keeps the session thread', async () => {
+  writeFileSync(join(profile, 'slow-thread'), '');
+  const cleared: number[] = [];
+  const persisted: string[] = [];
+  const agent = agentFor({
+    session: createMockSession({ id: SESSION, workspaceRootPath: join(dir, 'workspace'), workingDirectory: join(dir, 'project'), sdkSessionId: `codex:${THREAD}` }),
+    onSdkSessionIdCleared: () => cleared.push(1),
+    onSdkSessionIdUpdate: (id: string) => persisted.push(id),
+  });
+  agent.setPermissionMode('allow-all');
+  try {
+    const run = collectEvents(agent.chat('QUICK'));
+    await waitFor(() => existsSync(join(profile, 'log.jsonl')) && messages().some(m => m.method === 'thread/resume'));
+    await agent.releaseClientForAuthChange(); // sign-in change: the resume fails with "disconnected"
+    await run;
+    expect(cleared).toEqual([]);
+    expect(persisted).toEqual([]);
+    expect(agent.getSessionId()).toBe(`codex:${THREAD}`);
+    expect(messages().some(m => m.method === 'thread/start')).toBe(false);
+
+    // The next message resumes the same thread on a fresh runtime.
+    rmSync(join(profile, 'slow-thread'));
+    await collectEvents(agent.chat('QUICK'));
+    expect(messages().filter(m => m.method === 'thread/resume').map(m => m.params.threadId)).toEqual([THREAD, THREAD]);
+    expect(messages().some(m => m.method === 'thread/start')).toBe(false);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#18 follow-up: the next turn waits for Codex to confirm a stopped turn ended before turn/start', async () => {
+  writeFileSync(join(profile, 'slow-interrupt'), '');
+  const agent = agentFor();
+  agent.setPermissionMode('allow-all');
+  try {
+    const first = collectEvents(agent.chat('WAIT_FOR_STEER'));
+    await waitFor(() => agent.canSteerNow());
+    agent.forceAbort(); // Craft's stream ends now; Codex confirms the interrupt 400 ms later
+    await first;
+    const events = await collectEvents(agent.chat('QUICK'));
+    expect(events.at(-1)!.type).toBe('complete');
+    const log = messages();
+    const turnStarts = log.flatMap((m, i) => (m.method === 'turn/start' ? [i] : []));
+    expect(turnStarts).toHaveLength(2);
+    const confirmed = log.findIndex(m => m.sent === 'interrupted');
+    expect(confirmed).toBeGreaterThan(-1);
+    expect(confirmed).toBeLessThan(turnStarts[1]!);
+    expect(clientStarts()).toHaveLength(1); // confirmed in time: same runtime
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#18 follow-up: if Codex never confirms the stop, the runtime restarts before the next turn/start', async () => {
+  writeFileSync(join(profile, 'ignore-interrupt'), '');
+  const agent = agentFor();
+  (agent as unknown as { stopConfirmMs: number }).stopConfirmMs = 300;
+  agent.setPermissionMode('allow-all');
+  try {
+    const first = collectEvents(agent.chat('WAIT_FOR_STEER'));
+    await waitFor(() => agent.canSteerNow());
+    const oldPid = clientStarts()[0]!.pid as number;
+    agent.forceAbort();
+    await first;
+    const events = await collectEvents(agent.chat('QUICK'));
+    expect(events.find(e => e.type === 'error')).toBeUndefined();
+    expect(events.at(-1)!.type).toBe('complete');
+    const log = messages();
+    expect(clientStarts()).toHaveLength(2);
+    // The new input went to the new runtime (after it started), on the resumed thread.
+    const secondStart = log.findLastIndex(m => Array.isArray(m.argv));
+    const quick = log.findLastIndex(m => m.method === 'turn/start');
+    expect(quick).toBeGreaterThan(secondStart);
+    expect(log.slice(secondStart).find(m => m.method === 'thread/resume')!.params.threadId).toBe(THREAD);
+    await waitFor(() => { try { process.kill(oldPid, 0); return false; } catch { return true; } });
+    expect(() => process.kill(oldPid, 0)).toThrow(); // the stopped turn's runtime is gone
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#18 follow-up: a turn still loading when the agent is restart-disposed never starts another runtime', async () => {
+  writeFileSync(join(profile, 'slow-model-list'), '');
+  const agent = agentFor({ thinkingLevel: 'ultra' });
+  agent.setPermissionMode('allow-all');
+  try {
+    const run = collectEvents(agent.chat('QUICK', undefined, { thinkingOverride: 'ultra' }));
+    await waitFor(() => existsSync(join(profile, 'log.jsonl')) && messages().some(m => m.method === 'model/list'));
+    await agent.disposeForRestart(); // runTurn is awaiting model/list; its restart loop would call ensureClient()
+    const events = await run;
+    expect(events.at(-1)!.type).toBe('complete');
+    await new Promise(r => setTimeout(r, 500));
+    expect(clientStarts()).toHaveLength(1);
+    expect(messages().some(m => m.method === 'turn/start')).toBe(false);
+    expect(await collectEvents(agent.chat('QUICK'))).toEqual([{ type: 'error', message: 'Native Codex agent is closed.' }, { type: 'complete' }]);
+    expect(clientStarts()).toHaveLength(1);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#18 follow-up: steers Codex has not answered when a turn is force-ended are handed back, once', async () => {
+  const agent = agentFor();
+  agent.setPermissionMode('allow-all');
+  try {
+    // Force-abort (handoff, clear, redirect fallback): reported before `complete`, and to a synchronous
+    // takePendingSteers() (the handoff path); the late refusal is ignored.
+    const events: Array<Record<string, any>> = [];
+    const run = (async () => { for await (const e of agent.chat('WAIT_FOR_STEER')) events.push(e as never); })();
+    await waitFor(() => agent.canSteerNow());
+    expect(agent.redirect('SLOW_STEER one', { messageId: 'm1' })).toBe(true);
+    agent.forceAbort();
+    expect(agent.takePendingSteers()).toEqual([{ message: 'SLOW_STEER one', messageId: 'm1' }]);
+    expect(agent.takePendingSteers()).toEqual([]);
+    await run;
+    const undelivered = events.findIndex(e => e.type === 'steer_undelivered');
+    expect(events[undelivered]).toEqual({ type: 'steer_undelivered', message: 'SLOW_STEER one', messageId: 'm1' });
+    expect(undelivered).toBeLessThan(events.findIndex(e => e.type === 'complete'));
+    await new Promise(r => setTimeout(r, 450)); // Codex refuses the steer at 300 ms
+    expect(agent.takePendingSteers()).toEqual([]);
+
+    // Cancel path: the session takes pending steers before stopping; the stop then reports nothing twice.
+    const events2: Array<Record<string, any>> = [];
+    const run2 = (async () => { for await (const e of agent.chat('WAIT_FOR_STEER')) events2.push(e as never); })();
+    await waitFor(() => agent.canSteerNow());
+    expect(agent.redirect('SLOW_STEER two', { messageId: 'm2' })).toBe(true);
+    expect(agent.takePendingSteers()).toEqual([{ message: 'SLOW_STEER two', messageId: 'm2' }]);
+    agent.forceAbort();
+    await run2;
+    expect(events2.filter(e => e.type === 'steer_undelivered')).toEqual([]);
+    await new Promise(r => setTimeout(r, 450));
+    expect(agent.takePendingSteers()).toEqual([]);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#18 follow-up: a Craft MCP bridge call runs only for the live turn that made it', async () => {
+  const agent = agentFor();
+  agent.setPermissionMode('allow-all');
+  const ran: string[] = [];
+  (agent as unknown as { runCraftTool(n: string): Promise<unknown> }).runCraftTool = async (name: string) => { ran.push(name); return { text: 'ran', isError: false }; };
+  const internals = agent as unknown as {
+    runBridgeTool(n: string, a: object, m?: object): Promise<{ text: string; isError: boolean }>;
+    deliver(active: unknown, method: string, params: unknown): void;
+    active: { mapper: CodexTurnEventMapper };
+  };
+  const call = (meta?: object, name = 'session__create_task') => internals.runBridgeTool(name, {}, meta);
+  const ids = (threadId: string, turnId: string) => ({ callId: 'call_1', threadId, 'x-codex-turn-metadata': { thread_id: threadId, turn_id: turnId } });
+  const refused = { text: 'No matching live turn; tool not run.', isError: true };
+  const CHILD = '01a263b5-cccc-7e83-8f01-c164de4d9811';
+  const mcpItem = (id: string, tool: string, turnId = TURN) => internals.deliver(internals.active, 'item/started', {
+    threadId: THREAD, turnId, item: { type: 'mcpToolCall', id, server: 'craft', tool, status: 'inProgress', arguments: {} },
+  });
+  try {
+    expect(await call(ids(THREAD, TURN))).toEqual(refused); // no turn
+    liveTurn(agent);
+    // _meta identity (what Codex 0.177.1 sends): the live root turn runs; another turn does not.
+    expect(await call(ids(THREAD, TURN))).toEqual({ text: 'ran', isError: false });
+    expect(await call(ids(THREAD, 'stopped-turn-a'))).toEqual(refused);
+    expect(await call(ids(CHILD, 'child-turn'))).toEqual(refused);
+    internals.active.mapper.map('item/started', { threadId: THREAD, turnId: TURN, item: { type: 'subAgentActivity', id: 'a', kind: 'interacted', agentThreadId: CHILD } });
+    expect(await call(ids(CHILD, 'child-turn'))).toEqual({ text: 'ran', isError: false }); // owned sub-agent
+    expect(ran).toHaveLength(2);
+
+    // No identity in _meta: bound to a craft mcpToolCall item of the live turn, once; it may arrive late.
+    mcpItem('call_x', 'session__create_task');
+    expect(await call(undefined)).toEqual({ text: 'ran', isError: false });
+    const late = call({ callId: 'call_y' });
+    setTimeout(() => mcpItem('call_y', 'session__create_task'), 100);
+    expect(await late).toEqual({ text: 'ran', isError: false });
+    mcpItem('call_z', 'session__create_task', 'stopped-turn-a'); // another turn's item binds nothing
+    expect(await call({ callId: 'call_z' })).toEqual(refused);
+    expect(ran).toHaveLength(4);
+
+    agent.stopTurn();
+    expect(await call(ids(THREAD, TURN))).toEqual(refused);
+    expect(ran).toHaveLength(4);
+  } finally {
+    agent.destroy();
+  }
+}, 15_000);
+
+test('#18 M3: destroy, dispose, or a workspace switch while the app-server starts kills the process', async () => {
+  writeFileSync(join(profile, 'slow-init'), '');
+  for (const close of ['destroy', 'disposeForRestart', 'setWorkspace'] as const) {
+    rmSync(join(profile, 'log.jsonl'), { force: true });
+    const agent = agentFor();
+    agent.setPermissionMode('allow-all');
+    try {
+      const run = collectEvents(agent.chat('QUICK'));
+      await waitFor(() => existsSync(join(profile, 'log.jsonl')) && clientStarts().length === 1);
+      const pid = clientStarts()[0]!.pid as number;
+      expect(alive(pid)).toBe(true);
+      if (close === 'destroy') agent.destroy();
+      else if (close === 'disposeForRestart') await agent.disposeForRestart();
+      else agent.setWorkspace(createMockWorkspace({ rootPath: join(dir, 'workspace') }));
+      // initialize answers only after 5 s: the start is aborted, not waited out.
+      await waitFor(() => !alive(pid));
+      expect(alive(pid)).toBe(false);
+      const events = await run;
+      expect(events.at(-1)!.type).toBe('complete');
+      expect(messages().some(m => m.method === 'thread/start')).toBe(false);
+      expect((agent as unknown as { client?: unknown }).client).toBeUndefined();
+      expect(clientStarts()).toHaveLength(1);
+    } finally {
+      agent.destroy();
+    }
+  }
+});
+
+test('#18 L1: a failed turn/start in an auxiliary completion leaves no unhandled rejection', async () => {
+  const agent = agentFor();
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    await expect(agent.queryLlm({ prompt: 'FAIL_START' })).rejects.toThrow();
+    expect(await agent.runMiniCompletion('FAIL_START')).toBeNull();
+    await new Promise(r => setTimeout(r, 100));
+    expect(unhandled).toEqual([]);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+    agent.destroy();
+  }
+});
+
+test('#18 L2: a steer Codex refuses because the turn ended is handed back before complete', async () => {
+  const agent = agentFor();
+  agent.setPermissionMode('allow-all');
+  try {
+    const events: Array<Record<string, any>> = [];
+    const run = (async () => { for await (const e of agent.chat('WAIT_FOR_STEER')) events.push(e as never); })();
+    await waitFor(() => agent.canSteerNow());
+    expect(agent.redirect('REFUSE: also do Y', { messageId: 'm2' })).toBe(true);
+    await run;
+    const undelivered = events.findIndex(e => e.type === 'steer_undelivered');
+    expect(events[undelivered]).toEqual({ type: 'steer_undelivered', message: 'REFUSE: also do Y', messageId: 'm2' });
+    expect(undelivered).toBeLessThan(events.findIndex(e => e.type === 'complete'));
+    expect(agent.takePendingSteers()).toEqual([]);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#18 L3: a failed turn/start keeps the new thread, and /compact after a failed resume uses the new thread', async () => {
+  const persisted: string[] = [];
+  const agent = agentFor({ onSdkSessionIdUpdate: (id: string) => persisted.push(id) });
+  agent.setPermissionMode('allow-all');
+  try {
+    const events = await collectEvents(agent.chat('FAIL_START'));
+    expect(events.find(e => e.type === 'error')).toMatchObject({ message: expect.stringContaining('turn could not start') });
+    expect(persisted).toEqual([`codex:${THREAD}`]);
+    expect(agent.getSessionId()).toBe(`codex:${THREAD}`);
+    // The next message continues the same thread (resume), not a new one.
+    await collectEvents(agent.chat('QUICK'));
+    expect(messages().filter(m => m.method === 'thread/start')).toHaveLength(1);
+  } finally {
+    agent.destroy();
+  }
+
+  const cleared: number[] = [];
+  const gone = agentFor({
+    session: createMockSession({ id: SESSION, workspaceRootPath: join(dir, 'workspace'), workingDirectory: join(dir, 'project'), sdkSessionId: `codex:${GONE}` }),
+    onSdkSessionIdCleared: () => cleared.push(1),
+  });
+  gone.setPermissionMode('allow-all');
+  try {
+    const events = await collectEvents(gone.chat('/compact'));
+    expect(events.find(e => e.type === 'error')).toBeUndefined();
+    expect(cleared).toEqual([1]);
+    const compact = messages().filter(m => m.method === 'thread/compact/start');
+    expect(compact.at(-1)!.params).toEqual({ threadId: THREAD });
+    expect(gone.getSessionId()).toBe(`codex:${THREAD}`);
+  } finally {
+    gone.destroy();
+  }
+});
+
+test('#20: every thread hides CODEX_HOME from the commands Codex runs (start, resume, completions)', async () => {
+  const exclude = { shell_environment_policy: { exclude: ['CODEX_HOME'] } };
+  const agent = agentFor();
+  agent.setPermissionMode('ask');
+  try {
+    await collectEvents(agent.chat('QUICK'));
+    await agent.releaseClientForAuthChange();
+    await collectEvents(agent.chat('QUICK'));
+    await agent.runMiniCompletion('QUICK title');
+    const log = messages();
+    const starts = log.filter(m => m.method === 'thread/start');
+    expect(starts.length).toBe(2); // the session thread and the ephemeral completion
+    expect(starts.find(m => m.params.ephemeral === false)!.params.config).toMatchObject(exclude);
+    const ephemeral = starts.find(m => m.params.ephemeral === true)!.params;
+    expect(ephemeral.config).toMatchObject(exclude);
+    // F2: completions never run a command unchecked (this client refuses every approval request).
+    expect(ephemeral).toMatchObject({ approvalPolicy: 'untrusted', permissions: 'craft-explore', config: { default_permissions: 'craft-explore' } });
+    // No writable roots at all; the secrets denied.
+    const fs = ephemeral.config.permissions['craft-explore'].filesystem as Record<string, string>;
+    expect(Object.values(fs).filter(access => access === 'write')).toEqual([]);
+    expect(fs[profile]).toBe('deny');
+    expect(log.find(m => m.method === 'thread/resume')!.params.config).toMatchObject(exclude);
+    // The app-server itself still runs on the profile.
+    expect(clientStarts().every(s => s.env.includes('CODEX_HOME'))).toBe(true);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#20: a sign-in change closes an idle app-server; the next message starts a fresh one and resumes', async () => {
+  const agent = agentFor();
+  agent.setPermissionMode('ask');
+  try {
+    await collectEvents(agent.chat('QUICK'));
+    const first = (agent as unknown as { client?: { isClosed: boolean } }).client!;
+    expect(first.isClosed).toBe(false);
+    await agent.releaseClientForAuthChange();
+    expect(first.isClosed).toBe(true);
+    expect((agent as unknown as { client?: unknown }).client).toBeUndefined();
+    await agent.releaseClientForAuthChange(); // nothing running: a no-op
+
+    await collectEvents(agent.chat('QUICK'));
+    expect(clientStarts().length).toBe(2);
+    expect(messages().filter(m => m.method === 'thread/resume').at(-1)!.params).toMatchObject({ threadId: THREAD });
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#20: a sign-in change mid-turn stops the turn with a notice instead of hanging', async () => {
+  const agent = agentFor();
+  agent.setPermissionMode('ask');
+  try {
+    const events: Array<Record<string, any>> = [];
+    const run = (async () => { for await (const e of agent.chat('WAIT_FOR_STEER')) events.push(e as never); })();
+    await waitFor(() => agent.canSteerNow());
+    expect(agent.isProcessing()).toBe(true);
+    await agent.releaseClientForAuthChange();
+    await run;
+    expect(events.filter(e => e.type === 'info')).toEqual([{
+      type: 'info',
+      message: 'The ChatGPT sign-in for Codex changed, so Craft stopped this turn. Send a message to continue with the current sign-in.',
+    }]);
+    expect(events.at(-1)!.type).toBe('complete');
+    expect(agent.isProcessing()).toBe(false);
+    expect((agent as unknown as { client?: unknown }).client).toBeUndefined();
+
+    await collectEvents(agent.chat('QUICK'));
+    expect(clientStarts().length).toBe(2);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#20: an app-server that was starting during a sign-in change is aborted and never adopted', async () => {
+  const agent = agentFor();
+  agent.setPermissionMode('ask');
+  try {
+    const run = collectEvents(agent.chat('QUICK'));
+    await waitFor(() => !!(agent as unknown as { clientStarting?: unknown }).clientStarting);
+    await agent.releaseClientForAuthChange();
+    await run;
+    expect((agent as unknown as { client?: unknown }).client).toBeUndefined();
+    expect(agent.isProcessing()).toBe(false);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#20 F2: a completion thread refuses every command approval (untrusted, no handler)', async () => {
+  const agent = agentFor();
+  try {
+    await agent.runMiniCompletion(`APPROVALS:${JSON.stringify([{ command: `cat ${join(profile, 'auth.json')}` }])}`);
+    const log = messages();
+    expect(log.find(m => m.method === 'thread/start')!.params).toMatchObject({ ephemeral: true, approvalPolicy: 'untrusted' });
+    const answer = log.find(m => m.id === 'approve-0')!;
+    expect(answer.result).toBeUndefined();
+    // startCodexSessionClient's default handler refuses every server request.
+    expect(answer.error).toMatchObject({ message: 'Not supported in this context' });
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#20 perms: Codex must apply the Craft permission profile, or no turn runs (fail closed)', async () => {
+  writeFileSync(join(profile, 'legacy-sandbox'), '');
+  const agent = agentFor();
+  agent.setPermissionMode('ask');
+  try {
+    const events = await collectEvents(agent.chat('QUICK'));
+    expect(events.find(e => e.type === 'error')).toMatchObject({ message: expect.stringContaining("did not apply Craft's permission profile (craft-workspace; got none)") });
+    expect(messages().some(m => m.method === 'turn/start')).toBe(false);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#20 perms: the systemd credentials dir and new config-dir entries are denied to commands', async () => {
+  const creds = join(dir, 'creds');
+  mkdirSync(creds);
+  writeFileSync(join(dir, 'config', 'brand-new-secret.json'), 'dummy');
+  const saved = process.env.CREDENTIALS_DIRECTORY;
+  process.env.CREDENTIALS_DIRECTORY = creds;
+  const agent = agentFor();
+  agent.setPermissionMode('safe');
+  try {
+    await collectEvents(agent.chat('QUICK'));
+    const fs = messages().find(m => m.method === 'thread/start')!.params.config.permissions['craft-explore'].filesystem as Record<string, string>;
+    expect(fs[creds]).toBe('deny');
+    expect(fs[join(dir, 'config', 'brand-new-secret.json')]).toBe('deny');
+    expect(fs[join(dir, 'config', 'workspaces')]).toBeUndefined();
+  } finally {
+    if (saved === undefined) delete process.env.CREDENTIALS_DIRECTORY;
+    else process.env.CREDENTIALS_DIRECTORY = saved;
+    agent.destroy();
+  }
+});
+
+async function closeRunningCompletion(): Promise<void> {
+  const agent = agentFor();
+  try {
+    // The completion's turn never ends on its own (it would run until the 120 s completion timeout).
+    const completion = agent.queryLlm({ prompt: 'WAIT_FOR_STEER PING_AFTER_START' });
+    completion.catch(() => undefined);
+    // Close only once the client has processed the turn/start reply (it answered the ping sent after
+    // it), not when the server merely logged the request: the turn is running, awaiting completion.
+    await waitFor(() => existsSync(join(profile, 'log.jsonl')) && messages().some(m => m.id === 'ping-after-start' && m.error));
+    expect(messages().some(m => m.id === 'ping-after-start' && m.error)).toBe(true);
+    const [start] = clientStarts();
+    expect(alive(start!.pid)).toBe(true);
+    expect(liveNativeCodexClientCount()).toBe(1);
+
+    const change = await beginNativeCodexAuthChange();
+    try {
+      await change.closeOtherClients();
+    } finally {
+      change.end();
+    }
+    expect(alive(start!.pid)).toBe(false);
+    expect(liveNativeCodexClientCount()).toBe(0);
+    await expect(completion).rejects.toThrow('Codex runtime closed.');
+  } finally {
+    agent.destroy();
+  }
+}
+
+test('#20 F3: a sign-in change closes a running completion app-server and waits for it to exit', async () => {
+  await closeRunningCompletion();
+});
+
+test('#20 F3: the same when the turn/start reply arrives late (close waits for the reply to be processed)', async () => {
+  writeFileSync(join(profile, 'slow-turn-start'), '');
+  await closeRunningCompletion();
+});
+
+test('#20 S1: a deny entry that is a symlink reaches the sandbox only as its target (bwrap cannot mount on a symlink)', () => {
+  const root = realpathSync(dir);
+  mkdirSync(join(root, 'elsewhere', 'real-profile'), { recursive: true });
+  writeFileSync(join(root, 'elsewhere', 'config.json'), 'dummy');
+  const fileLink = join(root, 'config.json.link');
+  symlinkSync(join(root, 'elsewhere', 'config.json'), fileLink);
+  const dirLink = join(root, 'profile-link');
+  symlinkSync(join(root, 'elsewhere', 'real-profile'), dirLink);
+  const dangling = join(root, 'dangling-link');
+  symlinkSync(join(root, 'elsewhere', 'not-there'), dangling);
+  const plain = join(root, 'elsewhere', 'config.json');
+  const missing = join(root, 'missing', 'credentials.enc');
+  const viaLinkedAncestor = join(dirLink, 'auth.json'); // not itself a link: bwrap takes it
+  expect(sandboxDenyPaths([fileLink, dirLink, dangling, plain, missing, viaLinkedAncestor]).sort()).toEqual([
+    join(root, 'elsewhere', 'config.json'),
+    join(root, 'elsewhere', 'real-profile'),
+    join(root, 'elsewhere', 'not-there'),
+    missing,
+    viaLinkedAncestor,
+  ].sort());
+  const fs = codexPermissionProfiles({ protectedPaths: [fileLink, dirLink] })['craft-workspace']!.filesystem as Record<string, string>;
+  expect(fs[fileLink]).toBeUndefined();
+  expect(fs[dirLink]).toBeUndefined();
+  expect(fs[join(root, 'elsewhere', 'config.json')]).toBe('deny');
+  expect(fs[join(root, 'elsewhere', 'real-profile')]).toBe('deny');
+});
+
+test('#20 S1: symlinked config entries and a symlinked credentials dir never reach the thread config as links', async () => {
+  const root = realpathSync(dir);
+  mkdirSync(join(root, 'elsewhere', 'creds'), { recursive: true });
+  writeFileSync(join(root, 'elsewhere', 'config.json'), 'dummy');
+  symlinkSync(join(root, 'elsewhere', 'config.json'), join(root, 'config', 'config.json'));
+  const credsLink = join(root, 'creds-link');
+  symlinkSync(join(root, 'elsewhere', 'creds'), credsLink);
+  const saved = process.env.CREDENTIALS_DIRECTORY;
+  process.env.CREDENTIALS_DIRECTORY = credsLink;
+  const agent = agentFor();
+  agent.setPermissionMode('ask');
+  try {
+    await collectEvents(agent.chat('QUICK'));
+    const profiles = messages().find(m => m.method === 'thread/start')!.params.config.permissions;
+    for (const id of ['craft-explore', 'craft-workspace']) {
+      const fs = profiles[id].filesystem as Record<string, string>;
+      expect(fs[join(root, 'config', 'config.json')]).toBeUndefined();
+      expect(fs[credsLink]).toBeUndefined();
+      expect(fs[join(root, 'elsewhere', 'config.json')]).toBe('deny');
+      expect(fs[join(root, 'elsewhere', 'creds')]).toBe('deny');
+    }
+  } finally {
+    if (saved === undefined) delete process.env.CREDENTIALS_DIRECTORY;
+    else process.env.CREDENTIALS_DIRECTORY = saved;
+    agent.destroy();
+  }
+});
+
+test('#20 S2: both profiles deny the Docker socket and the user runtime dir by real path', async () => {
+  const sockets = serviceSocketDenyPaths(4242, { XDG_RUNTIME_DIR: '/x/runtime' });
+  expect(sockets).toContain('/run/docker.sock');
+  expect(sockets).toContain('/run/user/4242'); // need not exist (headless boot without lingering)
+  expect(sockets).toContain('/x/runtime');
+  expect(sockets).not.toContain('/var/run/docker.sock'); // bwrap aborts on a deny under the /var/run symlink
+  if (existsSync('/var/run/docker.sock')) expect(sockets).toContain(realpathSync('/var/run/docker.sock'));
+
+  const profiles = codexPermissionProfiles({ cwd: '/w', serviceSockets: ['/run/docker.sock', '/run/user/4242'], protectedPaths: ['/cfg/codex'] });
+  expect(profiles['craft-workspace']!.filesystem).toMatchObject({ '/run/docker.sock': 'deny', '/run/user/4242': 'deny', '/cfg/codex': 'deny', '/w': 'write' });
+  // Explore denies them too (it can't connect anyway, but can't list the runtime dir either).
+  expect(profiles['craft-explore']!.filesystem).toMatchObject({ '/run/docker.sock': 'deny', '/run/user/4242': 'deny' });
+
+  // The session's threads carry this user's entries in craft-workspace.
+  const agent = agentFor();
+  agent.setPermissionMode('ask');
+  try {
+    await collectEvents(agent.chat('QUICK'));
+    const config = messages().find(m => m.method === 'thread/start')!.params.config.permissions;
+    const uid = process.getuid!();
+    expect(config['craft-workspace'].filesystem[`/run/user/${uid}`] ?? config['craft-workspace'].filesystem[realpathSync(`/run/user/${uid}`)]).toBe('deny');
+    expect(config['craft-workspace'].filesystem['/run/docker.sock']).toBe('deny');
+    expect(config['craft-explore'].filesystem['/run/docker.sock']).toBe('deny');
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#20 R5: after a mid-turn switch from Ask to Explore, leftover command approvals are declined, escalated or not', async () => {
+  const agent = agentFor();
+  agent.setPermissionMode('ask');
+  const prompts: string[] = [];
+  agent.onPermissionRequest = req => { prompts.push(req.command ?? req.toolName); setTimeout(() => agent.respondToPermission(req.requestId, true), 0); };
+  const request = (params: Record<string, unknown>) =>
+    (agent as unknown as { handleServerRequest(m: string, p: unknown): Promise<unknown> }).handleServerRequest(
+      'item/commandExecution/requestApproval', { threadId: THREAD, turnId: TURN, itemId: 'i', startedAtMs: 1, kind: 'command', environmentId: null, ...params });
+  try {
+    // An Ask turn is running (untrusted + craft-workspace).
+    const run = collectEvents(agent.chat('WAIT_FOR_STEER'));
+    await waitFor(() => agent.canSteerNow());
+    // In Ask a read-only command is approved without a prompt...
+    expect(await request({ command: shellWrap('ls -la') })).toEqual({ decision: 'accept' });
+    // ...but once the session is in Explore, the same request (an escalation looks identical, only
+    // `reason` differs) is never approved: the turn still runs under untrusted + craft-workspace.
+    agent.setPermissionMode('safe');
+    expect(await request({ command: shellWrap('ls -la') })).toEqual({ decision: 'decline' });
+    expect(await request({ command: shellWrap('touch ~/x'), reason: 'need to write a file' })).toEqual({ decision: 'decline' });
+    expect(prompts).toEqual([]);
+    expect(agent.redirect('finish')).toBe(true);
+    await run;
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#20 R4: a symlink whose target contains other deny entries or a writable root is not given to the sandbox', () => {
+  const root = realpathSync(dir);
+  const cfg = join(root, 'cfgx');
+  mkdirSync(join(cfg, 'codex'), { recursive: true });
+  writeFileSync(join(cfg, 'credentials.enc'), 'dummy');
+  const toConfigDir = join(cfg, 'loop-link');   // → the config dir itself: would nest every other deny
+  symlinkSync(cfg, toConfigDir);
+  const toHome = join(cfg, 'home-link');        // → an ancestor of the writable cwd
+  symlinkSync(root, toHome);
+  const toFile = join(cfg, 'ok-link');          // → a plain file elsewhere: still replaced by its target
+  writeFileSync(join(root, 'target.json'), 'dummy');
+  symlinkSync(join(root, 'target.json'), toFile);
+  const cwd = join(root, 'project');
+  const warnings: string[] = [];
+  const paths = sandboxDenyPaths(
+    // cfg and root also arrive as plain entries: getProtectedReadPaths adds every link's real form.
+    [join(cfg, 'codex'), join(cfg, 'credentials.enc'), toConfigDir, cfg, toHome, root, toFile],
+    { keepClearOf: [cwd], warn: m => warnings.push(m) },
+  );
+  expect(paths.sort()).toEqual([join(cfg, 'codex'), join(cfg, 'credentials.enc'), join(root, 'target.json')].sort());
+  expect(warnings).toHaveLength(2);
+  expect(warnings.join('\n')).toContain(`target of the symlink ${toConfigDir}`);
+  expect(warnings.join('\n')).toContain(`target of the symlink ${toHome}`);
+  // In the profiles: neither target appears, the cwd stays writable.
+  const fs = codexPermissionProfiles({ cwd, protectedPaths: [join(cfg, 'credentials.enc'), toConfigDir, toHome] })['craft-workspace']!.filesystem as Record<string, string>;
+  expect(fs[cfg]).toBeUndefined();
+  expect(fs[root]).toBeUndefined();
+  expect(fs[cwd]).toBe('write');
+  expect(fs[join(cfg, 'credentials.enc')]).toBe('deny');
+});
+
+test('#20 X11: X11/ICE cookies are denied in both profiles; the X11 socket dir in Ask/Guarded only', async () => {
+  expect(desktopCredentialDenyPaths('/h', {})).toEqual(['/h/.Xauthority', '/h/.ICEauthority']);
+  expect(desktopCredentialDenyPaths('/h', { XAUTHORITY: '/run/user/1/gdm/Xauthority' })).toEqual(['/h/.Xauthority', '/h/.ICEauthority', '/run/user/1/gdm/Xauthority']);
+  expect(desktopCredentialDenyPaths('/h', { XAUTHORITY: 'relative' })).toEqual(['/h/.Xauthority', '/h/.ICEauthority']);
+
+  const agent = agentFor();
+  agent.setPermissionMode('ask');
+  try {
+    await collectEvents(agent.chat('QUICK'));
+    const config = messages().find(m => m.method === 'thread/start')!.params.config.permissions;
+    const home = homedir();
+    for (const id of ['craft-explore', 'craft-workspace']) {
+      const fs = config[id].filesystem as Record<string, string>;
+      const xauth = join(home, '.Xauthority');
+      expect(fs[xauth] ?? (existsSync(xauth) ? fs[realpathSync(xauth)] : undefined)).toBe('deny');
+      expect(fs[join(home, '.ICEauthority')] ?? fs[realpathSync(join(home, '.ICEauthority'))]).toBe('deny');
+    }
+    expect(config['craft-workspace'].filesystem[X11_SOCKET_DIR]).toBe('deny');
+    expect(config['craft-explore'].filesystem[X11_SOCKET_DIR]).toBeUndefined();
+    expect(config['craft-explore'].filesystem['/tmp']).toBeUndefined(); // /tmp itself untouched
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#20 nested denies: an entry inside another deny entry is dropped (bubblewrap aborts on nesting); the parent covers it', () => {
+  // Plain entries that don't exist on this host (as /run/user/<uid> on a headless boot).
+  expect(sandboxDenyPaths(['/run/user/1000', '/run/user/1000/xauth_abc'])).toEqual(['/run/user/1000']);
+  expect(sandboxDenyPaths(['/run/user/1000/xauth_abc', '/run/user/1000'])).toEqual(['/run/user/1000']);
+  expect(sandboxDenyPaths(['/cfg/codex', '/cfg/codex/auth.json', '/cfg/credentials.enc', '/cfg/codex2'])).toEqual(['/cfg/codex', '/cfg/credentials.enc', '/cfg/codex2']);
+  // Real entries, and a symlink-derived child inside a denied parent.
+  const root = realpathSync(dir);
+  const parent = join(root, 'denied');
+  mkdirSync(join(parent, 'inner'), { recursive: true });
+  const link = join(root, 'link-to-inner');
+  symlinkSync(join(parent, 'inner'), link);
+  expect(sandboxDenyPaths([parent, link])).toEqual([parent]);
+  // In the profiles: a desktop's $XAUTHORITY inside the denied runtime dir leaves only the dir.
+  const profiles = codexPermissionProfiles({
+    cwd: '/w', serviceSockets: ['/run/user/1000'],
+    desktopSecrets: desktopCredentialDenyPaths('/h', { XAUTHORITY: '/run/user/1000/.mutter-Xwaylandauth.ABC' }),
+  });
+  for (const id of ['craft-explore', 'craft-workspace']) {
+    const fs = profiles[id]!.filesystem as Record<string, string>;
+    expect(fs['/run/user/1000']).toBe('deny');
+    expect(fs['/run/user/1000/.mutter-Xwaylandauth.ABC']).toBeUndefined();
+    expect(fs['/h/.Xauthority']).toBe('deny');
   }
 });
