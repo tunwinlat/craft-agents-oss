@@ -43,3 +43,11 @@ jobs:
 
       - name: Run validation suite
         run: bun run validate:ci
+
+      # Fork identity and the "no upstream update feed" decision live in packaging config that
+      # only a packaged build would otherwise exercise.
+      - name: Packaging identity and auto-update checks
+        run: |
+          bun test ./apps/electron/scripts/__tests__/packaging-identity.test.ts
+          bun test ./apps/electron/src/main/__tests__/auto-update-disabled.isolated.ts
+          bash -n scripts/install-app.sh
