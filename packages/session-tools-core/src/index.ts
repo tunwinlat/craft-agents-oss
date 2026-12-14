@@ -137,6 +137,7 @@ export {
 export type {
   SessionToolContext,
   MediaCapability,
+  SessionToolCallOptions,
   TeamsCapability,
   TeamDelegationStarted,
   TeamDelegationReport,

@@ -1,5 +1,5 @@
 import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { extname, isAbsolute, join, resolve } from 'node:path';
+import { dirname, extname, isAbsolute, join, resolve } from 'node:path';
 import { sniffMimeType } from './client.ts';
 import type { MediaAsset, MediaImageInput, MediaOutput } from './types.ts';
 
@@ -68,6 +68,10 @@ export class MediaStore {
   /** Save an output (taking ownership of its temp file, which is moved or removed). */
   save(output: MediaOutput, meta: Omit<MediaAsset, 'path' | 'kind' | 'mimeType' | 'createdAt'>): MediaAsset {
     try {
+      // A session deleted while its job ran must stay deleted: create `media` only inside a session
+      // folder that still exists (`data` itself may be missing in an older session), never the folder chain (#29).
+      const sessionDir = dirname(dirname(this.dir));
+      if (!existsSync(sessionDir)) throw new Error('This session no longer exists; the result was not saved.');
       mkdirSync(this.dir, { recursive: true });
     } catch (error) {
       discardMediaOutput(output);

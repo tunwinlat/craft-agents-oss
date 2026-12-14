@@ -13,7 +13,7 @@
 
 import { z } from 'zod';
 import { zodToJsonSchema } from 'zod-to-json-schema';
-import type { SessionToolContext } from './context.ts';
+import type { SessionToolCallOptions, SessionToolContext } from './context.ts';
 import type { ToolResult } from './types.ts';
 
 // Handlers
@@ -837,7 +837,8 @@ Messages will no longer be forwarded between the chat app and this session.`,
 // ============================================================
 
 /** Handler function signature for session tools. */
-export type SessionToolHandler = (ctx: SessionToolContext, args: any) => Promise<ToolResult>;
+/** `call`: the call's abort signal and progress sink, where the backend has them. */
+export type SessionToolHandler = (ctx: SessionToolContext, args: any, call?: SessionToolCallOptions) => Promise<ToolResult>;
 
 /** Where a session tool is executed. */
 export type SessionToolExecutionMode = 'registry' | 'backend';

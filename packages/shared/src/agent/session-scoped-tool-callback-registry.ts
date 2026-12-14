@@ -116,6 +116,11 @@ export interface SessionScopedToolCallbacks {
    * SessionManager bound to the invoking session; the server-side watcher holds the credentials.
    */
   prWatch?: import('@craft-agent/session-tools-core').PrWatchToolCallbacks;
+  /**
+   * Status text of a running session tool call (generate_video's "Generating video (~42%, 120s)"),
+   * already throttled per call (tool-call-options.ts). Wired by SessionManager to the UI (#29).
+   */
+  onToolProgress?: (update: import('./tool-call-options.ts').ToolProgressUpdate) => void;
 }
 
 // Registry of callbacks keyed by sessionId

@@ -20,6 +20,7 @@ import { tool } from '@anthropic-ai/claude-agent-sdk';
 import { getSessionPlansPath, getSessionPath } from '../sessions/storage.ts';
 import { DOC_REFS } from '../docs/index.ts';
 import { createClaudeContext } from './claude-context.ts';
+import { claudeToolCallOptions } from './tool-call-options.ts';
 import { createToolServer, type ToolServer } from './backend/claude/live-mcp-servers.ts';
 import { basename } from 'node:path';
 import { hasTeams, loadTeam } from '../teams/storage.ts';
@@ -293,8 +294,9 @@ export function getSessionScopedTools(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     function registryTool(name: string, schema: any) {
       const def = SESSION_TOOL_REGISTRY.get(name)!;
-      return tool(name, TOOL_DESCRIPTIONS[name] || def.description, schema, async (args: any) => {
-        const result = await def.handler!(ctx, args);
+      return tool(name, TOOL_DESCRIPTIONS[name] || def.description, schema, async (args: any, extra: unknown) => {
+        // The SDK's `extra` is per call: its abort signal (Stop) and progress token go to this call only.
+        const result = await def.handler!(ctx, args, claudeToolCallOptions(sessionId, extra));
         return convertResult(result);
       }, def.readOnly || alwaysLoad.has(name) ? {
         ...(def.readOnly ? { annotations: { readOnlyHint: true } } : {}),
