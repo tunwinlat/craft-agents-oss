@@ -54,9 +54,11 @@ jobs:
 
       # Crash reports must not go to upstream's Sentry project: the main-process DSN is baked in
       # at build time from SENTRY_ELECTRON_INGEST_URL, which this repo's CI never sets.
-      - name: No Sentry DSN baked into the Electron main bundle
+      - name: Electron main bundle (no Sentry DSN, Codex bridge shipped)
         env:
           SENTRY_ELECTRON_INGEST_URL: ""
         run: |
           bun run electron:build:main
           bun run scripts/check-bundle-telemetry.ts
+          # Native Codex launches this from next to dist/main.cjs in packaged builds
+          test -f apps/electron/dist/mcp-bridge.mjs

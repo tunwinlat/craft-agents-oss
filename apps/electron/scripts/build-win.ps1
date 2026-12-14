@@ -466,6 +466,18 @@ if (-not $InstallerPath) {
     exit 1
 }
 
+# 8a. No Sentry DSN may be baked into the packaged app (a local .env overrides the shell).
+#     Set MUSKEG_ALLOW_SENTRY=1 to allow one on purpose. See scripts/check-bundle-telemetry.ts.
+Write-Host "Checking the packaged app for a baked-in Sentry DSN..."
+Push-Location $RootDir
+bun run scripts/check-bundle-telemetry.ts "$ElectronDir\release\win-unpacked\resources\app\dist"
+$telemetryExit = $LASTEXITCODE
+Pop-Location
+if ($telemetryExit -ne 0) {
+    Write-Host "ERROR: Sentry DSN check failed (see above)" -ForegroundColor Red
+    exit 1
+}
+
 Write-Host ""
 Write-Host "=== Build Complete ===" -ForegroundColor Green
 Write-Host "Installer: $($InstallerPath.FullName)"

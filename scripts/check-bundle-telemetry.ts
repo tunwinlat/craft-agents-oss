@@ -6,6 +6,13 @@
  * not send crash reports to upstream's Sentry project, so CI and release builds run with
  * that variable unset and this check proves the result.
  *
+ * scripts/electron-build-main.ts loads the repo's .env and lets it override the shell, so a local
+ * .env can bake a DSN in even when the shell has none. The release build scripts (build-linux.sh,
+ * build-dmg.sh, build-win.ps1) therefore run this check on the packaged app and fail the build.
+ *
+ * Opt-in: if you run your own Sentry project and want crash reports from your builds, set
+ * MUSKEG_ALLOW_SENTRY=1 (CRAFT_ALLOW_SENTRY=1 also works). The check then warns instead of failing.
+ *
  * Usage: bun run scripts/check-bundle-telemetry.ts [file-or-dir ...]
  *        (default: apps/electron/dist/main.cjs)
  */
@@ -48,5 +55,14 @@ for (const file of files) {
     }
   }
 }
-if (failed) process.exit(1)
+const allowSentry = [process.env.MUSKEG_ALLOW_SENTRY, process.env.CRAFT_ALLOW_SENTRY].includes('1')
+if (failed && allowSentry) {
+  console.warn('check-bundle-telemetry: MUSKEG_ALLOW_SENTRY=1 is set, so the Sentry ingest URL above is allowed')
+  process.exit(0)
+}
+if (failed) {
+  console.error('check-bundle-telemetry: unset SENTRY_ELECTRON_INGEST_URL (shell and .env) and rebuild,')
+  console.error('  or set MUSKEG_ALLOW_SENTRY=1 if reporting to your own Sentry project is intended.')
+  process.exit(1)
+}
 console.log(`check-bundle-telemetry: ${files.length} file(s) clean, no Sentry ingest URL baked in`)
