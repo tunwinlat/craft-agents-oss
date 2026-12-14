@@ -375,7 +375,7 @@ function checkForExistingDownload(): { exists: boolean; version?: string } {
  */
 export async function checkForUpdates(options: CheckOptions = {}): Promise<UpdateInfo> {
   if (!UPDATES_ENABLED) {
-    mainLog.info('[auto-update] Auto-update is disabled in this build; skipping update check')
+    autoUpdateLog.info('Auto-update is disabled in this build; skipping update check (no network request)')
     return getUpdateInfo()
   }
 
