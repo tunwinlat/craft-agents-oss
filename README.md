@@ -151,7 +151,7 @@ CRAFT_SERVER_TOKEN=<token> CRAFT_WEBUI_PASSWORD=<password> bun run server:prod
 
 Open the printed `CRAFT_WEBUI_URL` in a browser and sign in with `CRAFT_WEBUI_PASSWORD`. If no password is set, the login accepts the server token and the server logs a warning. To build the Web UI on its own, run `bun run webui:build`. For development with hot reload, run `bun run webui:dev`. See [`apps/webui/README.md`](apps/webui/README.md).
 
-![The Web UI sign-in page with a password field](docs/images/webui-login.png)
+![The Web UI sign-in page](docs/images/webui-login.png)
 
 #### Web UI behind a reverse proxy
 
@@ -269,7 +269,7 @@ The design and the known limits are documented in [`packages/shared/src/agent/ba
 
 Agents can generate and edit images and generate videos through any provider that exposes an **OpenAI-style** API (`/images/generations`, `/images/edits`, `/videos`) or a **Venice-style** API.
 
-![The composer's media model picker and a generated image in the chat](docs/images/media-generation.png)
+![The Media models dialog in Settings → AI, listing image, image-edit and video models for a connection](docs/images/media-generation.png)
 
 **Set it up.** Open **Settings → AI**, choose a connection's menu, then **Media models…**. In the dialog you can:
 
