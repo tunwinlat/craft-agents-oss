@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Muskeg Hub</title>
+  <defs>
+    <clipPath id="mh-tile"><rect width="1024" height="1024" rx="228"/></clipPath>
+  </defs>
+  <g clip-path="url(#mh-tile)">
+    <rect width="1024" height="1024" fill="#DCE9E0"/>
+    <circle cx="520" cy="420" r="262" fill="#F2A33A"/>
+    <path d="M0,734 C220,710 724,702 1024,722 L1024,782 L0,782 Z" fill="#7A4B2A"/>
+    <rect x="0" y="780" width="1024" height="244" fill="#2D6A99"/>
+    <rect x="288" y="874" width="448" height="76" rx="38.0" fill="#8DC2E0"/>
+    <path d="M356,92 L428.8,304.7 L413.7,282.3 L493.7,517.3 L457.9,495 L556,730 L156,730 L254.1,495 L218.3,517.3 L298.3,282.3 L283.2,304.7 Z M672,150 L740.4,343.3 L726.2,323 L801.5,536.7 L767.8,516.4 L860,730 L484,730 L576.2,516.4 L542.5,536.7 L617.8,323 L603.6,343.3 Z" fill="#173A2C"/>
+  </g>
+</svg>

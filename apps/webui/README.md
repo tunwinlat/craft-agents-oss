@@ -1,4 +1,4 @@
-# Craft Agents Web UI
+# Muskeg Hub Web UI
 
 Run `bun run webui:build` from the repository root to build the browser app.
 

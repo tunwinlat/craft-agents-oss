@@ -1,6 +1,6 @@
-# Craft Agents Electron App
+# Muskeg Hub Electron App
 
-The primary desktop interface for Craft Agents, built with Electron + React. Provides a multi-session inbox with chat interface for interacting with Claude via Craft workspaces.
+The primary desktop interface for Muskeg Hub (a fork of Craft Agents), built with Electron + React. Provides a multi-session inbox with chat interface for interacting with Claude via workspaces.
 
 ## Quick Start
 
