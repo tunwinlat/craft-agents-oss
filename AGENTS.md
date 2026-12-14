@@ -99,6 +99,62 @@ mocks don't leak into other files; `bun run test` handles that. Run them individ
   in-app agent at runtime, not repo conventions. Edit them only when changing that product content.
 - [`CONTRIBUTING.md`](CONTRIBUTING.md): setup, branch naming, PR template.
 
+## Branding
+
+This repo is **Muskeg Hub**, a fork of Craft Agents. Upstream's [`TRADEMARK.md`](TRADEMARK.md)
+requires a fork to:
+
+- use a name without "Craft",
+- replace the Craft logos and icons,
+- use its own bundle identifier, and
+- drop `craft.do` references unless they connect to official Craft services.
+
+### Renamed
+
+| Item | Muskeg Hub value |
+|------|------------------|
+| Product name | **Muskeg Hub**: two words, title case. Use "Muskeg" alone only where space is tight. The agent also calls itself Muskeg Hub. |
+| Bundle ID, Windows AppUserModelID | `ca.pocotech.muskeg-hub` (`ca.pocotech.muskeg_hub` where an ID can't contain hyphens) |
+| Linux executable and desktop entry | `muskeg-hub`, `muskeg-hub.desktop` |
+| Deep links | `muskeghub://`. `craftagents://` is still handled as a legacy alias. |
+| CLI | `muskeg-cli`. `craft-cli` stays as an alias. |
+| Environment variables | Every `CRAFT_*` variable can also be set as `MUSKEG_*`. If both are set, `CRAFT_*` wins and a warning is logged. Code keeps reading `CRAFT_*`. |
+| Logos and icons | SVG sources in `apps/electron/resources/brand/`. Regenerate every derived icon with `apps/electron/resources/generate-icons.sh`. |
+| "Crafty" (experimental browser helper) | Shown to users as **Muskie**. Code identifiers keep `crafty`. |
+| Help, website and issue links | https://github.com/tunwinlat/muskeg-hub |
+| Auto-update | Off. The fork publishes no releases yet. |
+
+### Kept as Craft on purpose
+
+- **Attribution and legal text.** This covers `LICENSE`, `NOTICE`, `TRADEMARK.md`, "fork of Craft Agents" lines and copyright notes. These are factual statements, and the license requires them.
+- **Official Craft services.** Craft docs MCP and source integrations, Craft OAuth and `craft.do` APIs keep their names, because they name the real Craft product.
+- **Publishing and sharing.** Pages publishing, share links, `apps/viewer` and their endpoints are unchanged for now.
+- **Upstream services the fork still uses.** For example, the OAuth relay at `thecraftagents.com/auth/...`.
+- **Internal names.** These include the `@craft-agent/*` package scopes, file and component names, identifiers and `CRAFT_*` in code. Also kept are the `~/.craft-agent` data folder, keychain and credential service names, log paths and test fixtures. For example, `CraftAgentsLogo.tsx` keeps its name but renders the Muskeg Hub mark. Renaming internal names would break existing user data and cause conflicts on every upstream merge, and users never see them.
+- **History.** Past release notes and changelogs stay as written.
+
+Any other user-visible or platform-identifying "Craft" is a miss. Rebrand it.
+
+### Wording
+
+- Replace "Craft Agents" with "Muskeg Hub". Where "Craft" means this app, write "Muskeg Hub" or "the app". The possessive is "Muskeg Hub's".
+- Don't translate or inflect "Muskeg Hub" or "Muskie" in locale files. Keep the names as written in every language.
+- Don't call the app official, and don't imply that Craft Docs Ltd. endorses it.
+
+### Upstream merges
+
+1. Keep internal names exactly as upstream has them. Don't rename identifiers in merged code.
+2. When upstream changes an icon or logo, keep the fork's version and rerun `generate-icons.sh` if a new size or format is needed.
+3. Re-check every new user-visible string and asset for "Craft". That includes UI copy, all i18n locale files, menus, dialogs, notifications, system prompts and the shipped docs in `apps/electron/resources/docs/`.
+4. Leave new environment variables as `CRAFT_*` in code. The `MUSKEG_*` form works automatically.
+5. Run the leftover-Craft check and review every hit against the lists above:
+
+   ```bash
+   git grep -nI -E "Craft Agents?|craft\.do|Crafty|craftagents://" -- . \
+     ':!LICENSE' ':!NOTICE' ':!TRADEMARK.md' ':!apps/electron/resources/release-notes/[0-9]*'
+   git diff --name-only --diff-filter=AM ORIG_HEAD HEAD -- '*.png' '*.svg' '*.ico' '*.icns' '*.car'
+   ```
+
 ## Git and PR conventions
 
 - Conventional commits: `feat:`, `fix:`, `chore:`, `docs:`, `test:`, `refactor:`.
