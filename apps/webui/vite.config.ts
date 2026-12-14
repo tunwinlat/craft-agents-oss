@@ -2,6 +2,11 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { resolve } from 'path'
+import { applyMuskegEnvAliases } from './vite-env-alias'
+
+// Accept VITE_MUSKEG_* / MUSKEG_* as aliases for VITE_CRAFT_* / CRAFT_* (Muskeg name wins).
+// Runs before the config below reads process.env.
+applyMuskegEnvAliases(process.env)
 
 export default defineConfig({
   plugins: [

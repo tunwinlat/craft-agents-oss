@@ -76,7 +76,7 @@ export async function request<A extends keyof Actions>(action: A, fields: Action
   }
   if (response.status === 401) {
     window.location.assign('/login')
-    throw new PilotError('Sign in to Craft Agents to continue.', 401)
+    throw new PilotError('Sign in to Muskeg Hub to continue.', 401)
   }
   if (!response.ok) {
     const message = response.status === 404

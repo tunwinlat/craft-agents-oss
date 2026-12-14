@@ -100,7 +100,7 @@ export function CraftyTargetMenu({ invocationId, target, workspaceLabel, disable
   return (
     <DropdownMenu open={open} onOpenChange={setOpen} modal={false}>
       <DropdownMenuTrigger asChild disabled={disabled}>
-        <button type="button" className={cn(COMPOSER_CHIP, CHIP, 'max-w-52', open && 'bg-fill-hover text-foreground')} title="Where Crafty sends">
+        <button type="button" className={cn(COMPOSER_CHIP, CHIP, 'max-w-52', open && 'bg-fill-hover text-foreground')} title="Where Muskie sends">
           {target ? <MessageSquare className="size-3.5 shrink-0" /> : <SquarePen className="size-3.5 shrink-0" />}
           <span className="min-w-0 truncate">{target ? sessionTitle(target) : newLabel}</span>
           <ChevronDown className="size-3.5 shrink-0" />

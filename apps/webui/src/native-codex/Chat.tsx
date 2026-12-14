@@ -167,7 +167,7 @@ export function Chat({ connected, onBusy }: { connected: boolean; onBusy: (busy:
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-subtle px-4 py-3">
         <div>
           <h2 id="chat-title" className="text-label-lg font-semibold">Test chat</h2>
-          <p className="text-caption text-secondary">Native subagents appear here, not in the Craft sidebar.</p>
+          <p className="text-caption text-secondary">Native subagents appear here, not in the Muskeg Hub sidebar.</p>
         </div>
         {turns.length > 0 && <Button type="button" variant="secondary" size="sm" onClick={resetChat} disabled={busy && (!pollError?.missing || stopping)}><MessageSquarePlus aria-hidden="true" /> New chat</Button>}
       </header>

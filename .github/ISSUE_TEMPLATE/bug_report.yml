@@ -1,5 +1,5 @@
 name: Bug Report
-description: Report a bug or unexpected behavior in Craft Agents
+description: Report a bug or unexpected behavior in Muskeg Hub
 labels: ["bug"]
 body:
   - type: markdown
@@ -7,12 +7,14 @@ body:
       value: |
         Thanks for taking the time to report a bug! Please fill out the sections below so we can reproduce and fix the issue.
 
+        Muskeg Hub is a community fork of Craft Agents. If the bug is in the official Craft Agents app, report it to the [upstream project](https://github.com/craft-ai-agents/craft-agents-oss/issues) instead. To report a security vulnerability, follow [SECURITY.md](https://github.com/tunwinlat/muskeg-hub/blob/main/SECURITY.md) and don't open a public issue.
+
   - type: input
     id: version
     attributes:
-      label: Craft Agents Version
-      description: "Found in Settings or the title bar (e.g. 0.4.6)"
-      placeholder: "0.4.6"
+      label: Muskeg Hub Version
+      description: "Found in Settings or the title bar (e.g. 0.16.3), plus the commit if you built from source (git rev-parse --short HEAD)"
+      placeholder: "0.16.3 (abc1234)"
     validations:
       required: true
 
@@ -113,7 +115,7 @@ body:
       description: |
         For **non-UI issues** (crashes, errors, connection problems), please attach relevant logs from a debug session.
 
-        Launch the app with `-- --debug` and reproduce the issue. See the [Troubleshooting section in the README](https://github.com/craft-ai-agents/craft-agents-oss#troubleshooting) for platform-specific commands and log file locations.
+        Launch the app with `-- --debug` and reproduce the issue. See the [Development section in the README](https://github.com/tunwinlat/muskeg-hub#development) for log file locations.
       render: shell
 
   - type: textarea

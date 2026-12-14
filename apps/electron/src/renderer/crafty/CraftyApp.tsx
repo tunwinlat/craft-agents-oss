@@ -881,7 +881,7 @@ export function CraftyApp() {
                 />
               )}
               {openable && (
-                <IconButton aria-label="Open in Craft" tooltip size="sm" icon={<ExternalLink />} onClick={() => void openInCraft()} />
+                <IconButton aria-label="Open in Muskeg Hub" tooltip size="sm" icon={<ExternalLink />} onClick={() => void openInCraft()} />
               )}
               <IconButton aria-label="Close" size="sm" icon={<X />} onClick={() => void close('close-button')} />
             </div>
@@ -892,8 +892,8 @@ export function CraftyApp() {
                 {noAccess && invocation ? (
                   <div className="rounded-lg bg-info-tint px-2.5 py-2 text-label-sm">
                     {invocation.packaged
-                      ? 'Crafty can\'t read your selection until Craft Agents has Accessibility access.'
-                      : 'Crafty can\'t read your selection until the app that started this dev build (your terminal) has Accessibility access.'}
+                      ? 'Muskie can\'t read your selection until Muskeg Hub has Accessibility access.'
+                      : 'Muskie can\'t read your selection until the app that started this dev build (your terminal) has Accessibility access.'}
                     <div className="mt-1.5">
                       <Button size="sm" variant="secondary" onClick={() => void openAccessibilitySettings()}>Open Accessibility settings</Button>
                     </div>

@@ -152,7 +152,7 @@ export function Connection({ account, onAccount, chatBusy }: Props) {
   const loginStatus = login.phase === 'failed' ? login.message
     : canceling ? 'Canceling sign-in…'
     : starting ? 'Requesting a device code…'
-    : preview ? 'In a real sign-in, Craft waits here for OpenAI.'
+    : preview ? 'In a real sign-in, Muskeg Hub waits here for OpenAI.'
     : pollError ? `${pollError.message}${pollError.retrying ? ' Retrying…' : ''}`
     : !verificationUrl ? 'OpenAI verification link is unavailable. Cancel and try again.'
     : 'Waiting for you to finish in your browser…'
@@ -190,7 +190,7 @@ export function Connection({ account, onAccount, chatBusy }: Props) {
         <DialogContent showCloseButton={!starting && !canceling} onInteractOutside={event => event.preventDefault()} onCloseAutoFocus={restoreFocus}>
           <DialogHeader className="pr-7 text-left">
             <DialogTitle>Sign in to ChatGPT</DialogTitle>
-            <DialogDescription>{preview ? 'Preview only. Your connected ChatGPT account won’t be changed.' : 'Enter the one-time code on OpenAI’s page. Craft will finish connecting automatically.'}</DialogDescription>
+            <DialogDescription>{preview ? 'Preview only. Your connected ChatGPT account won’t be changed.' : 'Enter the one-time code on OpenAI’s page. Muskeg Hub will finish connecting automatically.'}</DialogDescription>
           </DialogHeader>
           {(flow || preview) && (
             <div className="space-y-2 rounded-lg bg-sunken p-3.5">
