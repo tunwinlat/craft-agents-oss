@@ -35,6 +35,8 @@
  * name (`LoadCredential=`), which keeps it out of the process environment entirely.
  */
 
+// Must stay the first import: folds MUSKEG_* env vars into CRAFT_* before any module reads them.
+import '@craft-agent/shared/config/apply-env-aliases'
 import { dirname, isAbsolute, join } from 'node:path'
 import { readFileSync, existsSync } from 'node:fs'
 import { version as packageVersion } from '../package.json'

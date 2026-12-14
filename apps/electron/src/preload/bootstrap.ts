@@ -16,6 +16,8 @@
  * connection is established.
  */
 
+// Must stay the first import: folds MUSKEG_* env vars into CRAFT_* (e.g. MUSKEG_SERVER_URL).
+import '@craft-agent/shared/config/apply-env-aliases'
 import '@sentry/electron/preload'
 import { contextBridge, ipcRenderer, shell, webUtils } from 'electron'
 import { WsRpcClient, type TransportConnectionState } from '../transport/client'

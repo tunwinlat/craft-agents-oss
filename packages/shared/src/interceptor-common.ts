@@ -14,6 +14,31 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 // ============================================================================
+// ENV ALIASES
+// ============================================================================
+
+/**
+ * Inline copy of `applyMuskegEnvAliases()` from `config/env-aliases.ts`: a non-empty
+ * `MUSKEG_<X>` fills `CRAFT_<X>` only when that is unset or empty (CRAFT wins), and
+ * the MUSKEG key is always deleted. Inlined because this file ships standalone as a
+ * preload (the bun preload can run before the entry point normalizes the env). Keep
+ * in sync; `config/__tests__/env-aliases.test.ts` checks both behave the same.
+ */
+export function applyMuskegEnvAliasesInline(env: Record<string, string | undefined>): void {
+  for (const key of Object.keys(env)) {
+    if (!key.startsWith('MUSKEG_') || key.length === 'MUSKEG_'.length) continue;
+    const value = env[key];
+    delete env[key];
+    if (value === undefined || value === '') continue;
+    const target = 'CRAFT_' + key.slice('MUSKEG_'.length);
+    const existing = env[target];
+    if (existing !== undefined && existing !== '') continue;
+    env[target] = value;
+  }
+}
+applyMuskegEnvAliasesInline(process.env);
+
+// ============================================================================
 // CONSTANTS
 // ============================================================================
 

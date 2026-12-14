@@ -10,7 +10,7 @@ import type { BaseEventPayload } from './event-bus.ts';
 import type { AutomationEvent, AutomationMatcher, PromptReferences, AgentEvent, SdkAutomationInput } from './types.ts';
 import { matchesCron } from './cron-matcher.ts';
 import { evaluateConditions } from './conditions.ts';
-import { CRAFT_SERVER_SECRET_ENV_KEYS } from '../config/server-secrets.ts';
+import { SERVER_SECRET_ENV_KEYS_ALL_FORMS } from '../config/server-secrets.ts';
 
 // ============================================================================
 // String Utilities
@@ -342,7 +342,7 @@ function applyPlatformAndCraftEnv(env: Record<string, string>): void {
 }
 
 /** Craft server secrets are CRAFT_* too, but never reach a script. */
-const SERVER_SECRET_KEYS: ReadonlySet<string> = new Set(CRAFT_SERVER_SECRET_ENV_KEYS);
+const SERVER_SECRET_KEYS: ReadonlySet<string> = new Set(SERVER_SECRET_ENV_KEYS_ALL_FORMS);
 
 function applyWorkspaceAndPageEnv(env: Record<string, string>, options: ScriptEnvOptions): void {
   env.CRAFT_WORKSPACE_PATH = options.workspaceRootPath;

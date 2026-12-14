@@ -8,7 +8,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import type { RequestOptions } from '@modelcontextprotocol/sdk/shared/protocol.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
-import { CRAFT_SERVER_SECRET_ENV_KEYS } from '../config/server-secrets.ts';
+import { SERVER_SECRET_ENV_KEYS_ALL_FORMS } from '../config/server-secrets.ts';
 import type {
   GetPromptResult,
   ListPromptsResult,
@@ -55,8 +55,8 @@ const BLOCKED_ENV_VARS: string[] = [
   'ANTHROPIC_API_KEY',
   'CLAUDE_CODE_OAUTH_TOKEN',
 
-  // Craft server secrets (RPC token, Web UI password/session secret)
-  ...CRAFT_SERVER_SECRET_ENV_KEYS,
+  // Craft server secrets (RPC token, Web UI password/session secret), incl. _FILE and MUSKEG_ forms
+  ...SERVER_SECRET_ENV_KEYS_ALL_FORMS,
 
   // AWS credentials
   'AWS_ACCESS_KEY_ID',
