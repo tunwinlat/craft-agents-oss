@@ -152,6 +152,8 @@ export const RPC_CHANNELS = {
   },
   shell: {
     OPEN_URL: 'shell:openUrl',
+    /** App-built deep links only (trusted). Never for markdown, link interception or user content. */
+    OPEN_INTERNAL_DEEPLINK: 'shell:openInternalDeepLink',
     OPEN_FILE: 'shell:openFile',
     SHOW_IN_FOLDER: 'shell:showInFolder',
   },

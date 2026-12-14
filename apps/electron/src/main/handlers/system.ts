@@ -8,6 +8,7 @@ import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import type { RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from './handler-deps'
 import { applyDefaultZoom } from '../zoom'
+import { classifyExternalUrl } from '@craft-agent/shared/utils/url-safety'
 
 export const GUI_HANDLED_CHANNELS = [
   RPC_CHANNELS.update.CHECK,
@@ -18,6 +19,7 @@ export const GUI_HANDLED_CHANNELS = [
   RPC_CHANNELS.badge.REFRESH,
   RPC_CHANNELS.badge.SET_ICON,
   RPC_CHANNELS.window.GET_FOCUS_STATE,
+  RPC_CHANNELS.shell.OPEN_INTERNAL_DEEPLINK,
   RPC_CHANNELS.notification.SHOW,
   RPC_CHANNELS.notification.GET_ENABLED,
   RPC_CHANNELS.notification.SET_ENABLED,
@@ -65,6 +67,25 @@ export function registerSystemGuiHandlers(server: RpcServer, deps: HandlerDeps):
   server.handle(RPC_CHANNELS.update.GET_DISMISSED, async () => {
     const { getDismissedUpdateVersion } = await import('@craft-agent/shared/config')
     return getDismissedUpdateVersion()
+  })
+
+  // App-built deep links ("Open in new window", new-session launchers): the only trusted
+  // renderer path. Generic shell:openUrl (markdown, link interception) stays untrusted.
+  server.handle(RPC_CHANNELS.shell.OPEN_INTERNAL_DEEPLINK, async (ctx, url: string) => {
+    if (typeof url !== 'string' || classifyExternalUrl(url).kind !== 'internal-deeplink') {
+      throw new Error('openInternalDeepLink only accepts app deep links')
+    }
+    if (!windowManager) return
+    const { handleDeepLink } = await import('../deep-link')
+    const result = await handleDeepLink(
+      url,
+      windowManager,
+      windowManager.getRpcEventSink() ?? undefined,
+      (wcId) => windowManager.getClientIdForWindow(wcId),
+      ctx.clientId,
+      { trusted: true },
+    )
+    if (!result.success) throw new Error(result.error ?? 'Could not open deep link')
   })
 
   // Menu actions from renderer (for unified Craft menu)

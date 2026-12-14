@@ -436,7 +436,17 @@ export interface ElectronAPI {
   getWindowVibrancy(): WindowVibrancy | null
 
   // Shell operations
+  /**
+   * Open any URL. App deep links (muskeghub://, craftagents://) opened this way are
+   * UNTRUSTED: use it for markdown, link interception and anything user/agent-authored.
+   */
   openUrl(url: string): Promise<void>
+  /**
+   * Open a deep link the app's own UI code built (e.g. "Open in new window"). Marked
+   * trusted, so actions may run without the untrusted-link confirmation. Never pass
+   * user-, agent- or web-supplied URLs here.
+   */
+  openInternalDeepLink(url: string): Promise<void>
   openFile(path: string): Promise<void>
   showInFolder(path: string): Promise<void>
 

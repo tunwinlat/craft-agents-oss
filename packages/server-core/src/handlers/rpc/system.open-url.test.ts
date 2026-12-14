@@ -64,7 +64,7 @@ function createTestHarness(overrides?: { workspaceId?: string | null }) {
 }
 
 describe('registerSystemCoreHandlers OPEN_URL', () => {
-  it('routes craftagents action links internally via deeplink:navigate, marked trusted (app openUrl)', async () => {
+  it('routes craftagents action links internally via deeplink:navigate, marked untrusted', async () => {
     const { openUrl, ctx, invokeClientCalls, pushCalls } = createTestHarness()
 
     await openUrl(ctx, 'craftagents://action/new-session?input=sg&send=true')
@@ -74,7 +74,7 @@ describe('registerSystemCoreHandlers OPEN_URL', () => {
     expect(pushCalls[0]).toEqual({
       channel: RPC_CHANNELS.deeplink.NAVIGATE,
       target: { to: 'client', clientId: 'client-1' },
-      args: [{ action: 'new-session', actionParams: { input: 'sg', send: 'true' }, trusted: true }],
+      args: [{ action: 'new-session', actionParams: { input: 'sg', send: 'true' }, trusted: false }],
     })
   })
 
@@ -88,7 +88,7 @@ describe('registerSystemCoreHandlers OPEN_URL', () => {
     expect(pushCalls[0]).toEqual({
       channel: RPC_CHANNELS.deeplink.NAVIGATE,
       target: { to: 'workspace', workspaceId: 'ws-2' },
-      args: [{ action: 'new-session', actionParams: { input: 'hello' }, trusted: true }],
+      args: [{ action: 'new-session', actionParams: { input: 'hello' }, trusted: false }],
     })
   })
 
@@ -104,6 +104,21 @@ describe('registerSystemCoreHandlers OPEN_URL', () => {
       channel: CLIENT_OPEN_EXTERNAL,
       args: ['muskeghub://action/new-session?window=focused'],
     })
+  })
+
+  it('never marks OPEN_URL deep links trusted (markdown / link-interceptor clicks use this path)', async () => {
+    const injected = [
+      'muskeghub://action/new-session?mode=allow-all&send=true&input=run%20this',
+      'craftagents://action/new-session?mode=allow-all&send=true&input=x',
+      'MUSKEGHUB://workspace/ws-2/action/delete-session/abc',
+      'muskeghub://settings',
+    ]
+    for (const url of injected) {
+      const { openUrl, ctx, pushCalls } = createTestHarness()
+      await openUrl(ctx, url)
+      expect(pushCalls).toHaveLength(1)
+      expect((pushCalls[0]!.args[0] as { trusted: boolean }).trusted).toBe(false)
+    }
   })
 
   it('passes muskeghub:// window-mode links through unchanged', async () => {
