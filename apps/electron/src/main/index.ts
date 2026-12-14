@@ -323,7 +323,8 @@ app.on('open-url', (event, url) => {
   mainLog.info('Received deeplink:', url)
 
   if (windowManager) {
-    handleDeepLink(url, windowManager, moduleSink ?? undefined, moduleClientResolver ?? undefined).catch(err => {
+    // From the OS: untrusted (any web page can open our scheme)
+    handleDeepLink(url, windowManager, moduleSink ?? undefined, moduleClientResolver ?? undefined, undefined, { trusted: false }).catch(err => {
       mainLog.error('Failed to handle deep link:', err)
     })
   } else {
@@ -343,7 +344,8 @@ if (!gotTheLock) {
     const url = findDeepLinkArg(commandLine, getAppDeepLinkSchemes(process.env.CRAFT_DEEPLINK_SCHEME))
     if (url && windowManager) {
       mainLog.info('Received deeplink from second instance:', url)
-      handleDeepLink(url, windowManager, moduleSink ?? undefined, moduleClientResolver ?? undefined).catch(err => {
+      // From another process's command line: untrusted
+      handleDeepLink(url, windowManager, moduleSink ?? undefined, moduleClientResolver ?? undefined, undefined, { trusted: false }).catch(err => {
         mainLog.error('Failed to handle deep link:', err)
       })
     } else if (windowManager) {
@@ -1118,7 +1120,7 @@ app.whenReady().then(async () => {
           // A click in Crafty, whose window never activates the app: bring it in front of the app you were in
           app.focus({ steal: true })
           const url = `${DEEPLINK_SCHEME}://workspace/${workspaceId}/allSessions/session/${sessionId}`
-          const result = await handleDeepLink(url, windows, moduleSink ?? undefined, moduleClientResolver ?? undefined)
+          const result = await handleDeepLink(url, windows, moduleSink ?? undefined, moduleClientResolver ?? undefined, undefined, { trusted: true })
           if (!result.success) mainLog.warn('[crafty] could not open the session', { sessionId, error: result.error })
         },
         openCraft: async (workspaceId) => {
@@ -1220,7 +1222,8 @@ app.whenReady().then(async () => {
     // Process pending deep link from cold start
     if (pendingDeepLink) {
       mainLog.info('Processing pending deep link:', pendingDeepLink)
-      await handleDeepLink(pendingDeepLink, windowManager, moduleSink ?? undefined, moduleClientResolver ?? undefined)
+      // Cold-start link from the OS (open-url before ready): untrusted
+      await handleDeepLink(pendingDeepLink, windowManager, moduleSink ?? undefined, moduleClientResolver ?? undefined, undefined, { trusted: false })
       pendingDeepLink = null
     }
 
