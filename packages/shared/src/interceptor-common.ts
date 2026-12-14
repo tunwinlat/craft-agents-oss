@@ -24,7 +24,8 @@ import { dirname, join } from 'node:path';
  * preload (the bun preload can run before the entry point normalizes the env). Keep
  * in sync; `config/__tests__/env-aliases.test.ts` checks both behave the same.
  */
-export function applyMuskegEnvAliasesInline(env: Record<string, string | undefined>): void {
+export function applyMuskegEnvAliasesInline(env: Record<string, string | undefined>): string[] {
+  const ignored: string[] = [];
   for (const key of Object.keys(env)) {
     if (!key.startsWith('MUSKEG_') || key.length === 'MUSKEG_'.length) continue;
     const value = env[key];
@@ -32,11 +33,22 @@ export function applyMuskegEnvAliasesInline(env: Record<string, string | undefin
     if (value === undefined || value === '') continue;
     const target = 'CRAFT_' + key.slice('MUSKEG_'.length);
     const existing = env[target];
-    if (existing !== undefined && existing !== '') continue;
+    if (existing !== undefined && existing !== '') {
+      if (existing !== value) ignored.push(key);
+      continue;
+    }
     env[target] = value;
   }
+  return ignored;
 }
-applyMuskegEnvAliasesInline(process.env);
+{
+  // Same warning as config/apply-env-aliases.ts (names only, never values): when this preload
+  // runs first (bunfig preload), the entry point's own pass finds nothing left to report.
+  const ignored = applyMuskegEnvAliasesInline(process.env);
+  if (ignored.length > 0) {
+    console.warn(`[env] Ignoring ${ignored.join(', ')}: the matching CRAFT_* variable is also set and takes precedence.`);
+  }
+}
 
 // ============================================================================
 // CONSTANTS
