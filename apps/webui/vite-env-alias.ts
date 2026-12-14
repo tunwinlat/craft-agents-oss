@@ -7,6 +7,7 @@
  * names the key (never the value). The Muskeg copy is then removed, so the rest of the build (and
  * the bundle, through `import.meta.env`) only ever sees the Craft names it already reads. Builds
  * that set only `CRAFT_*` names are unaffected.
+ * Only `process.env` is read: a `VITE_MUSKEG_*` set in a Vite `.env` file is not aliased; use the `VITE_CRAFT_*` name there.
  */
 export function applyMuskegEnvAliases(
   env: Record<string, string | undefined>,
