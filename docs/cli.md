@@ -12,8 +12,8 @@ Terminal client for Craft Agent server. Connects over WebSocket (`ws://` or `wss
 
 ```bash
 # Clone the repository
-git clone https://github.com/craft-ai-agents/craft-agents-oss.git
-cd craft-agents-oss
+git clone https://github.com/tunwinlat/muskeg-hub.git
+cd muskeg-hub
 
 # Install dependencies
 bun install

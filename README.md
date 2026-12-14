@@ -1,4 +1,4 @@
-# craft-agents-oss: a fork of Craft Agents
+# Muskeg Hub: a fork of Craft Agents
 
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![Contributor Covenant](https://img.shields.io/badge/Contributor%20Covenant-2.1-4baaaa.svg)](CODE_OF_CONDUCT.md)
@@ -6,6 +6,8 @@
 This repository is a **community fork** of [Craft Agents](https://github.com/craft-ai-agents/craft-agents-oss), the open source agent desktop app, headless server, Web UI and CLI by Craft Docs Ltd. It tracks upstream and adds a native Codex provider, image and video generation, agent teams, private session lists and a set of security fixes.
 
 This fork is **not affiliated with or endorsed by Craft Docs Ltd.** "Craft" and "Craft Agents" are trademarks of Craft Docs Ltd. (see [Trademark](#trademark)). For the official app, releases and support, use the [upstream project](https://github.com/craft-ai-agents/craft-agents-oss).
+
+Muskeg Hub is this fork's name. A rebrand away from Craft names, logos and identifiers is in progress; until it is finished, the app itself still shows "Craft Agents" in places.
 
 The current version is 0.16.3, the same version number as the upstream release it is based on.
 
@@ -36,15 +38,15 @@ Each item below is a pull request merged into this fork's `main`. To list every 
 
 | Change | Pull requests |
 |--------|---------------|
-| **Native Codex provider.** Runs OpenAI's Codex agent as a regular Craft session backend, with ChatGPT sign-in, a bundled Codex binary, sub-agents shown inside the session, steering and plan-usage display | [#3](https://github.com/tunwinlat/craft-agents-oss/pull/3), [#4](https://github.com/tunwinlat/craft-agents-oss/pull/4) |
-| **Codex permission modes.** Maps Explore, Ask to Edit, Guarded and Execute onto Codex sandbox profiles that deny reads of Craft's secrets | [#49](https://github.com/tunwinlat/craft-agents-oss/pull/49), [#53](https://github.com/tunwinlat/craft-agents-oss/pull/53), [#57](https://github.com/tunwinlat/craft-agents-oss/pull/57) |
-| **Pi SDK 1.9.0.** Upgrades the `@earendil-works/pi-*` dependencies | [#2](https://github.com/tunwinlat/craft-agents-oss/pull/2) |
-| **Image and video generation.** Generates media through any OpenAI-style or Venice-style media API, with a per-chat model picker and hardened downloads | [#5](https://github.com/tunwinlat/craft-agents-oss/pull/5), [#58](https://github.com/tunwinlat/craft-agents-oss/pull/58) |
-| **Automation runs and Private lists.** Gives automation sessions their own sidebar list and adds a PIN-protected Private list that the server enforces | [#6](https://github.com/tunwinlat/craft-agents-oss/pull/6), [#53](https://github.com/tunwinlat/craft-agents-oss/pull/53), [#55](https://github.com/tunwinlat/craft-agents-oss/pull/55) |
-| **Agent teams.** Adds team profiles with a lead and members. A chief session routes work to teams, and delegated sessions report back | [#7](https://github.com/tunwinlat/craft-agents-oss/pull/7), [#8](https://github.com/tunwinlat/craft-agents-oss/pull/8), [#44](https://github.com/tunwinlat/craft-agents-oss/pull/44), [#46](https://github.com/tunwinlat/craft-agents-oss/pull/46), [#47](https://github.com/tunwinlat/craft-agents-oss/pull/47), [#48](https://github.com/tunwinlat/craft-agents-oss/pull/48), [#55](https://github.com/tunwinlat/craft-agents-oss/pull/55) |
-| **Server token kept out of agent environments.** Server secrets are read once and removed from the environment. They can be loaded from files or systemd credentials, and Web UI cookies are signed with a derived key | [#45](https://github.com/tunwinlat/craft-agents-oss/pull/45) |
-| **Web UI hardening.** Adds a WebSocket Origin check, per-client login rate limiting behind trusted proxies, request body caps and same-origin WebSocket builds for HTTPS proxies | [#55](https://github.com/tunwinlat/craft-agents-oss/pull/55) |
-| **Smaller changes.** Sessions open at their latest message, Claude plan usage is shown from rate-limit events, the phone layout has a sidebar drawer, and headless validation fails closed on tool errors | [#3](https://github.com/tunwinlat/craft-agents-oss/pull/3), [#6](https://github.com/tunwinlat/craft-agents-oss/pull/6) |
+| **Native Codex provider.** Runs OpenAI's Codex agent as a regular Craft session backend, with ChatGPT sign-in, a bundled Codex binary, sub-agents shown inside the session, steering and plan-usage display | [#3](https://github.com/tunwinlat/muskeg-hub/pull/3), [#4](https://github.com/tunwinlat/muskeg-hub/pull/4) |
+| **Codex permission modes.** Maps Explore, Ask to Edit, Guarded and Execute onto Codex sandbox profiles that deny reads of Craft's secrets | [#49](https://github.com/tunwinlat/muskeg-hub/pull/49), [#53](https://github.com/tunwinlat/muskeg-hub/pull/53), [#57](https://github.com/tunwinlat/muskeg-hub/pull/57) |
+| **Pi SDK 1.9.0.** Upgrades the `@earendil-works/pi-*` dependencies | [#2](https://github.com/tunwinlat/muskeg-hub/pull/2) |
+| **Image and video generation.** Generates media through any OpenAI-style or Venice-style media API, with a per-chat model picker and hardened downloads | [#5](https://github.com/tunwinlat/muskeg-hub/pull/5), [#58](https://github.com/tunwinlat/muskeg-hub/pull/58) |
+| **Automation runs and Private lists.** Gives automation sessions their own sidebar list and adds a PIN-protected Private list that the server enforces | [#6](https://github.com/tunwinlat/muskeg-hub/pull/6), [#53](https://github.com/tunwinlat/muskeg-hub/pull/53), [#55](https://github.com/tunwinlat/muskeg-hub/pull/55) |
+| **Agent teams.** Adds team profiles with a lead and members. A chief session routes work to teams, and delegated sessions report back | [#7](https://github.com/tunwinlat/muskeg-hub/pull/7), [#8](https://github.com/tunwinlat/muskeg-hub/pull/8), [#44](https://github.com/tunwinlat/muskeg-hub/pull/44), [#46](https://github.com/tunwinlat/muskeg-hub/pull/46), [#47](https://github.com/tunwinlat/muskeg-hub/pull/47), [#48](https://github.com/tunwinlat/muskeg-hub/pull/48), [#55](https://github.com/tunwinlat/muskeg-hub/pull/55) |
+| **Server token kept out of agent environments.** Server secrets are read once and removed from the environment. They can be loaded from files or systemd credentials, and Web UI cookies are signed with a derived key | [#45](https://github.com/tunwinlat/muskeg-hub/pull/45) |
+| **Web UI hardening.** Adds a WebSocket Origin check, per-client login rate limiting behind trusted proxies, request body caps and same-origin WebSocket builds for HTTPS proxies | [#55](https://github.com/tunwinlat/muskeg-hub/pull/55) |
+| **Smaller changes.** Sessions open at their latest message, Claude plan usage is shown from rate-limit events, the phone layout has a sidebar drawer, and headless validation fails closed on tool errors | [#3](https://github.com/tunwinlat/muskeg-hub/pull/3), [#6](https://github.com/tunwinlat/muskeg-hub/pull/6) |
 
 ## Getting started
 
@@ -60,8 +62,8 @@ This fork has no prebuilt installers. You build it from source.
 - macOS, Linux or Windows. On Linux, the Native Codex sandbox uses bubblewrap.
 
 ```bash
-git clone https://github.com/tunwinlat/craft-agents-oss.git
-cd craft-agents-oss
+git clone https://github.com/tunwinlat/muskeg-hub.git
+cd muskeg-hub
 bun install
 ```
 
@@ -139,7 +141,7 @@ Environment=CRAFT_PRINT_SERVER_TOKEN=0
 
 Set a `CRAFT_WEBUI_PASSWORD` that differs from the token, so a leaked login password is not also the RPC bearer token.
 
-> **Upgrading from a build before [#45](https://github.com/tunwinlat/craft-agents-oss/pull/45):** agents could read `CRAFT_SERVER_TOKEN` and `CRAFT_WEBUI_PASSWORD` from their environment. Rotate both after upgrading. Existing Web UI sessions end on upgrade, because cookies are now signed with a derived key, so you need to sign in again.
+> **Upgrading from a build before [#45](https://github.com/tunwinlat/muskeg-hub/pull/45):** agents could read `CRAFT_SERVER_TOKEN` and `CRAFT_WEBUI_PASSWORD` from their environment. Rotate both after upgrading. Existing Web UI sessions end on upgrade, because cookies are now signed with a derived key, so you need to sign in again.
 
 ### Web UI
 

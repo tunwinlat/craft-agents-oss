@@ -14,8 +14,8 @@ Thank you for your interest in contributing to Craft Agents! This document provi
 
 1. Clone the repository:
    ```bash
-   git clone https://github.com/craft-ai-agents/craft-agents-oss.git
-   cd craft-agents-oss
+   git clone https://github.com/tunwinlat/muskeg-hub.git
+   cd muskeg-hub
    ```
 
 2. Install dependencies:
@@ -99,7 +99,7 @@ How you tested these changes
 ## Project Structure
 
 ```
-craft-agents-oss/
+muskeg-hub/
 ├── apps/
 │   ├── electron/                   # Desktop GUI (primary interface)
 │   ├── webui/                      # Browser UI served by the headless server
