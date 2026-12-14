@@ -1,4 +1,4 @@
-# Craft Agent CLI Guide
+# Muskeg Hub CLI Guide (`craft-agent`)
 
 `craft-agent` is the preferred interface for managing workspace config domains such as labels, sources, skills, and automations.
 
