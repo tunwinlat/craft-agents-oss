@@ -1063,9 +1063,10 @@ export function EditPopover({
     const modelParam = model && !useDefaultModel ? `&model=${encodeURIComponent(model)}` : ''
     const systemPromptParam = systemPromptPreset ? `&systemPrompt=${encodeURIComponent(systemPromptPreset)}` : ''
     // Navigate in same window by omitting window=focused parameter
-    const url = `craftagents://action/new-session?input=${encodedInput}&send=true&mode=${permissionMode}&badges=${encodedBadges}${workdirParam}${modelParam}${systemPromptParam}`
+    const url = `muskeghub://action/new-session?input=${encodedInput}&send=true&mode=${permissionMode}&badges=${encodedBadges}${workdirParam}${modelParam}${systemPromptParam}`
 
-    window.electronAPI.openUrl(url)
+    // App-built link: trusted, so it may auto-send with the chosen mode
+    window.electronAPI.openInternalDeepLink(url)
     setOpen(false)
   }, [context, displayLabel, workingDirectory, model, useDefaultModel, systemPromptPreset, permissionMode, setOpen])
 
