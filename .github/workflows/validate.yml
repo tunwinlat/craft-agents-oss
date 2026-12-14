@@ -51,3 +51,12 @@ jobs:
           bun test ./apps/electron/scripts/__tests__/packaging-identity.test.ts
           bun test ./apps/electron/src/main/__tests__/auto-update-disabled.isolated.ts
           bash -n scripts/install-app.sh
+
+      # Crash reports must not go to upstream's Sentry project: the main-process DSN is baked in
+      # at build time from SENTRY_ELECTRON_INGEST_URL, which this repo's CI never sets.
+      - name: No Sentry DSN baked into the Electron main bundle
+        env:
+          SENTRY_ELECTRON_INGEST_URL: ""
+        run: |
+          bun run electron:build:main
+          bun run scripts/check-bundle-telemetry.ts
