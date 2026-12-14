@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test';
-import { closeSync, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, linkSync, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { mediaInputAllowedDirs } from '../input-dirs.ts';
@@ -110,7 +110,7 @@ describe('input image paths', () => {
       closeSync(fd);
     }
     const viaCwd = `/proc/self/cwd/${relative(realpathSync(process.cwd()), join(outside, 'secret.png'))}`;
-    expect(() => read(viaCwd)).toThrow(`resolves to ${join(outside, 'secret.png')}`);
+    expect(() => read(viaCwd)).toThrow('outside the folders');
     // The same escape that lands inside an allowed folder is the same file and is fine.
     expect(read(`/proc/self/root${join(attachments, 'a.png')}`).path).toBe(join(attachments, 'a.png'));
   });
@@ -232,6 +232,33 @@ describe('input image paths', () => {
   });
 });
 
+describe('hard links', () => {
+  it('rejects a file with more than one link (its other names can be anywhere on the volume)', () => {
+    const inside = join(attachments, 'hardlink.png');
+    linkSync(join(outside, 'secret.png'), inside);
+    try {
+      expect(() => read(inside)).toThrow('Image has other hard links');
+    } finally {
+      rmSync(inside, { force: true });
+    }
+    expect(read(join(attachments, 'a.png')).path).toBe(join(attachments, 'a.png')); // single link: fine
+  });
+});
+
+describe('no existence oracle outside the allowed folders', () => {
+  it('a missing and an existing file outside get the same message, with no symlink target', () => {
+    const message = (path: string) => { try { read(path); return ''; } catch (e) { return (e as Error).message.replace(path, '<p>'); } };
+    expect(message(join(outside, 'secret.png'))).toBe(message(join(outside, 'does-not-exist.png')));
+    expect(message(join(outside, 'secret.png'))).toContain('outside the folders');
+    expect(message('/etc/passwd')).toBe(message('/etc/no-such-file-here'));
+    expect(message('/etc/passwd')).not.toContain('resolves to');
+  });
+
+  it('inside an allowed folder, a missing file is still reported as missing', () => {
+    expect(() => read(join(attachments, 'nope.png'))).toThrow('Image not found');
+  });
+});
+
 describe('too-broad working directory (D4)', () => {
   it('a working directory of / is not used: only the session folder is', () => {
     const dirs = mediaInputAllowedDirs(workspace, SESSION, '/');
@@ -333,6 +360,13 @@ describe('reserved option keys', () => {
       expect(() => assertMediaOptionsAllowed({ [key]: 'x' })).toThrow(`These options can't be set: ${key}`);
     }
     expect(() => assertMediaOptionsAllowed({ n: 2, size: '1024x1024' })).not.toThrow();
+  });
+
+  it('rejects __proto__, constructor and prototype keys at any depth', () => {
+    expect(() => assertMediaOptionsAllowed(JSON.parse('{"n":1,"__proto__":{"n":10}}'))).toThrow("These option keys aren't allowed: __proto__");
+    expect(() => assertMediaOptionsAllowed({ constructor: 'x' })).toThrow('constructor');
+    expect(() => assertMediaOptionsAllowed({ extra: JSON.parse('{"deep":{"prototype":1}}') })).toThrow('extra.deep.prototype');
+    expect(() => assertMediaOptionsAllowed({ extra: { proto: 1, constructorName: 'ok' } })).not.toThrow();
     expect(() => assertMediaOptionsAllowed(undefined)).not.toThrow();
   });
 
