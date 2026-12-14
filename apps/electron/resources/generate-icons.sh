@@ -1,76 +1,175 @@
-#!/bin/bash
-# Generate app icons for all platforms from a source PNG
-# Usage: ./generate-icons.sh source.png
+#!/usr/bin/env bash
+# Regenerate every derived Muskeg Hub icon and image from the SVG sources in brand/.
+#
+# Usage: apps/electron/resources/generate-icons.sh   (run from any directory)
+#
+# Writes:
+#   apps/electron/resources/icon.svg, icon.png (1024), icon.icns, icon.ico
+#   apps/electron/resources/icon.icon/Assets/icon.svg   (macOS 26 Liquid Glass layer)
+#   apps/electron/resources/dmg-background.png, dmg-background@2x.png, dmg-background.tiff
+#   apps/webui/src/public/favicon.svg, favicon.ico, apple-touch-icon.png, icon-192.png, icon-512.png
+#   docs/images/muskeg-hub-header.png
+#
+# Requirements (Linux or macOS):
+#   - an SVG renderer: rsvg-convert (librsvg), resvg, or Python with cairosvg
+#     (set PYTHON=/path/to/python if cairosvg lives in a virtualenv)
+#   - ImageMagick 7 (`magick`) or 6 (`convert`)
+#   - python3 (standard library only, used to write the .icns file)
+#
+# Not generated: resources/Assets.car. It can only be compiled on macOS 26 with Xcode 26;
+# the script prints the command at the end.
 
-set -e
+set -euo pipefail
 
-SOURCE="${1:-source.png}"
+RES="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$RES/../../.." && pwd)"
+BRAND="$RES/brand"
+WEB="$ROOT/apps/webui/src/public"
+DOCS_IMG="$ROOT/docs/images"
+PYTHON="${PYTHON:-python3}"
 
-if [ ! -f "$SOURCE" ]; then
-    echo "Error: Source file '$SOURCE' not found"
-    echo "Usage: ./generate-icons.sh source.png"
-    exit 1
-fi
+die() { echo "error: $*" >&2; exit 1; }
 
-echo "Generating icons from: $SOURCE"
+# --- tools ------------------------------------------------------------------
+if command -v magick >/dev/null 2>&1; then IM=(magick)
+elif command -v convert >/dev/null 2>&1; then IM=(convert)
+else die "ImageMagick not found. Install it (apt install imagemagick, brew install imagemagick)."; fi
 
-# Create temporary iconset directory for macOS
-ICONSET="icon.iconset"
-rm -rf "$ICONSET"
-mkdir -p "$ICONSET"
+if command -v rsvg-convert >/dev/null 2>&1; then RENDERER=rsvg
+elif command -v resvg >/dev/null 2>&1; then RENDERER=resvg
+elif "$PYTHON" -c 'import cairosvg' >/dev/null 2>&1; then RENDERER=cairosvg
+else die "No SVG renderer found. Install one of: rsvg-convert (apt install librsvg2-bin, brew install librsvg), resvg (cargo install resvg), or cairosvg (pip install cairosvg; then set PYTHON to that interpreter)."; fi
 
-# Generate all sizes for macOS iconset
-echo "Generating macOS iconset..."
-sips -z 16 16 "$SOURCE" --out "$ICONSET/icon_16x16.png" > /dev/null
-sips -z 32 32 "$SOURCE" --out "$ICONSET/icon_16x16@2x.png" > /dev/null
-sips -z 32 32 "$SOURCE" --out "$ICONSET/icon_32x32.png" > /dev/null
-sips -z 64 64 "$SOURCE" --out "$ICONSET/icon_32x32@2x.png" > /dev/null
-sips -z 128 128 "$SOURCE" --out "$ICONSET/icon_128x128.png" > /dev/null
-sips -z 256 256 "$SOURCE" --out "$ICONSET/icon_128x128@2x.png" > /dev/null
-sips -z 256 256 "$SOURCE" --out "$ICONSET/icon_256x256.png" > /dev/null
-sips -z 512 512 "$SOURCE" --out "$ICONSET/icon_256x256@2x.png" > /dev/null
-sips -z 512 512 "$SOURCE" --out "$ICONSET/icon_512x512.png" > /dev/null
-sips -z 1024 1024 "$SOURCE" --out "$ICONSET/icon_512x512@2x.png" > /dev/null
+"$PYTHON" -c 'import struct' >/dev/null 2>&1 || die "python3 not found (set PYTHON=...)."
 
-# Generate .icns for macOS
-echo "Creating icon.icns..."
-iconutil -c icns "$ICONSET" -o icon.icns
+# render SRC.svg OUT.png WIDTH HEIGHT
+render() {
+  case "$RENDERER" in
+    rsvg) rsvg-convert -w "$3" -h "$4" -o "$2" "$1" ;;
+    resvg) resvg -w "$3" -h "$4" "$1" "$2" ;;
+    cairosvg) "$PYTHON" -c 'import sys, cairosvg; cairosvg.svg2png(url=sys.argv[1], write_to=sys.argv[2], output_width=int(sys.argv[3]), output_height=int(sys.argv[4]))' "$1" "$2" "$3" "$4" ;;
+  esac
+}
 
-# Generate icon.png for Linux (512x512)
-echo "Creating icon.png for Linux..."
-sips -z 512 512 "$SOURCE" --out icon.png > /dev/null
+for f in muskeg-hub-mark.svg muskeg-hub-mark-small.svg muskeg-hub-header.svg muskeg-hub-dmg-background.svg; do
+  [ -f "$BRAND/$f" ] || die "missing source $BRAND/$f"
+done
 
-# Generate icon.ico for Windows using ImageMagick (if available)
-# If not, we'll create individual PNGs that can be converted online
-if command -v convert &> /dev/null; then
-    echo "Creating icon.ico for Windows..."
-    # Create multiple sizes for ICO
-    sips -z 16 16 "$SOURCE" --out icon_16.png > /dev/null
-    sips -z 24 24 "$SOURCE" --out icon_24.png > /dev/null
-    sips -z 32 32 "$SOURCE" --out icon_32.png > /dev/null
-    sips -z 48 48 "$SOURCE" --out icon_48.png > /dev/null
-    sips -z 64 64 "$SOURCE" --out icon_64.png > /dev/null
-    sips -z 128 128 "$SOURCE" --out icon_128.png > /dev/null
-    sips -z 256 256 "$SOURCE" --out icon_256.png > /dev/null
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+echo "Rendering with $RENDERER and ${IM[0]} into $TMP"
 
-    convert icon_16.png icon_24.png icon_32.png icon_48.png icon_64.png icon_128.png icon_256.png icon.ico
+MARK="$BRAND/muskeg-hub-mark.svg"
+SMALL="$BRAND/muskeg-hub-mark-small.svg"
 
-    # Clean up temp files
-    rm -f icon_16.png icon_24.png icon_32.png icon_48.png icon_64.png icon_128.png icon_256.png
-else
-    echo "Warning: ImageMagick not installed. Skipping .ico generation."
-    echo "Install with: brew install imagemagick"
-    echo "Or use an online converter with the 256x256 PNG."
-fi
+# Full-bleed tile: the small variant at 48 px and below, the full mark above that.
+tile() { # SIZE OUT
+  if [ "$1" -le 48 ]; then render "$SMALL" "$2" "$1" "$1"; else render "$MARK" "$2" "$1" "$1"; fi
+}
 
-# Clean up iconset directory
-rm -rf "$ICONSET"
+# macOS-grid icon: the tile scaled to 824/1024 of the canvas, centred, with a soft drop shadow.
+padded() { # SIZE OUT
+  local s=$1 t sig dy
+  t=$(( (s * 824 + 512) / 1024 ))
+  sig=$(( s / 100 > 0 ? s / 100 : 1 ))
+  dy=$(( s / 80 ))
+  tile "$t" "$TMP/pad-tile-$s.png"
+  "${IM[@]}" -size "${s}x${s}" xc:none \
+    \( "$TMP/pad-tile-$s.png" -background black -shadow "35x${sig}+0+0" \) \
+    -gravity center -geometry "+0+${dy}" -composite \
+    "$TMP/pad-tile-$s.png" -gravity center -geometry +0+0 -composite \
+    -strip "PNG32:$2"
+}
 
-echo ""
-echo "✅ Icons generated:"
-ls -la icon.*
+# --- Electron app icons -----------------------------------------------------
+echo "icon.svg"
+cp "$MARK" "$RES/icon.svg"
 
-echo ""
-echo "Next steps:"
-echo "1. Update apps/electron/src/main/index.ts to use icon.icns on macOS"
-echo "2. Run: bun run electron:build:resources"
+echo "icon.png (1024, macOS grid; also used for Linux packages and the dev dock icon)"
+padded 1024 "$RES/icon.png"
+
+echo "icon.icns"
+for s in 16 32 64 128 256 512 1024; do padded "$s" "$TMP/icns-$s.png"; done
+"$PYTHON" - "$TMP" "$RES/icon.icns" <<'PY'
+import struct, sys
+tmp, out = sys.argv[1], sys.argv[2]
+# OSType -> pixel size; every entry is PNG data (supported since macOS 10.7)
+types = [("icp4", 16), ("icp5", 32), ("icp6", 64), ("ic07", 128), ("ic08", 256),
+         ("ic09", 512), ("ic10", 1024), ("ic11", 32), ("ic12", 64), ("ic13", 256), ("ic14", 512)]
+body = b""
+for ostype, size in types:
+    data = open(f"{tmp}/icns-{size}.png", "rb").read()
+    body += ostype.encode() + struct.pack(">I", len(data) + 8) + data
+open(out, "wb").write(b"icns" + struct.pack(">I", len(body) + 8) + body)
+PY
+
+# write_ico OUT PNG... -- ICO with PNG-compressed entries (Windows Vista and later)
+write_ico() {
+  "$PYTHON" - "$@" <<'PY'
+import struct, sys
+out, pngs = sys.argv[1], sys.argv[2:]
+datas = [open(p, "rb").read() for p in pngs]
+head = struct.pack("<HHH", 0, 1, len(datas))
+offset = 6 + 16 * len(datas)
+entries = b""
+for d in datas:
+    w, h = struct.unpack(">II", d[16:24])  # PNG IHDR width/height
+    entries += struct.pack("<BBBBHHII", w % 256, h % 256, 0, 0, 1, 32, len(d), offset)
+    offset += len(d)
+open(out, "wb").write(head + entries + b"".join(datas))
+PY
+}
+
+echo "icon.ico (16-256)"
+ICO=()
+for s in 16 24 32 48 64 128 256; do tile "$s" "$TMP/ico-$s.png"; ICO+=("$TMP/ico-$s.png"); done
+write_ico "$RES/icon.ico" "${ICO[@]}"
+
+echo "icon.icon/Assets/icon.svg (Liquid Glass layer: the mark without its tile; icon.json supplies the fill)"
+mkdir -p "$RES/icon.icon/Assets"
+sed -e '/<rect width="1024" height="1024" fill="#DCE9E0"\/>/d' \
+    -e 's/ clip-path="url(#mh-tile)"//' \
+    -e '/<clipPath id="mh-tile">/d' -e '/<defs>/d' -e '/<\/defs>/d' \
+    "$MARK" > "$RES/icon.icon/Assets/icon.svg"
+
+# --- DMG background (540x380 pt window; 1x at 72 dpi plus 2x at 144 dpi) -----
+echo "dmg-background.png, dmg-background@2x.png, dmg-background.tiff"
+render "$BRAND/muskeg-hub-dmg-background.svg" "$TMP/dmg1.png" 540 380
+render "$BRAND/muskeg-hub-dmg-background.svg" "$TMP/dmg2.png" 1080 760
+"${IM[@]}" "$TMP/dmg1.png" -background white -alpha remove -alpha off -strip "PNG24:$RES/dmg-background.png"
+"${IM[@]}" "$TMP/dmg2.png" -background white -alpha remove -alpha off -strip "PNG24:$RES/dmg-background@2x.png"
+"${IM[@]}" \
+  \( "$RES/dmg-background.png" -set units PixelsPerInch -set density 72 \) \
+  \( "$RES/dmg-background@2x.png" -set units PixelsPerInch -set density 144 \) \
+  -compress None "$RES/dmg-background.tiff"
+
+# --- Web UI -----------------------------------------------------------------
+echo "Web UI icons"
+cp "$SMALL" "$WEB/favicon.svg"
+for s in 16 32 48; do tile "$s" "$TMP/fav-$s.png"; done
+write_ico "$WEB/favicon.ico" "$TMP/fav-16.png" "$TMP/fav-32.png" "$TMP/fav-48.png"
+tile 192 "$TMP/i192.png"; "${IM[@]}" "$TMP/i192.png" -strip "PNG32:$WEB/icon-192.png"
+tile 512 "$TMP/i512.png"; "${IM[@]}" "$TMP/i512.png" -strip "PNG32:$WEB/icon-512.png"
+# iOS masks the corners itself and shows transparency as black, so the touch icon is an opaque square.
+sed -e 's/ clip-path="url(#mh-tile)"//' "$MARK" > "$TMP/square.svg"
+render "$TMP/square.svg" "$TMP/touch.png" 180 180
+"${IM[@]}" "$TMP/touch.png" -background '#DCE9E0' -alpha remove -alpha off -strip "PNG24:$WEB/apple-touch-icon.png"
+
+# --- README header ----------------------------------------------------------
+echo "docs/images/muskeg-hub-header.png (2x)"
+mkdir -p "$DOCS_IMG"
+render "$BRAND/muskeg-hub-header.svg" "$TMP/header.png" 2560 800
+"${IM[@]}" "$TMP/header.png" -strip "PNG32:$DOCS_IMG/muskeg-hub-header.png"
+
+echo
+echo "Done. Regenerated:"
+( cd "$ROOT" && ls -l apps/electron/resources/icon.svg apps/electron/resources/icon.png \
+    apps/electron/resources/icon.icns apps/electron/resources/icon.ico apps/electron/resources/dmg-background* \
+    apps/electron/resources/icon.icon/Assets/icon.svg \
+    apps/webui/src/public/favicon.* apps/webui/src/public/apple-touch-icon.png \
+    apps/webui/src/public/icon-*.png docs/images/muskeg-hub-header.png )
+echo
+echo "Not regenerated: resources/Assets.car (macOS 26 Liquid Glass). On macOS 26 with Xcode 26, run from apps/electron:"
+echo "  xcrun actool resources/icon.icon --compile resources \\"
+echo "    --app-icon AppIcon --minimum-deployment-target 26.0 \\"
+echo "    --platform macosx --output-partial-info-plist /dev/null"

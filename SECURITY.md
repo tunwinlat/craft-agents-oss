@@ -2,13 +2,17 @@
 
 ## Reporting a Vulnerability
 
-We take security seriously. If you discover a security vulnerability in Craft Agents, please report it responsibly.
+We take security seriously. If you discover a security vulnerability in Muskeg Hub, please report it responsibly.
+
+Muskeg Hub is a community fork of Craft Agents and is maintained on a best-effort basis. It is not supported by Craft Docs Ltd.
 
 ### How to Report
 
 **Please do NOT report security vulnerabilities through public GitHub issues.**
 
-Instead, please send an email to: **security@craft.do**
+Instead, report it privately through GitHub: open the repository's **Security** tab and choose **Report a vulnerability**, or go to https://github.com/tunwinlat/muskeg-hub/security/advisories/new.
+
+If the vulnerability is also in upstream Craft Agents, report it to the upstream project as well, following [its security policy](https://github.com/craft-ai-agents/craft-agents-oss/blob/main/SECURITY.md).
 
 Include the following information:
 - Description of the vulnerability
@@ -18,16 +22,16 @@ Include the following information:
 
 ### What to Expect
 
-- **Acknowledgment**: We will acknowledge receipt within 48 hours
-- **Initial Assessment**: We will provide an initial assessment within 7 days
-- **Resolution Timeline**: We aim to resolve critical issues within 30 days
+- **Acknowledgment**: We aim to acknowledge reports within 7 days.
+- **Assessment and fix**: We prioritise critical issues. Fix times depend on maintainer availability, and on upstream when the issue is in upstream code.
 
 ### Scope
 
 This policy applies to:
-- The Craft Agents desktop application
-- The `@craft-agent/*` npm packages
-- Official Craft Agents repositories
+- The Muskeg Hub desktop app, headless server, Web UI and CLI built from this repository
+- The `@craft-agent/*` packages as they exist in this repository
+
+The official Craft Agents app and its services are out of scope here. Report issues in them to the upstream project.
 
 ### Out of Scope
 
@@ -42,16 +46,16 @@ This policy applies to:
 | Latest  | :white_check_mark: |
 | < Latest | :x:               |
 
-We only provide security updates for the latest version. Please keep your installation up to date.
+We only fix the latest `main`. This fork publishes no releases and has no auto-update, so pull and rebuild to get fixes.
 
 ## Security Best Practices
 
-When using Craft Agents:
+When using Muskeg Hub:
 
 1. **Keep credentials secure**: Never commit `.env` files or credentials
 2. **Use environment variables**: Store secrets in environment variables
 3. **Review permissions**: Be cautious with "Execute" permission mode
-4. **Update regularly**: Keep the application updated
+4. **Update regularly**: Pull and rebuild to pick up fixes
 
 ## Acknowledgments
 

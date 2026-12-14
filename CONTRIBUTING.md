@@ -1,6 +1,8 @@
-# Contributing to Craft Agents
+# Contributing to Muskeg Hub
 
-Thank you for your interest in contributing to Craft Agents! This document provides guidelines and instructions for contributing.
+Thank you for your interest in contributing to Muskeg Hub! This document explains how to set up the project and submit changes.
+
+Muskeg Hub is a fork of [Craft Agents](https://github.com/craft-ai-agents/craft-agents-oss). Changes that aren't specific to this fork are best proposed upstream, so that everyone benefits. Before you change names, logos or user-visible text, read the [Branding section in AGENTS.md](AGENTS.md#branding).
 
 ## Getting Started
 
@@ -129,8 +131,8 @@ muskeg-hub/
 
 ## Questions?
 
-- Open an issue for bugs or feature requests
-- Start a discussion for questions or ideas
+- Open an [issue](https://github.com/tunwinlat/muskeg-hub/issues) for bugs, feature requests or questions.
+- Report security vulnerabilities privately, as described in [SECURITY.md](SECURITY.md). Don't open a public issue for them.
 
 ## License
 

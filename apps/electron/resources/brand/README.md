@@ -17,8 +17,12 @@ The mark is built from a few flat shapes with no strokes and no gradients, so it
 | `muskeg-hub-mark.svg` | Full-colour mark on its own rounded-square tile (1024 × 1024, corner radius 228). Use it for app icons and any logo shown at 64 px or larger. |
 | `muskeg-hub-mark-small.svg` | The same mark simplified for 16 to 48 px: bigger trees and sun, three branch tiers, one ripple. Use it for favicons and small icon sizes. |
 | `muskeg-hub-mark-mono.svg` | Single-colour mark with no tile. It fills with `currentColor`, so it takes the surrounding text colour. Use it for monochrome, template and embossed uses. |
+| `muskeg-hub-symbol.svg` | Compact single-colour symbol for UI chrome at 12 to 24 px, such as the app menu button, splash screen and onboarding. It shows the two spruce on a ground bar with no water. The viewBox is square, and the symbol fills with `currentColor`. |
+| `muskeg-hub-wordmark.svg` | "Muskeg Hub" text only, as a single `currentColor` path. Use it where the UI shows the name as a graphic. |
 | `muskeg-hub-logo.svg` | Mark plus the "Muskeg Hub" wordmark, for light backgrounds. |
 | `muskeg-hub-logo-dark.svg` | Mark plus wordmark, for dark backgrounds. |
+| `muskeg-hub-header.svg` | Wide banner for the README (`docs/images/muskeg-hub-header.png`). |
+| `muskeg-hub-dmg-background.svg` | macOS DMG installer window background. |
 
 When you inline more than one of these SVGs into the same HTML page, rename their `clipPath` ids (`mh-tile`, `mh-logo-tile`) so that they don't collide.
 
