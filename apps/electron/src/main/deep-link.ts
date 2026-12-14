@@ -1,7 +1,9 @@
 /**
  * Deep Link Handler
  *
- * Parses craftagents:// URLs and routes to appropriate actions.
+ * Parses muskeghub:// URLs and routes to appropriate actions. The pre-rebrand
+ * craftagents:// scheme (and a configured CRAFT_DEEPLINK_SCHEME) are accepted as
+ * aliases; the examples below use craftagents:// but any app scheme works.
  *
  * URL Formats (workspace is optional - uses active window if omitted):
  *
@@ -39,6 +41,7 @@ import { mainLog } from './logger'
 import type { WindowManager } from './window-manager'
 import { RPC_CHANNELS } from '../shared/types'
 import type { EventSink } from '@craft-agent/server-core/transport'
+import { isAppDeepLinkProtocol } from '@craft-agent/shared/branding'
 
 export interface DeepLinkTarget {
   /** Workspace ID - undefined means use active window */
@@ -61,7 +64,8 @@ export interface DeepLinkResult {
 }
 
 /**
- * Navigation payload sent to renderer via IPC
+ * Navigation payload sent to renderer via IPC (mirrors DeepLinkNavigation in
+ * packages/shared/src/protocol/dto.ts).
  */
 export interface DeepLinkNavigation {
   /** Compound route format (e.g., 'allSessions/session/abc123', 'settings/shortcuts') */
@@ -69,6 +73,49 @@ export interface DeepLinkNavigation {
   /** Action route (e.g., 'new-chat', 'delete-session') */
   action?: string
   actionParams?: Record<string, string>
+  /**
+   * false when the link came from outside the app (OS open-url, second-instance,
+   * in-app browser page). The renderer must treat it as view-only: never auto-send,
+   * and confirm create/delete/change actions.
+   */
+  trusted: boolean
+}
+
+/**
+ * Query params an untrusted link may never carry: they would auto-run a prompt,
+ * escalate the permission mode or point a session at an arbitrary folder.
+ * Stripped in main for untrusted links (defence in depth; the renderer also gates).
+ */
+export const UNTRUSTED_STRIPPED_PARAMS: readonly string[] = ['mode', 'send', 'workdir', 'systemPrompt']
+
+export interface HandleDeepLinkOptions {
+  /**
+   * Whether the link came from the app itself (its own openUrl, links clicked in
+   * the app window, Crafty). Defaults to false: links from the OS, a second
+   * instance or a web page are untrusted.
+   */
+  trusted?: boolean
+  /** Only view routes may run (browser-pane web content). Action links are dropped. */
+  viewOnly?: boolean
+}
+
+/** Copy of `target` with the untrusted-only params removed when `trusted` is false. */
+export function applyDeepLinkTrust(target: DeepLinkTarget, trusted: boolean): DeepLinkTarget {
+  if (trusted || !target.actionParams) return target
+  const actionParams = { ...target.actionParams }
+  for (const key of UNTRUSTED_STRIPPED_PARAMS) delete actionParams[key]
+  return { ...target, actionParams }
+}
+
+/** Renderer payload for a parsed target. */
+export function toDeepLinkNavigation(target: DeepLinkTarget, trusted: boolean): DeepLinkNavigation {
+  const gated = applyDeepLinkTrust(target, trusted)
+  return {
+    view: gated.view,
+    action: gated.action,
+    actionParams: gated.actionParams,
+    trusted,
+  }
 }
 
 /**
@@ -96,7 +143,8 @@ export function parseDeepLink(url: string): DeepLinkTarget | null {
   try {
     const parsed = new URL(url)
 
-    if (parsed.protocol !== 'craftagents:') {
+    // muskeghub:, legacy craftagents:, or the configured CRAFT_DEEPLINK_SCHEME
+    if (!isAppDeepLinkProtocol(parsed.protocol)) {
       return null
     }
 
@@ -238,7 +286,9 @@ export async function handleDeepLink(
   sink?: EventSink,
   resolveClientId?: (webContentsId: number) => string | undefined,
   preferredClientId?: string,
+  options: HandleDeepLinkOptions = {},
 ): Promise<DeepLinkResult> {
+  const trusted = options.trusted === true
   const target = parseDeepLink(url)
 
   if (!target) {
@@ -249,7 +299,12 @@ export async function handleDeepLink(
     return { success: false, error: 'Invalid deep link URL' }
   }
 
-  mainLog.info('[DeepLink] Handling:', target)
+  if (options.viewOnly && target.action) {
+    mainLog.warn('[DeepLink] Dropped action link from web content:', { action: target.action })
+    return { success: false, error: 'Action links are not allowed from web content' }
+  }
+
+  mainLog.info('[DeepLink] Handling:', { ...target, trusted })
 
   // If windowMode is set, create a new window instead of navigating in existing
   if (target.windowMode) {
@@ -286,6 +341,7 @@ export async function handleDeepLink(
       workspaceId: wsId,
       focused: target.windowMode === 'focused',
       initialDeepLink: navUrl,
+      initialDeepLinkTrusted: trusted,
     })
     mainLog.info('[DeepLink] Window created:', window.webContents.id)
 
@@ -319,11 +375,7 @@ export async function handleDeepLink(
 
   // 3. Send navigation command to renderer
   if (target.view || target.action) {
-    const navigation: DeepLinkNavigation = {
-      view: target.view,
-      action: target.action,
-      actionParams: target.actionParams,
-    }
+    const navigation = toDeepLinkNavigation(target, trusted)
     const wsId = target.workspaceId ?? windowManager.getWorkspaceForWindow(window.webContents.id)
     const resolvedClientId = resolveClientId?.(window.webContents.id)
 

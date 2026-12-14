@@ -34,7 +34,7 @@ import {
  *
  * (An `allow` rule would be unsafe: Codex runs allowed commands outside the sandbox in every mode.)
  */
-export const CRAFT_CODEX_RULES = `# Managed by Craft Agents: rewritten at every start.
+export const CRAFT_CODEX_RULES = `# Managed by Muskeg Hub: rewritten at every start.
 # Deletions become approval requests; Craft answers by session mode (Execute approves them).
 # Ask/Guarded/Explore escalate every non-read-only command to Craft regardless of these rules.
 prefix_rule(pattern = ["rm"], decision = "prompt", justification = "Deletes files")

@@ -9,6 +9,8 @@
  * useful error message instead of a generic "Invalid URL".
  */
 
+import { isAppDeepLinkProtocol } from '../branding.ts'
+
 export type UrlClassification =
   | { kind: 'dangerous'; scheme?: string; reason: string }
   | { kind: 'internal-deeplink' }
@@ -30,7 +32,6 @@ const DANGEROUS_SCHEMES: ReadonlyMap<string, string> = new Map([
   ],
 ])
 
-const INTERNAL_DEEPLINK_SCHEME = 'craftagents:'
 
 export function classifyExternalUrl(rawUrl: string): UrlClassification {
   if (typeof rawUrl !== 'string' || rawUrl.trim() === '') {
@@ -51,7 +52,8 @@ export function classifyExternalUrl(rawUrl: string): UrlClassification {
     return { kind: 'dangerous', scheme: protocol, reason: blockedReason }
   }
 
-  if (protocol === INTERNAL_DEEPLINK_SCHEME) {
+  // muskeghub:, legacy craftagents:, and a configured CRAFT_DEEPLINK_SCHEME
+  if (isAppDeepLinkProtocol(protocol)) {
     return { kind: 'internal-deeplink' }
   }
 

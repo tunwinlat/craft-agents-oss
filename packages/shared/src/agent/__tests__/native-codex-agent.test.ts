@@ -727,7 +727,7 @@ test('mid-turn: leaving Execute stops the turn and its app-server, with a notice
     agent.setPermissionMode('ask');
     await run;
     const infos = events.filter(e => e.type === 'info');
-    expect(infos).toEqual([{ type: 'info', message: "Permission mode changed to Ask to Edit. The running Codex turn had full access and can't be restricted mid-turn, so Craft stopped it, including any sub-agents. Send a message to continue in Ask to Edit mode." }]);
+    expect(infos).toEqual([{ type: 'info', message: "Permission mode changed to Ask to Edit. The running Codex turn had full access and can't be restricted mid-turn, so Muskeg Hub stopped it, including any sub-agents. Send a message to continue in Ask to Edit mode." }]);
     expect(events.at(-1)!.type).toBe('complete');
     expect(agent.isProcessing()).toBe(false);
     expect((agent as unknown as { client?: unknown }).client).toBeUndefined(); // app-server (and sub-agents) closed
@@ -760,7 +760,7 @@ test('mid-turn: other mode changes keep the turn and show one notice per new pol
     await run;
     expect(events.filter(e => e.type === 'info')).toEqual([{
       type: 'info',
-      message: "Permission mode changed to Explore. Craft checks the rest of this Codex turn's actions under Explore; Codex's sandbox switches to Explore from your next message.",
+      message: "Permission mode changed to Explore. Muskeg Hub checks the rest of this Codex turn's actions under Explore; Codex's sandbox switches to Explore from your next message.",
     }]);
     expect(events.find(e => e.type === 'text_complete')).toMatchObject({ text: 'steered: finish' });
     expect(clientStarts().length).toBe(1); // not restarted mid-turn
@@ -1863,7 +1863,7 @@ test('#20: a sign-in change mid-turn stops the turn with a notice instead of han
     await run;
     expect(events.filter(e => e.type === 'info')).toEqual([{
       type: 'info',
-      message: 'The ChatGPT sign-in for Codex changed, so Craft stopped this turn. Send a message to continue with the current sign-in.',
+      message: 'The ChatGPT sign-in for Codex changed, so Muskeg Hub stopped this turn. Send a message to continue with the current sign-in.',
     }]);
     expect(events.at(-1)!.type).toBe('complete');
     expect(agent.isProcessing()).toBe(false);
@@ -1912,7 +1912,7 @@ test('#20 perms: Codex must apply the Craft permission profile, or no turn runs 
   agent.setPermissionMode('ask');
   try {
     const events = await collectEvents(agent.chat('QUICK'));
-    expect(events.find(e => e.type === 'error')).toMatchObject({ message: expect.stringContaining("did not apply Craft's permission profile (craft-workspace; got none)") });
+    expect(events.find(e => e.type === 'error')).toMatchObject({ message: expect.stringContaining("did not apply Muskeg Hub's permission profile (craft-workspace; got none)") });
     expect(messages().some(m => m.method === 'turn/start')).toBe(false);
   } finally {
     agent.destroy();

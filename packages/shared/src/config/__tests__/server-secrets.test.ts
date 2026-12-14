@@ -77,6 +77,16 @@ describe('takeCraftServerSecretsFromEnv', () => {
     }
   })
 
+  it('reads systemd credentials only under the CRAFT_ name', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'craft-secrets-'))
+    try {
+      writeFileSync(join(dir, 'MUSKEG_SERVER_TOKEN'), 'token-from-muskeg-credential\n')
+      expect(takeCraftServerSecretsFromEnv({ CREDENTIALS_DIRECTORY: dir })).toEqual({})
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('fails loudly when an explicitly named secret file cannot be read', () => {
     expect(() => takeCraftServerSecretsFromEnv({ CRAFT_SERVER_TOKEN_FILE: '/nonexistent/craft-token' }))
       .toThrow('CRAFT_SERVER_TOKEN_FILE')

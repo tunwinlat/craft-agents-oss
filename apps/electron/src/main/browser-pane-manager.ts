@@ -6,7 +6,9 @@
  * shared session/cookie partition and CDP automation support.
  */
 
-import { join, parse as parsePath } from 'path'
+import { join, parse as parsePath, resolve as resolvePath } from 'path'
+import { fileURLToPath } from 'url'
+import { getPrimaryDeepLinkScheme, isAppDeepLinkProtocol } from '@craft-agent/shared/branding'
 import { existsSync, mkdirSync } from 'fs'
 import { validateFilePath, getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
 import { BrowserView, BrowserWindow, app, ipcMain, nativeTheme, screen, session, shell, type Session as ElectronSession } from 'electron'
@@ -65,7 +67,47 @@ const THEME_OBSERVER_MIN_INTERVAL_MS = 120
 const EARLY_THEME_EXTRACTION_DELAY_MS = 100
 const BROWSER_EMPTY_STATE_PAGE = 'browser-empty-state.html'
 
-const CRAFT_DEEPLINK_SCHEME_PREFIX = `${process.env.CRAFT_DEEPLINK_SCHEME || 'craftagents'}://`
+/** Prefix for deep links this pane builds (primary app scheme). */
+const CRAFT_DEEPLINK_SCHEME_PREFIX = `${getPrimaryDeepLinkScheme()}://`
+
+/** True for any of the app's own deep-link schemes (muskeghub:, craftagents:, configured override). */
+function isAppDeepLinkUrl(url: string): boolean {
+  const match = /^([a-z][a-z0-9+.-]*):/i.exec(url)
+  return !!match && isAppDeepLinkProtocol(`${match[1]}:`)
+}
+
+/**
+ * True only for the app's own bundled empty-state page: the dev server's exact
+ * `/browser-empty-state.html`, or the packaged `file://` copy under `renderer/`.
+ * A web page whose URL merely contains that file name must not pass: its
+ * `#launch=` hash would otherwise run trusted actions.
+ */
+export function isBundledEmptyStatePageUrl(
+  url: string,
+  rendererDir: string,
+  devServerUrl: string | undefined = VITE_DEV_SERVER_URL,
+): boolean {
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    return false
+  }
+  if (devServerUrl) {
+    try {
+      const dev = new URL(devServerUrl)
+      if (parsed.origin === dev.origin && parsed.pathname === `/${BROWSER_EMPTY_STATE_PAGE}`) return true
+    } catch {
+      // fall through to file:// check
+    }
+  }
+  if (parsed.protocol !== 'file:') return false
+  try {
+    return resolvePath(fileURLToPath(parsed)) === resolvePath(rendererDir, BROWSER_EMPTY_STATE_PAGE)
+  } catch {
+    return false
+  }
+}
 
 /** A URL's origin ("null" for opaque ones such as about:blank and file:). */
 function originOf(url: string): string {
@@ -691,6 +733,12 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       return { ok: false, handled: false, reason: 'instance_not_found' }
     }
 
+    const senderUrl = typeof instance.pageView.webContents.getURL === 'function' ? instance.pageView.webContents.getURL() : ''
+    if (!isBundledEmptyStatePageUrl(senderUrl, join(__dirname, 'renderer'))) {
+      mainLog.warn(`[browser-pane] empty-state launch ignored: sender is not the bundled empty-state page id=${instance.id}`)
+      return { ok: false, handled: false, reason: 'not_empty_state_page' }
+    }
+
     const route = payload.route?.trim()
     if (!route) {
       mainLog.warn(`[browser-pane] empty-state launch missing route id=${instance.id}`)
@@ -760,7 +808,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     const deepLink = this.buildDeepLinkFromRoute(route)
     mainLog.info(`[browser-pane] handling empty-state launch id=${instance.id} source=${source} route=${route} deepLink=${deepLink}`)
 
-    await this.handleDeepLinkUrl(deepLink)
+    await this.handleDeepLinkUrl(deepLink, 'empty-state')
     return true
   }
 
@@ -2367,11 +2415,23 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     await instance.pageView.webContents.loadFile(join(__dirname, `renderer/${BROWSER_EMPTY_STATE_PAGE}`))
   }
 
-  private async handleDeepLinkUrl(url: string): Promise<void> {
-    if (!url.startsWith(CRAFT_DEEPLINK_SCHEME_PREFIX)) return
+  /**
+   * Route one of our deep links.
+   * - `web`: a page in the pane navigated or opened a window to our scheme. Untrusted and
+   *   view-only: action links are dropped, and never handed to the OS (which would bounce
+   *   them back as open-url).
+   * - `empty-state`: the app's own bundled launcher page. Trusted.
+   */
+  private async handleDeepLinkUrl(url: string, source: 'web' | 'empty-state'): Promise<void> {
+    if (!isAppDeepLinkUrl(url)) return
+    const fromWeb = source === 'web'
 
     try {
       if (!this.windowManager) {
+        if (fromWeb) {
+          mainLog.warn('[browser-pane] window manager unavailable, dropping deep link from web content')
+          return
+        }
         mainLog.warn('[browser-pane] window manager unavailable for deep-link handling, falling back to shell.openExternal')
         await shell.openExternal(url)
         return
@@ -2380,18 +2440,29 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       const { handleDeepLink } = await import('./deep-link')
       const sink = this.windowManager.getRpcEventSink() ?? undefined
       const resolver = (wcId: number) => this.windowManager?.getClientIdForWindow(wcId)
-      const result = await handleDeepLink(url, this.windowManager, sink, resolver)
+      const result = await handleDeepLink(url, this.windowManager, sink, resolver, undefined, {
+        trusted: !fromWeb,
+        viewOnly: fromWeb,
+      })
       if (!result.success) {
         mainLog.warn(`[browser-pane] deep-link handling failed: ${result.error ?? 'unknown error'} url=${url}`)
       }
     } catch (error) {
+      if (fromWeb) {
+        mainLog.warn(`[browser-pane] deep-link handling threw for web content link: ${error instanceof Error ? error.message : String(error)}`)
+        return
+      }
       mainLog.warn(`[browser-pane] deep-link handling threw, falling back to shell.openExternal: ${error instanceof Error ? error.message : String(error)}`)
       await shell.openExternal(url)
     }
   }
 
   private async maybeHandleEmptyStateLaunch(instance: BrowserInstance, url: string): Promise<boolean> {
-    if (!this.isBrowserEmptyStateUrl(url) || !url.includes('#launch=')) {
+    if (!url.includes('#launch=')) return false
+    if (!isBundledEmptyStatePageUrl(url, join(__dirname, 'renderer'))) {
+      if (this.isBrowserEmptyStateUrl(url)) {
+        mainLog.warn(`[browser-pane] ignored #launch= on a page that is not the bundled empty-state page id=${instance.id}`)
+      }
       return false
     }
 
@@ -3785,9 +3856,9 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     })
 
     pageWc.on('will-navigate', (event, url) => {
-      if (url.startsWith(CRAFT_DEEPLINK_SCHEME_PREFIX)) {
+      if (isAppDeepLinkUrl(url)) {
         event.preventDefault()
-        void this.handleDeepLinkUrl(url)
+        void this.handleDeepLinkUrl(url, 'web')
       }
     })
 
@@ -3801,8 +3872,8 @@ export class BrowserPaneManager implements IBrowserPaneManager {
         `[browser-pane] window-open requested id=${instance.id} url=${details.url} disposition=${details.disposition ?? 'unknown'} frameName=${details.frameName || 'none'}`,
       )
 
-      if (details.url.startsWith(CRAFT_DEEPLINK_SCHEME_PREFIX)) {
-        void this.handleDeepLinkUrl(details.url)
+      if (isAppDeepLinkUrl(details.url)) {
+        void this.handleDeepLinkUrl(details.url, 'web')
         return { action: 'deny' }
       }
 

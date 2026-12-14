@@ -73,3 +73,15 @@ describe('sandbox-env', () => {
     expect(env.PYTHONPYCACHEPREFIX).toBeUndefined();
   });
 });
+
+describe('createSanitizedEnv server secret forms', () => {
+  it('strips CRAFT_, MUSKEG_ and _FILE forms of the server secrets', () => {
+    const env: NodeJS.ProcessEnv = { PATH: '/usr/bin' }
+    for (const base of ['SERVER_TOKEN', 'WEBUI_PASSWORD', 'WEBUI_SESSION_SECRET']) {
+      for (const name of [`CRAFT_${base}`, `CRAFT_${base}_FILE`, `MUSKEG_${base}`, `MUSKEG_${base}_FILE`]) {
+        env[name] = 'synthetic-secret'
+      }
+    }
+    expect(createSanitizedEnv(env)).toEqual({ PATH: '/usr/bin' })
+  })
+})

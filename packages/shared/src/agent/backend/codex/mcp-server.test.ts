@@ -1,10 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, test } from 'bun:test';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { connect, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CRAFT_MCP_BRIDGE_PATH, CRAFT_MCP_SECRET_ENV, CraftCodexMcpServer, prepareSocketDir } from './mcp-server.ts';
+import { getCraftMcpBridgePath, resolveCraftMcpBridgePath, CRAFT_MCP_SECRET_ENV, CraftCodexMcpServer, prepareSocketDir } from './mcp-server.ts';
 
 // #11: the per-session Craft MCP socket serves nothing until the client presents this server's token.
 
@@ -178,7 +178,7 @@ describe('Craft MCP socket authentication (#11)', () => {
 describe('Craft MCP bridge (#11)', () => {
   function runBridge(args: string[], env: Record<string, string | undefined>, input: string[]): Promise<{ code: number | null; stdout: string; cmdline: string }> {
     return new Promise(resolve => {
-      const child = spawn(process.execPath, [CRAFT_MCP_BRIDGE_PATH, ...args], { env: { PATH: process.env.PATH, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
+      const child = spawn(process.execPath, [getCraftMcpBridgePath(), ...args], { env: { PATH: process.env.PATH, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
       let stdout = '';
       let cmdline = '';
       child.stdout.setEncoding('utf8').on('data', (c: string) => {
@@ -251,3 +251,21 @@ describe('Craft MCP socket location (#11)', () => {
     rmSync(last.dir, { recursive: true, force: true });
   });
 });
+
+describe('resolveCraftMcpBridgePath', () => {
+  test('resolves next to the module when import.meta.url is set', () => {
+    expect(resolveCraftMcpBridgePath('file:///opt/app/codex/mcp-server.ts', {}, undefined, () => false)).toBe('/opt/app/codex/mcp-bridge.mjs')
+    expect(getCraftMcpBridgePath()).toEndWith('mcp-bridge.mjs')
+  })
+
+  test('does not throw when import.meta.url is empty (Electron CJS bundle) and finds the bridge under CRAFT_APP_ROOT', () => {
+    const expected = '/opt/app/packages/shared/src/agent/backend/codex/mcp-bridge.mjs'
+    expect(resolveCraftMcpBridgePath('', { CRAFT_APP_ROOT: '/opt/app' }, '/opt/app/dist', (p) => p === expected)).toBe(expected)
+    expect(resolveCraftMcpBridgePath('', {}, '/opt/app/dist', (p) => p === '/opt/app/dist/mcp-bridge.mjs')).toBe('/opt/app/dist/mcp-bridge.mjs')
+  })
+
+  test('falls back to the app-root candidate when nothing exists', () => {
+    expect(resolveCraftMcpBridgePath('', { CRAFT_APP_ROOT: '/opt/app' }, '/opt/app/dist', () => false))
+      .toBe('/opt/app/packages/shared/src/agent/backend/codex/mcp-bridge.mjs')
+  })
+})

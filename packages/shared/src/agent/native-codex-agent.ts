@@ -51,7 +51,7 @@ import { EventQueue } from './backend/event-queue.ts';
 import type { CodexAppServerClient } from './backend/codex/app-server-client.ts';
 import { CodexRpcError } from './backend/codex/app-server-client.ts';
 import { CRAFT_CALL_TOOL, CodexTurnEventMapper, fromCodexToolName, tokenTotals, type CodexTokenTotals } from './backend/codex/event-mapper.ts';
-import { CRAFT_MCP_BRIDGE_PATH, CRAFT_MCP_SECRET_ENV, CRAFT_MCP_SERVER_NAME, CraftCodexMcpServer, defaultCraftMcpRuntimeDirs, fromCraftMcpToolName, toCraftMcpToolName } from './backend/codex/mcp-server.ts';
+import { getCraftMcpBridgePath, CRAFT_MCP_SECRET_ENV, CRAFT_MCP_SERVER_NAME, CraftCodexMcpServer, defaultCraftMcpRuntimeDirs, fromCraftMcpToolName, toCraftMcpToolName } from './backend/codex/mcp-server.ts';
 import { unwrapShellCommand } from './backend/codex/command-unwrap.ts';
 import { NATIVE_CODEX_MODEL_PREFIX, NATIVE_CODEX_THREAD_CONFIG, readNativeCodexUsage, startCodexSessionClient } from './backend/codex/session-client.ts';
 import { enforceCraftRules } from './backend/codex/setup.ts';
@@ -433,7 +433,7 @@ function codexProtectedPaths(): string[] {
 function checkActiveProfile(result: unknown, expected: string): void {
   const active = object(object(result)?.activePermissionProfile)?.id;
   if (active !== expected) {
-    throw new Error(`Codex did not apply Craft's permission profile (${expected}; got ${typeof active === 'string' ? active : 'none'}). Check the Codex profile's config.toml for sandbox settings.`);
+    throw new Error(`Codex did not apply Muskeg Hub's permission profile (${expected}; got ${typeof active === 'string' ? active : 'none'}). Check the Codex profile's config.toml for sandbox settings.`);
   }
 }
 
@@ -761,7 +761,7 @@ export class NativeCodexAgent extends BaseAgent {
     if (active && !active.settled) {
       active.events.enqueue({
         type: 'info',
-        message: 'The ChatGPT sign-in for Codex changed, so Craft stopped this turn. Send a message to continue with the current sign-in.',
+        message: 'The ChatGPT sign-in for Codex changed, so Muskeg Hub stopped this turn. Send a message to continue with the current sign-in.',
       });
       active.stopped = true;
     }
@@ -805,7 +805,7 @@ export class NativeCodexAgent extends BaseAgent {
     this.mcp ??= new CraftCodexMcpServer({
       listTools: () => this.availableTools().map(t => ({ name: toCraftMcpToolName(t.name), description: t.description, inputSchema: t.inputSchema })),
       callTool: (name, args, meta) => this.runBridgeTool(name, args, meta),
-    }, { onRejected: reason => this.debug(`Craft MCP socket refused a connection: ${reason}`) });
+    }, { onRejected: reason => this.debug(`Muskeg Hub MCP socket refused a connection: ${reason}`) });
     const mcp = this.mcp;
     const socket = await mcp.start();
     const token = mcp.mintToken();
@@ -813,7 +813,7 @@ export class NativeCodexAgent extends BaseAgent {
     return {
       mcp_servers: {
         [CRAFT_MCP_SERVER_NAME]: {
-          command: process.execPath, args: [CRAFT_MCP_BRIDGE_PATH, socket], env: { [CRAFT_MCP_SECRET_ENV]: token },
+          command: process.execPath, args: [getCraftMcpBridgePath(), socket], env: { [CRAFT_MCP_SECRET_ENV]: token },
           tool_timeout_sec: 3_600, startup_timeout_sec: 30,
         },
       },
@@ -904,13 +904,13 @@ export class NativeCodexAgent extends BaseAgent {
     );
     const codexNotes = [
       '<codex_runtime>',
-      'You are running as the native Codex runtime inside Craft Agents. Use your own shell and apply_patch tools for files and commands.',
-      'Craft tools come from the `craft` MCP server. A Craft tool named `mcp__<server>__<tool>` is the craft MCP tool `<server>__<tool>`',
-      '(session tools: session__*, the user\'s sources: <source>__*). When Craft instructions mention mcp__x__y, call the craft tool x__y.',
+      'You are running as the native Codex runtime inside Muskeg Hub. Use your own shell and apply_patch tools for files and commands.',
+      'Muskeg Hub tools come from the `craft` MCP server. A Muskeg Hub tool named `mcp__<server>__<tool>` is the craft MCP tool `<server>__<tool>`',
+      '(session tools: session__*, the user\'s sources: <source>__*). When Muskeg Hub instructions mention mcp__x__y, call the craft tool x__y.',
       'The tool list updates when the user enables or disables sources during the conversation.',
-      'Craft tools accept optional `_displayName` (2-4 words) and `_intent` (one sentence) fields for the UI; include them.',
-      'To delegate or parallelize work, use your built-in sub-agents: they run inside this Craft session and the user sees their work nested in it.',
-      'Use craft__session__spawn_session only when the user explicitly asks for a separate Craft session.',
+      'Muskeg Hub tools accept optional `_displayName` (2-4 words) and `_intent` (one sentence) fields for the UI; include them.',
+      'To delegate or parallelize work, use your built-in sub-agents: they run inside this Muskeg Hub session and the user sees their work nested in it.',
+      'Use craft__session__spawn_session only when the user explicitly asks for a separate Muskeg Hub session.',
       'For images and videos use the craft media tools (session__generate_image, session__edit_image, session__generate_video, session__list_media_models): they use the user\'s chosen provider and show results in the chat.',
       '</codex_runtime>',
     ].join('\n');
@@ -1293,7 +1293,7 @@ export class NativeCodexAgent extends BaseAgent {
     if (active.mode === 'allow-all') {
       active.events.enqueue({
         type: 'info',
-        message: `Permission mode changed to ${name}. The running Codex turn had full access and can't be restricted mid-turn, so Craft stopped it, including any sub-agents. Send a message to continue in ${name} mode.`,
+        message: `Permission mode changed to ${name}. The running Codex turn had full access and can't be restricted mid-turn, so Muskeg Hub stopped it, including any sub-agents. Send a message to continue in ${name} mode.`,
       });
       active.stopped = true;
       // Closing the app-server ends the turn, its terminals, and every sub-agent thread; the thread
@@ -1306,7 +1306,7 @@ export class NativeCodexAgent extends BaseAgent {
     active.noticeMode = mode;
     active.events.enqueue({
       type: 'info',
-      message: `Permission mode changed to ${name}. Craft checks the rest of this Codex turn's actions under ${name}; Codex's sandbox switches to ${name} from your next message.`,
+      message: `Permission mode changed to ${name}. Muskeg Hub checks the rest of this Codex turn's actions under ${name}; Codex's sandbox switches to ${name} from your next message.`,
     });
   }
 
@@ -1757,7 +1757,7 @@ export class NativeCodexAgent extends BaseAgent {
       case 'applyPatchApproval':
         return { decision: 'denied' };
       default:
-        throw new Error(`Craft does not support ${method}.`);
+        throw new Error(`Muskeg Hub does not support ${method}.`);
     }
   }
 
@@ -1779,7 +1779,7 @@ export class NativeCodexAgent extends BaseAgent {
   private async runCraftTool(toolName: string, input: Record<string, unknown>, callId?: string): Promise<{ text: string; isError: boolean }> {
     const bare = toolName.startsWith('mcp__session__') ? toolName.slice('mcp__session__'.length) : toolName;
     const isSessionTool = SESSION_TOOL_NAMES.has(bare);
-    if (!isSessionTool && !toolName.startsWith('mcp__')) return { text: `Unknown Craft tool: ${toolName || '(none)'}`, isError: true };
+    if (!isSessionTool && !toolName.startsWith('mcp__')) return { text: `Unknown Muskeg Hub tool: ${toolName || '(none)'}`, isError: true };
 
     const intent = typeof input._intent === 'string' ? input._intent : undefined;
     const auth = await this.authorize(isSessionTool ? `mcp__session__${bare}` : toolName, input, { escalation: false });
@@ -1794,7 +1794,7 @@ export class NativeCodexAgent extends BaseAgent {
         return { text: result.content, isError: result.isError };
       }
       const pool = this.config.mcpPool;
-      if (!pool?.isProxyTool(toolName)) return { text: `Craft tool ${toolName} is not available. Its source may be off.`, isError: true };
+      if (!pool?.isProxyTool(toolName)) return { text: `Muskeg Hub tool ${toolName} is not available. Its source may be off.`, isError: true };
       const result = await pool.callTool(toolName, args, { intent });
       return { text: result.content, isError: result.isError };
     } catch (error) {
@@ -1901,7 +1901,7 @@ export class NativeCodexAgent extends BaseAgent {
         return { ok: true, input: check.modifiedInput && !options.escalation ? check.modifiedInput : input };
       }
       default:
-        return { ok: false, reason: 'Blocked by Craft permissions.' };
+        return { ok: false, reason: 'Blocked by Muskeg Hub permissions.' };
     }
   }
 

@@ -362,7 +362,7 @@ export async function processAttachment(
   // Craft reads attachments in its own process, outside any agent sandbox: never one of its
   // private files (credentials, settings, the Codex sign-in), whatever the permission mode (#20).
   if (isAgentReadOfProtectedPath(filePath, basePath)) {
-    return { type: 'error', message: `Attachment ${index + 1}: "${safeFilename}" is one of Craft's private files (settings or credentials) and cannot be attached.` };
+    return { type: 'error', message: `Attachment ${index + 1}: "${safeFilename}" is one of Muskeg Hub's private files (settings or credentials) and cannot be attached.` };
   }
 
   if (!existsSync(filePath)) {
