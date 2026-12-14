@@ -1,6 +1,8 @@
-appId: com.lukilabs.craft-agent
-productName: Craft Agents
-copyright: Copyright © 2026 Craft Docs Ltd.
+# Bundle ID. Also the Windows AppUserModelID: electron-builder's NSIS installer stamps it on the
+# shortcuts, and the main process should pass the same value to app.setAppUserModelId().
+appId: ca.pocotech.muskeg-hub
+productName: Muskeg Hub
+copyright: Copyright © 2026 Muskeg Hub contributors. Based on Craft Agents © Craft Docs Ltd.
 
 electronVersion: "39.2.7"
 
@@ -70,10 +72,24 @@ files:
 extraMetadata:
   main: dist/main.cjs
 
-# Auto-update: electron-updater fetches from this URL for update manifests (.yml files)
-publish:
-  provider: generic
-  url: https://thecraftagents.com/electron/latest
+# Deep links. `muskeghub` is the primary scheme; `craftagents` stays registered as a legacy
+# alias so existing links and OAuth redirects keep opening the app. electron-builder turns this
+# into CFBundleURLTypes (macOS), the NSIS protocol keys (Windows) and the .desktop MimeType (Linux).
+protocols:
+  - name: Muskeg Hub
+    schemes:
+      - muskeghub
+      - craftagents
+
+# Auto-update is OFF: no `publish` feed, so electron-builder writes no app-update.yml and the
+# app never contacts an update server (see src/main/auto-update.ts, UPDATES_ENABLED).
+# To re-enable once signed releases are published on GitHub:
+#   publish:
+#     provider: github
+#     owner: tunwinlat
+#     repo: muskeg-hub
+# and set UPDATES_ENABLED = true in src/main/auto-update.ts.
+publish: null
 
 # Disable ASAR to avoid decompression overhead and click delays
 asar: false
@@ -88,10 +104,11 @@ mac:
     # Required for macOS to list the app under Privacy & Security > Local Network
     # and prompt for permission. Without it the app is silently denied LAN access
     # and never appears in the privacy pane (craft-agents-oss#938).
-    NSLocalNetworkUsageDescription: "Craft Agents uses your local network to reach LAN addresses and devices you ask an agent to access, such as local servers or APIs."
-    # Crafty (spike) asks a browser for the address of the page you called it from. Under the
-    # hardened runtime this also needs the apple-events entitlement (build/entitlements.mac.plist).
-    NSAppleEventsUsageDescription: "Crafty reads the address of the page you're on when you call it from a browser."
+    NSLocalNetworkUsageDescription: "Muskeg Hub uses your local network to reach LAN addresses and devices you ask an agent to access, such as local servers or APIs."
+    # Crafty (spike; shown to users as "Muskie") asks a browser for the address of the page you
+    # called it from. Under the hardened runtime this also needs the apple-events entitlement
+    # (build/entitlements.mac.plist).
+    NSAppleEventsUsageDescription: "Muskie reads the address of the page you're on when you call it from a browser."
   # Apple Silicon only: release.yml dropped Intel builds. build-dmg.sh passes `--${ARCH}`, which
   # overrides this list, so `dist:mac:x64` still builds an Intel app by hand.
   target:
@@ -140,21 +157,21 @@ mac:
     - "!**/resources/bin/win32-*/**"
     - "!**/resources/bin/linux-*/**"
   # Use predictable naming for macOS packages (applies to zip; dmg uses its own config below)
-  artifactName: "Craft-Agents-${arch}.${ext}"
+  artifactName: "Muskeg-Hub-${arch}.${ext}"
   # Code signing & notarization (disabled by default for local builds)
   # To enable: set CSC_LINK, APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID
   # notarize:
   #   teamId: ${APPLE_TEAM_ID}
 
 dmg:
-  # Use predictable naming: Craft-Agents-arm64.dmg, Craft-Agents-x64.dmg
-  artifactName: "Craft-Agents-${arch}.dmg"
+  # Use predictable naming: Muskeg-Hub-arm64.dmg, Muskeg-Hub-x64.dmg
+  artifactName: "Muskeg-Hub-${arch}.dmg"
   # Custom background (multi-resolution TIFF with 1x+2x for retina support)
   background: resources/dmg-background.tiff
   # Use app icon as the mounted volume icon in Finder
   icon: resources/icon.icns
   iconSize: 80
-  title: "Craft Agents"
+  title: "Muskeg Hub"
   contents:
     - x: 130
       y: 200
@@ -172,8 +189,8 @@ win:
     - target: nsis
       arch:
         - x64
-  # Use predictable naming: Craft-Agents-x64.exe
-  artifactName: "Craft-Agents-${arch}.${ext}"
+  # Use predictable naming: Muskeg-Hub-x64.exe
+  artifactName: "Muskeg-Hub-${arch}.${ext}"
   files:
     # Exclude binaries for other platforms
     - "!**/resources/bin/darwin-*/**"
@@ -211,12 +228,22 @@ nsis:
 linux:
   icon: resources/icon.png
   category: Utility
-  maintainer: "Craft Docs Ltd. <support@craft.do>"
+  maintainer: "Muskeg Hub <noreply@pocotech.ca>"
+  # Binary name inside the package. desktopName in package.json (muskeg-hub.desktop) must match
+  # the .desktop file name so xdg protocol registration and Wayland app_id line up.
+  executableName: muskeg-hub
+  synopsis: Desktop client for AI agents and the sessions they run
+  desktop:
+    entry:
+      Name: Muskeg Hub
+      # Electron sets the X11 WM_CLASS class to app.getName() (app.setName('Muskeg Hub') in
+      # src/main/index.ts). Keep these in sync, or the dock/taskbar shows a second icon.
+      StartupWMClass: Muskeg Hub
   target:
     - target: AppImage
       arch:
         - x64
-  artifactName: "Craft-Agents-${arch}.${ext}"
+  artifactName: "Muskeg-Hub-${arch}.${ext}"
   extraResources:
     - from: node_modules/@anthropic-ai/claude-agent-sdk
       to: app/node_modules/@anthropic-ai/claude-agent-sdk
