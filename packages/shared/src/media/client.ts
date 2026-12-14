@@ -3,7 +3,8 @@ import {
   type MediaOutput, type MediaProgress, type MediaRequestBase, type MediaRole,
 } from './types.ts';
 import {
-  discardBody, isSameOrigin, MAX_REDIRECTS, MediaTooLargeError, readBodyCapped, readTextCapped, safeFetch, UnsafeUrlError,
+  discardBody, discardMediaOutput, isSameOrigin, MAX_REDIRECTS, MediaTooLargeError, readBodyCapped, readTextCapped, readTextPrefix, safeFetch,
+  UnsafeUrlError,
   writeBodyToTempFile, type HostResolver,
 } from './safe-fetch.ts';
 
@@ -32,6 +33,10 @@ export const MAX_IMAGE_BYTES = 50 * 1024 * 1024;
 export const MAX_VIDEO_BYTES = 512 * 1024 * 1024;
 /** JSON image responses carry base64 (4/3 of the bytes) plus a little JSON. */
 export const MAX_IMAGE_JSON_BYTES = Math.ceil(MAX_IMAGE_BYTES * 4 / 3) + 1024 * 1024;
+/** Caps on non-media bodies: job/status JSON, /models lists, and error text (only a prefix is read). */
+const MAX_STATUS_JSON_BYTES = 2 * 1024 * 1024;
+const MAX_MODEL_LIST_JSON_BYTES = 16 * 1024 * 1024;
+const MAX_ERROR_TEXT_BYTES = 64 * 1024;
 const IMAGE_DOWNLOAD_TIMEOUT_MS = 5 * 60_000;
 const VIDEO_DOWNLOAD_TIMEOUT_MS = 20 * 60_000;
 
@@ -151,10 +156,15 @@ function safeOrigin(url: string): string {
   try { return new URL(url).origin; } catch { return 'an invalid URL'; }
 }
 
+/** A JSON API response (job, status, model list), read with a byte cap before parsing. */
+async function readJson(res: Response, signal?: AbortSignal, maxBytes = MAX_STATUS_JSON_BYTES): Promise<unknown> {
+  return JSON.parse(await readTextCapped(res, maxBytes, signal));
+}
+
 async function describeError(res: Response): Promise<string> {
   let detail = '';
   try {
-    const text = await res.text();
+    const text = await readTextPrefix(res, MAX_ERROR_TEXT_BYTES);
     try {
       const json = object(JSON.parse(text));
       const err = json?.error;
@@ -403,9 +413,13 @@ function jobError(job: VideoJob, message: string, mayStillFinish: boolean, cause
   return new MediaJobError(text, job.id, mayStillFinish, cause === undefined ? undefined : { cause });
 }
 
-/** 408, 429 and 5xx, network errors, per-request timeouts and malformed bodies are worth retrying. */
+/**
+ * 408, 429 and 5xx, network errors, per-request timeouts and malformed bodies are worth retrying.
+ * A refused URL/redirect or an oversized body (#31) would only fail the same way again.
+ */
 function isTransient(err: unknown): boolean {
   if (err instanceof MediaHttpError) return err.status === 408 || err.status === 429 || err.status >= 500;
+  if (err instanceof UnsafeUrlError || err instanceof MediaTooLargeError) return false;
   return true;
 }
 
@@ -469,7 +483,10 @@ async function pollUntilDone<T>(job: VideoJob, o: PollSettings, check: () => Pro
 async function runVideoJob(job: VideoJob, cancel: (() => void) | undefined, cancelNote: string, run: () => Promise<MediaOutput>): Promise<MediaOutput> {
   try {
     const out = await run();
-    if (job.signal?.aborted) throw new MediaCancelledError();
+    if (job.signal?.aborted) {
+      discardMediaOutput(out); // a streamed video's .partial file must not outlive the cancelled job
+      throw new MediaCancelledError();
+    }
     return out;
   } catch (err) {
     if (job.signal?.aborted) {
@@ -514,7 +531,7 @@ export async function generateVideo(
       if (value !== undefined && value !== null) form.append(key, typeof value === 'string' ? value : JSON.stringify(value));
     }
     if (image) form.append('input_reference', new Blob([new Uint8Array(image.bytes)], { type: image.mimeType }), `reference.${image.mimeType.split('/')[1] ?? 'png'}`);
-    const job = object(await createJob(signal, async () => (await call(ep, path(ep, 'videoCreate'), { method: 'POST', body: form }, signal)).json()));
+    const job = object(await createJob(signal, async () => readJson(await call(ep, path(ep, 'videoCreate'), { method: 'POST', body: form }, signal), signal)));
     const id = typeof job?.id === 'string' ? job.id : undefined;
     if (!id) throw new Error(`The provider did not return a video job: ${JSON.stringify(job).slice(0, 300)}`);
     const ctx: VideoJob = { id, idLabel: 'video job ID', deadline, timeoutMs, signal, onProgress };
@@ -524,7 +541,7 @@ export async function generateVideo(
     onProgress?.(`Video job ${id} queued`);
     return runVideoJob(ctx, cancel, 'cancellation was requested at the provider', async () => {
       const content = await pollUntilDone<Response>(ctx, o, async () => {
-        const status = object(await (await call(ep, retrieveUrl, { method: 'GET' }, signal)).json());
+        const status = object(await readJson(await call(ep, retrieveUrl, { method: 'GET' }, signal), signal));
         const state = String(status?.status ?? '');
         if (state === 'completed') {
           // Fetched inside the check so a transient failure here is retried like a status check.
@@ -539,15 +556,15 @@ export async function generateVideo(
         await content.body?.cancel().catch(() => {});
         throw new MediaCancelledError();
       }
-      return mediaFromResponse(content, 'video', 'video/mp4', signal);
+      return mediaFromResponse(content, 'video', 'video/mp4', signal, ep.mediaDir);
     });
   }
 
   // Venice style: queue, then poll /video/retrieve until it returns the file (or a download URL).
-  const queued = object(await createJob(signal, async () => (await call(ep, path(ep, 'videoCreate'), {
+  const queued = object(await createJob(signal, async () => readJson(await call(ep, path(ep, 'videoCreate'), {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...body(model, req), ...(image && { image_url: dataUrl(image) }) }),
-  }, signal)).json()));
+  }, signal), signal)));
   if (queued?.needs_consent) {
     throw new Error(`This video model needs provider consent before use: ${JSON.stringify(queued.needs_consent).slice(0, 500)}`);
   }
@@ -567,7 +584,7 @@ export async function generateVideo(
         body: JSON.stringify({ model: model.id, queue_id: queueId }),
       }, signal);
       if (isBinary(res)) return { kind: 'done', value: { res } };
-      const status = object(await res.json());
+      const status = object(await readJson(res, signal));
       const state = String(status?.status ?? '').toUpperCase();
       if (state === 'COMPLETED') {
         if (downloadUrl) return { kind: 'done', value: { url: downloadUrl } };
@@ -596,7 +613,7 @@ export async function generateVideo(
       throw new MediaCancelledError();
     }
     return 'res' in done
-      ? mediaFromResponse(done.res, 'video', 'video/mp4', signal)
+      ? mediaFromResponse(done.res, 'video', 'video/mp4', signal, ep.mediaDir)
       : downloadMedia(ep, done.url, 'video', 'video/mp4', signal);
   });
 }
@@ -614,7 +631,7 @@ export async function discoverMediaModels(ep: MediaEndpoint, signal?: AbortSigna
   };
   const list = async (query: string) => {
     const res = await call(ep, `${ep.baseUrl.replace(/\/+$/, '')}/models${query}`, { method: 'GET' }, signal, 60_000);
-    const json = object(await res.json());
+    const json = object(await readJson(res, signal, MAX_MODEL_LIST_JSON_BYTES));
     return (Array.isArray(json?.data) ? json.data : []).map(object).filter((m): m is Json => !!m);
   };
   if (ep.api.style === 'venice') {

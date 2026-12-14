@@ -31,12 +31,13 @@ import { lookup as dnsLookup } from 'node:dns/promises';
 import http from 'node:http';
 import https from 'node:https';
 import { isIP, type LookupFunction } from 'node:net';
-import { existsSync } from 'node:fs';
+import { existsSync, unlinkSync } from 'node:fs';
 import { mkdir, open, unlink, type FileHandle } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
+import type { MediaOutput } from './types.ts';
 
 export const MAX_REDIRECTS = 5;
 
@@ -424,24 +425,52 @@ export async function readBodyCapped(res: Response, maxBytes: number, signal?: A
   return out;
 }
 
+/**
+ * The first `maxBytes` of a body as UTF-8 text (e.g. an error message); the rest is not read.
+ * Never throws for size; still refuses compressed bodies.
+ */
+export async function readTextPrefix(res: Response, maxBytes: number, signal?: AbortSignal): Promise<string> {
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  const enough = new Error('enough');
+  try {
+    await streamBody(res, Number.MAX_SAFE_INTEGER, signal, chunk => {
+      const take = chunk.subarray(0, maxBytes - total);
+      chunks.push(take);
+      total += take.byteLength;
+      if (total >= maxBytes) throw enough;
+    });
+  } catch (error) {
+    if (error !== enough) throw error;
+  }
+  return new TextDecoder().decode(Buffer.concat(chunks));
+}
+
 /** Read a body as UTF-8 text, capped (e.g. JSON with base64 images) — before any JSON.parse. */
 export async function readTextCapped(res: Response, maxBytes: number, signal?: AbortSignal): Promise<string> {
   return new TextDecoder().decode(await readBodyCapped(res, maxBytes, signal));
+}
+
+/** Remove the temp file of an output that will not be saved (e.g. the task was cancelled). Idempotent. */
+export function discardMediaOutput(output: MediaOutput | undefined): void {
+  if (!output?.filePath) return;
+  try { unlinkSync(output.filePath); } catch { /* already gone */ }
 }
 
 /** Name prefix of streamed outputs still being written (MediaStore ignores them). */
 export const PARTIAL_PREFIX = '.partial-';
 
 /**
- * Create the temp file for a streamed output. With `dir` (the session's media folder) it is
- * `<dir>/.partial-<random>`, so the final rename stays on one filesystem; `dir` is created only
- * when its parent (the session's data folder) still exists. Without `dir`, os.tmpdir() is used.
+ * Create the temp file for a streamed output. With `dir` (the session's `<session>/data/media`) it
+ * is `<dir>/.partial-<random>`, so the final rename stays on one filesystem; like MediaStore.save,
+ * `dir` is created only inside a session folder that still exists (never the folder chain of a
+ * deleted session). Without `dir`, os.tmpdir() is used.
  */
 async function createPartialFile(dir: string | undefined): Promise<{ filePath: string; file: FileHandle }> {
   let base = tmpdir();
   if (dir) {
-    if (!existsSync(dirname(dir))) throw new Error('The session folder no longer exists; the media was not saved.');
-    await mkdir(dir).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'EEXIST') throw error; });
+    if (!existsSync(dirname(dirname(dir)))) throw new Error('This session no longer exists; the result was not saved.');
+    await mkdir(dir, { recursive: true });
     base = dir;
   }
   const filePath = join(base, `${PARTIAL_PREFIX}${randomUUID()}`);

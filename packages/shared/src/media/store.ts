@@ -1,6 +1,7 @@
-import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { constants, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, extname, isAbsolute, join, resolve } from 'node:path';
 import { sniffMimeType } from './client.ts';
+import { discardMediaOutput, PARTIAL_PREFIX } from './safe-fetch.ts';
 import type { MediaAsset, MediaImageInput, MediaOutput } from './types.ts';
 
 const INDEX = 'index.json';
@@ -36,11 +37,20 @@ function moveInto(from: string, to: string): void {
   }
 }
 
-/** Remove the temp file of an output that will not be saved (e.g. the task was cancelled). */
-export function discardMediaOutput(output: MediaOutput | undefined): void {
-  if (output?.filePath) {
-    try { unlinkSync(output.filePath); } catch { /* already gone */ }
-  }
+export { discardMediaOutput } from './safe-fetch.ts';
+
+/** `.partial-*` files older than this are leftovers of a crashed job and are swept by `save`. */
+const STALE_PARTIAL_MS = 24 * 60 * 60_000;
+
+/** Best effort: remove abandoned `.partial-*` files (a live job's file is at most ~1 h old). */
+function sweepStalePartials(dir: string, now = Date.now()): void {
+  try {
+    for (const name of readdirSync(dir)) {
+      if (!name.startsWith(PARTIAL_PREFIX)) continue;
+      const file = join(dir, name);
+      try { if (now - statSync(file).mtimeMs > STALE_PARTIAL_MS) rmSync(file, { force: true }); } catch { /* raced */ }
+    }
+  } catch { /* unreadable dir: nothing to sweep */ }
 }
 
 /** Generated media for one session, kept in `<session>/data/media` with a small index. */
@@ -77,6 +87,7 @@ export class MediaStore {
       discardMediaOutput(output);
       throw error;
     }
+    sweepStalePartials(this.dir);
     const kind: MediaAsset['kind'] = output.mimeType.startsWith('video/') ? 'video' : 'image';
     const ext = EXTENSIONS[output.mimeType] ?? (kind === 'video' ? 'mp4' : 'png');
     const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '').replace('T', '-');
