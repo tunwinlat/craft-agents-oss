@@ -40,16 +40,16 @@ describe('checkUpgradeOrigin', () => {
 
   it('uses X-Forwarded-Host when a proxy rewrites Host', () => {
     const req = info({
-      origin: 'https://craft.burmese-wall.ts.net',
+      origin: 'https://craft.example.ts.net',
       host: '127.0.0.1:9100',
-      forwardedHost: 'craft.burmese-wall.ts.net',
+      forwardedHost: 'craft.example.ts.net',
       forwardedProto: 'https',
     })
     expect(checkUpgradeOrigin(req, [])).toEqual({ allowed: true, reason: 'same-origin' })
   })
 
   it('accepts a proxy that preserves Host and sends no forwarded headers', () => {
-    const req = info({ origin: 'https://craft.burmese-wall.ts.net', host: 'craft.burmese-wall.ts.net' })
+    const req = info({ origin: 'https://craft.example.ts.net', host: 'craft.example.ts.net' })
     expect(checkUpgradeOrigin(req, []).allowed).toBe(true)
   })
 
@@ -70,8 +70,8 @@ describe('checkUpgradeOrigin', () => {
   })
 
   it('rejects a sibling subdomain', () => {
-    const req = info({ origin: 'https://evil.burmese-wall.ts.net', host: '127.0.0.1:9100', forwardedHost: 'craft.burmese-wall.ts.net' })
-    expect(checkUpgradeOrigin(req, [])).toMatchObject({ allowed: false, reason: 'origin-mismatch', expectedHost: 'craft.burmese-wall.ts.net' })
+    const req = info({ origin: 'https://evil.example.ts.net', host: '127.0.0.1:9100', forwardedHost: 'craft.example.ts.net' })
+    expect(checkUpgradeOrigin(req, [])).toMatchObject({ allowed: false, reason: 'origin-mismatch', expectedHost: 'craft.example.ts.net' })
   })
 
   it('rejects another port on the same host', () => {
@@ -206,8 +206,8 @@ describe('WsRpcServer cookie-auth Origin enforcement', () => {
     const result = await attempt(url, {
       headers: {
         Cookie: GOOD_COOKIE,
-        Origin: 'https://craft.burmese-wall.ts.net',
-        'X-Forwarded-Host': 'craft.burmese-wall.ts.net',
+        Origin: 'https://craft.example.ts.net',
+        'X-Forwarded-Host': 'craft.example.ts.net',
         'X-Forwarded-Proto': 'https',
       },
     })
@@ -219,8 +219,8 @@ describe('WsRpcServer cookie-auth Origin enforcement', () => {
     const result = await attempt(url, {
       headers: {
         Cookie: GOOD_COOKIE,
-        Origin: 'https://evil.burmese-wall.ts.net',
-        'X-Forwarded-Host': 'craft.burmese-wall.ts.net',
+        Origin: 'https://evil.example.ts.net',
+        'X-Forwarded-Host': 'craft.example.ts.net',
       },
     })
     expect(result).toMatchObject({ connected: false, closeCode: 4003, error: { code: 'AUTH_FAILED' } })
@@ -255,7 +255,7 @@ describe('WsRpcServer cookie-auth Origin enforcement', () => {
     const { url, host } = await start()
     const foreign = await attempt(url, {
       token: 'wrong-token',
-      headers: { Cookie: GOOD_COOKIE, Origin: 'https://evil.burmese-wall.ts.net' },
+      headers: { Cookie: GOOD_COOKIE, Origin: 'https://evil.example.ts.net' },
     })
     expect(foreign).toMatchObject({ connected: false, closeCode: 4003, error: { code: 'AUTH_FAILED' } })
     const sameOrigin = await attempt(url, {

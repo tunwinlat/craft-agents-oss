@@ -101,7 +101,7 @@ describe('findProtectedRead: shell commands', () => {
   });
 
   it('catches `cat ~/.local/state/*/server/codex/*` for a config dir in ~/.local/state', () => {
-    const stateConfig = join(home, '.local', 'state', 'craft-agents-ws03', 'server');
+    const stateConfig = join(home, '.local', 'state', 'craft-agents-server', 'server');
     mkdirSync(join(stateConfig, 'codex'), { recursive: true });
     const protectedPaths = getProtectedReadPaths({ configDir: stateConfig, codexHome: join(stateConfig, 'codex') });
     expect(bash('cat ~/.local/state/*/server/codex/*', { protectedPaths })).toEqual({ reason: 'protected', path: join(stateConfig, 'codex') });

@@ -1,705 +1,503 @@
-<div align="center">
-  <a href="https://trendshift.io/repositories/20714" target="_blank"><img src="https://trendshift.io/api/badge/repositories/20714" alt="craft-ai-agents%2Fcraft-agents-oss | Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/></a>
-</div>
-
-# Craft Agents
+# craft-agents-oss: a fork of Craft Agents
 
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![Contributor Covenant](https://img.shields.io/badge/Contributor%20Covenant-2.1-4baaaa.svg)](CODE_OF_CONDUCT.md)
-[![Discord](https://img.shields.io/badge/Discord-Come%20join%20our%20server-5865F2?logo=discord&logoColor=white)](https://discord.gg/bwskSM82p)
 
-## How it Works (Video)
-To understand what Craft Agents does and how it works watch this video.
+This repository is a **community fork** of [Craft Agents](https://github.com/craft-ai-agents/craft-agents-oss), the open source agent desktop app, headless server, Web UI and CLI by Craft Docs Ltd. It tracks upstream and adds a native Codex provider, image and video generation, agent teams, private session lists and a set of security fixes.
 
-[![Demo Video](https://img.youtube.com/vi/xQouiAIilvU/hqdefault.jpg)](https://www.youtube.com/watch?v=xQouiAIilvU)
+This fork is **not affiliated with or endorsed by Craft Docs Ltd.** "Craft" and "Craft Agents" are trademarks of Craft Docs Ltd. (see [Trademark](#trademark)). For the official app, releases and support, use the [upstream project](https://github.com/craft-ai-agents/craft-agents-oss).
 
-[Click Here (or on the image above) to watch the video on YouTube →](https://www.youtube.com/watch?v=xQouiAIilvU)
+The current version is 0.16.3, the same version number as the upstream release it is based on.
 
+![A chat session with the session list on the left and the conversation and tool activity on the right](docs/images/chat-session.png)
 
-## Why Craft Agents was built
-Craft Agents is a tool we built so that we (at craft.do) can work effectively with agents. It enables intuitive multitasking, no-fluff connection to any API or Service, sharing sessions, and a more document (vs code) centric workflow - in a beautiful and fluid UI.
+## Contents
 
-It uses the Claude Agent SDK and the Pi SDK side by side—building on what we found great and improving areas where we've desired improvements.
+- [What's different from upstream](#whats-different-from-upstream)
+- [Getting started](#getting-started)
+  - [Desktop app (Electron)](#desktop-app-electron)
+  - [Headless server](#headless-server)
+  - [Web UI](#web-ui)
+  - [CLI](#cli)
+  - [Docker](#docker)
+- [Fork features](#fork-features)
+- [Core features](#core-features)
+- [Configuration](#configuration)
+- [Architecture](#architecture)
+- [Development](#development)
+- [Syncing with upstream](#syncing-with-upstream)
+- [Contributing](#contributing)
+- [Security](#security)
+- [License](#license)
 
-It's built with Agent Native software principles in mind, and is highly customisable out of the box. One of the first of its kind.
+## What's different from upstream
 
-Craft Agents is open source under the Apache 2.0 license - so you are free to remix, change anything. And that's actually possible. We ourselves are building Craft Agents with Craft Agents only - no code editors - so really, any customisation is just a prompt away.
+Each item below is a pull request merged into this fork's `main`. To list every change, run `git log --oneline --no-merges upstream/main..origin/main` after you [add the upstream remote](#syncing-with-upstream).
 
-We built Craft Agents because we wanted a better, more opinionated (and preferably non-CLI way) of working with the most powerful agents in the world. We'll continue to improve it, based on our experiences and intuition.
+| Change | Pull requests |
+|--------|---------------|
+| **Native Codex provider.** Runs OpenAI's Codex agent as a regular Craft session backend, with ChatGPT sign-in, a bundled Codex binary, sub-agents shown inside the session, steering and plan-usage display | [#3](https://github.com/tunwinlat/craft-agents-oss/pull/3), [#4](https://github.com/tunwinlat/craft-agents-oss/pull/4) |
+| **Codex permission modes.** Maps Explore, Ask to Edit, Guarded and Execute onto Codex sandbox profiles that deny reads of Craft's secrets | [#49](https://github.com/tunwinlat/craft-agents-oss/pull/49), [#53](https://github.com/tunwinlat/craft-agents-oss/pull/53), [#57](https://github.com/tunwinlat/craft-agents-oss/pull/57) |
+| **Pi SDK 1.9.0.** Upgrades the `@earendil-works/pi-*` dependencies | [#2](https://github.com/tunwinlat/craft-agents-oss/pull/2) |
+| **Image and video generation.** Generates media through any OpenAI-style or Venice-style media API, with a per-chat model picker and hardened downloads | [#5](https://github.com/tunwinlat/craft-agents-oss/pull/5), [#58](https://github.com/tunwinlat/craft-agents-oss/pull/58) |
+| **Automation runs and Private lists.** Gives automation sessions their own sidebar list and adds a PIN-protected Private list that the server enforces | [#6](https://github.com/tunwinlat/craft-agents-oss/pull/6), [#53](https://github.com/tunwinlat/craft-agents-oss/pull/53), [#55](https://github.com/tunwinlat/craft-agents-oss/pull/55) |
+| **Agent teams.** Adds team profiles with a lead and members. A chief session routes work to teams, and delegated sessions report back | [#7](https://github.com/tunwinlat/craft-agents-oss/pull/7), [#8](https://github.com/tunwinlat/craft-agents-oss/pull/8), [#44](https://github.com/tunwinlat/craft-agents-oss/pull/44), [#46](https://github.com/tunwinlat/craft-agents-oss/pull/46), [#47](https://github.com/tunwinlat/craft-agents-oss/pull/47), [#48](https://github.com/tunwinlat/craft-agents-oss/pull/48), [#55](https://github.com/tunwinlat/craft-agents-oss/pull/55) |
+| **Server token kept out of agent environments.** Server secrets are read once and removed from the environment. They can be loaded from files or systemd credentials, and Web UI cookies are signed with a derived key | [#45](https://github.com/tunwinlat/craft-agents-oss/pull/45) |
+| **Web UI hardening.** Adds a WebSocket Origin check, per-client login rate limiting behind trusted proxies, request body caps and same-origin WebSocket builds for HTTPS proxies | [#55](https://github.com/tunwinlat/craft-agents-oss/pull/55) |
+| **Smaller changes.** Sessions open at their latest message, Claude plan usage is shown from rate-limit events, the phone layout has a sidebar drawer, and headless validation fails closed on tool errors | [#3](https://github.com/tunwinlat/craft-agents-oss/pull/3), [#6](https://github.com/tunwinlat/craft-agents-oss/pull/6) |
 
-<img width="1578" height="894" alt="image" src="https://github.com/user-attachments/assets/3f1f2fe8-7cf6-4487-99ff-76f6c8c0a3fb" />
+## Getting started
 
-## Things that are hard to believe "just work"
+This fork has no prebuilt installers. You build it from source.
 
-**How do I connect to Linear, Gmail, Slack...?**
-Tell the agent "add Linear as a source." It finds public APIs and MCP servers, reads their docs, sets up credentials, and configures everything. No config files, no setup wizards.
+> **Upstream installers install upstream, not this fork.** The `thecraftagents.com` one-line installers (`scripts/install-app.sh`, `scripts/install-app.ps1`) and the official downloads install the upstream Craft Agents app.
 
-**I already have my MCP config JSON.**
-Paste it. The agent handles the rest.
+### Prerequisites
 
-**What about local MCPs?**
-Fully supported. Stdio-based MCP servers run as local subprocesses on your machine. Point it at an npx command, a Python script, or any local binary. It just works.
-
-**Can it handle custom APIs?**
-Yes. Paste an OpenAPI spec, some endpoint URLs, screenshots of docs, whatever you have. It figures it out and guides you through the rest.
-
-**APIs too? Not just MCPs?**
-Craft Agents connects to anything. We have it hooked up to a direct Postgres DB behind a jumpbox. Skills + Sources = magic.
-
-**How do I import my Claude Code skills and MCPs?**
-Tell the agent you want to import your skills from Claude Code. It handles the migration.
-
-**How do I create a new skill?**
-Describe what the skill should do, give it context. The agent takes care of the rest.
-
-**Do I need to restart after changes?**
-No. Everything is instant. Mention new skills or sources with `@`, even mid-conversation.
-
-**So I can just ask it anything?**
-Yes. That's the core idea behind agent-native software. You describe what you want, and it figures out how. That's a good use of tokens.
-
-
-## Installation
-
-### One-Line Install (Recommended)
-
-**macOS / Linux:**
-```bash
-curl -fsSL https://thecraftagents.com/install-app.sh | bash
-```
-
-**Windows (PowerShell):**
-```powershell
-irm https://thecraftagents.com/install-app.ps1 | iex
-```
-
-### Build from Source
+- [Bun](https://bun.sh/)
+- Node.js 18 or later. Some tooling needs it, and so does the WhatsApp messaging worker.
+- Git
+- macOS, Linux or Windows. On Linux, the Native Codex sandbox uses bubblewrap.
 
 ```bash
-git clone https://github.com/craft-ai-agents/craft-agents-oss.git
+git clone https://github.com/tunwinlat/craft-agents-oss.git
 cd craft-agents-oss
 bun install
-bun run electron:start
 ```
 
-## Features
-
-- **Multi-Session Inbox**: Desktop app with session management, status workflow, and flagging
-- **Claude Code Experience**: Streaming responses, tool visualization, real-time updates
-- **Multiple LLM Connections**: Add multiple AI providers and set per-workspace defaults
-- **Multi-Provider Support**: Run sessions with Google AI Studio, ChatGPT Plus, GitHub Copilot, or OpenAI API keys alongside Anthropic
-- **Craft MCP Integration**: Access to 32+ Craft document tools (blocks, collections, search, tasks)
-- **Sources**: Connect to MCP servers, REST APIs (Google, Slack, Microsoft), and local filesystems
-- **Permission Modes**: Three-level system (Explore, Ask to Edit, Auto) with customizable rules
-- **Background Tasks**: Run long-running operations with progress tracking
-- **Dynamic Status System**: Customizable session workflow states (Todo, In Progress, Done, etc.)
-- **Theme System**: Cascading themes at app and workspace levels
-- **Multi-File Diff**: VS Code-style window for viewing all file changes in a turn
-- **Skills**: Specialized agent instructions stored per-workspace
-- **File Attachments**: Drag-drop images, PDFs, Office documents with auto-conversion
-- **Automations**: Event-driven automation — create agent sessions on label changes, schedules, tool use, and more
-
-## Quick Start
-
-1. **Launch the app** after installation
-2. **Choose API Connection**: Use Anthropic (API key or Claude Max), Google AI Studio, ChatGPT Plus (Codex OAuth), or GitHub Copilot OAuth
-3. **Create a workspace**: Set up a workspace to organize your sessions
-4. **Connect sources** (optional): Add MCP servers, REST APIs, or local filesystems
-5. **Start chatting**: Create sessions and interact with Claude
-
-## Desktop App Features
-
-### Session Management
-
-- **Inbox/Archive**: Sessions organized by workflow status
-- **Flagging**: Mark important sessions for quick access
-- **Status Workflow**: Todo → In Progress → Needs Review → Done
-- **Session Naming**: AI-generated titles or manual naming
-- **Session Persistence**: Full conversation history saved to disk
-
-### Sources
-
-Connect external data sources to your workspace:
-
-| Type | Examples |
-|------|----------|
-| **MCP Servers** | Craft, Linear, GitHub, Notion, custom servers |
-| **REST APIs** | Google (Gmail, Calendar, Drive, YouTube, Search Console), Slack, Microsoft |
-| **Local Files** | Filesystem, Obsidian vaults, Git repos |
-
-### Permission Modes
-
-| Mode | Display | Behavior |
-|------|---------|----------|
-| `safe` | Explore | Read-only, blocks all write operations |
-| `ask` | Ask to Edit | Prompts for approval (default) |
-| `allow-all` | Auto | Auto-approves all commands |
-
-Use **SHIFT+TAB** to cycle through modes in the chat interface.
-
-### Keyboard Shortcuts
-
-| Shortcut | Action |
-|----------|--------|
-| `Cmd+N` | New chat |
-| `Cmd+1/2/3` | Focus sidebar/list/chat |
-| `Cmd+/` | Keyboard shortcuts dialog |
-| `SHIFT+TAB` | Cycle permission modes |
-| `Enter` | Send message |
-| `Shift+Enter` | New line |
-
-## Remote Server (Headless)
-
-Craft Agents can run as a headless server on a remote machine (e.g., a Linux VPS), with the desktop app connecting as a thin client. This lets you keep long-running sessions alive, access them from multiple machines, and run compute-heavy tasks on a powerful server.
-
-### Quick Start
-
-From the monorepo root:
+### Desktop app (Electron)
 
 ```bash
-# Generate a token and start the server
-CRAFT_SERVER_TOKEN=$(openssl rand -hex 32) bun run packages/server/src/index.ts
+bun run electron:start   # build everything and launch the app
+bun run electron:dev     # development mode with hot reload
 ```
 
-The server prints the connection details on startup:
+To build an installer, run `bun run electron:dist:mac`, `electron:dist:win` or `electron:dist:linux`. The output lands under `apps/electron/`.
 
-```
-CRAFT_SERVER_URL=ws://203.0.113.5:9100
-CRAFT_SERVER_TOKEN=<generated-token>
-```
+> **Auto-update points at upstream.** Packaged builds check for updates at launch and download them automatically. The feed is set by `publish.url` in [`apps/electron/electron-builder.yml`](apps/electron/electron-builder.yml) and points at upstream's release feed. A packaged build of this fork can therefore replace itself with an official upstream release that does not have this fork's changes. Point `publish.url` at your own feed before you distribute packaged builds. Builds you run with `electron:start` or `electron:dev` are not packaged and never check for updates.
 
-Copy these values and use them to connect the desktop app.
+On first launch:
 
-### Connecting the Desktop App
+1. Add an AI connection, for example Anthropic (API key or Claude subscription), ChatGPT Codex (native), Google AI Studio or GitHub Copilot.
+2. Create a workspace.
+3. Optionally connect sources (MCP servers, REST APIs or local folders).
+4. Start a session.
 
-Launch the Electron app in thin-client mode by passing the server URL and token:
+**Thin-client mode.** The desktop app can also connect to a [headless server](#headless-server) instead of running sessions locally. In this mode all session logic, tool calls and LLM calls run on the server:
 
 ```bash
-CRAFT_SERVER_URL=wss://203.0.113.5:9100 CRAFT_SERVER_TOKEN=<token> bun run electron:start
+CRAFT_SERVER_URL=wss://example.ts.net:9100 CRAFT_SERVER_TOKEN=<token> bun run electron:start
 ```
 
-In thin-client mode, the desktop app renders the UI but all session logic, tool execution, and LLM calls run on the remote server.
+![The Settings window with the settings categories in a sidebar](docs/images/settings.png)
 
-### Environment Variables
+### Headless server
 
-| Variable | Required | Default | Description |
-|----------|----------|---------|-------------|
-| `CRAFT_SERVER_TOKEN` | Yes¹ | — | Bearer token for client authentication |
-| `CRAFT_SERVER_TOKEN_FILE` | No | — | Read the token from this file instead (recommended, see below) |
-| `CRAFT_WEBUI_PASSWORD` | No | the token | Web UI login password; set one separate from the token. Also `CRAFT_WEBUI_PASSWORD_FILE` |
-| `CRAFT_WEBUI_SESSION_SECRET` | No | derived from the token | Key that signs Web UI session cookies. Also `CRAFT_WEBUI_SESSION_SECRET_FILE` |
-| `CRAFT_WEBUI_ALLOWED_ORIGINS` | No | — (own origin only) | Comma-separated origins (`https://host[:port]`) besides the Web UI's own that may open cookie-authenticated WebSocket connections. See [Web UI behind a reverse proxy](#web-ui-behind-a-reverse-proxy) |
-| `CRAFT_WEBUI_TRUSTED_PROXIES` | No | — (none) | Comma-separated reverse-proxy IPs or CIDR blocks whose `X-Forwarded-For` identifies the client for login rate limiting, e.g. `127.0.0.1` |
-| `CRAFT_RPC_HOST` | No | `127.0.0.1` | Bind address (`0.0.0.0` for remote access) |
-| `CRAFT_RPC_PORT` | No | `9100` | Bind port |
-| `CRAFT_RPC_TLS_CERT` | No | — | Path to PEM certificate file (enables `wss://`) |
-| `CRAFT_RPC_TLS_KEY` | No | — | Path to PEM private key file (required with cert) |
-| `CRAFT_RPC_TLS_CA` | No | — | Path to PEM CA chain file (optional, for client cert verification) |
-| `CRAFT_DEBUG` | No | `false` | Enable debug logging |
-
-¹ Or `CRAFT_SERVER_TOKEN_FILE`, or a systemd credential named `CRAFT_SERVER_TOKEN`.
-
-### Keeping the Token Away from Agents
-
-Agents run shell commands, so anything in their environment a prompt-injected page or file can make them print. The server reads `CRAFT_SERVER_TOKEN`, `CRAFT_WEBUI_PASSWORD` and `CRAFT_WEBUI_SESSION_SECRET` once at startup, removes them from its environment, and never passes them to agents, MCP servers or scripts. Web UI session cookies are signed with a key derived from the token (HKDF), never with the token itself.
-
-A variable the OS put in the server's environment still stays in that process's original environment block, so for a managed deployment supply the secrets from files instead:
-
-```ini
-# systemd: the token never enters the process environment
-[Service]
-LoadCredential=CRAFT_SERVER_TOKEN:/etc/craft-agents/server-token
-LoadCredential=CRAFT_WEBUI_PASSWORD:/etc/craft-agents/webui-password
-```
-
-or `CRAFT_SERVER_TOKEN_FILE=/run/secrets/craft-server-token` (Docker secrets and the like). Set a `CRAFT_WEBUI_PASSWORD` separate from the token so a leaked login password is not also the RPC bearer token.
-
-> **Upgrading from an earlier version:** agents could read `CRAFT_SERVER_TOKEN` (and `CRAFT_WEBUI_PASSWORD`) from their environment. Rotate both after upgrading (`bun run packages/server/src/index.ts --generate-token`). Existing Web UI sessions end on upgrade, because cookies are now signed with a derived key; sign in again.
-
-### TLS (Recommended for Remote Access)
-
-When exposing the server over the network, TLS encrypts the WebSocket connection (`wss://` instead of `ws://`).
-
-**Generate a self-signed certificate (development/testing):**
+The server runs sessions on a remote machine so they stay alive when no client is connected. The desktop app, the Web UI and the CLI all connect to it over a WebSocket.
 
 ```bash
-./scripts/generate-dev-cert.sh
-# Creates certs/cert.pem and certs/key.pem (valid 365 days)
+# Generate a strong token
+bun run packages/server/src/index.ts --generate-token
+
+# Start the server, listening on 127.0.0.1:9100 by default
+CRAFT_SERVER_TOKEN=<token> bun run server:start
 ```
 
-**Start the server with TLS:**
+On startup the server prints `CRAFT_SERVER_URL=ws://127.0.0.1:9100` and `CRAFT_SERVER_TOKEN=<token>`. Set `CRAFT_PRINT_SERVER_TOKEN=0` to stop it from printing the token, for example under a service manager that journals stdout.
+
+The server rejects weak tokens and refuses to start without one. It also refuses to bind to a non-localhost address without TLS, because the token would cross the network in cleartext. Enable TLS, or pass `--allow-insecure-bind` if you accept that risk on a trusted network.
+
+**TLS.** For development, create a self-signed certificate:
 
 ```bash
+./scripts/generate-dev-cert.sh   # writes certs/cert.pem and certs/key.pem
 CRAFT_SERVER_TOKEN=<token> \
 CRAFT_RPC_HOST=0.0.0.0 \
 CRAFT_RPC_TLS_CERT=certs/cert.pem \
 CRAFT_RPC_TLS_KEY=certs/key.pem \
-bun run packages/server/src/index.ts
+bun run server:start
 ```
 
-The server will print `CRAFT_SERVER_URL=wss://<your-public-ip>:9100`.
+In production, use a certificate from a trusted CA, or put the server behind a reverse proxy that terminates TLS. If you use a proxy, see [Web UI behind a reverse proxy](#web-ui-behind-a-reverse-proxy).
 
-**For production**, use certificates from a trusted CA (e.g., Let's Encrypt) or place the server behind a reverse proxy (nginx, Caddy) that terminates TLS.
+#### Keeping the token away from agents
 
-### Web UI Behind a Reverse Proxy
+Agents run shell commands, so anything in their environment can be printed by a prompt-injected page or file. The server reads `CRAFT_SERVER_TOKEN`, `CRAFT_WEBUI_PASSWORD` and `CRAFT_WEBUI_SESSION_SECRET` once at startup and removes them from its environment. It never passes them to agents, MCP servers or scripts. Web UI session cookies are signed with a key derived from the token (HKDF), never with the token itself.
 
-**WebSocket Origin check.** A WebSocket connection that authenticates with the Web UI session cookie (no bearer token) must come from the page that serves the Web UI. The server compares the `Origin` header's host and port with the browser-facing host: `X-Forwarded-Host` (first value), else `Forwarded: host=`, else `Host`. When `X-Forwarded-Proto` or a TLS socket tells it the scheme, the scheme must match too. A missing, `null` or different Origin (another subdomain, another port) is rejected with close code `4003`. This blocks cross-site WebSocket hijacking from other sites that share the cookie, such as sibling subdomains of the same domain or other ports on the same host. Bearer-token clients (desktop app, CLI) are not affected.
+A variable the OS put into the server's environment still remains in that process's original environment block. For a managed deployment, supply the secrets from files instead. Each secret can come from:
 
-A proxy that preserves `Host` or sets `X-Forwarded-Host` needs no configuration. If the Web UI is served from a different origin than its WebSocket endpoint, add that origin: for example, a build without `VITE_CRAFT_WEBUI_SAME_ORIGIN` behind an HTTPS proxy on port 443 that connects straight to `:9100`, a separate `CRAFT_WEBUI_WS_URL` host, or the Vite dev server:
+1. the variable itself, such as `CRAFT_SERVER_TOKEN`,
+2. a file named by `<NAME>_FILE`, such as `CRAFT_SERVER_TOKEN_FILE=/run/secrets/craft-server-token` (Docker secrets and similar), or
+3. a systemd credential with the same name:
+
+```ini
+[Service]
+LoadCredential=CRAFT_SERVER_TOKEN:/etc/craft-agents/server-token
+LoadCredential=CRAFT_WEBUI_PASSWORD:/etc/craft-agents/webui-password
+Environment=CRAFT_PRINT_SERVER_TOKEN=0
+```
+
+Set a `CRAFT_WEBUI_PASSWORD` that differs from the token, so a leaked login password is not also the RPC bearer token.
+
+> **Upgrading from a build before [#45](https://github.com/tunwinlat/craft-agents-oss/pull/45):** agents could read `CRAFT_SERVER_TOKEN` and `CRAFT_WEBUI_PASSWORD` from their environment. Rotate both after upgrading. Existing Web UI sessions end on upgrade, because cookies are now signed with a derived key, so you need to sign in again.
+
+### Web UI
+
+The server can serve a browser UI on its RPC port. `server:prod` builds the Pi subprocess and the Web UI, then starts the server with `CRAFT_WEBUI_DIR=apps/webui/dist`:
 
 ```bash
-CRAFT_WEBUI_ALLOWED_ORIGINS=https://craft.example.com,http://127.0.0.1:5175
+CRAFT_SERVER_TOKEN=<token> CRAFT_WEBUI_PASSWORD=<password> bun run server:prod
 ```
 
-Entries must be bare origins (`scheme://host[:port]`). Wildcards (`*`, `https://*.example.com`), paths and malformed values stop the server at startup with an `Invalid CRAFT_WEBUI_…` error; under systemd that becomes a restart loop, so check `journalctl -u <service>` after editing any `CRAFT_WEBUI_*` variable. Rejected connections are logged with the Origin and the expected host.
+Open the printed `CRAFT_WEBUI_URL` in a browser and sign in with `CRAFT_WEBUI_PASSWORD`. If no password is set, the login accepts the server token and the server logs a warning. To build the Web UI on its own, run `bun run webui:build`. For development with hot reload, run `bun run webui:dev`. See [`apps/webui/README.md`](apps/webui/README.md).
 
-**Login rate limiting.** `/api/auth` allows 5 attempts per client per minute and at most 30 failed password checks per minute across all clients. The client is the TCP peer address. Behind a reverse proxy every request arrives from the proxy, so list the proxy in `CRAFT_WEBUI_TRUSTED_PROXIES`. For a proxy on the same machine:
+![The Web UI sign-in page](docs/images/webui-login.png)
+
+#### Web UI behind a reverse proxy
+
+**Same-origin builds.** If one public HTTPS origin serves both the page and its WebSocket, for example `https://example.ts.net`, build the Web UI with the following command:
+
+```bash
+VITE_CRAFT_WEBUI_SAME_ORIGIN=true bun run webui:build
+```
+
+The browser then connects to the page's own host and port, using `wss` under HTTPS. The proxy must forward WebSocket upgrades. Without this setting, the browser uses the URL from `/api/config`, which you can set with `CRAFT_WEBUI_WS_URL`.
+
+**WebSocket Origin check.** A WebSocket that authenticates with the Web UI session cookie (no bearer token) must come from the page that serves the Web UI. The server compares the `Origin` header with the browser-facing host. That host is the first value of `X-Forwarded-Host`, otherwise `Forwarded: host=`, otherwise `Host`. If a scheme is known from `X-Forwarded-Proto` or the TLS socket, it must match too. A missing, `null` or different Origin is rejected with close code `4003`. This blocks cross-site WebSocket hijacking from sites that share the cookie, such as sibling subdomains or other ports on the same host. Bearer-token clients (desktop app, CLI) are not affected.
+
+A proxy that preserves `Host` or sets `X-Forwarded-Host` needs no extra configuration. If the page is served from a different origin than its WebSocket endpoint, list the page's origin. This applies, for example, to a separate-origin build, a separate `CRAFT_WEBUI_WS_URL` host, or the Vite dev server:
+
+```bash
+CRAFT_WEBUI_ALLOWED_ORIGINS=https://example.ts.net,http://127.0.0.1:5175
+```
+
+Entries must be bare origins (`scheme://host[:port]`). Wildcards, paths and malformed values stop the server at startup with an `Invalid CRAFT_WEBUI_…` error. Under systemd that becomes a restart loop, so check `journalctl -u <service>` after you edit any `CRAFT_WEBUI_*` variable.
+
+**Login rate limiting.** `/api/auth` allows 5 attempts per client per minute and at most 30 failed password checks per minute across all clients. The client is identified by the TCP peer address. Behind a reverse proxy every request arrives from the proxy, so list the proxy as trusted:
 
 ```bash
 CRAFT_WEBUI_TRUSTED_PROXIES=127.0.0.1
 ```
 
-`X-Forwarded-For` is honored only when the peer is in this list. The client is then the right-most `X-Forwarded-For` entry that is not itself a trusted proxy. `X-Real-IP` is never used. Entries are IPv4/IPv6 addresses (`::ffff:`-mapped addresses are unwrapped) or CIDR blocks (`10.0.0.0/8`). List only your proxies: every address in the list can choose its own rate-limit key, so very broad ranges (shorter than `/8` for IPv4 or `/32` for IPv6, including `/0`) log a warning at startup. Invalid entries stop the server at startup (a restart loop under systemd; check `journalctl -u <service>`). `/api/auth` accepts only `Content-Type: application/json` and answers anything else with `415` before counting the attempt. Request bodies on the Web UI's HTTP endpoints are capped at 64 KiB: a larger declared `Content-Length` or a chunked body that grows past the cap gets `413` without being buffered, and does not count as a login attempt. (Uploads go over the WebSocket, not these endpoints.)
+The server honors `X-Forwarded-For` only when the peer is in this list. The client is then the right-most `X-Forwarded-For` entry that is not itself a trusted proxy. `X-Real-IP` is never used.
+
+Entries are IPv4 or IPv6 addresses or CIDR blocks. List only your proxies. Ranges broader than `/8` for IPv4 or `/32` for IPv6 log a warning, and invalid entries stop the server at startup.
+
+Other limits on the auth and HTTP endpoints:
+
+- `/api/auth` accepts only `Content-Type: application/json`.
+- Request bodies on the Web UI's HTTP endpoints are capped at 64 KiB.
+- Uploads go over the WebSocket, not these endpoints.
+
+### CLI
+
+`craft-cli` is a terminal client for a running server. It is useful for scripting, CI and validating a server. The full reference is in [`docs/cli.md`](docs/cli.md).
+
+```bash
+bun run apps/cli/src/index.ts --help
+# or put it on your PATH
+cd apps/cli && bun link
+
+export CRAFT_SERVER_URL=ws://127.0.0.1:9100
+export CRAFT_SERVER_TOKEN=<token>
+craft-cli ping
+craft-cli sessions
+craft-cli send <session-id> "What files are in the current directory?"
+
+# Self-contained: start a temporary server, run one prompt, exit
+ANTHROPIC_API_KEY=... craft-cli run "Summarize the README"
+
+# Run the integration check (starts its own server if no --url is given)
+craft-cli --validate-server
+```
+
+For a server with a self-signed certificate, pass `--tls-ca /path/to/ca.pem` or set `CRAFT_TLS_CA`.
 
 ### Docker
 
-```bash
-docker run -d \
-  -p 9100:9100 \
-  -e CRAFT_SERVER_TOKEN=<token> \
-  -e CRAFT_RPC_HOST=0.0.0.0 \
-  -v craft-data:/root/.craft-agent \
-  craft-agents-server
-```
+[`Dockerfile.server`](Dockerfile.server) builds a server image that includes the Web UI. The image runs as a non-root user with `HOME=/home/craftagents`. It sets `CRAFT_RPC_HOST=0.0.0.0` and `CRAFT_WEBUI_DIR`.
 
-To enable TLS in Docker, mount your certificates and set the env vars:
+> **Known issue:** `Dockerfile.server` comes from upstream and copies package manifests for `packages/craft-agents-commands`, `packages/craft-cli`, `apps/marketing` and `apps/docs-site`. Those directories are not in the open source tree, so the build fails at those `COPY` steps until they are removed.
 
 ```bash
-docker run -d \
-  -p 9100:9100 \
-  -e CRAFT_SERVER_TOKEN=<token> \
-  -e CRAFT_RPC_HOST=0.0.0.0 \
+docker buildx build -f Dockerfile.server -t craft-agent-server .
+
+docker run -d -p 9100:9100 \
+  --user "$(id -u):$(id -g)" \
+  -e HOME=/home/craftagents \
+  -e CRAFT_SERVER_TOKEN_FILE=/run/secrets/craft-server-token \
   -e CRAFT_RPC_TLS_CERT=/certs/cert.pem \
   -e CRAFT_RPC_TLS_KEY=/certs/key.pem \
-  -v ./certs:/certs:ro \
-  -v craft-data:/root/.craft-agent \
-  craft-agents-server
+  -v /path/to/server-token:/run/secrets/craft-server-token:ro \
+  -v /path/to/certs:/certs:ro \
+  -v craft-data:/home/craftagents/.craft-agent \
+  craft-agent-server
 ```
 
-## CLI Client
+## Fork features
 
-A terminal client that connects to a running Craft Agent server over WebSocket (`ws://` or `wss://`). Use it for scripting, CI/CD pipelines, server validation, or when you prefer the command line.
+### Native Codex provider
 
-### Installation
+**ChatGPT Codex (native)** runs OpenAI's Codex agent with your ChatGPT plan as a full Craft session backend. Codex sub-agents appear inside the session the same way Claude subagents do. You can steer a running turn, and the composer shows the plan usage next to the permission mode.
 
-```bash
-# From the monorepo (requires Bun)
-bun run apps/cli/src/index.ts --help
+- **Sign in.** Add the connection in onboarding or in AI settings, then choose **Sign in with ChatGPT** to start a device-code sign-in. The credential lives in Craft's own Codex profile, `<config dir>/codex/auth.json`, not in your personal Codex configuration.
+- **Model.** **Codex (account default)** uses your account's default model.
+- **Bundled binary.** The Codex binary is bundled through the `@openai/codex` package for macOS, Linux and Windows on x64 and arm64. Server builds include the platform binary.
+- **Live sign-in changes.** Signing in or out applies to live sessions. A running turn stops with a notice, and the next message resumes the thread in a fresh Codex process.
 
-# Or add to your PATH
-alias craft-cli="bun run $(pwd)/apps/cli/src/index.ts"
+Craft's permission modes map onto Codex sandbox profiles:
+
+| Mode | Codex profile | Behavior |
+|------|---------------|----------|
+| Explore | `craft-explore` | Can read everything except protected paths. Writes only to the session's plans and data folders and a private temp folder. No network. The sandbox is the gate, so there are no per-command prompts |
+| Ask to Edit | `craft-workspace` | Can write to the working directory, plans, data and private temp folder, with network. Every command and patch goes to Craft's approval prompt |
+| Guarded | `craft-workspace` | Same sandbox as Ask to Edit. Commands go through Guarded's risk check instead of a prompt |
+| Execute | `:danger-full-access` | No sandbox. Commands can read anything, including Craft's own secrets |
+
+In every mode except Execute, Craft's credentials, the Codex profile, the Docker socket and user-runtime sockets are denied. Commands that need to write outside the working directory need Execute. Examples are global installs, `git init` or `git commit`, `sudo`, `docker` and `ssh-agent`.
+
+The design and the known limits are documented in [`packages/shared/src/agent/backend/codex/README.md`](packages/shared/src/agent/backend/codex/README.md).
+
+| Variable | Effect |
+|----------|--------|
+| `CRAFT_CODEX_DISABLE=1` | Turn Native Codex off |
+| `CRAFT_CODEX_HOME` | Absolute path to use as the Codex profile directory instead of `<config dir>/codex` |
+| `CRAFT_CODEX_BINARY` | Path to a different `codex` executable |
+| `CRAFT_CODEX_IDLE_MS` | Idle time before the Codex process shuts down (default 10 minutes) |
+
+### Image and video generation
+
+Agents can generate and edit images and generate videos through any provider that exposes an **OpenAI-style** API (`/images/generations`, `/images/edits`, `/videos`) or a **Venice-style** API.
+
+![The Media models dialog in Settings → AI, listing image, image-edit and video models for a connection](docs/images/media-generation.png)
+
+**Set it up.** Open **Settings → AI**, choose a connection's menu, then **Media models…**. In the dialog you can:
+
+- pick the API style,
+- override paths if needed,
+- discover or add models for the `image`, `image-edit`, `text-to-video` and `image-to-video` roles, and
+- mark the connection as the default media connection.
+
+**Use it.**
+
+- **Tools.** Agents get `list_media_models`, `generate_image`, `edit_image` and `generate_video`. `generate_video` does text-to-video or image-to-video.
+- **Composer picker.** When any connection has media models, the composer shows a picker for choosing the model per role in this chat, or **Automatic**. A model chosen here always wins over the one the agent requests.
+- **Ask prompt.** In Ask to Edit, every media call asks first, because it spends provider credits. The prompt shows the effective model, options and input image.
+- **Output.** Files are saved in the session's data folder under `media/`.
+
+**Safety.**
+
+- Downloads use https to public addresses only. The exception is the connection's own origin, which may use http and private addresses. Link-local and cloud metadata addresses are always blocked.
+- Each redirect is re-validated.
+- The API key is never sent to download URLs.
+- Sizes are capped at 50 MB for images and 512 MB for videos.
+- The saved file type comes from the file's magic bytes.
+- Input images must come from the session folder or the session's working directory.
+
+### Agent teams
+
+A team is one **lead** plus **members**. Each member is a profile with its own model, connection, thinking level, sources and skills.
+
+![The Agent Teams settings page with a team's lead and members](docs/images/agent-teams.png)
+
+**Configure teams.** Use **Settings → Agent Teams**, or write the files directly as `<workspace>/teams/<slug>/TEAM.md` plus `profiles/<id>.md`. Changes apply without a restart. The file format is documented in [`apps/electron/resources/docs/teams.md`](apps/electron/resources/docs/teams.md).
+
+**Chief sessions.** In a workspace with teams, a session with no team selected is a chief. The chief treats a fitting team as the default for any non-trivial work and hands it over with `assign_team` and a self-contained brief. The chief must say why if it does the work itself. Valid reasons are quick work, no fitting team, the user naming who should do it, or continuing work already under way.
+
+**Routing check.** Optionally, turn on **Settings → AI → Team routing**. Before each chief turn, the decision model then compares your message with your teams and adds an advisory reminder. Nothing is assigned automatically.
+
+**Delegation.** Leads use `delegate_to_member`, and `handover_to_team` passes work to another team. Each delegated session's final message is delivered back to the parent session, which wakes up to handle it. `check_delegations` shows progress and flags failed or stalled teams. A delegated session blocked on a permission prompt shows **Needs approval**.
+
+**Permissions.** An Ask to Edit session asks before it starts a team in a looser mode (Guarded or Execute). The delegation tools are blocked in Explore.
+
+### Automation runs and Private
+
+- **Automation runs.** Sessions started by automations appear in their own **Automation runs** sidebar list instead of under All Sessions.
+- **Private.** Private is a per-workspace sidebar list protected by a 6-digit PIN. Set it up in **Settings → Workspace → Private**. Move sessions in or out with **Move to Private** in the session menu. Private sessions are hidden from other lists, from search and from the agent's session listing.
+
+The server enforces the PIN:
+
+- Unlock is per window or browser tab and expires after 30 minutes of inactivity.
+- Unlock is held in memory only, so a server restart locks Private again.
+- Locked clients get redacted metadata.
+
+Private **hides** sessions. It does not encrypt them, and internal callers such as automations and messaging are not subject to the lock.
+
+## Core features
+
+These features come from upstream and work the same in this fork:
+
+- **Multi-session inbox** with workflow statuses, flags, labels and AI-generated titles.
+- **Sources.** Connect MCP servers (remote, or local over stdio), REST APIs (Google, Slack, Microsoft and others) and local folders. Ask the agent to "add Linear as a source" and it finds the API or MCP server, sets up credentials and configures it.
+- **Skills.** Reusable per-workspace agent instructions. Mention skills and sources with `@`, even mid-conversation.
+- **Permission modes.** Explore (read-only), Ask to Edit (prompts before edits), Guarded (autonomous, with actions the decision model flags as risky asking first) and Execute (no prompts). Press **Shift+Tab** to cycle modes. Rules are configured per workspace and per source; see [`apps/electron/resources/docs/permissions.md`](apps/electron/resources/docs/permissions.md).
+- **Automations.** Start agent sessions on label changes, status changes, tool use, session start or end, or a cron schedule. See [`apps/electron/resources/docs/automations.md`](apps/electron/resources/docs/automations.md).
+- **Messaging gateway** for Telegram, WhatsApp and Lark.
+- **Attachments, multi-file diffs, themes and deep links** (`craftagents://`).
+
+### LLM connections
+
+| Connection | Auth | Backend |
+|------------|------|---------|
+| Anthropic | API key or Claude subscription | Claude Agent SDK |
+| OpenRouter, Vercel AI Gateway, Ollama, custom Anthropic- or OpenAI-compatible endpoints | API key, or none for local models | Claude Agent SDK (custom base URL) |
+| ChatGPT Codex (native) | ChatGPT device sign-in | Native Codex app-server (this fork) |
+| ChatGPT Plus/Pro (Codex OAuth), OpenAI API key, Google AI Studio, GitHub Copilot | OAuth or API key | Pi SDK |
+
+## Configuration
+
+App state lives in `~/.craft-agent/` by default. Set `CRAFT_CONFIG_DIR` to use another directory, for example to run a second instance.
+
+```
+~/.craft-agent/
+├── config.json              # Workspaces, LLM connections
+├── credentials.enc          # Encrypted credentials (AES-256-GCM)
+├── preferences.json
+├── theme.json
+├── codex/                   # Native Codex profile (this fork)
+└── workspaces/{id}/
+    ├── config.json          # Workspace settings, including the Private PIN hash
+    ├── automations.json
+    ├── teams/               # Agent teams (this fork)
+    ├── sessions/
+    ├── sources/
+    ├── skills/
+    └── statuses/
 ```
 
-### Connection
+### Environment variables
 
-The CLI reads connection details from flags or environment variables:
+**Server**
 
-```bash
-# Via environment (set once)
-export CRAFT_SERVER_URL=ws://127.0.0.1:9100
-export CRAFT_SERVER_TOKEN=<your-token>
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CRAFT_SERVER_TOKEN` | required | Bearer token for clients. You can also supply it as `CRAFT_SERVER_TOKEN_FILE` or a systemd credential |
+| `CRAFT_PRINT_SERVER_TOKEN` | print | Set to `0` to stop printing the token at startup |
+| `CRAFT_RPC_HOST` | `127.0.0.1` | Bind address |
+| `CRAFT_RPC_PORT` | `9100` | Bind port, shared by the RPC WebSocket and the Web UI |
+| `CRAFT_RPC_TLS_CERT` / `CRAFT_RPC_TLS_KEY` | — | PEM certificate and key. Setting both enables `wss://` |
+| `CRAFT_RPC_TLS_CA` | — | PEM CA chain |
+| `CRAFT_CONFIG_DIR` | `~/.craft-agent` | App state directory |
+| `CRAFT_DEBUG` | off | Set to `1` or `true` for debug logging |
+| `CRAFT_HEALTH_PORT` | off | Port for an HTTP health endpoint |
+| `CRAFT_DISABLE_MESSAGING` | off | Set to `1` or `true` to skip messaging init, for example for a test server that shares a config dir with a live app |
 
-# Or via flags
-craft-cli --url ws://127.0.0.1:9100 --token <token> ping
-```
+**Web UI**
 
-For TLS connections (`wss://`), use `--tls-ca <path>` for self-signed certificates.
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CRAFT_WEBUI_DIR` | — | Built Web UI assets (`apps/webui/dist`). Setting it enables the Web UI |
+| `CRAFT_WEBUI_PASSWORD` | the token | Login password. You can also supply it as `CRAFT_WEBUI_PASSWORD_FILE` or a systemd credential |
+| `CRAFT_WEBUI_SESSION_SECRET` | derived from the token | Key for signing session cookies. You can also supply it as a `_FILE` or a systemd credential |
+| `CRAFT_WEBUI_SECURE_COOKIE` | automatic | `true` or `false` override for the cookie's `Secure` flag |
+| `CRAFT_WEBUI_WS_URL` | — | Browser-facing `ws://` or `wss://` URL returned by `/api/config` |
+| `CRAFT_WEBUI_ALLOWED_ORIGINS` | own origin only | Extra origins allowed to open cookie-authenticated WebSockets |
+| `CRAFT_WEBUI_TRUSTED_PROXIES` | none | Proxy IPs or CIDRs whose `X-Forwarded-For` identifies the client for rate limiting |
+| `VITE_CRAFT_WEBUI_SAME_ORIGIN` | unset | Build-time. Set to `true` when the page and WebSocket share one origin |
 
-### Commands
+**Clients**
 
-| Command | Description |
-|---------|-------------|
-| `ping` | Verify connectivity (clientId + latency) |
-| `health` | Check credential store health |
-| `versions` | Show server runtime versions |
-| `workspaces` | List workspaces |
-| `sessions` | List sessions in workspace |
-| `connections` | List LLM connections |
-| `sources` | List configured sources |
-| `session create` | Create a session (`--name`, `--mode`) |
-| `session messages <id>` | Print session message history |
-| `session delete <id>` | Delete a session |
-| `send <id> <message>` | Send message and stream AI response |
-| `cancel <id>` | Cancel in-progress processing |
-| `invoke <channel> [args]` | Raw RPC call with JSON args |
-| `listen <channel>` | Subscribe to push events (Ctrl+C to stop) |
-| `run <prompt>` | Self-contained: spawn server, run prompt, stream response, exit |
-| `--validate-server` | 21-step integration test (auto-spawns server if no `--url`) |
+| Variable | Description |
+|----------|-------------|
+| `CRAFT_SERVER_URL` / `CRAFT_SERVER_TOKEN` | Server to connect to, for the desktop app in thin-client mode and for the CLI |
+| `CRAFT_TLS_CA` | CA certificate the CLI uses for self-signed `wss://` servers |
+| `LLM_API_KEY`, `LLM_PROVIDER`, `LLM_MODEL`, `LLM_BASE_URL` | Defaults for `craft-cli run` |
 
-#### Run Command Flags
+The Native Codex variables are listed under [Native Codex provider](#native-codex-provider).
 
-| Flag | Default | Description |
-|------|---------|-------------|
-| `--workspace-dir <path>` | — | Register a workspace directory before running |
-| `--source <slug>` | — | Enable a source (repeatable) |
-| `--output-format <fmt>` | `text` | Output format: `text` or `stream-json` |
-| `--mode <mode>` | `allow-all` | Permission mode for the session |
-| `--no-cleanup` | `false` | Skip session deletion on exit |
-| `--server-entry <path>` | — | Custom server entry point |
-| `--provider <name>` | `anthropic` | LLM provider (`anthropic`, `openai`, `google`, `openrouter`, `groq`, `mistral`, `xai`, etc.) |
-| `--model <id>` | (provider default) | Model ID (e.g., `claude-sonnet-4-5-20250929`, `gpt-4o`, `gemini-2.0-flash`) |
-| `--api-key <key>` | — | API key (or `$LLM_API_KEY`, or provider-specific env var) |
-| `--base-url <url>` | — | Custom API endpoint for proxies or self-hosted models |
+### OAuth credentials
 
-The `run` command is fully self-contained — it spawns a headless server, creates a session, sends the prompt, streams the response, and exits. No separate server setup needed. An API key is resolved from `--api-key`, `$LLM_API_KEY`, or a provider-specific env var (e.g., `$ANTHROPIC_API_KEY`, `$OPENAI_API_KEY`).
+Slack and Microsoft OAuth client IDs are baked into builds from a `.env` file (see [`.env.example`](.env.example)). Google sources use your own OAuth client, configured in the source's `config.json` (`googleOAuthClientId`, `googleOAuthClientSecret`). A Microsoft source can bring its own app registration (`microsoftOAuthClientId`, `microsoftTenantId`).
 
-### Examples
-
-```bash
-# Quick connectivity check
-craft-cli ping
-
-# List sessions (human-readable)
-craft-cli sessions
-
-# Send a message and stream the AI response
-craft-cli send abc-123 "What files are in the current directory?"
-
-# Pipe input
-echo "Summarize this" | craft-cli send abc-123
-
-# JSON output for scripting
-craft-cli --json workspaces | jq '.[].name'
-
-# Self-contained run (spawns its own server)
-craft-cli run "Summarize the README"
-craft-cli run --workspace-dir ./my-project --source github "List open PRs"
-
-# Multi-provider support
-craft-cli run --provider openai --model gpt-4o "Summarize this repo"
-GOOGLE_API_KEY=... craft-cli run --provider google --model gemini-2.0-flash "Hello"
-craft-cli run --provider anthropic --base-url https://openrouter.ai/api/v1 --api-key $OR_KEY "Hello"
-
-# Validate the server (auto-spawns if no --url)
-craft-cli --validate-server
-craft-cli --validate-server --url ws://127.0.0.1:9100 --token <token>
-```
+These flows redirect through the upstream-hosted callback `https://thecraftagents.com/auth/callback`, so register that URI with the provider. For Google, create a **Web application** OAuth client; a Desktop-app client rejects the hosted callback with `redirect_uri_mismatch`. Step-by-step guides are in the upstream docs: [Google](https://thecraftagents.com/docs) and [Microsoft](https://thecraftagents.com/docs/source-guides/microsoft-oauth-setup).
 
 ## Architecture
 
 ```
-craft-agents-oss/
-├── apps/
-│   ├── cli/                   # Terminal client (CLI)
-│   ├── electron/              # Desktop GUI (primary)
-│   │   └── src/
-│   │       ├── main/          # Electron main process
-│   │       ├── preload/       # Context bridge
-│   │       ├── renderer/      # React UI (Vite + shadcn)
-│   │       └── transport/     # WebSocket RPC client
-│   ├── viewer/                # Web viewer for shared session transcripts
-│   └── webui/                 # Browser UI served by the headless server
-└── packages/
-    ├── core/                  # Shared types
-    ├── messaging-gateway/     # Telegram, WhatsApp and Lark messaging gateway
-    ├── messaging-whatsapp-worker/ # WhatsApp worker subprocess
-    ├── pi-agent-server/       # Pi agent subprocess (JSONL over stdio)
-    ├── server/                # Standalone headless server
-    ├── server-core/           # RPC transport, handlers, session management
-    ├── session-tools-core/    # Session-scoped tool implementations
-    ├── ui/                    # Shared React components
-    └── shared/                # Business logic
-        └── src/
-            ├── agent/         # Claude and Pi agent backends, permissions
-            ├── auth/          # OAuth, tokens
-            ├── config/        # Storage, preferences, themes
-            ├── credentials/   # AES-256-GCM encrypted storage
-            ├── sessions/      # Session persistence
-            ├── sources/       # MCP, API, local sources
-            └── statuses/      # Dynamic status system
+apps/
+├── cli/                        # Terminal client (craft-cli)
+├── electron/                   # Desktop app: main, preload, React renderer
+├── viewer/                     # Web viewer for shared session transcripts
+└── webui/                      # Browser UI served by the headless server
+packages/
+├── core/                       # Shared types
+├── messaging-gateway/          # Telegram, WhatsApp and Lark gateway
+├── messaging-whatsapp-worker/  # WhatsApp worker subprocess (Node)
+├── pi-agent-server/            # Pi agent subprocess (JSONL over stdio)
+├── server/                     # Standalone headless server entry point
+├── server-core/                # RPC transport, handlers, sessions, Web UI server, teams runtime
+├── session-mcp-server/         # Per-session MCP server for session tools
+├── session-tools-core/         # Session tools (media, teams, pages, ...)
+├── shared/                     # Agent backends (Claude, Pi, Native Codex), config, credentials, media, sources
+└── ui/                         # Shared React components
 ```
+
+Tech stack: Bun, Electron and React, shadcn/ui with Tailwind CSS v4, esbuild and Vite, the Claude Agent SDK, the Pi SDK and the OpenAI Codex app-server.
 
 ## Development
 
 ```bash
-# Hot reload development
-bun run electron:dev
+bun run electron:dev         # desktop app with hot reload
+bun run server:dev           # headless server with debug logging
+bun run server:dev:webui     # server plus a freshly built Web UI
+bun run webui:dev            # Web UI dev server (Vite, port 5175)
 
-# Build and run
-bun run electron:start
-
-# Type checking
 bun run typecheck:all
-
-# Debug logging (writes to ~/Library/Logs/@craft-agent/electron/)
-# Logs are automatically enabled in development
+bun run test
+bun run lint
+bun run validate:dev         # type checks, shared tests, document tool smoke tests
 ```
 
-### Environment Variables
+The desktop app writes logs to `~/Library/Logs/@craft-agent/electron/main.log` on macOS, `%APPDATA%\@craft-agent\electron\logs\main.log` on Windows and `~/.config/@craft-agent/electron/logs/main.log` on Linux. To launch a packaged build with verbose logging, pass `-- --debug`.
 
-OAuth integrations (Slack, Microsoft) require credentials baked into the build. Create a `.env` file:
+## Syncing with upstream
+
+This fork merges upstream regularly. To bring in upstream changes:
 
 ```bash
-MICROSOFT_OAUTH_CLIENT_ID=your-client-id
-SLACK_OAUTH_CLIENT_ID=your-slack-client-id
-SLACK_OAUTH_CLIENT_SECRET=your-slack-client-secret
+# One-time setup
+git remote add upstream https://github.com/craft-ai-agents/craft-agents-oss.git
+
+# Each sync
+git fetch upstream
+git switch -c sync/upstream-YYYY-MM-DD origin/main
+git merge upstream/main
+# Resolve conflicts. The areas most likely to conflict are the agent backends,
+# packages/shared/src/agent/core/pre-tool-use.ts, the session tool definitions,
+# the Web UI server and the i18n locale files.
+bun install
+bun run typecheck:all && bun run test
+git push origin sync/upstream-YYYY-MM-DD   # then open a pull request against main
 ```
 
-**Note:** Google OAuth credentials are NOT baked into the build. Users provide their own credentials via source configuration. See the [Google OAuth Setup](#google-oauth-setup-gmail-calendar-drive) section below.
+To see what the fork adds on top of upstream, run `git log --oneline --no-merges upstream/main..origin/main`. To see what upstream has that the fork doesn't have yet, run `git log --oneline origin/main..upstream/main`.
 
-**Microsoft without `MICROSOFT_OAUTH_CLIENT_ID`:** a Microsoft source can bring its own app registration instead. Register an app in the Microsoft Entra admin center with the redirect URIs `https://thecraftagents.com/auth/callback` and `http://localhost/callback` under **Mobile and desktop applications** (no client secret), then add its IDs to the source's `config.json`:
+## Contributing
 
-```json
-{
-  "api": {
-    "microsoftService": "outlook",
-    "microsoftOAuthClientId": "your-application-client-id",
-    "microsoftTenantId": "your-directory-tenant-id"
-  }
-}
-```
+Contributions are welcome. Before you open a pull request, read:
 
-`microsoftTenantId` is needed only for a single-tenant app. Full steps: [Microsoft App Setup](https://thecraftagents.com/docs/source-guides/microsoft-oauth-setup).
+- [CONTRIBUTING.md](CONTRIBUTING.md) for setup, branch naming and the pull request process.
+- [AGENTS.md](AGENTS.md) for repository conventions for coding agents and humans.
+- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+- [SECURITY.md](SECURITY.md) to report a vulnerability. Please don't open a public issue for one.
 
-### Google OAuth Setup (Gmail, Calendar, Drive, YouTube, Search Console)
+Changes that are not specific to this fork are best proposed upstream, so everyone benefits.
 
-Google integrations require you to create your own OAuth credentials. This is a one-time setup.
+## Security
 
-#### 1. Create a Google Cloud Project
+- **Secrets out of subprocesses.** Server secrets never reach agents, MCP servers or scripts. See [Keeping the token away from agents](#keeping-the-token-away-from-agents).
+- **Local MCP server environment.** Local (stdio) MCP servers start with sensitive variables filtered out, such as `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, AWS keys, `GITHUB_TOKEN`, `GH_TOKEN`, `OPENAI_API_KEY`, `GOOGLE_API_KEY`, `STRIPE_SECRET_KEY` and `NPM_TOKEN`. To pass a variable to one server, use the `env` field in that source's config.
+- **Codex sandbox.** Native Codex commands run under sandbox profiles that deny Craft's credentials, as described in [Native Codex provider](#native-codex-provider).
+- **Web UI protection.** The Web UI enforces the WebSocket Origin check and login rate limiting described in [Web UI behind a reverse proxy](#web-ui-behind-a-reverse-proxy).
 
-1. Go to [Google Cloud Console](https://console.cloud.google.com)
-2. Create a new project (or select an existing one)
-3. Note your Project ID
-
-#### 2. Enable Required APIs
-
-Go to **APIs & Services → Library** and enable the APIs you need:
-- **Gmail API** - for email integration
-- **Google Calendar API** - for calendar integration
-- **Google Drive API** - for file storage integration
-
-#### 3. Configure OAuth Consent Screen
-
-1. Go to **APIs & Services → OAuth consent screen**
-2. Select **External** user type (unless you have Google Workspace)
-3. Fill in required fields:
-   - App name: e.g., "My Craft Agent"
-   - User support email: your email
-   - Developer contact: your email
-4. Add scopes (optional - can leave default)
-5. Add yourself as a test user (required for External apps in testing mode)
-6. Complete the wizard
-
-#### 4. Create OAuth Credentials
-
-1. Go to **APIs & Services → Credentials**
-2. Click **Create Credentials → OAuth Client ID**
-3. Application type: **Web application** (not "Desktop app" — Craft Agent routes every OAuth flow through a hosted callback, which a Desktop-app client rejects with `redirect_uri_mismatch`)
-4. Name: e.g., "Craft Agent"
-5. Under **Authorized redirect URIs**, add: `https://thecraftagents.com/auth/callback`
-6. Click **Create**
-7. Note the **Client ID** and **Client Secret**
-
-#### 5. Configure in Craft Agent
-
-When setting up a Google source (Gmail, Calendar, Drive, YouTube, Search Console, etc.), add these fields to your source's `config.json`:
-
-```json
-{
-  "api": {
-    "googleService": "gmail",
-    "googleOAuthClientId": "your-client-id.apps.googleusercontent.com",
-    "googleOAuthClientSecret": "your-client-secret"
-  }
-}
-```
-
-Or simply tell the agent you want to connect Gmail/Calendar/Drive - it will guide you through entering your credentials.
-
-#### Security Notes
-
-- Your OAuth credentials are stored encrypted alongside other source credentials
-- Never commit credentials to version control
-- For production use, consider getting your OAuth consent screen verified by Google
-
-## Supported LLM Providers
-
-Craft Agents supports multiple ways to connect to LLM providers:
-
-### Direct Connections
-
-| Provider | Auth | Notes |
-|----------|------|-------|
-| **Anthropic** | API key or Claude Max/Pro OAuth | Direct Claude connection via the Claude Agent SDK |
-| **Google AI Studio** | API key | Gemini models with native Google Search grounding built in |
-| **ChatGPT Plus / Pro** | Codex OAuth | Sign in with your ChatGPT subscription — uses OpenAI's Codex models |
-| **GitHub Copilot** | OAuth (device code) | One-click authentication with your Copilot subscription |
-
-### Third-Party & Self-Hosted Providers
-
-Additional providers are supported through the **Claude / Anthropic API Key** connection by choosing a custom endpoint:
-
-| Provider | Endpoint | Notes |
-|----------|----------|-------|
-| **OpenRouter** | `https://openrouter.ai/api` | Access Claude, GPT, Llama, Gemini, and hundreds of other models through a single API key. Use `provider/model-name` format (e.g. `anthropic/claude-opus-4.7`). |
-| **Vercel AI Gateway** | `https://ai-gateway.vercel.sh` | Route requests through Vercel's AI Gateway with built-in observability and caching. |
-| **Ollama** | `http://localhost:11434` | Run open-source models locally. No API key required. |
-| **Custom** | Any URL | Any OpenAI-compatible or Anthropic-compatible endpoint. |
-
-### Architecture
-
-Craft Agents uses two agent backends:
-
-- **Claude** — powered by the [Claude Agent SDK](https://www.npmjs.com/package/@anthropic-ai/claude-agent-sdk), which natively supports custom base URLs and provider routing. Anthropic API key, Claude Max/Pro OAuth, and all third-party endpoints use this backend.
-- **Pi** — powered by the Pi SDK, which handles Google AI Studio, ChatGPT Plus (Codex OAuth), GitHub Copilot OAuth, and OpenAI API key connections. Pi connections route through their own provider infrastructure.
-
-## Configuration
-
-Configuration is stored at `~/.craft-agent/`:
-
-```
-~/.craft-agent/
-├── config.json              # Main config (workspaces, LLM connections)
-├── credentials.enc          # Encrypted credentials (AES-256-GCM)
-├── preferences.json         # User preferences
-├── theme.json               # App-level theme
-└── workspaces/
-    └── {id}/
-        ├── config.json      # Workspace settings
-        ├── theme.json       # Workspace theme override
-        ├── automations.json  # Event-driven automations
-        ├── sessions/        # Session data (JSONL)
-        ├── sources/         # Connected sources
-        ├── skills/          # Custom skills
-        └── statuses/        # Status configuration
-```
-
-### Automations
-
-Automations let you automate workflows by triggering actions when events happen — labels change, sessions start, tools run, or on a cron schedule.
-
-**Just ask the agent:**
-- "Set up a daily standup briefing every weekday at 9am"
-- "Notify me when a session is labelled urgent"
-- "Track permission mode changes and summarise them"
-- "Every Friday at 5pm, summarise this week's completed tasks"
-
-Or configure manually in `~/.craft-agent/workspaces/{id}/automations.json`:
-
-```json
-{
-  "version": 2,
-  "automations": {
-    "SchedulerTick": [
-      {
-        "cron": "0 9 * * 1-5",
-        "timezone": "America/New_York",
-        "labels": ["Scheduled"],
-        "actions": [
-          { "type": "prompt", "prompt": "Check @github for new issues assigned to me" }
-        ]
-      }
-    ],
-    "LabelAdd": [
-      {
-        "matcher": "^urgent$",
-        "actions": [
-          { "type": "prompt", "prompt": "An urgent label was added. Triage the session and summarise what needs attention." }
-        ]
-      }
-    ]
-  }
-}
-```
-
-**Prompt actions** create a new agent session with a prompt. They support `@mentions` for sources and skills, and environment variables like `$CRAFT_LABEL` and `$CRAFT_SESSION_ID` are expanded automatically.
-
-**Supported events:** `LabelAdd`, `LabelRemove`, `PermissionModeChange`, `FlagChange`, `SessionStatusChange`, `SchedulerTick`, `PreToolUse`, `PostToolUse`, `SessionStart`, `SessionEnd`, and more.
-
-See the [Automations documentation](https://thecraftagents.com/docs/automations/overview) for the full reference.
-
-## Advanced Features
-
-### Large Response Handling
-
-Tool responses exceeding ~60KB are automatically summarized using Claude Haiku with intent-aware context. The `_intent` field is injected into MCP tool schemas to preserve summarization focus.
-
-### Deep Linking
-
-External apps can navigate using `craftagents://` URLs:
-
-```
-craftagents://allSessions                      # All sessions view
-craftagents://allSessions/session/session123   # Specific session
-craftagents://settings                         # Settings
-craftagents://sources/source/github            # Source info
-craftagents://action/new-chat                  # Create new session
-```
-
-## Tech Stack
-
-| Layer | Technology |
-|-------|------------|
-| Runtime | [Bun](https://bun.sh/) |
-| AI | [@anthropic-ai/claude-agent-sdk](https://www.npmjs.com/package/@anthropic-ai/claude-agent-sdk) |
-| AI (Pi) | Pi SDK agent server |
-| Desktop | [Electron](https://www.electronjs.org/) + React |
-| UI | [shadcn/ui](https://ui.shadcn.com/) + Tailwind CSS v4 |
-| Build | esbuild (main) + Vite (renderer) |
-| Credentials | AES-256-GCM encrypted file storage |
-
-## Troubleshooting
-
-### Debug Mode
-
-To launch the packaged app with verbose logging enabled, use `-- --debug` (note the double dash separator):
-
-**macOS:**
-```bash
-/Applications/Craft\ Agents.app/Contents/MacOS/Craft\ Agents -- --debug
-```
-
-**Windows (PowerShell):**
-```powershell
-& "$env:LOCALAPPDATA\Programs\@craft-agentelectron\Craft Agents.exe" -- --debug
-```
-
-**Linux:**
-```bash
-./craft-agents -- --debug
-```
-
-Logs are written to:
-- **macOS:** `~/Library/Logs/@craft-agent/electron/main.log`
-- **Windows:** `%APPDATA%\@craft-agent\electron\logs\main.log`
-- **Linux:** `~/.config/@craft-agent/electron/logs/main.log`
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## License
 
-This project is licensed under the Apache License 2.0 - see the [LICENSE](LICENSE) file for details.
-
-### Third-Party Licenses
+This project is licensed under the [Apache License 2.0](LICENSE), and the [NOTICE](NOTICE) file applies. The original work is copyright Craft Docs Ltd. The fork's changes are released under the same license.
 
 This project uses the [Claude Agent SDK](https://www.npmjs.com/package/@anthropic-ai/claude-agent-sdk), which is subject to [Anthropic's Commercial Terms of Service](https://www.anthropic.com/legal/commercial-terms).
 
 ### Trademark
 
-"Craft" and "Craft Agents" are trademarks of Craft Docs Ltd. See [TRADEMARK.md](TRADEMARK.md) for usage guidelines.
-
-## Contributing
-
-We welcome contributions! Please see [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
-
-## Security
-
-### Local MCP Server Isolation
-
-When spawning local MCP servers (stdio transport), sensitive environment variables are filtered out to prevent credential leakage to subprocesses. Blocked variables include:
-
-- `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` (app auth)
-- `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`
-- `GITHUB_TOKEN`, `GH_TOKEN`, `OPENAI_API_KEY`, `GOOGLE_API_KEY`, `STRIPE_SECRET_KEY`, `NPM_TOKEN`
-
-To explicitly pass an env var to a specific MCP server, use the `env` field in the source config.
-
-To report security vulnerabilities, please see [SECURITY.md](SECURITY.md).
+"Craft" and "Craft Agents" are trademarks of Craft Docs Ltd. This fork is not the official Craft Agents and is not affiliated with or endorsed by Craft Docs Ltd. See [TRADEMARK.md](TRADEMARK.md) for the usage guidelines that apply to forks.
