@@ -56,6 +56,7 @@ export const LOCAL_ONLY_CHANNELS = new Set<string>([
 
   // shell — local OS shell (openFile/showInFolder guarded for remote)
   RPC_CHANNELS.shell.OPEN_URL,
+  RPC_CHANNELS.shell.OPEN_INTERNAL_DEEPLINK,
   RPC_CHANNELS.shell.OPEN_FILE,
   RPC_CHANNELS.shell.SHOW_IN_FOLDER,
 

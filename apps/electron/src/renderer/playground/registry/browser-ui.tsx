@@ -223,11 +223,11 @@ function BrowserAgentEmptyState({
 }) {
   const handlePromptSelect = useCallback(async (prompt: string) => {
     const deepLinkRoute = routes.action.newSession({ input: prompt, send: true })
-    const deepLinkUrl = `craftagents://${deepLinkRoute}`
+    const deepLinkUrl = `muskeghub://${deepLinkRoute}`
 
     try {
-      if (typeof window !== 'undefined' && window.electronAPI?.openUrl) {
-        await window.electronAPI.openUrl(deepLinkUrl)
+      if (typeof window !== 'undefined' && window.electronAPI?.openInternalDeepLink) {
+        await window.electronAPI.openInternalDeepLink(deepLinkUrl)
         return
       }
 

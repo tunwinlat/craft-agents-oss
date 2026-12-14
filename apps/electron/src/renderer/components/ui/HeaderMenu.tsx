@@ -34,11 +34,11 @@ export function HeaderMenu({ route, children, helpFeature }: HeaderMenuProps) {
   const { t } = useTranslation()
   const handleOpenInNewWindow = async () => {
     const separator = route.includes('?') ? '&' : '?'
-    const url = `craftagents://${route}${separator}window=focused`
+    const url = `muskeghub://${route}${separator}window=focused`
     try {
-      await window.electronAPI?.openUrl(url)
+      await window.electronAPI?.openInternalDeepLink(url)
     } catch (error) {
-      console.error('[HeaderMenu] openUrl failed:', error)
+      console.error('[HeaderMenu] openInternalDeepLink failed:', error)
     }
   }
 

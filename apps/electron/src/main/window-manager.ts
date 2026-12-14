@@ -148,8 +148,9 @@ export class WindowManager {
           this.eventSink ?? undefined,
           this.clientResolver ?? undefined,
           this.clientResolver?.(sourceWindow.webContents.id),
-          // A link clicked inside the app's own window: same trust as the app's openUrl.
-          { trusted: true },
+          // A link navigated inside the app window (e.g. an <a href> in rendered markdown):
+          // possibly agent-authored, so untrusted. App-built links use shell:openInternalDeepLink.
+          { trusted: false },
         )
         if (!result.success) {
           windowLog.warn(`[url-safety] Blocked ${context}: unsupported internal deep link url=${url} error=${result.error ?? 'unknown'}`)

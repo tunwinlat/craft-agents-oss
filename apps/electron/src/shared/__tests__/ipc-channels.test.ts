@@ -320,6 +320,7 @@ const EXPECTED_CHANNELS: string[] = [
   'settings:setupLlmConnection',
   'settings:testLlmConnectionSetup',
   'shell:openFile',
+  'shell:openInternalDeepLink',
   'shell:openUrl',
   'shell:showInFolder',
   'skills:changed',

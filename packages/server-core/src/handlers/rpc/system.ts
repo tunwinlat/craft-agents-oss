@@ -306,8 +306,9 @@ export function registerSystemCoreHandlers(server: RpcServer, deps: HandlerDeps)
             : { to: 'client' as const, clientId: ctx.clientId }
 
           deps.platform.logger.info('[OPEN_URL] Routing app deep link internally via deeplink:navigate')
-          // The app's own openUrl: trusted (links from outside arrive via the OS instead).
-          server.push(RPC_CHANNELS.deeplink.NAVIGATE, target, { ...deepLink.navigation, trusted: true })
+          // Generic openUrl also carries markdown and link-interceptor clicks (agent- or
+          // user-authored), so it is untrusted. App-built links use shell:openInternalDeepLink.
+          server.push(RPC_CHANNELS.deeplink.NAVIGATE, target, { ...deepLink.navigation, trusted: false })
           return
         }
 
