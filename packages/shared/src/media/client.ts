@@ -14,7 +14,6 @@ export interface MediaEndpoint {
 
 const REQUEST_TIMEOUT_MS = 5 * 60_000;
 const VIDEO_TIMEOUT_MS = 30 * 60_000;
-const VIDEO_POLL_MS = 5_000;
 const MAX_MEDIA_BYTES = 512 * 1024 * 1024;
 
 type Json = Record<string, unknown>;
@@ -60,7 +59,7 @@ async function call(ep: MediaEndpoint, url: string, init: RequestInit, signal?: 
   const headers = new Headers(init.headers);
   headers.set('Authorization', `Bearer ${ep.apiKey}`);
   const res = await (ep.fetchImpl ?? fetch)(url, { ...init, headers, signal: combined });
-  if (!res.ok) throw new Error(await describeError(res));
+  if (!res.ok) throw new MediaHttpError(res.status, await describeError(res), parseRetryAfter(res.headers.get('retry-after')));
   return res;
 }
 
@@ -153,20 +152,265 @@ export async function editImage(
   return imageFromResponse(ep, res, signal);
 }
 
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+// ---------------------------------------------------------------------------------------------
+// Download helpers. Interface contract with the #31 stream: these are thin versions of today's
+// behaviour; #31 replaces them (SSRF checks, size caps, streaming to disk, download timeout).
+// Keep the names and signatures. Treat MediaOutput as opaque.
+// ---------------------------------------------------------------------------------------------
+
+/** The media in a binary response body. */
+async function mediaFromResponse(res: Response, kind: 'image' | 'video', fallbackMime: string, signal?: AbortSignal): Promise<MediaOutput> {
+  const bytes = await readBytes(res);
+  return { bytes, mimeType: sniffMimeType(bytes, fallbackMime) };
+}
+
+/** Fetch a generated file from a provider URL (no auth header). */
+async function downloadMedia(ep: MediaEndpoint, url: string, kind: 'image' | 'video', fallbackMime: string, signal?: AbortSignal): Promise<MediaOutput> {
+  const download = await (ep.fetchImpl ?? fetch)(url, { signal: signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+  if (!download.ok) throw new Error(`Could not download the generated ${kind} (HTTP ${download.status}).`);
+  return mediaFromResponse(download, kind, fallbackMime, signal);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Video jobs: typed errors, polling with backoff and retries, cancellation (#29, #33).
+// ---------------------------------------------------------------------------------------------
+
+/** A non-2xx provider response. The message is the text `call()` has always thrown. */
+export class MediaHttpError extends Error {
+  override readonly name = 'MediaHttpError';
+  constructor(
+    readonly status: number,
+    message: string,
+    /** From `Retry-After` (delta-seconds or HTTP-date), unclamped; undefined when absent or unparsable. */
+    readonly retryAfterMs?: number,
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * The caller's signal aborted a media request. `name` is `'AbortError'`, so checks written for a
+ * DOM abort match it too. `jobId` is set when the provider had already accepted the job.
+ */
+export class MediaCancelledError extends Error {
+  override readonly name = 'AbortError';
+  constructor(message = 'Cancelled.', readonly jobId?: string) {
+    super(message);
+  }
+}
+
+/** A video job went wrong after the provider accepted it. The message always names the job/queue ID. */
+export class MediaJobError extends Error {
+  override readonly name = 'MediaJobError';
+  constructor(
+    message: string,
+    readonly jobId: string,
+    /** True when the job may still finish at the provider (poll failures, timeout, download failure). */
+    readonly mayStillFinish: boolean,
+    options?: { cause?: unknown },
+  ) {
+    super(message, options);
+  }
+}
+
+/** `Retry-After` in ms: delta-seconds or an HTTP-date. Undefined when absent or unparsable. */
+export function parseRetryAfter(value: string | null | undefined, now = Date.now()): number | undefined {
+  const raw = value?.trim();
+  if (!raw) return undefined;
+  if (/^\d+(\.\d+)?$/.test(raw)) return Math.round(Number(raw) * 1000);
+  // An HTTP-date always names the day/month; this also stops Date.parse reading "-5" as a year.
+  const date = /[a-z]/i.test(raw) ? Date.parse(raw) : NaN;
+  return Number.isNaN(date) ? undefined : Math.max(0, date - now);
+}
+
+/**
+ * Wait `ms`. Rejects with a `MediaCancelledError` at once when `signal` is or becomes aborted (and
+ * clears the timer); removes its abort listener when the timer fires, so poll loops don't pile them up.
+ */
+export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(resolve, ms);
-    signal?.addEventListener('abort', () => { clearTimeout(timer); reject(new Error('Cancelled.')); }, { once: true });
+    if (signal?.aborted) {
+      reject(new MediaCancelledError());
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new MediaCancelledError());
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
   });
+}
+
+/** Video polling timings. Every field is optional; tests inject `sleep` and `now`. */
+export interface VideoPollOptions {
+  /** Delay before the first status check, and where the backoff (re)starts. Default 3 s. */
+  initialPollMs?: number;
+  /** Longest delay between status checks. Default 20 s. */
+  maxPollMs?: number;
+  /** Growth of the delay after each pending status. Default 1.5. */
+  backoffFactor?: number;
+  /** Failed status checks in a row before the job is given up. Default 5. */
+  maxConsecutiveFailures?: number;
+  /** Longest wait after a failed status check that sent no `Retry-After`. Default 30 s. */
+  maxFailureDelayMs?: number;
+  /** `Retry-After` is clamped to this. Default 60 s. */
+  maxRetryAfterMs?: number;
+  /** Timeout of the best-effort provider cancel request. Default 10 s. */
+  cancelTimeoutMs?: number;
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  now?: () => number;
+}
+
+type PollSettings = Required<VideoPollOptions>;
+
+function pollSettings(options: VideoPollOptions): PollSettings {
+  return {
+    initialPollMs: 3_000,
+    maxPollMs: 20_000,
+    backoffFactor: 1.5,
+    maxConsecutiveFailures: 5,
+    maxFailureDelayMs: 30_000,
+    maxRetryAfterMs: 60_000,
+    cancelTimeoutMs: 10_000,
+    sleep,
+    now: Date.now,
+    ...Object.fromEntries(Object.entries(options).filter(([, v]) => v !== undefined)),
+  };
+}
+
+/** What one status check found. */
+type PollStep<T> =
+  | { kind: 'done'; value: T }
+  /** `delayMs`: a provider-informed delay before the next check; it restarts the backoff. */
+  | { kind: 'pending'; progress?: string; delayMs?: number }
+  | { kind: 'failed'; message: string };
+
+interface VideoJob {
+  /** OpenAI video ID or Venice queue ID. */
+  id: string;
+  /** "video job ID" / "queue ID", for messages. */
+  idLabel: string;
+  deadline: number;
+  timeoutMs: number;
+  signal?: AbortSignal;
+  onProgress?: MediaProgress;
+}
+
+const MAY_STILL_FINISH = 'the job may still finish at the provider, so it can be retrieved later with this ID';
+
+function jobError(job: VideoJob, message: string, mayStillFinish: boolean, cause?: unknown): MediaJobError {
+  const text = `${message.replace(/\.$/, '')} (${job.idLabel}: ${job.id}${mayStillFinish ? `; ${MAY_STILL_FINISH}` : ''}).`;
+  return new MediaJobError(text, job.id, mayStillFinish, cause === undefined ? undefined : { cause });
+}
+
+/** 408, 429 and 5xx, network errors, per-request timeouts and malformed bodies are worth retrying. */
+function isTransient(err: unknown): boolean {
+  if (err instanceof MediaHttpError) return err.status === 408 || err.status === 429 || err.status >= 500;
+  return true;
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/**
+ * Run `check` until it reports done or failed, or the deadline passes. Delays start at
+ * `initialPollMs` and grow by `backoffFactor` up to `maxPollMs`. A check that throws a transient
+ * error is retried after `Retry-After` (clamped) or an exponential delay; `maxConsecutiveFailures`
+ * in a row give up. Any other error, and the caller's abort, propagate at once.
+ */
+async function pollUntilDone<T>(job: VideoJob, o: PollSettings, check: () => Promise<PollStep<T>>): Promise<T> {
+  let interval = o.initialPollMs;
+  const nextBackoff = () => {
+    const current = interval;
+    interval = Math.min(o.maxPollMs, interval * o.backoffFactor);
+    return current;
+  };
+  let delay = nextBackoff();
+  let failures = 0;
+  while (o.now() < job.deadline) {
+    await o.sleep(Math.max(0, Math.min(delay, job.deadline - o.now())), job.signal);
+    if (job.signal?.aborted) throw new MediaCancelledError();
+    let step: PollStep<T>;
+    try {
+      step = await check();
+    } catch (err) {
+      if (job.signal?.aborted || !isTransient(err)) throw err;
+      failures++;
+      if (failures >= o.maxConsecutiveFailures) {
+        throw new Error(`Gave up after ${failures} failed status checks in a row: ${errorMessage(err)}`, { cause: err });
+      }
+      const retryAfter = err instanceof MediaHttpError ? err.retryAfterMs : undefined;
+      delay = retryAfter !== undefined
+        ? Math.min(retryAfter, o.maxRetryAfterMs)
+        : Math.min(o.maxFailureDelayMs, interval * 2 ** (failures - 1));
+      job.onProgress?.(`Status check for ${job.id} failed (${errorMessage(err).slice(0, 160)}); retrying in ${Math.ceil(delay / 1000)}s (${failures}/${o.maxConsecutiveFailures})`);
+      continue;
+    }
+    failures = 0;
+    if (step.kind === 'done') return step.value;
+    if (step.kind === 'failed') throw jobError(job, step.message, false);
+    if (step.progress) job.onProgress?.(step.progress);
+    if (step.delayMs !== undefined) {
+      delay = step.delayMs;
+      interval = o.initialPollMs;
+    } else {
+      delay = nextBackoff();
+    }
+  }
+  const limit = job.timeoutMs >= 60_000 ? `${Math.round(job.timeoutMs / 60_000)} min` : `${Math.round(job.timeoutMs / 1000)}s`;
+  throw new Error(`Video generation timed out after ${limit}.`);
+}
+
+/**
+ * Run the post-creation phase of a video job. Errors gain the job ID; on the caller's abort the
+ * provider job is cancelled (best effort, when `cancel` is given) and a `MediaCancelledError` thrown.
+ */
+async function runVideoJob(job: VideoJob, cancel: (() => void) | undefined, cancelNote: string, run: () => Promise<MediaOutput>): Promise<MediaOutput> {
+  try {
+    const out = await run();
+    if (job.signal?.aborted) throw new MediaCancelledError();
+    return out;
+  } catch (err) {
+    if (job.signal?.aborted) {
+      cancel?.();
+      throw new MediaCancelledError(`Video generation cancelled (${job.idLabel}: ${job.id}; ${cancelNote}).`, job.id);
+    }
+    if (err instanceof MediaJobError) throw err;
+    throw jobError(job, errorMessage(err), true, err);
+  }
+}
+
+/** Abort-aware wrapper for the job-creation request: no job ID exists yet. */
+async function createJob<T>(signal: AbortSignal | undefined, create: () => Promise<T>): Promise<T> {
+  if (signal?.aborted) throw new MediaCancelledError();
+  try {
+    return await create();
+  } catch (err) {
+    if (signal?.aborted) throw new MediaCancelledError();
+    throw err;
+  }
+}
+
+/** Expected time left from Venice's `average_execution_time` / `execution_duration` (ms). */
+function veniceRemainingMs(status: Json | undefined): number | undefined {
+  const avg = typeof status?.average_execution_time === 'number' ? status.average_execution_time : undefined;
+  const done = typeof status?.execution_duration === 'number' ? status.execution_duration : undefined;
+  return avg !== undefined && avg > 0 && done !== undefined ? avg - done : undefined;
 }
 
 export async function generateVideo(
   ep: MediaEndpoint, model: MediaModelDefinition, req: MediaRequestBase, image: MediaImageInput | undefined,
-  onProgress?: MediaProgress, signal?: AbortSignal, timeoutMs = VIDEO_TIMEOUT_MS,
+  onProgress?: MediaProgress, signal?: AbortSignal, timeoutMs = VIDEO_TIMEOUT_MS, options: VideoPollOptions = {},
 ): Promise<MediaOutput> {
-  const deadline = Date.now() + timeoutMs;
-  const started = Date.now();
-  const elapsed = () => `${Math.round((Date.now() - started) / 1000)}s`;
+  const o = pollSettings(options);
+  const started = o.now();
+  const deadline = started + timeoutMs;
+  const elapsed = () => `${Math.round((o.now() - started) / 1000)}s`;
 
   if (ep.api.style === 'openai') {
     const form = new FormData();
@@ -174,67 +418,91 @@ export async function generateVideo(
       if (value !== undefined && value !== null) form.append(key, typeof value === 'string' ? value : JSON.stringify(value));
     }
     if (image) form.append('input_reference', new Blob([new Uint8Array(image.bytes)], { type: image.mimeType }), `reference.${image.mimeType.split('/')[1] ?? 'png'}`);
-    const job = object(await (await call(ep, path(ep, 'videoCreate'), { method: 'POST', body: form }, signal)).json());
+    const job = object(await createJob(signal, async () => (await call(ep, path(ep, 'videoCreate'), { method: 'POST', body: form }, signal)).json()));
     const id = typeof job?.id === 'string' ? job.id : undefined;
     if (!id) throw new Error(`The provider did not return a video job: ${JSON.stringify(job).slice(0, 300)}`);
+    const ctx: VideoJob = { id, idLabel: 'video job ID', deadline, timeoutMs, signal, onProgress };
+    const retrieveUrl = path(ep, 'videoRetrieve', { id });
+    // Best effort, fire-and-forget: its own short timeout, never the aborted signal, errors swallowed.
+    const cancel = () => { void call(ep, retrieveUrl, { method: 'DELETE' }, undefined, o.cancelTimeoutMs).catch(() => {}); };
     onProgress?.(`Video job ${id} queued`);
-    while (Date.now() < deadline) {
-      await sleep(VIDEO_POLL_MS, signal);
-      const status = object(await (await call(ep, path(ep, 'videoRetrieve', { id }), { method: 'GET' }, signal)).json());
-      const state = String(status?.status ?? '');
-      if (state === 'completed') {
-        const res = await call(ep, `${path(ep, 'videoRetrieve', { id })}/content`, { method: 'GET' }, signal);
-        const bytes = await readBytes(res);
-        return { bytes, mimeType: sniffMimeType(bytes, 'video/mp4') };
+    return runVideoJob(ctx, cancel, 'cancellation was requested at the provider', async () => {
+      const content = await pollUntilDone<Response>(ctx, o, async () => {
+        const status = object(await (await call(ep, retrieveUrl, { method: 'GET' }, signal)).json());
+        const state = String(status?.status ?? '');
+        if (state === 'completed') {
+          // Fetched inside the check so a transient failure here is retried like a status check.
+          return { kind: 'done', value: await call(ep, `${retrieveUrl}/content`, { method: 'GET' }, signal) };
+        }
+        if (state === 'failed' || state === 'cancelled') {
+          return { kind: 'failed', message: `Video generation ${state}: ${JSON.stringify(status?.error ?? status).slice(0, 400)}` };
+        }
+        return { kind: 'pending', progress: `Generating video ${id} (${typeof status?.progress === 'number' ? `${status.progress}%, ` : ''}${elapsed()})` };
+      });
+      if (signal?.aborted) {
+        await content.body?.cancel().catch(() => {});
+        throw new MediaCancelledError();
       }
-      if (state === 'failed' || state === 'cancelled') {
-        throw new Error(`Video generation ${state}: ${JSON.stringify(status?.error ?? status).slice(0, 400)}`);
-      }
-      onProgress?.(`Generating video (${typeof status?.progress === 'number' ? `${status.progress}%, ` : ''}${elapsed()})`);
-    }
-    throw new Error('Video generation timed out.');
+      return mediaFromResponse(content, 'video', 'video/mp4', signal);
+    });
   }
 
   // Venice style: queue, then poll /video/retrieve until it returns the file (or a download URL).
-  const queued = object(await (await call(ep, path(ep, 'videoCreate'), {
+  const queued = object(await createJob(signal, async () => (await call(ep, path(ep, 'videoCreate'), {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...body(model, req), ...(image && { image_url: dataUrl(image) }) }),
-  }, signal)).json());
+  }, signal)).json()));
   if (queued?.needs_consent) {
     throw new Error(`This video model needs provider consent before use: ${JSON.stringify(queued.needs_consent).slice(0, 500)}`);
   }
   const queueId = typeof queued?.queue_id === 'string' ? queued.queue_id : undefined;
   if (!queueId) throw new Error(`The provider did not return a queue ID: ${JSON.stringify(queued).slice(0, 300)}`);
   const downloadUrl = typeof queued?.download_url === 'string' ? queued.download_url : undefined;
+  const ctx: VideoJob = { id: queueId, idLabel: 'Venice queue ID', deadline, timeoutMs, signal, onProgress };
   onProgress?.(`Video queued (${queueId})`);
 
-  while (Date.now() < deadline) {
-    await sleep(VIDEO_POLL_MS, signal);
-    const res = await call(ep, path(ep, 'videoRetrieve'), {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: model.id, queue_id: queueId }),
-    }, signal);
-    if (isBinary(res)) {
-      const bytes = await readBytes(res);
-      return { bytes, mimeType: sniffMimeType(bytes, 'video/mp4') };
+  type VeniceDone = { res: Response } | { url: string };
+  let completedWithoutFile = 0;
+  // Venice documents no cancel endpoint (/video/complete only deletes stored media), so none is sent.
+  return runVideoJob(ctx, undefined, 'Venice has no cancel endpoint, so the job may still finish and be billed', async () => {
+    const done = await pollUntilDone<VeniceDone>(ctx, o, async () => {
+      const res = await call(ep, path(ep, 'videoRetrieve'), {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: model.id, queue_id: queueId }),
+      }, signal);
+      if (isBinary(res)) return { kind: 'done', value: { res } };
+      const status = object(await res.json());
+      const state = String(status?.status ?? '').toUpperCase();
+      if (state === 'COMPLETED') {
+        if (downloadUrl) return { kind: 'done', value: { url: downloadUrl } };
+        // Completed, but no file in the body and no download URL: re-check once, then fail.
+        if (++completedWithoutFile >= 2) {
+          return { kind: 'failed', message: 'Venice reported the video COMPLETED but returned neither the file nor a download URL' };
+        }
+        return { kind: 'pending', progress: `Video ${queueId} completed; fetching it (${elapsed()})`, delayMs: o.initialPollMs };
+      }
+      if (status?.error || state === 'FAILED') {
+        return { kind: 'failed', message: `Video generation failed: ${JSON.stringify(status?.error ?? status).slice(0, 500)}` };
+      }
+      const avg = typeof status?.average_execution_time === 'number' ? status.average_execution_time : undefined;
+      const ran = typeof status?.execution_duration === 'number' ? status.execution_duration : undefined;
+      const pct = avg && ran ? ` ~${Math.min(99, Math.round((ran / avg) * 100))}%` : '';
+      const remaining = veniceRemainingMs(status);
+      return {
+        kind: 'pending',
+        progress: `Generating video${pct} (${elapsed()})`,
+        // Aim the next check near the expected finish, within the normal bounds; once overdue, back off.
+        ...(remaining !== undefined && remaining > 0 && { delayMs: Math.min(o.maxPollMs, Math.max(o.initialPollMs, remaining)) }),
+      };
+    });
+    if (signal?.aborted) {
+      if ('res' in done) await done.res.body?.cancel().catch(() => {});
+      throw new MediaCancelledError();
     }
-    const status = object(await res.json());
-    const state = String(status?.status ?? '').toUpperCase();
-    if (state === 'COMPLETED' && downloadUrl) {
-      const download = await (ep.fetchImpl ?? fetch)(downloadUrl, { signal: signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
-      if (!download.ok) throw new Error(`Could not download the generated video (HTTP ${download.status}).`);
-      const bytes = await readBytes(download);
-      return { bytes, mimeType: sniffMimeType(bytes, 'video/mp4') };
-    }
-    if (status?.error || state === 'FAILED') {
-      throw new Error(`Video generation failed: ${JSON.stringify(status?.error ?? status).slice(0, 500)}`);
-    }
-    const avg = typeof status?.average_execution_time === 'number' ? status.average_execution_time : undefined;
-    const done = typeof status?.execution_duration === 'number' ? status.execution_duration : undefined;
-    const pct = avg && done ? ` ~${Math.min(99, Math.round((done / avg) * 100))}%` : '';
-    onProgress?.(`Generating video${pct} (${elapsed()})`);
-  }
-  throw new Error('Video generation timed out.');
+    return 'res' in done
+      ? mediaFromResponse(done.res, 'video', 'video/mp4', signal)
+      : downloadMedia(ep, done.url, 'video', 'video/mp4', signal);
+  });
 }
 
 /**
