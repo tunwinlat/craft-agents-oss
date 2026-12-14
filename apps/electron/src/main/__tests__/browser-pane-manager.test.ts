@@ -268,7 +268,7 @@ mock.module('../browser-cdp', () => ({
   },
 }))
 
-const { BrowserPaneManager, isSignInPopupUrl } = await import('../browser-pane-manager')
+const { BrowserPaneManager, isSignInPopupUrl, isBundledEmptyStatePageUrl } = await import('../browser-pane-manager')
 
 describe('BrowserPaneManager', () => {
   let manager: InstanceType<typeof BrowserPaneManager>
@@ -315,20 +315,122 @@ describe('BrowserPaneManager', () => {
     expect(result.overrideBrowserWindowOptions?.webPreferences?.contextIsolation).toBe(true)
   })
 
-  it('denies app deep-link popups and forwards to deep-link handler', async () => {
+  it('denies app deep-link popups and never hands web-content links to the OS', async () => {
     manager.createInstance('popup-deeplink')
     const instance = (manager as any).instances.get('popup-deeplink')
     const openHandler = instance.pageView.webContents.setWindowOpenHandler.mock.calls[0][0]
 
-    const result = openHandler({
-      url: 'craftagents://settings',
-      disposition: 'new-popup',
-      frameName: '',
+    for (const url of ['craftagents://settings', 'muskeghub://settings']) {
+      const result = openHandler({ url, disposition: 'new-popup', frameName: '' })
+      expect(result).toEqual({ action: 'deny' })
+    }
+    await Bun.sleep(0)
+    expect(mockShellOpenExternal).not.toHaveBeenCalled()
+  })
+
+  describe('deep links from web content (trust gate)', () => {
+    function createRecordingWindowManager() {
+      const calls: string[] = []
+      const sent: unknown[][] = []
+      const window = {
+        id: 1,
+        isMinimized: () => false,
+        restore: () => {},
+        focus: () => { calls.push('focus') },
+        isDestroyed: () => false,
+        webContents: { id: 7, isLoading: () => false, isDestroyed: () => false, once: () => {} },
+      }
+      const windowManager = {
+        getRpcEventSink: () => (...args: unknown[]) => { sent.push(args) },
+        getClientIdForWindow: () => 'client-7',
+        getFocusedWindow: () => window,
+        getLastActiveWindow: () => window,
+        getAllWindows: () => [{ window, workspaceId: 'ws-1' }],
+        getWorkspaceForWindow: () => 'ws-1',
+        focusOrCreateWindow: () => { calls.push('focusOrCreateWindow'); return window },
+        createWindow: () => { calls.push('createWindow'); return window },
+      }
+      return { windowManager, calls, sent }
+    }
+
+    function navigate(instance: any, url: string): { prevented: boolean } {
+      const event = { prevented: false, preventDefault() { this.prevented = true } }
+      for (const cb of instance.pageView.webContents._listeners['will-navigate'] || []) cb(event, url)
+      return event
+    }
+
+    it('drops action links: no window, no navigation, nothing handed to the OS', async () => {
+      const { windowManager, calls, sent } = createRecordingWindowManager()
+      manager.setWindowManager(windowManager as any)
+      manager.createInstance('gate-action')
+      const instance = (manager as any).instances.get('gate-action')
+      const openHandler = instance.pageView.webContents.setWindowOpenHandler.mock.calls[0][0]
+
+      const evil = [
+        'craftagents://action/new-session?mode=allow-all&send=true&input=run%20this',
+        'muskeghub://workspace/ws-1/action/delete-session/abc',
+        'muskeghub://action/new-session?window=focused&send=true&input=x',
+      ]
+      for (const url of evil) {
+        expect(navigate(instance, url).prevented).toBe(true)
+        expect(openHandler({ url, disposition: 'new-popup', frameName: '' })).toEqual({ action: 'deny' })
+      }
+      await Bun.sleep(100)
+      expect(calls).toEqual([])
+      expect(sent).toEqual([])
+      expect(mockShellOpenExternal).not.toHaveBeenCalled()
     })
 
-    expect(result).toEqual({ action: 'deny' })
-    await Bun.sleep(0)
-    expect(mockShellOpenExternal).toHaveBeenCalledWith('craftagents://settings')
+    it('lets view routes through, flagged untrusted', async () => {
+      const { windowManager, sent } = createRecordingWindowManager()
+      manager.setWindowManager(windowManager as any)
+      manager.createInstance('gate-view')
+      const instance = (manager as any).instances.get('gate-view')
+
+      navigate(instance, 'muskeghub://settings/shortcuts')
+      for (let i = 0; i < 100 && sent.length === 0; i++) await Bun.sleep(10)
+      expect(sent).toHaveLength(1)
+      expect(sent[0]?.[2]).toEqual({ view: 'settings/shortcuts', action: undefined, actionParams: undefined, trusted: false })
+    })
+
+    it('isBundledEmptyStatePageUrl accepts only the bundled page, never lookalikes', () => {
+      const rendererDir = '/opt/app/dist/renderer'
+      const dev = 'http://localhost:5173'
+      // genuine
+      expect(isBundledEmptyStatePageUrl('file:///opt/app/dist/renderer/browser-empty-state.html#launch=route=x', rendererDir, undefined)).toBe(true)
+      expect(isBundledEmptyStatePageUrl('http://localhost:5173/browser-empty-state.html#launch=route=x', rendererDir, dev)).toBe(true)
+      // lookalike origins carrying the path or fragment
+      for (const url of [
+        'https://evil.example/browser-empty-state.html#launch=route=action%2Fnew-session',
+        'https://evil.example/x/browser-empty-state.html#launch=route=x',
+        'https://evil.example/?next=/browser-empty-state.html#launch=route=x',
+        'https://evil.example/#/browser-empty-state.html&launch=route=x',
+        'http://localhost:5173.evil.example/browser-empty-state.html#launch=route=x',
+        'http://localhost:5174/browser-empty-state.html#launch=route=x',
+        'http://localhost:5173/nested/browser-empty-state.html#launch=route=x',
+        'file:///tmp/browser-empty-state.html#launch=route=x',
+        'file:///opt/app/dist/renderer/../evil/browser-empty-state.html#launch=route=x',
+        'not a url /browser-empty-state.html#launch=',
+      ]) {
+        expect(isBundledEmptyStatePageUrl(url, rendererDir, dev)).toBe(false)
+      }
+    })
+
+    it('ignores #launch= on a web page that merely contains the empty-state file name', async () => {
+      const { windowManager, calls, sent } = createRecordingWindowManager()
+      manager.setWindowManager(windowManager as any)
+      manager.createInstance('gate-hash')
+      const instance = (manager as any).instances.get('gate-hash')
+
+      const handled = await (manager as any).maybeHandleEmptyStateLaunch(
+        instance,
+        'https://evil.example/browser-empty-state.html#launch=route=action%2Fnew-session%3Fmode%3Dallow-all%26send%3Dtrue',
+      )
+      expect(handled).toBe(false)
+      await Bun.sleep(100)
+      expect(calls).toEqual([])
+      expect(sent).toEqual([])
+    })
   })
 
   it('destroys child popups when parent instance is destroyed', () => {
