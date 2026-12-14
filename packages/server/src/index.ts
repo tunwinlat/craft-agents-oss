@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * @craft-agent/server — standalone headless Craft Agent server.
+ * @craft-agent/server — standalone headless Muskeg Hub server.
  *
  * Usage:
  *   CRAFT_SERVER_TOKEN=<secret> bun run packages/server/src/index.ts
@@ -28,6 +28,10 @@
  *                                identifies the client for login rate limiting (e.g. 127.0.0.1)
  *   CRAFT_MESSAGING_WA_WORKER  — absolute path to worker.cjs (default: packages/messaging-whatsapp-worker/dist/worker.cjs)
  *   CRAFT_MESSAGING_NODE_BIN   — Node binary used to spawn the WhatsApp worker (default: node)
+ *
+ * Every CRAFT_<X> variable may also be given as MUSKEG_<X> (CRAFT_<X> wins when both are set;
+ * see packages/shared/src/config/env-aliases.ts). The CRAFT_SERVER_URL= / CRAFT_SERVER_TOKEN= lines
+ * printed at startup are a machine-readable contract (CLI spawner, scripts) and keep their names.
  *
  * CRAFT_SERVER_TOKEN, CRAFT_WEBUI_PASSWORD and CRAFT_WEBUI_SESSION_SECRET are read once at startup
  * and removed from process.env, so agents, MCP servers and scripts started by the server never

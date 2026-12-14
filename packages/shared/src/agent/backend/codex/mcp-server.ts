@@ -104,7 +104,7 @@ export function prepareSocketDir(parents: string[] = defaultCraftMcpRuntimeDirs(
     }
   }
   const dir = mkdtempSync(join(tmpdir(), 'craft-mcp-'));
-  console.warn(`[codex] Craft MCP socket falls back to ${dir}: the config dir path is too long for a Unix socket.`);
+  console.warn(`[codex] Muskeg Hub MCP socket falls back to ${dir}: the config dir path is too long for a Unix socket.`);
   return { dir, socketPath: join(dir, 's'), fallback: true };
 }
 
@@ -273,8 +273,8 @@ export class CraftCodexMcpServer {
           return reply({
             protocolVersion: typeof params.protocolVersion === 'string' ? params.protocolVersion : '2025-06-18',
             capabilities: { tools: { listChanged: true } },
-            serverInfo: { name: 'craft', title: 'Craft Agents', version: '1.0.0' },
-            instructions: 'Craft session tools (session__*) and the user\'s connected sources (<source>__*).',
+            serverInfo: { name: 'craft', title: 'Muskeg Hub', version: '1.0.0' },
+            instructions: 'Muskeg Hub session tools (session__*) and the user\'s connected sources (<source>__*).',
           });
         case 'ping':
           return reply({});

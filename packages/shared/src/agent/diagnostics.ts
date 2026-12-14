@@ -137,7 +137,7 @@ function getProviderLabelFromType(providerType?: LlmProviderType, baseUrl?: stri
       case 'anthropic': return 'Anthropic';
       case 'codex': return 'Native Codex';
       case 'pi':
-      case 'pi_compat': return 'Craft Agents Backend';
+      case 'pi_compat': return 'Muskeg Hub Backend';
     }
   }
   // Fallback: derive from base URL or default

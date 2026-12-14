@@ -884,7 +884,7 @@ export function getNativeCodexConnectionError(
 ): string | undefined {
   if (!isValidProviderAuthCombination('codex', connection.authType)
     || connection.baseUrl !== undefined || connection.piAuthProvider !== undefined || connection.customEndpoint !== undefined) {
-    return 'Native Codex uses its host-managed ChatGPT sign-in; Craft credentials and custom endpoints are not supported.';
+    return 'Native Codex uses its host-managed ChatGPT sign-in; Muskeg Hub credentials and custom endpoints are not supported.';
   }
 }
 

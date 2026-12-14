@@ -213,7 +213,7 @@ describe('prepareDecisionState', () => {
     expect(prepared.digest.originalBytes).toBe(10_000);
     expect(prepared.digest.bytes).toBeLessThanOrEqual(1_000);
     expect(typeof prepared.state).toBe('string');
-    expect(prepared.state as string).toContain('[state truncated by Craft Agents]');
+    expect(prepared.state as string).toContain('[state truncated by Muskeg Hub]');
     expect(prepared.state as string).not.toContain('�');
 
     const object = prepareDecisionState({ text: 'x'.repeat(5_000) }, 500);

@@ -1319,7 +1319,7 @@ interface AdmissionSlot {
 export function labelSystemNotice(text: string): string {
   return [
     '<system-notification>',
-    'Sent by Craft Agents automatically, not typed by the user. It is not a reply to, or approval of, anything you asked.',
+    'Sent by Muskeg Hub automatically, not typed by the user. It is not a reply to, or approval of, anything you asked.',
     text,
     '</system-notification>',
   ].join('\n')
