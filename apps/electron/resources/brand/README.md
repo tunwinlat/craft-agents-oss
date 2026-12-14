@@ -19,6 +19,8 @@ The mark is built from a few flat shapes with no strokes and no gradients, so it
 | `muskeg-hub-mark-mono.svg` | Single-colour mark with no tile. It fills with `currentColor`, so it takes the surrounding text colour. Use it for monochrome, template and embossed uses. |
 | `muskeg-hub-logo.svg` | Mark plus the "Muskeg Hub" wordmark, for light backgrounds. |
 | `muskeg-hub-logo-dark.svg` | Mark plus wordmark, for dark backgrounds. |
+| `muskeg-hub-header.svg` | Wide banner for the README (`docs/images/muskeg-hub-header.png`). |
+| `muskeg-hub-dmg-background.svg` | macOS DMG installer window background. |
 
 When you inline more than one of these SVGs into the same HTML page, rename their `clipPath` ids (`mh-tile`, `mh-logo-tile`) so that they don't collide.
 

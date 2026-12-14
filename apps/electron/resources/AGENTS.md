@@ -32,12 +32,11 @@ These files are used by electron-builder or the app directly, not synced to user
 
 | File | Purpose |
 |------|---------|
-| `icon.*` | App icons (icns, ico, png, svg) |
-| `Assets.car` | macOS compiled asset catalog |
-| `dmg-background.*` | DMG installer background |
-| `craft-logos/` | Branding assets |
-| `source.png` | Default source icon |
-| `generate-icons.sh` | Icon generation script |
+| `brand/` | Muskeg Hub logo and icon SVG sources (see `brand/README.md`) |
+| `icon.*`, `icon.icon/` | App icons (icns, ico, png, svg) and the macOS 26 Liquid Glass icon source, generated from `brand/` |
+| `Assets.car` | macOS compiled asset catalog (optional; built on macOS 26 from `icon.icon/`, see `generate-icons.sh`) |
+| `dmg-background.*` | DMG installer background, generated from `brand/` |
+| `generate-icons.sh` | Regenerates every derived icon and image from `brand/` |
 
 ## Single Source of Truth
 
