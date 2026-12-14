@@ -28,7 +28,9 @@ import { createPathCache, resolvePhysical, type PathCache } from './physical-pat
 import { getPermissionModeDiagnostics, isReadOnlyBashCommandWithConfig, shouldAllowToolInMode } from '../mode-manager.ts';
 import { permissionsConfigCache, type PermissionsContext } from '../permissions-config.ts';
 import { evaluateApiEndpointPolicy } from '../source-policy.ts';
-import { describeFileOperation, runPreToolUseChecks, type PreToolUseCheckResult, type PreToolUseInput } from './pre-tool-use.ts';
+import {
+  describeFileOperation, describeMediaCall, mediaInputContextFor, runPreToolUseChecks, type PreToolUseCheckResult, type PreToolUseInput,
+} from './pre-tool-use.ts';
 
 /** `unchecked`: the check gave no usable answer, so the call asks rather than runs unjudged. */
 export type GuardedModeRisk = 'irreversible' | 'outside_workspace' | 'external' | 'unchecked';
@@ -110,7 +112,8 @@ function writeTarget(input: Record<string, unknown>, workingDirectory: string): 
 export function getGuardedModeCall(
   toolName: string,
   input: Record<string, unknown>,
-  ctx: Pick<PreToolUseInput, 'workspaceRootPath' | 'activeSourceSlugs' | 'plansFolderPath' | 'dataFolderPath' | 'workingDirectory' | 'fileOperation'>,
+  ctx: Pick<PreToolUseInput, 'workspaceRootPath' | 'activeSourceSlugs' | 'plansFolderPath' | 'dataFolderPath' | 'workingDirectory' | 'fileOperation'>
+    & { sessionId?: string },
 ): GuardedModeCall | null {
   const permissionsContext: PermissionsContext = { workspaceRootPath: ctx.workspaceRootPath, activeSourceSlugs: ctx.activeSourceSlugs };
   // Without a session working directory the agent runs in the workspace root.
@@ -141,6 +144,14 @@ export function getGuardedModeCall(
     if (!command.trim()) return null;
     if (isReadOnlyBashCommandWithConfig(command, permissionsConfigCache.getMergedConfig(permissionsContext))) return null;
     return { toolName, promptType: 'bash', description: `Execute: ${command}`, command, workingDirectory };
+  }
+
+  // Media tools spend provider credits and may upload a local image: if the check escalates,
+  // show what the Ask prompt shows (resolved image, effective model, options). Never a remember key.
+  const mediaTool = /^mcp__session__(generate_image|edit_image|generate_video)$/.exec(toolName)?.[1];
+  if (mediaTool) {
+    const media = describeMediaCall(mediaTool, input, mediaInputContextFor({ ...ctx, toolName, input }));
+    return { toolName, promptType: 'mcp_mutation', description: media.description, command: media.details, arguments: input, workingDirectory };
   }
 
   if (toolName.startsWith('mcp__') && !BOOKKEEPING_SESSION_TOOLS.has(toolName)) {

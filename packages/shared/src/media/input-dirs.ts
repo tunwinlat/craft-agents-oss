@@ -19,3 +19,10 @@ export function mediaInputAllowedDirs(workspaceRootPath: string, sessionId: stri
     ...(workingDirectory?.trim() ? [workingDirectory] : []),
   ];
 }
+
+/**
+ * What each entry of mediaInputAllowedDirs() is, by index: an "Always allow" for an image from the
+ * session folder must not cover an image from the working directory, and the reverse.
+ */
+export const MEDIA_INPUT_ROOT_CLASSES = ['session', 'workingDirectory'] as const;
+export type MediaInputRootClass = (typeof MEDIA_INPUT_ROOT_CLASSES)[number];

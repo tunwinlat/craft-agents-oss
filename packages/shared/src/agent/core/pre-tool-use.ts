@@ -55,9 +55,12 @@ import { rewriteBashWithRtk } from './rtk-rewrite.ts';
 import { currentProtectedReadPaths } from './current-protected-paths.ts';
 import { findProtectedRead, type ProtectedReadHit } from './protected-reads.ts';
 import { getSessionDataPath, getSessionPath } from '../../sessions/storage.ts';
-import { assertMediaOptionsAllowed, MediaStore, resolveMediaInputPath } from '../../media/store.ts';
+import { assertMediaOptionsAllowed, MediaStore, resolveMediaInputPathDetailed } from '../../media/store.ts';
 import { getSessionScopedToolCallbacks } from '../session-scoped-tool-callback-registry.ts';
-import { mediaInputAllowedDirs } from '../../media/input-dirs.ts';
+import { MEDIA_INPUT_ROOT_CLASSES, mediaInputAllowedDirs, type MediaInputRootClass } from '../../media/input-dirs.ts';
+import { resolveMediaConnection, sanitizeMediaSelection } from '../../media/service.ts';
+import type { MediaRole } from '../../media/types.ts';
+import type { SessionInfo } from '@craft-agent/session-tools-core';
 
 // ============================================================
 // TYPES
@@ -1118,35 +1121,63 @@ function wrapCommandForMacAdminPrompt(command: string): string {
 // Media tool prompts (#32)
 // ============================================================
 
+/** The model and connection a media call will use, as resolveMediaConnection decides it. */
+export interface ResolvedMediaModel {
+  connection: string;
+  model: string;
+  /** Chosen in the chat's media picker (it wins over the requested model). */
+  chosenInChat?: boolean;
+}
+
 /** What a media prompt needs to show the call as it will run (MediaStore.readImage, resolveMediaConnection). */
 export interface MediaInputContext {
   /** Session data folder: `last` comes from its `media/index.json`. */
   dataFolderPath: string;
-  /** Allowed folders (mediaInputAllowedDirs). */
+  /** Allowed folders, in mediaInputAllowedDirs() order (see MEDIA_INPUT_ROOT_CLASSES). */
   allowedDirs: readonly string[];
   /** Relative paths resolve against this (the working directory, else `<data>/media`). */
   baseDir?: string;
   /** The chat's media picker: a choice for the call's role is used instead of the requested model. */
   selection?: Partial<Record<string, { connection: string; model: string }>>;
+  /** The model the call will use, when it could be resolved (needs the live session). */
+  resolvedModel?: ResolvedMediaModel;
 }
 
+const MEDIA_TOOL_NAME = /^mcp__session__(generate_image|edit_image|generate_video)$/;
+
 /**
- * The media context for a pre-tool-use call, built from the same live session info that the tool's
- * execution reads (claude-context mediaContext()), falling back to the agent's config.
+ * The media context for a call, built from the same live session info that the tool's execution
+ * reads (claude-context mediaContext()): working directory, media picker and connection. The
+ * effective model is resolved with resolveMediaConnection, exactly as execution does, only when
+ * that live info is available; without it (or when resolution fails, in which case execution fails
+ * too and nothing is spent) the prompt falls back to the picker choice or the requested model.
  */
-function mediaInputContextFor(ctx: PreToolUseInput): MediaInputContext | undefined {
-  if (!/^mcp__session__(generate_image|edit_image|generate_video)$/.test(ctx.toolName)) return undefined;
-  let info: { workingDirectory?: string; mediaSelection?: MediaInputContext['selection'] } | null | undefined;
+export function mediaInputContextFor(
+  ctx: Pick<PreToolUseInput, 'toolName' | 'input' | 'workspaceRootPath' | 'workingDirectory'> & { sessionId?: string },
+): MediaInputContext | undefined {
+  const mediaTool = MEDIA_TOOL_NAME.exec(ctx.toolName)?.[1];
+  if (!mediaTool || !ctx.sessionId) return undefined;
+  let info: SessionInfo | null | undefined;
   try {
     info = getSessionScopedToolCallbacks(ctx.sessionId)?.getSessionInfoFn?.(ctx.sessionId);
   } catch { /* fall back to the config */ }
   const workingDirectory = info ? info.workingDirectory : ctx.workingDirectory;
   const dataFolderPath = getSessionDataPath(ctx.workspaceRootPath, ctx.sessionId);
+  const selection = info ? sanitizeMediaSelection(info.mediaSelection) : undefined;
+  let resolvedModel: ResolvedMediaModel | undefined;
+  if (info) {
+    try {
+      const role = mediaRole(mediaTool, ctx.input) as MediaRole;
+      const found = resolveMediaConnection(role, info.llmConnection, requestedModel(ctx.input), selection);
+      resolvedModel = { connection: found.connection.slug, model: found.model.id, ...(found.chosenInChat && { chosenInChat: true }) };
+    } catch { /* execution will fail the same way: fall back */ }
+  }
   return {
     dataFolderPath,
     allowedDirs: mediaInputAllowedDirs(ctx.workspaceRootPath, ctx.sessionId, workingDirectory),
     baseDir: workingDirectory || join(dataFolderPath, 'media'),
-    ...(info?.mediaSelection && { selection: info.mediaSelection }),
+    ...(selection && { selection }),
+    ...(resolvedModel && { resolvedModel }),
   };
 }
 
@@ -1171,7 +1202,8 @@ export function canonicalJson(value: unknown): string {
     if (seen.has(v)) return '[circular]';
     seen.add(v);
     if (Array.isArray(v)) return v.map(item => normalise(item) ?? null);
-    const out: Record<string, unknown> = {};
+    // No prototype: a `__proto__` key is kept as data, as JSON.stringify and object spread send it.
+    const out: Record<string, unknown> = Object.create(null);
     for (const key of Object.keys(v).sort()) {
       const item = normalise((v as Record<string, unknown>)[key]);
       if (item !== undefined) out[key] = item;
@@ -1199,67 +1231,97 @@ function mediaRole(mediaTool: string, input: Record<string, unknown>): string {
 }
 
 /**
- * The model the call will use, decided as resolveMediaConnection does: the chat's media picker
- * choice for the role wins over the requested model; otherwise the requested model, or the
- * automatic default (the session connection's first model for the role).
+ * The model the call will use and how to show it. With a resolved model (live session): its
+ * connection and id. Otherwise as resolveMediaConnection would start: the chat's media picker
+ * choice for the role wins over the requested model; else the requested model, or the default.
  */
-function effectiveMediaModel(mediaTool: string, input: Record<string, unknown>, selection: MediaInputContext['selection']): {
+function effectiveMediaModel(mediaTool: string, input: Record<string, unknown>, mediaInput: MediaInputContext | undefined): {
   scope: Record<string, unknown>; label: string;
 } {
   const requested = requestedModel(input);
-  const choice = selection?.[mediaRole(mediaTool, input)];
+  const resolved = mediaInput?.resolvedModel;
+  if (resolved) {
+    const ignored = resolved.chosenInChat && requested && requested !== resolved.model ? `; requested ${requested} ignored` : '';
+    const how = resolved.chosenInChat ? ` (picked in this chat${ignored})` : requested ? '' : ' (default for this session)';
+    return { scope: { connection: resolved.connection, model: resolved.model }, label: `${resolved.model} on ${resolved.connection}${how}` };
+  }
+  const choice = mediaInput?.selection?.[mediaRole(mediaTool, input)];
   if (choice && typeof choice.model === 'string' && choice.model && typeof choice.connection === 'string' && choice.connection) {
     const ignored = requested && requested !== choice.model ? `; requested ${requested} ignored` : '';
     return {
-      scope: { picker: { connection: choice.connection, model: choice.model } },
+      scope: { connection: choice.connection, model: choice.model },
       label: `${choice.model} on ${choice.connection} (picked in this chat${ignored})`,
     };
   }
   return { scope: { requested: requested ?? null }, label: requested ?? 'default' };
 }
 
-/**
- * "Always allow" key for a media call: the tool plus a SHA-256 of the effective model (the chat
- * picker's choice, else the requested model, else the default), the canonical options and
- * (generate_video) whether an image is animated. Any change of model or a cost-driving option
- * (`n`, `size`, `duration`, `resolution`, …) re-prompts; identical calls are auto-allowed.
- * The prompt text and the input image are not part of it: they do not change the price, and the
- * image is checked against the allowed folders on every call.
- */
-export function getMediaRememberKey(
-  mediaTool: string,
-  input: Record<string, unknown>,
-  selection?: MediaInputContext['selection'],
-): string {
-  const scope: Record<string, unknown> = {
-    model: effectiveMediaModel(mediaTool, input, selection).scope,
-    options: mediaOptions(input),
-  };
-  if (mediaTool === 'generate_video') scope.withImage = mediaRole(mediaTool, input) === 'image-to-video';
-  return `media:${mediaTool}:${createHash('sha256').update(canonicalJson(scope)).digest('hex')}`;
-}
-
-/** The input image as the tool will resolve it, for the prompt (never reads the file's content). */
-function describeMediaImage(raw: unknown, mediaInput: MediaInputContext | undefined): string {
+/** The input image as the tool will resolve it (never reads the file's content), and which allowed root holds it. */
+function resolveMediaImage(raw: unknown, mediaInput: MediaInputContext | undefined): { text: string; root: MediaInputRootClass | null } {
   const given = typeof raw === 'string' ? raw.trim() : '';
   const isLast = !given || given === 'last';
   let path = given;
   if (isLast) {
-    if (!mediaInput) return 'the most recent generated image';
+    if (!mediaInput) return { text: 'the most recent generated image', root: null };
     path = new MediaStore(mediaInput.dataFolderPath).lastImage()?.path ?? '';
-    if (!path) return 'the most recent generated image (none yet: will be rejected)';
+    if (!path) return { text: 'the most recent generated image (none yet: will be rejected)', root: null };
   }
-  if (!mediaInput) return displaySafe(path);
+  if (!mediaInput) return { text: displaySafe(path), root: null };
   try {
-    const real = resolveMediaInputPath(path, mediaInput);
-    return `${displaySafe(real)}${isLast ? ' (most recent generated image)' : ''}`;
+    const { path: real, rootIndex } = resolveMediaInputPathDetailed(path, mediaInput);
+    return {
+      text: `${displaySafe(real)}${isLast ? ' (most recent generated image)' : ''}`,
+      root: MEDIA_INPUT_ROOT_CLASSES[rootIndex] ?? null,
+    };
   } catch (error) {
     const reason = error instanceof Error ? error.message.split('. ')[0] : undefined;
-    return `${displaySafe(path)} (will be rejected: ${displaySafe(reason || 'invalid path')})`;
+    return { text: `${displaySafe(path)} (will be rejected: ${displaySafe(reason || 'invalid path')})`, root: null };
   }
 }
 
-/** The Ask prompt for a media call: what is sent where, with which model and options. */
+function usesInputImage(mediaTool: string, input: Record<string, unknown>): boolean {
+  const role = mediaRole(mediaTool, input);
+  return role === 'image-edit' || role === 'image-to-video';
+}
+
+function mediaRememberKey(
+  mediaTool: string,
+  input: Record<string, unknown>,
+  mediaInput: MediaInputContext | undefined,
+  imageRoot: MediaInputRootClass | null | undefined,
+): string {
+  const scope: Record<string, unknown> = {
+    model: effectiveMediaModel(mediaTool, input, mediaInput).scope,
+    options: mediaOptions(input),
+  };
+  if (usesInputImage(mediaTool, input)) {
+    scope.imageRoot = imageRoot ?? null;
+    // Without a context the root is unknown: key on the exact image instead (fail safe, stricter).
+    if (!mediaInput) scope.image = typeof input.image === 'string' ? input.image : null;
+  }
+  if (mediaTool === 'generate_video') scope.withImage = mediaRole(mediaTool, input) === 'image-to-video';
+  return `media:${mediaTool}:${createHash('sha256').update(canonicalJson(scope)).digest('hex')}`;
+}
+
+/**
+ * "Always allow" key for a media call: the tool plus a SHA-256 of
+ * - the effective model and connection (resolved as execution does; see effectiveMediaModel),
+ * - the canonical options,
+ * - for calls with an input image, which allowed root holds it (`session` or `workingDirectory`,
+ *   null when it will be rejected): approving an edit of a generated image never approves
+ *   uploading a file from the working directory, and the reverse. Without a MediaInputContext the
+ *   root can't be known, so the exact image argument is keyed instead,
+ * - for generate_video, whether an image is animated.
+ * Any change of model, connection or a cost-driving option (`n`, `size`, `duration`, …) re-prompts;
+ * identical calls are auto-allowed. The prompt text and the exact image path are not part of it:
+ * they do not change the price, and the image is checked against the allowed folders on every call.
+ */
+export function getMediaRememberKey(mediaTool: string, input: Record<string, unknown>, mediaInput?: MediaInputContext): string {
+  const imageRoot = usesInputImage(mediaTool, input) ? resolveMediaImage(input.image, mediaInput).root : null;
+  return mediaRememberKey(mediaTool, input, mediaInput, imageRoot);
+}
+
+/** The prompt for a media call (Ask, and Guarded escalations): what is sent where, with which model and options. */
 export function describeMediaCall(
   mediaTool: string,
   input: Record<string, unknown>,
@@ -1268,7 +1330,7 @@ export function describeMediaCall(
   const action = mediaTool === 'generate_image' ? 'Generate an image'
     : mediaTool === 'edit_image' ? 'Edit an image' : 'Generate a video';
   const prompt = typeof input.prompt === 'string' ? input.prompt : '';
-  const model = displaySafe(effectiveMediaModel(mediaTool, input, mediaInput?.selection).label);
+  const model = displaySafe(effectiveMediaModel(mediaTool, input, mediaInput).label);
   const rawOptions = mediaOptions(input);
   let options = displaySafe(canonicalJson(rawOptions));
   try {
@@ -1276,25 +1338,24 @@ export function describeMediaCall(
   } catch (error) {
     options += ` (will be rejected: ${displaySafe(error instanceof Error ? error.message.split('. ')[0] ?? '' : '')})`;
   }
-  const image = mediaRole(mediaTool, input) === 'image-edit' || mediaRole(mediaTool, input) === 'image-to-video'
-    ? describeMediaImage(input.image, mediaInput)
-    : undefined;
+  const image = usesInputImage(mediaTool, input) ? resolveMediaImage(input.image, mediaInput) : undefined;
 
   // One line (the prompt card's description does not wrap lines); the details keep longer values.
   const parts = [
     action,
-    ...(image ? [`image: ${truncate(image, 240)}`] : []),
+    ...(image ? [`image: ${truncate(image.text, 240)}`] : []),
     `model: ${truncate(model, 160)}`,
     `options: ${truncate(options, 240)}`,
   ];
   const description = `${parts.join(' · ')} — ${truncate(displaySafe(prompt), 160)}`;
+  // Every agent-supplied value is escaped, the prompt too, so nothing can add or fake a line.
   const details = [
-    ...(image ? [`Image: ${truncate(image, 1000)}`] : []),
+    ...(image ? [`Image: ${truncate(image.text, 1000)}`] : []),
     `Model: ${truncate(model, 300)}`,
     `Options: ${truncate(options, 2000)}`,
-    `Prompt: ${prompt.slice(0, 500)}`,
+    `Prompt: ${truncate(displaySafe(prompt), 500)}`,
   ].join('\n');
-  return { description, details, rememberKey: getMediaRememberKey(mediaTool, input, mediaInput?.selection) };
+  return { description, details, rememberKey: mediaRememberKey(mediaTool, input, mediaInput, image?.root) };
 }
 
 /**
@@ -1318,7 +1379,7 @@ export function shouldPromptInAskMode(
 ): PromptInfo | null {
 
   // --- Image/video generation: spends provider credits, so Ask mode asks first ---
-  const mediaTool = /^mcp__session__(generate_image|edit_image|generate_video)$/.exec(toolName)?.[1];
+  const mediaTool = MEDIA_TOOL_NAME.exec(toolName)?.[1];
   if (mediaTool) {
     const call = describeMediaCall(mediaTool, input, mediaInput);
     if (permissionManager.isCommandWhitelisted(call.rememberKey)) {

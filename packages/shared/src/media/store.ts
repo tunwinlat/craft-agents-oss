@@ -36,13 +36,30 @@ export interface MediaInputOptions {
 /** Option keys the media client sets itself: an agent must not override them (#32). */
 export const RESERVED_MEDIA_OPTION_KEYS: readonly string[] = ['model', 'prompt', 'image', 'image_url', 'input_reference'];
 
-/** Reject options that would override what the client sends itself (the model, prompt or input image). */
+/** Object keys that would reach a prototype rather than be sent as data. */
+const PROTOTYPE_KEYS: readonly string[] = ['__proto__', 'constructor', 'prototype'];
+
+function prototypeKeyPaths(value: unknown, path: string, depth = 0): string[] {
+  if (!value || typeof value !== 'object' || depth > 20) return [];
+  return Object.keys(value).flatMap(key => [
+    ...(PROTOTYPE_KEYS.includes(key) ? [path ? `${path}.${key}` : key] : []),
+    ...prototypeKeyPaths((value as Record<string, unknown>)[key], path ? `${path}.${key}` : key, depth + 1),
+  ]);
+}
+
+/**
+ * Reject options that would override what the client sends itself (the model, prompt or input
+ * image), and `__proto__` / `constructor` / `prototype` keys at any depth: they would be hashed
+ * differently from how they are sent.
+ */
 export function assertMediaOptionsAllowed(options: Record<string, unknown> | undefined): void {
   if (!options) return;
   const reserved = Object.keys(options).filter(key => RESERVED_MEDIA_OPTION_KEYS.includes(key.toLowerCase()));
   if (reserved.length) {
     throw new Error(`These options can't be set: ${reserved.join(', ')}. Pass the model, prompt and image as the tool's own arguments.`);
   }
+  const proto = prototypeKeyPaths(options, '');
+  if (proto.length) throw new Error(`These option keys aren't allowed: ${proto.join(', ')}.`);
 }
 
 /**
@@ -91,13 +108,17 @@ function tooBroadReason(realDir: string): string | undefined {
  * Resolve an input image path the way edit_image / generate_video read it, and the Ask prompt
  * shows it: reject network/device/drive-relative forms, expand `~/`, resolve a relative path
  * against `baseDir`, follow every symlink (native realpath), then require the real path to be
- * inside the real path of one of `allowedDirs`. Returns the real path; otherwise throws a message
- * the agent can act on (missing file, dangling symlink, outside the allowed folders and why).
+ * inside the real path of one of `allowedDirs`. Returns the real path and the index (in
+ * `allowedDirs`) of the first allowed folder that contains it; otherwise throws a message the
+ * agent can act on.
+ *
+ * A path that is not even lexically inside an allowed folder gets the same "outside" message
+ * whether or not it exists, so the tool can't be used to probe for files elsewhere.
  */
-export function resolveMediaInputPath(
+export function resolveMediaInputPathDetailed(
   raw: string,
   opts: { allowedDirs: readonly string[]; baseDir?: string; platform?: NodeJS.Platform },
-): string {
+): { path: string; rootIndex: number } {
   const platform = opts.platform ?? process.platform;
   const trimmed = raw.trim();
   if (!trimmed) throw new Error('No image path given.');
@@ -109,29 +130,46 @@ export function resolveMediaInputPath(
     rejectSpecialPathForms(opts.baseDir, platform);
     candidate = resolve(opts.baseDir, candidate);
   }
-  const real = realpathOrUndefined(candidate);
-  if (!real) throw new Error(`Image not found: ${candidate}`);
+  candidate = resolve(candidate);
 
-  const allowed: string[] = [];
+  const roots: Array<{ index: number; lexical: string; real: string }> = [];
   const excluded: string[] = [];
-  for (const dir of opts.allowedDirs) {
-    if (!dir?.trim() || !isAbsolute(dir)) continue;
-    try { rejectSpecialPathForms(dir, platform); } catch { continue; }
+  opts.allowedDirs.forEach((dir, index) => {
+    if (!dir?.trim() || !isAbsolute(dir)) return;
+    try { rejectSpecialPathForms(dir, platform); } catch { return; }
     const realDir = realpathOrUndefined(dir);
-    if (!realDir) continue;
+    if (!realDir) return;
     const broad = tooBroadReason(realDir);
     if (broad) excluded.push(`${dir} (${broad})`);
-    else allowed.push(realDir);
-  }
-  if (!allowed.some(dir => isWithin(dir, real))) {
+    else roots.push({ index, lexical: resolve(dir), real: realDir });
+  });
+  const outside = (resolvesTo?: string) => {
     const shown = opts.allowedDirs.filter(dir => dir?.trim() && !excluded.some(e => e.startsWith(`${dir} (`)));
-    throw new Error(
-      `Image is outside the folders media tools may read: ${candidate}${real !== candidate ? ` (resolves to ${real})` : ''}. `
+    return new Error(
+      `Image is outside the folders media tools may read: ${candidate}${resolvesTo && resolvesTo !== candidate ? ` (resolves to ${resolvesTo})` : ''}. `
       + `Use an image in this session's folder or working directory: ${shown.join(', ') || '(none)'}.`
       + (excluded.length ? ` Not used because they are too broad: ${excluded.join(', ')}.` : ''),
     );
+  };
+
+  const lexicallyInside = roots.some(root => isWithin(root.lexical, candidate) || isWithin(root.real, candidate));
+  const real = realpathOrUndefined(candidate);
+  if (!real) {
+    if (!lexicallyInside) throw outside();
+    throw new Error(`Image not found: ${candidate}`);
   }
-  return real;
+  const root = roots.find(r => isWithin(r.real, real));
+  // Only name the target of a symlink that sits inside an allowed folder.
+  if (!root) throw outside(lexicallyInside ? real : undefined);
+  return { path: real, rootIndex: root.index };
+}
+
+/** resolveMediaInputPathDetailed() without the matching folder: the real path of an allowed input image. */
+export function resolveMediaInputPath(
+  raw: string,
+  opts: { allowedDirs: readonly string[]; baseDir?: string; platform?: NodeJS.Platform },
+): string {
+  return resolveMediaInputPathDetailed(raw, opts).path;
 }
 
 /**
@@ -166,6 +204,9 @@ function readInputImageFile(realPath: string): MediaImageInput {
     const st = fstatSync(fd);
     if (!st.isFile()) throw new Error(`Not a file: ${realPath}`);
     if (st.size > MAX_INPUT_IMAGE_BYTES) throw new Error(`Image is larger than 25 MB: ${realPath}`);
+    // A hard link is another name for a file that may live anywhere on the volume: realpath can't
+    // tell where its other names are, so only single-link files are sent.
+    if (st.nlink > 1) throw new Error(`Image has other hard links, so where it really lives can't be checked: ${realPath}. Copy it into this session's folder instead.`);
     let same = false;
     try {
       const now = statSync(realPath);
