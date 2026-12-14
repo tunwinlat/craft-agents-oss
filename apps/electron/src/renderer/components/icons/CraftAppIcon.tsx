@@ -6,13 +6,13 @@ interface CraftAppIconProps {
 }
 
 /**
- * CraftAppIcon - Displays the Craft logo (colorful "C" icon)
+ * CraftAppIcon - Displays the full-colour Muskeg Hub app mark (asset keeps its upstream file name)
  */
 export function CraftAppIcon({ className, size = 64 }: CraftAppIconProps) {
   return (
     <img
       src={craftLogo}
-      alt="Craft"
+      alt="Muskeg Hub"
       width={size}
       height={size}
       className={className}
