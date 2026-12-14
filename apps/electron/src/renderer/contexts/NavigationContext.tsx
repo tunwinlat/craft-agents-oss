@@ -57,7 +57,7 @@ import { NAVIGATE_EVENT, type NavigateOptions } from '../lib/navigate'
 import { normalizePanelRouteForReconcile } from './navigation-reconcile'
 import { buildSemanticHistoryKey, canRunInitialRestore } from './navigation-history'
 import { sessionRouteForFilter } from '@/lib/private-navigation'
-import { planDeepLink, type IncomingDeepLink } from '@/lib/deep-link-trust'
+import { keepPendingLink, planDeepLink, type IncomingDeepLink } from '@/lib/deep-link-trust'
 import { UntrustedLinkDialog, type UntrustedLinkRequest } from '@/components/app-shell/UntrustedLinkDialog'
 import * as storage from '@/lib/local-storage'
 import type {
@@ -1171,10 +1171,17 @@ export function NavigationProvider({
         case 'navigate':
           followDeepLinkRoute(plan.route)
           return
-        case 'confirm':
-          // One question at a time; a newer link replaces one still waiting (never runs it)
-          setUntrustedLink({ route: plan.route, action: plan.action, id: plan.id })
+        case 'confirm': {
+          // One question at a time: the first link stays until answered; links arriving meanwhile are
+          // dropped, so a page can't swap the request under the user's pointer
+          const incoming = { route: plan.route, action: plan.action, id: plan.id, details: plan.details }
+          setUntrustedLink(current => {
+            const kept = keepPendingLink(current, incoming)
+            if (kept !== incoming) console.warn('[Navigation] Dropped a link from outside the app while another waits for an answer')
+            return kept
+          })
           return
+        }
         case 'drop':
           console.warn('[Navigation] Ignored a link from outside the app:', plan.reason)
           toast.error(t('deepLink.untrusted.blocked'), {

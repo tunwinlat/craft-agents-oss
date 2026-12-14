@@ -31,6 +31,7 @@ import type { Workspace } from "../../../shared/types"
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher"
 import { CompactWorkspaceSwitcher } from "./CompactWorkspaceSwitcher"
 import { getDocUrl } from "@craft-agent/shared/docs/doc-links"
+import { PROJECT_URL } from "@craft-agent/shared/branding"
 import { AppMenu } from "../AppMenu"
 
 const RIGHT_SLOT_FULL_BADGES_THRESHOLD = 420
@@ -288,7 +289,7 @@ export function TopBar({
               <Icons.ExternalLink className="h-3 w-3 text-tertiary" />
             </StyledDropdownMenuItem>
             <StyledDropdownMenuSeparator />
-            <StyledDropdownMenuItem onClick={() => window.electronAPI.openUrl('https://github.com/tunwinlat/muskeg-hub#readme')}>
+            <StyledDropdownMenuItem onClick={() => window.electronAPI.openUrl(`${PROJECT_URL}#readme`)}>
               <Icons.ExternalLink className="h-3.5 w-3.5" />
               <span className="flex-1">{t("menu.allDocumentation")}</span>
             </StyledDropdownMenuItem>
