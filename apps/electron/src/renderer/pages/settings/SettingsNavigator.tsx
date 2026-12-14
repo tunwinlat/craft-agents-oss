@@ -64,7 +64,7 @@ function SettingsItemRow({ item, isSelected, onSelect }: SettingsItemRowProps) {
 
   // Open settings page in a new window via deep link
   const handleOpenInNewWindow = () => {
-    window.electronAPI.openUrl(`craftagents://settings/${item.id}?window=focused`)
+    window.electronAPI.openInternalDeepLink(`muskeghub://settings/${item.id}?window=focused`)
   }
 
   return (

@@ -57,6 +57,8 @@ import { NAVIGATE_EVENT, type NavigateOptions } from '../lib/navigate'
 import { normalizePanelRouteForReconcile } from './navigation-reconcile'
 import { buildSemanticHistoryKey, canRunInitialRestore } from './navigation-history'
 import { sessionRouteForFilter } from '@/lib/private-navigation'
+import { keepPendingLink, planDeepLink, type IncomingDeepLink } from '@/lib/deep-link-trust'
+import { UntrustedLinkDialog, type UntrustedLinkRequest } from '@/components/app-shell/UntrustedLinkDialog'
 import * as storage from '@/lib/local-storage'
 import type {
   DeepLinkNavigation,
@@ -1138,41 +1140,59 @@ export function NavigationProvider({
   // DEEP LINK LISTENER
   // =========================================================================
 
+  // Links from outside the app (trusted !== true) go through lib/deep-link-trust.ts: view routes
+  // open as usual, set-mode is refused, and other actions wait here for the user's answer.
+  const [untrustedLink, setUntrustedLink] = useState<(UntrustedLinkRequest & { route: string }) | null>(null)
+
+  const followDeepLinkRoute = useCallback((route: string) => {
+    const navState = parseRouteToNavigationState(route)
+    if (!navState && !route.startsWith('action/')) {
+      toast.error(t('toast.invalidLink'), {
+        description: t('toast.invalidLinkDesc'),
+      })
+      return
+    }
+    navigate(route as Route)
+  }, [navigate, t])
+
+  const decideUntrustedLink = useCallback((allowed: boolean) => {
+    const request = untrustedLink
+    setUntrustedLink(null)
+    if (allowed && request) followDeepLinkRoute(request.route)
+  }, [untrustedLink, followDeepLinkRoute])
+
   useEffect(() => {
     if (!workspaceId) return
 
     const cleanup = window.electronAPI.onDeepLinkNavigate((nav: DeepLinkNavigation) => {
-      let route: string | null = null
-
-      if (nav.view) {
-        route = nav.view
-      } else if (nav.action) {
-        route = `action/${nav.action}`
-        if (nav.actionParams?.id) {
-          route += `/${nav.actionParams.id}`
-        }
-        const otherParams = { ...nav.actionParams }
-        delete otherParams.id
-        if (Object.keys(otherParams).length > 0) {
-          const params = new URLSearchParams(otherParams)
-          route += `?${params.toString()}`
-        }
-      }
-
-      if (route) {
-        const navState = parseRouteToNavigationState(route)
-        if (!navState && !route.startsWith('action/')) {
-          toast.error(t('toast.invalidLink'), {
-            description: t('toast.invalidLinkDesc'),
+      const plan = planDeepLink(nav as IncomingDeepLink)
+      if (!plan) return
+      switch (plan.kind) {
+        case 'navigate':
+          followDeepLinkRoute(plan.route)
+          return
+        case 'confirm': {
+          // One question at a time: the first link stays until answered; links arriving meanwhile are
+          // dropped, so a page can't swap the request under the user's pointer
+          const incoming = { route: plan.route, action: plan.action, id: plan.id, details: plan.details }
+          setUntrustedLink(current => {
+            const kept = keepPendingLink(current, incoming)
+            if (kept !== incoming) console.warn('[Navigation] Dropped a link from outside the app while another waits for an answer')
+            return kept
           })
           return
         }
-        navigate(route as Route)
+        case 'drop':
+          console.warn('[Navigation] Ignored a link from outside the app:', plan.reason)
+          toast.error(t('deepLink.untrusted.blocked'), {
+            description: t('deepLink.untrusted.blockedDesc'),
+          })
+          return
       }
     })
 
     return cleanup
-  }, [workspaceId, navigate])
+  }, [workspaceId, followDeepLinkRoute, t])
 
   // =========================================================================
   // INTERNAL NAVIGATION EVENT LISTENER
@@ -1323,6 +1343,7 @@ export function NavigationProvider({
       }}
     >
       {children}
+      <UntrustedLinkDialog request={untrustedLink} onDecide={decideUntrustedLink} />
     </NavigationContext.Provider>
   )
 }

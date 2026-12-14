@@ -72,6 +72,34 @@ const KEY_SIZE = 32;
 // PBKDF2 iterations (balance security vs startup time)
 const PBKDF2_ITERATIONS = 100000;
 
+/** Magic bytes at the start of credentials.enc. Never change: pinned by a known-answer test. */
+export const CREDENTIALS_FILE_MAGIC: Buffer = MAGIC_BYTES;
+
+/**
+ * v2 key: PBKDF2(sha256(machineId || 'craft-agent-v2'), salt).
+ * The 'craft-agent-v2' literal is part of every existing user's key: changing it makes
+ * credentials.enc undecryptable, and an undecryptable file is deleted. Pinned by
+ * `__tests__/secure-storage-known-answer.test.ts`.
+ */
+export function deriveCredentialKeyV2(machineId: string, salt: Buffer): Buffer {
+  const stableMachineId = createHash('sha256')
+    .update(machineId)
+    .update('craft-agent-v2') // Bumped version for new key derivation
+    .digest();
+  return pbkdf2Sync(stableMachineId, salt, PBKDF2_ITERATIONS, KEY_SIZE, 'sha256');
+}
+
+/** v1 (legacy, hostname-based) key, kept only to migrate old files. Same pinning rule as v2. */
+export function deriveCredentialKeyV1(host: string, username: string, home: string, salt: Buffer): Buffer {
+  const legacyMachineId = createHash('sha256')
+    .update(host)
+    .update(username)
+    .update(home)
+    .update('craft-agent-v1')
+    .digest();
+  return pbkdf2Sync(legacyMachineId, salt, PBKDF2_ITERATIONS, KEY_SIZE, 'sha256');
+}
+
 /**
  * Get stable machine identifier using OS-native hardware UUID.
  * This is far more stable than hostname which can change with network/DHCP.
@@ -338,13 +366,7 @@ export class SecureStorageBackend implements CredentialBackend {
 
     // New stable machine ID using hardware UUID (v2)
     // This is far more stable than hostname which can change with network/DHCP
-    const stableMachineId = createHash('sha256')
-      .update(getStableMachineId())
-      .update('craft-agent-v2') // Bumped version for new key derivation
-      .digest();
-
-    // Derive key using PBKDF2
-    this.encryptionKey = pbkdf2Sync(stableMachineId, salt, PBKDF2_ITERATIONS, KEY_SIZE, 'sha256');
+    this.encryptionKey = deriveCredentialKeyV2(getStableMachineId(), salt);
 
     return this.encryptionKey;
   }
@@ -354,14 +376,7 @@ export class SecureStorageBackend implements CredentialBackend {
    * Used to decrypt credentials from older versions before re-encrypting with stable key.
    */
   private getLegacyEncryptionKey(salt: Buffer): Buffer {
-    const legacyMachineId = createHash('sha256')
-      .update(hostname())
-      .update(userInfo().username)
-      .update(homedir())
-      .update('craft-agent-v1')
-      .digest();
-
-    return pbkdf2Sync(legacyMachineId, salt, PBKDF2_ITERATIONS, KEY_SIZE, 'sha256');
+    return deriveCredentialKeyV1(hostname(), userInfo().username, homedir(), salt);
   }
 
   private handleCorruptedFile(): void {

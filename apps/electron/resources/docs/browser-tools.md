@@ -1,6 +1,6 @@
 # Browser Tools
 
-Use `browser_tool` to control built-in browser windows (Chromium) inside Craft Agents.
+Use `browser_tool` to control built-in browser windows (Chromium) inside Muskeg Hub.
 
 > **Quick start:** Run `browser_tool --help` to see all available commands and usage examples.
 
@@ -36,7 +36,7 @@ browser_tool({ command: "windows" })
 
 Recommended flow:
 1. `open` — ensure browser window exists (background by default)
-2. `navigate <url>` — load a URL
+2. `navigate <url>` — load a URL (`http:`, `https:` or `about:blank`; `file:` URLs and the app's internal new-tab page are refused — read local files with the Read tool or a preview block)
 3. `snapshot` — inspect accessible elements and get refs (`@e1`, `@e2`, ...)
 4. `find <query>` — quickly narrow to matching refs by keyword
 5. `click` / `fill` / `select` — interact using refs
@@ -109,6 +109,8 @@ Array mode (`["fill", "@e5", "any \"text\"; here"]`) skips this parsing entirely
 ---
 
 ## Key commands
+
+On a fresh tab (the app's new-tab page) `evaluate` and input commands (`click`, `click-at`, `drag`, `fill`, `select`, `upload`, `type`, `key`, `scroll`) are refused: `navigate` to a website first.
 
 ### `open [--foreground|-f]`
 Create or reuse the session browser window.

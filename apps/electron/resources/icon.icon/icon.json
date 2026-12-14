@@ -1,15 +1,15 @@
 {
   "fill" : {
-    "automatic-gradient" : "srgb:1.00000,1.00000,1.00000,1.00000"
+    "automatic-gradient" : "srgb:0.86275,0.91373,0.87843,1.00000"
   },
   "groups" : [
     {
       "layers" : [
         {
           "image-name" : "icon.svg",
-          "name" : "icon",
+          "name" : "muskeg-hub",
           "position" : {
-            "scale" : 37,
+            "scale" : 1,
             "translation-in-points" : [
               0,
               0

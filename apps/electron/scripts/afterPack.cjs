@@ -1,18 +1,18 @@
 /**
  * electron-builder afterPack hook
  *
- * Copies the pre-compiled macOS 26+ Liquid Glass icon (Assets.car) into the
- * app bundle. The Assets.car file is compiled locally using actool with the
- * macOS 26 SDK (not available in CI), then committed to the repo.
+ * Copies a pre-compiled macOS 26+ Liquid Glass icon (resources/Assets.car) into
+ * the app bundle when one exists. The repo currently ships NO Assets.car: the
+ * upstream one was compiled from the Craft icon and was removed with the rebrand,
+ * so every macOS version uses icon.icns (CFBundleIconName: AppIcon finds no
+ * asset catalog and macOS falls back to CFBundleIconFile).
  *
- * To regenerate Assets.car after icon changes:
+ * To add a Liquid Glass icon for the Muskeg Hub mark (needs macOS 26 + Xcode 26):
  *   cd apps/electron
  *   xcrun actool "resources/icon.icon" --compile "resources" \
  *     --app-icon AppIcon --minimum-deployment-target 26.0 \
  *     --platform macosx --output-partial-info-plist /dev/null
- *
- * For older macOS versions, the app falls back to icon.icns which is
- * included separately by electron-builder.
+ * then commit resources/Assets.car. CI cannot compile it (no macOS 26 SDK).
  */
 
 const path = require('path');
@@ -26,7 +26,7 @@ module.exports = async function afterPack(context) {
   }
 
   const appPath = context.appOutDir;
-  const resourcesDir = path.join(appPath, 'Craft Agents.app', 'Contents', 'Resources');
+  const resourcesDir = path.join(appPath, `${context.packager.appInfo.productFilename}.app`, 'Contents', 'Resources');
   const precompiledAssets = path.join(context.packager.projectDir, 'resources', 'Assets.car');
 
   console.log(`afterPack: projectDir=${context.packager.projectDir}`);

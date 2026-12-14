@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,7 +21,48 @@ import { resolveConfigDir } from '../../../config/paths.ts';
  */
 /** Codex shows MCP server `craft` tool `x` as `mcp__craft__x`. */
 export const CRAFT_MCP_SERVER_NAME = 'craft';
-export const CRAFT_MCP_BRIDGE_PATH = fileURLToPath(new URL('./mcp-bridge.mjs', import.meta.url));
+
+/** Repo-relative location of the bridge script (also its path inside a packaged app root). */
+const BRIDGE_RELATIVE_PATH = join('packages', 'shared', 'src', 'agent', 'backend', 'codex', 'mcp-bridge.mjs');
+
+/**
+ * Absolute path of `mcp-bridge.mjs`, resolved on first use.
+ *
+ * Next to this module when it runs as ESM (Bun server, tests). In the Electron main CJS bundle
+ * esbuild leaves `import.meta.url` empty, and resolving it at module load threw
+ * `TypeError: Invalid URL` and killed the app on startup. There the bridge is looked up under
+ * `CRAFT_APP_ROOT` (repo root in dev, app path when packaged) and next to the bundle; the first
+ * existing candidate wins, otherwise the app-root path is returned so a missing file surfaces
+ * when Codex launches it, not at app start.
+ */
+export function resolveCraftMcpBridgePath(
+  metaUrl: string | undefined = import.meta.url,
+  env: Record<string, string | undefined> = process.env,
+  bundleDir: string | undefined = typeof __dirname === 'string' ? __dirname : undefined,
+  exists: (path: string) => boolean = existsSync,
+): string {
+  if (metaUrl) {
+    try {
+      return fileURLToPath(new URL('./mcp-bridge.mjs', metaUrl));
+    } catch {
+      // fall through to the bundle lookup
+    }
+  }
+  const candidates = [
+    env.CRAFT_APP_ROOT ? join(env.CRAFT_APP_ROOT, BRIDGE_RELATIVE_PATH) : undefined,
+    bundleDir ? join(bundleDir, 'mcp-bridge.mjs') : undefined,
+    bundleDir ? join(bundleDir, BRIDGE_RELATIVE_PATH) : undefined,
+    join(process.cwd(), BRIDGE_RELATIVE_PATH),
+  ].filter((c): c is string => !!c);
+  return candidates.find((c) => exists(c)) ?? candidates[0]!;
+}
+
+let cachedBridgePath: string | undefined;
+/** {@link resolveCraftMcpBridgePath}, cached after the first call. */
+export function getCraftMcpBridgePath(): string {
+  cachedBridgePath ??= resolveCraftMcpBridgePath();
+  return cachedBridgePath;
+}
 
 export interface CraftMcpTool {
   name: string;
@@ -104,7 +145,7 @@ export function prepareSocketDir(parents: string[] = defaultCraftMcpRuntimeDirs(
     }
   }
   const dir = mkdtempSync(join(tmpdir(), 'craft-mcp-'));
-  console.warn(`[codex] Craft MCP socket falls back to ${dir}: the config dir path is too long for a Unix socket.`);
+  console.warn(`[codex] Muskeg Hub MCP socket falls back to ${dir}: the config dir path is too long for a Unix socket.`);
   return { dir, socketPath: join(dir, 's'), fallback: true };
 }
 
@@ -273,8 +314,8 @@ export class CraftCodexMcpServer {
           return reply({
             protocolVersion: typeof params.protocolVersion === 'string' ? params.protocolVersion : '2025-06-18',
             capabilities: { tools: { listChanged: true } },
-            serverInfo: { name: 'craft', title: 'Craft Agents', version: '1.0.0' },
-            instructions: 'Craft session tools (session__*) and the user\'s connected sources (<source>__*).',
+            serverInfo: { name: 'craft', title: 'Muskeg Hub', version: '1.0.0' },
+            instructions: 'Muskeg Hub session tools (session__*) and the user\'s connected sources (<source>__*).',
           });
         case 'ping':
           return reply({});

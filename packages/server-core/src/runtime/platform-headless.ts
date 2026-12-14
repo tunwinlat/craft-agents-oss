@@ -54,7 +54,7 @@ export function createHeadlessPlatform(options?: { appVersion?: string }): Platf
     for (const key of inherited.dropKeys) delete process.env[key]
     logger.warn(
       `Ignoring CRAFT_APP_ROOT=${inherited.ignoredAppRoot}: it points outside this server's checkout (${sourceRoot}), ` +
-      `most likely inherited from a running Craft app. Dropped: ${inherited.dropKeys.join(', ')}. Using ${inherited.appRootPath}.`,
+      `most likely inherited from a running Muskeg Hub desktop app. Dropped: ${inherited.dropKeys.join(', ')}. Using ${inherited.appRootPath}.`,
     )
   }
   // Republish so tools this server spawns (agent shells, scripts) resolve the same root.

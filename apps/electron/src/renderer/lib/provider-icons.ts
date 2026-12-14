@@ -56,8 +56,8 @@ const providerDisplayNames: Record<string, string> = {
   minimax: 'Minimax',
   ollama: 'Ollama',
   openrouter: 'OpenRouter',
-  pi: 'Craft Agents Backend',
-  pi_compat: 'Craft Agents Backend',
+  pi: 'Muskeg Hub Backend',
+  pi_compat: 'Muskeg Hub Backend',
   vercel: 'Vercel',
 }
 

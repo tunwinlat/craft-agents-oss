@@ -23,9 +23,19 @@ export const BLOCKED_ENV_VARS = [
   'STRIPE_SECRET_KEY',
   'NPM_TOKEN',
   // Craft server secrets (packages/shared/src/config/server-secrets.ts)
+  // (plus their _FILE pointers and MUSKEG_ aliases, normally folded away at process start)
   'CRAFT_SERVER_TOKEN',
   'CRAFT_WEBUI_PASSWORD',
   'CRAFT_WEBUI_SESSION_SECRET',
+  'CRAFT_SERVER_TOKEN_FILE',
+  'CRAFT_WEBUI_PASSWORD_FILE',
+  'CRAFT_WEBUI_SESSION_SECRET_FILE',
+  'MUSKEG_SERVER_TOKEN',
+  'MUSKEG_WEBUI_PASSWORD',
+  'MUSKEG_WEBUI_SESSION_SECRET',
+  'MUSKEG_SERVER_TOKEN_FILE',
+  'MUSKEG_WEBUI_PASSWORD_FILE',
+  'MUSKEG_WEBUI_SESSION_SECRET_FILE',
 ] as const;
 
 /**

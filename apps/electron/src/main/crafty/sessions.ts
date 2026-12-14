@@ -7,11 +7,14 @@ import type { SessionManager } from '@craft-agent/server-core/sessions'
 import { mainLog } from '../logger'
 import type { CraftyCreateSessionResult, CraftySessionModel, CraftySessionSummary } from '../../shared/crafty'
 
-/** Label for Crafty's sessions, so they're easy to find and delete. */
+/** Label for Crafty's sessions, so they're easy to find and delete (id from builds before the Muskie name). */
 export const CRAFTY_LABEL = 'crafty'
 
-/** The label as Crafty creates it in a workspace that lacks it, local or on a server. */
-const CRAFTY_LABEL_INPUT: CreateLabelInput = { name: 'Crafty', color: 'foreground/50' }
+/** The label as Crafty creates it in a workspace that lacks it, local or on a server. Its id is `muskie`. */
+const CRAFTY_LABEL_INPUT: CreateLabelInput = { name: 'Muskie', color: 'foreground/50' }
+
+/** Label ids that already mark Crafty's sessions: the older `crafty` first, so existing workspaces keep theirs. */
+const CRAFTY_LABEL_IDS = [CRAFTY_LABEL, 'muskie'] as const
 
 /** One label check per workspace at a time: two first questions at once would each create it ("crafty-2"). */
 const labelChecks = new Map<string, Promise<string>>()
@@ -29,7 +32,9 @@ function ensureCraftyLabel(
   const running = labelChecks.get(workspaceId)
   if (running) return running
   const check = (async () => {
-    if (findLabelById(await list(), CRAFTY_LABEL)) return CRAFTY_LABEL
+    const labels = await list()
+    const existing = CRAFTY_LABEL_IDS.find(id => findLabelById(labels, id))
+    if (existing) return existing
     return (await create(CRAFTY_LABEL_INPUT)).id
   })().finally(() => labelChecks.delete(workspaceId))
   labelChecks.set(workspaceId, check)
@@ -210,7 +215,7 @@ export function remoteCraftySessions(
     complete(prompt, model) {
       return call(async rpc => {
         if (!rpc.isChannelAvailable(RPC_CHANNELS.sessions.RUN_UTILITY_COMPLETION)) {
-          throw new Error(`Rewrite and Translate need a newer version of Craft Agents on the server of “${workspace.name}”.`)
+          throw new Error(`Rewrite and Translate need a newer version of Muskeg Hub on the server of “${workspace.name}”.`)
         }
         return await rpc.invoke(RPC_CHANNELS.sessions.RUN_UTILITY_COMPLETION, remoteId, prompt, {
           llmConnection: model.llmConnection,

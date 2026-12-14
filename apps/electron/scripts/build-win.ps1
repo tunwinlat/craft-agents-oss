@@ -10,7 +10,7 @@ $RootDir = Split-Path -Parent (Split-Path -Parent $ElectronDir)
 # Configuration
 $BunVersion = "bun-v1.3.9"  # Pinned version for reproducible builds
 
-Write-Host "=== Building Craft Agents Windows Installer using electron-builder ===" -ForegroundColor Cyan
+Write-Host "=== Building Muskeg Hub Windows Installer using electron-builder ===" -ForegroundColor Cyan
 
 # Debug: System information
 Write-Host ""
@@ -463,6 +463,18 @@ if (-not $InstallerPath) {
     Write-Host "ERROR: Installer not found in $ElectronDir\release" -ForegroundColor Red
     Write-Host "Contents of release directory:"
     Get-ChildItem "$ElectronDir\release"
+    exit 1
+}
+
+# 8a. No Sentry DSN may be baked into the packaged app (a local .env overrides the shell).
+#     Set MUSKEG_ALLOW_SENTRY=1 to allow one on purpose. See scripts/check-bundle-telemetry.ts.
+Write-Host "Checking the packaged app for a baked-in Sentry DSN..."
+Push-Location $RootDir
+bun run scripts/check-bundle-telemetry.ts "$ElectronDir\release\win-unpacked\resources\app\dist"
+$telemetryExit = $LASTEXITCODE
+Pop-Location
+if ($telemetryExit -ne 0) {
+    Write-Host "ERROR: Sentry DSN check failed (see above)" -ForegroundColor Red
     exit 1
 }
 

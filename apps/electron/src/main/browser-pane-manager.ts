@@ -6,7 +6,9 @@
  * shared session/cookie partition and CDP automation support.
  */
 
-import { join, parse as parsePath } from 'path'
+import { join, parse as parsePath, resolve as resolvePath } from 'path'
+import { fileURLToPath } from 'url'
+import { getPrimaryDeepLinkScheme, isAppDeepLinkProtocol } from '@craft-agent/shared/branding'
 import { existsSync, mkdirSync } from 'fs'
 import { validateFilePath, getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
 import { BrowserView, BrowserWindow, app, ipcMain, nativeTheme, screen, session, shell, type Session as ElectronSession } from 'electron'
@@ -65,7 +67,93 @@ const THEME_OBSERVER_MIN_INTERVAL_MS = 120
 const EARLY_THEME_EXTRACTION_DELAY_MS = 100
 const BROWSER_EMPTY_STATE_PAGE = 'browser-empty-state.html'
 
-const CRAFT_DEEPLINK_SCHEME_PREFIX = `${process.env.CRAFT_DEEPLINK_SCHEME || 'craftagents'}://`
+/** Prefix for deep links this pane builds (primary app scheme). */
+const CRAFT_DEEPLINK_SCHEME_PREFIX = `${getPrimaryDeepLinkScheme()}://`
+
+/** True for any of the app's own deep-link schemes (muskeghub:, craftagents:, configured override). */
+function isAppDeepLinkUrl(url: string): boolean {
+  const match = /^([a-z][a-z0-9+.-]*):/i.exec(url)
+  return !!match && isAppDeepLinkProtocol(`${match[1]}:`)
+}
+
+/**
+ * The only launch the bundled empty-state page makes: `routes.action.newSession({ input, send: true })`
+ * (renderer/browser-empty-state.tsx). That exact shape, reduced to `input` and `send`, is trusted.
+ * Any other route, or extra params (mode, workdir, systemPrompt, ...), cannot come from the real page
+ * acting for the user, so it is downgraded to untrusted (security review M1).
+ */
+export function sanitizeEmptyStateLaunchRoute(route: string): { route: string; trusted: boolean } {
+  const trimmed = route.trim().replace(/^\/+/, '')
+  const queryStart = trimmed.indexOf('?')
+  const path = queryStart >= 0 ? trimmed.slice(0, queryStart) : trimmed
+  if (path !== 'action/new-session') return { route: trimmed, trusted: false }
+  const params = new URLSearchParams(queryStart >= 0 ? trimmed.slice(queryStart + 1) : '')
+  const kept = new URLSearchParams()
+  const input = params.get('input')
+  if (input !== null) kept.set('input', input)
+  if (params.get('send') === 'true') kept.set('send', 'true')
+  const query = kept.toString()
+  return { route: query ? `${path}?${query}` : path, trusted: true }
+}
+
+/**
+ * URL checks for `navigate()` (security review M1). The bundled empty-state page is never a
+ * navigation target (the pane loads it itself); `file:` is refused unless the user typed it in
+ * the toolbar, so an agent can neither reach the trusted launcher nor read local files.
+ * Returns an error message, or null when the URL may load.
+ */
+export function checkBrowserNavigationUrl(
+  url: string,
+  rendererDir: string,
+  options: { allowFile?: boolean; devServerUrl?: string } = {},
+): string | null {
+  if (isBundledEmptyStatePageUrl(url, rendererDir, options.devServerUrl ?? VITE_DEV_SERVER_URL)) {
+    return 'Navigation to the app\'s internal new-tab page is not allowed.'
+  }
+  let protocol = ''
+  try {
+    protocol = new URL(url).protocol.toLowerCase()
+  } catch {
+    return null // not a URL: loadURL reports its own error
+  }
+  if (protocol === 'file:' && !options.allowFile) {
+    return 'file: URLs cannot be opened by the browser tool. Use an in-app preview or the Read tool for local files.'
+  }
+  return null
+}
+
+/**
+ * True only for the app's own bundled empty-state page: the dev server's exact
+ * `/browser-empty-state.html`, or the packaged `file://` copy under `renderer/`.
+ * A web page whose URL merely contains that file name must not pass: its
+ * `#launch=` hash would otherwise run trusted actions.
+ */
+export function isBundledEmptyStatePageUrl(
+  url: string,
+  rendererDir: string,
+  devServerUrl: string | undefined = VITE_DEV_SERVER_URL,
+): boolean {
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    return false
+  }
+  if (devServerUrl) {
+    try {
+      const dev = new URL(devServerUrl)
+      if (parsed.origin === dev.origin && parsed.pathname === `/${BROWSER_EMPTY_STATE_PAGE}`) return true
+    } catch {
+      // fall through to file:// check
+    }
+  }
+  if (parsed.protocol !== 'file:') return false
+  try {
+    return resolvePath(fileURLToPath(parsed)) === resolvePath(rendererDir, BROWSER_EMPTY_STATE_PAGE)
+  } catch {
+    return false
+  }
+}
 
 /** A URL's origin ("null" for opaque ones such as about:blank and file:). */
 function originOf(url: string): string {
@@ -671,6 +759,19 @@ export class BrowserPaneManager implements IBrowserPaneManager {
    * Throws a clear error if the instance is missing or its window was closed.
    * Automatically cleans up stale entries from the instance map.
    */
+  /**
+   * Agent-driven page JS and synthetic input are refused while the pane shows the bundled
+   * empty-state page: it can launch trusted sessions (security review M1).
+   */
+  private requireAgentActionablePage(id: string, action: string): BrowserInstance {
+    const instance = this.requireAliveInstance(id)
+    const url = typeof instance.pageView.webContents.getURL === 'function' ? instance.pageView.webContents.getURL() : ''
+    if (isBundledEmptyStatePageUrl(url, join(__dirname, 'renderer'))) {
+      throw new Error(`${action} is not available on the new-tab page. Navigate to a website first.`)
+    }
+    return instance
+  }
+
   private requireAliveInstance(id: string): BrowserInstance {
     const instance = this.instances.get(id)
     if (!instance) throw new Error(`Browser instance not found: ${id}`)
@@ -689,6 +790,12 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     if (!instance) {
       mainLog.warn(`[browser-pane] empty-state launch ignored: sender not mapped senderWebContentsId=${senderWebContentsId}`)
       return { ok: false, handled: false, reason: 'instance_not_found' }
+    }
+
+    const senderUrl = typeof instance.pageView.webContents.getURL === 'function' ? instance.pageView.webContents.getURL() : ''
+    if (!isBundledEmptyStatePageUrl(senderUrl, join(__dirname, 'renderer'))) {
+      mainLog.warn(`[browser-pane] empty-state launch ignored: sender is not the bundled empty-state page id=${instance.id}`)
+      return { ok: false, handled: false, reason: 'not_empty_state_page' }
     }
 
     const route = payload.route?.trim()
@@ -757,10 +864,11 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     }
 
     instance.lastLaunchToken = dedupeToken
-    const deepLink = this.buildDeepLinkFromRoute(route)
-    mainLog.info(`[browser-pane] handling empty-state launch id=${instance.id} source=${source} route=${route} deepLink=${deepLink}`)
+    const sanitized = sanitizeEmptyStateLaunchRoute(route)
+    const deepLink = this.buildDeepLinkFromRoute(sanitized.route)
+    mainLog.info(`[browser-pane] handling empty-state launch id=${instance.id} source=${source} trusted=${sanitized.trusted} deepLink=${deepLink}`)
 
-    await this.handleDeepLinkUrl(deepLink)
+    await this.handleDeepLinkUrl(deepLink, sanitized.trusted ? 'empty-state' : 'empty-state-untrusted')
     return true
   }
 
@@ -815,7 +923,11 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       .filter((win) => !win.isDestroyed())
   }
 
-  async navigate(id: string, url: string): Promise<{ url: string; title: string }> {
+  /**
+   * Load `url` in the pane. Agent paths (browser_tool, RPC, remote capability) use the default
+   * options; only the toolbar address bar, i.e. the user, passes `allowFile`.
+   */
+  async navigate(id: string, url: string, options: { allowFile?: boolean } = {}): Promise<{ url: string; title: string }> {
     const instance = this.requireAliveInstance(id)
 
     let normalizedUrl = url.trim()
@@ -828,6 +940,12 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       } else {
         normalizedUrl = `https://duckduckgo.com/?q=${encodeURIComponent(normalizedUrl)}`
       }
+    }
+
+    const refusal = checkBrowserNavigationUrl(normalizedUrl, join(__dirname, 'renderer'), { allowFile: options.allowFile })
+    if (refusal) {
+      mainLog.warn(`[browser-pane] navigate refused id=${instance.id}: ${refusal}`)
+      throw new Error(refusal)
     }
 
     const timeoutMs = 30_000
@@ -952,6 +1070,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   async clickAtCoordinates(id: string, x: number, y: number): Promise<void> {
+    this.requireAgentActionablePage(id, 'clickAtCoordinates')
     const instance = this.requireAliveInstance(id)
 
     try {
@@ -972,6 +1091,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   async drag(id: string, x1: number, y1: number, x2: number, y2: number): Promise<void> {
+    this.requireAgentActionablePage(id, 'drag')
     const instance = this.requireAliveInstance(id)
 
     try {
@@ -992,6 +1112,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   async typeText(id: string, text: string): Promise<void> {
+    this.requireAgentActionablePage(id, 'typeText')
     const instance = this.requireAliveInstance(id)
 
     try {
@@ -1026,6 +1147,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     ref: string,
     options?: { waitFor?: 'none' | 'navigation' | 'network-idle'; timeoutMs?: number }
   ): Promise<BrowserClickResult> {
+    this.requireAgentActionablePage(id, 'clickElement')
     const instance = this.requireAliveInstance(id)
     // window.open runs inside the click handler, so popups it opens (or that were refused) are recorded by the time the click returns.
     const popupMark = this.popupEventSeq
@@ -1083,6 +1205,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   async fillElement(id: string, ref: string, value: string): Promise<void> {
+    this.requireAgentActionablePage(id, 'fillElement')
     const instance = this.requireAliveInstance(id)
 
     try {
@@ -1106,6 +1229,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   async selectOption(id: string, ref: string, value: string): Promise<void> {
+    this.requireAgentActionablePage(id, 'selectOption')
     const instance = this.requireAliveInstance(id)
 
     try {
@@ -1770,6 +1894,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   async sendKey(id: string, args: BrowserKeyArgs): Promise<void> {
+    this.requireAgentActionablePage(id, 'sendKey')
     const instance = this.requireAliveInstance(id)
 
     const key = args.key?.trim()
@@ -1815,6 +1940,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   // validateUploadFilePath removed — uses shared validateFilePath from @craft-agent/server-core/handlers
 
   async uploadFile(id: string, ref: string, filePaths: string[]): Promise<ElementGeometry> {
+    this.requireAgentActionablePage(id, 'uploadFile')
     const instance = this.requireAliveInstance(id)
 
     const safePaths: string[] = []
@@ -1846,6 +1972,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   async evaluate(id: string, expression: string): Promise<unknown> {
+    this.requireAgentActionablePage(id, 'evaluate')
     const instance = this.requireAliveInstance(id)
     return instance.pageView.webContents.executeJavaScript(expression)
   }
@@ -1907,6 +2034,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   async scroll(id: string, direction: 'up' | 'down' | 'left' | 'right', amount = 500): Promise<void> {
+    this.requireAgentActionablePage(id, 'scroll')
     const instance = this.requireAliveInstance(id)
 
     const deltaX = direction === 'left' ? -amount : direction === 'right' ? amount : 0
@@ -2367,11 +2495,24 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     await instance.pageView.webContents.loadFile(join(__dirname, `renderer/${BROWSER_EMPTY_STATE_PAGE}`))
   }
 
-  private async handleDeepLinkUrl(url: string): Promise<void> {
-    if (!url.startsWith(CRAFT_DEEPLINK_SCHEME_PREFIX)) return
+  /**
+   * Route one of our deep links.
+   * - `web`: a page in the pane navigated or opened a window to our scheme. Untrusted and
+   *   view-only: action links are dropped, and never handed to the OS (which would bounce
+   *   them back as open-url).
+   * - `empty-state`: the app's own bundled launcher page. Trusted.
+   */
+  private async handleDeepLinkUrl(url: string, source: 'web' | 'empty-state' | 'empty-state-untrusted'): Promise<void> {
+    if (!isAppDeepLinkUrl(url)) return
+    const fromWeb = source === 'web'
+    const trusted = source === 'empty-state'
 
     try {
       if (!this.windowManager) {
+        if (!trusted) {
+          mainLog.warn('[browser-pane] window manager unavailable, dropping deep link from web content')
+          return
+        }
         mainLog.warn('[browser-pane] window manager unavailable for deep-link handling, falling back to shell.openExternal')
         await shell.openExternal(url)
         return
@@ -2380,18 +2521,29 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       const { handleDeepLink } = await import('./deep-link')
       const sink = this.windowManager.getRpcEventSink() ?? undefined
       const resolver = (wcId: number) => this.windowManager?.getClientIdForWindow(wcId)
-      const result = await handleDeepLink(url, this.windowManager, sink, resolver)
+      const result = await handleDeepLink(url, this.windowManager, sink, resolver, undefined, {
+        trusted,
+        viewOnly: fromWeb,
+      })
       if (!result.success) {
         mainLog.warn(`[browser-pane] deep-link handling failed: ${result.error ?? 'unknown error'} url=${url}`)
       }
     } catch (error) {
+      if (!trusted) {
+        mainLog.warn(`[browser-pane] deep-link handling threw for untrusted link: ${error instanceof Error ? error.message : String(error)}`)
+        return
+      }
       mainLog.warn(`[browser-pane] deep-link handling threw, falling back to shell.openExternal: ${error instanceof Error ? error.message : String(error)}`)
       await shell.openExternal(url)
     }
   }
 
   private async maybeHandleEmptyStateLaunch(instance: BrowserInstance, url: string): Promise<boolean> {
-    if (!this.isBrowserEmptyStateUrl(url) || !url.includes('#launch=')) {
+    if (!url.includes('#launch=')) return false
+    if (!isBundledEmptyStatePageUrl(url, join(__dirname, 'renderer'))) {
+      if (this.isBrowserEmptyStateUrl(url)) {
+        mainLog.warn(`[browser-pane] ignored #launch= on a page that is not the bundled empty-state page id=${instance.id}`)
+      }
       return false
     }
 
@@ -2525,7 +2677,8 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
     ipcMain.handle(TOOLBAR_CHANNELS.NAVIGATE, async (_event, instanceId: string, url: string) => {
       const inst = findInstance(instanceId)
-      if (inst) await this.navigate(inst.id, url)
+      // The user typed this in the address bar: local files are allowed (the empty-state page is not).
+      if (inst) await this.navigate(inst.id, url, { allowFile: true })
     })
 
     ipcMain.handle(TOOLBAR_CHANNELS.GO_BACK, async (_event, instanceId: string) => {
@@ -3785,9 +3938,9 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     })
 
     pageWc.on('will-navigate', (event, url) => {
-      if (url.startsWith(CRAFT_DEEPLINK_SCHEME_PREFIX)) {
+      if (isAppDeepLinkUrl(url)) {
         event.preventDefault()
-        void this.handleDeepLinkUrl(url)
+        void this.handleDeepLinkUrl(url, 'web')
       }
     })
 
@@ -3801,8 +3954,8 @@ export class BrowserPaneManager implements IBrowserPaneManager {
         `[browser-pane] window-open requested id=${instance.id} url=${details.url} disposition=${details.disposition ?? 'unknown'} frameName=${details.frameName || 'none'}`,
       )
 
-      if (details.url.startsWith(CRAFT_DEEPLINK_SCHEME_PREFIX)) {
-        void this.handleDeepLinkUrl(details.url)
+      if (isAppDeepLinkUrl(details.url)) {
+        void this.handleDeepLinkUrl(details.url, 'web')
         return { action: 'deny' }
       }
 

@@ -125,6 +125,7 @@ export const CHANNEL_MAP = {
 
   // Shell operations
   openUrl: invoke(RPC_CHANNELS.shell.OPEN_URL),
+  openInternalDeepLink: invoke(RPC_CHANNELS.shell.OPEN_INTERNAL_DEEPLINK),
   openFile: invoke(RPC_CHANNELS.shell.OPEN_FILE),
   showInFolder: invoke(RPC_CHANNELS.shell.SHOW_IN_FOLDER),
 

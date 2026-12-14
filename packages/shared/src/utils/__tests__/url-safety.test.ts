@@ -47,6 +47,28 @@ describe('classifyExternalUrl — internal deep links', () => {
   it('is case-insensitive for the scheme', () => {
     expect(classifyExternalUrl('CRAFTAGENTS://settings').kind).toBe('internal-deeplink')
   })
+
+  it('classifies the primary muskeghub:// scheme as internal-deeplink', () => {
+    expect(classifyExternalUrl('muskeghub://settings').kind).toBe('internal-deeplink')
+    expect(classifyExternalUrl('MuskegHub://action/new-chat').kind).toBe('internal-deeplink')
+    expect(isSafeExternalUrl('muskeghub://settings')).toBe(false)
+  })
+
+  it('classifies the configured CRAFT_DEEPLINK_SCHEME as internal-deeplink', () => {
+    const previous = process.env.CRAFT_DEEPLINK_SCHEME
+    process.env.CRAFT_DEEPLINK_SCHEME = 'craftagents3'
+    try {
+      expect(classifyExternalUrl('craftagents3://settings').kind).toBe('internal-deeplink')
+    } finally {
+      if (previous === undefined) delete process.env.CRAFT_DEEPLINK_SCHEME
+      else process.env.CRAFT_DEEPLINK_SCHEME = previous
+    }
+  })
+
+  it('does not treat look-alike schemes as internal', () => {
+    expect(classifyExternalUrl('muskeg://settings').kind).toBe('safe-external')
+    expect(classifyExternalUrl('craftagents2://settings').kind).toBe('safe-external')
+  })
 })
 
 describe('classifyExternalUrl — dangerous schemes', () => {

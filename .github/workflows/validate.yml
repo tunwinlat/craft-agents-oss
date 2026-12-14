@@ -43,3 +43,22 @@ jobs:
 
       - name: Run validation suite
         run: bun run validate:ci
+
+      # Fork identity and the "no upstream update feed" decision live in packaging config that
+      # only a packaged build would otherwise exercise.
+      - name: Packaging identity and auto-update checks
+        run: |
+          bun test ./apps/electron/scripts/__tests__/packaging-identity.test.ts
+          bun test ./apps/electron/src/main/__tests__/auto-update-disabled.isolated.ts
+          bash -n scripts/install-app.sh
+
+      # Crash reports must not go to upstream's Sentry project: the main-process DSN is baked in
+      # at build time from SENTRY_ELECTRON_INGEST_URL, which this repo's CI never sets.
+      - name: Electron main bundle (no Sentry DSN, Codex bridge shipped)
+        env:
+          SENTRY_ELECTRON_INGEST_URL: ""
+        run: |
+          bun run electron:build:main
+          bun run scripts/check-bundle-telemetry.ts
+          # Native Codex launches this from next to dist/main.cjs in packaged builds
+          test -f apps/electron/dist/mcp-bridge.mjs

@@ -14,6 +14,7 @@
 
 import { RPC_CHANNELS } from './types'
 import { FEATURE_FLAGS } from '@craft-agent/shared/feature-flags'
+import { PROJECT_URL } from '@craft-agent/shared/branding'
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Types
@@ -299,7 +300,7 @@ export const HELP_LINKS: MenuItemUrl[] = [
     type: 'url',
     id: 'helpAndDocs',
     labelKey: 'menu.helpAndDocs',
-    url: 'https://thecraftagents.com/docs',
+    url: `${PROJECT_URL}#readme`,
     icon: 'HelpCircle',
   },
 ]

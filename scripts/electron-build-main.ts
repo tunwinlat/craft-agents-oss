@@ -4,7 +4,7 @@
  */
 
 import { spawn } from "bun";
-import { existsSync, readFileSync, statSync, mkdirSync } from "fs";
+import { copyFileSync, existsSync, readFileSync, statSync, mkdirSync } from "fs";
 import { join } from "path";
 import { compileCraftyInput } from "./build/crafty-input";
 import { buildPiAgentServer as bundlePiAgentServer } from "../packages/pi-agent-server/build.ts";
@@ -209,7 +209,7 @@ async function buildWhatsAppWorker(): Promise<void> {
       `--outfile=${WA_WORKER_OUTPUT}`,
       "--external:electron",
       // Baileys' runtime-optional features — wrapped in try/catch at the
-      // call site and not used by Craft Agent (we send text + documents, no
+      // call site and not used by Muskeg Hub (we send text + documents, no
       // link previews, no inline image processing, no terminal QR).
       "--external:link-preview-js",
       "--external:qrcode-terminal",
@@ -292,6 +292,22 @@ async function buildCraftyInput(): Promise<void> {
   console.log("✅ Crafty native input addon built successfully");
 }
 
+// Native Codex launches packages/shared/src/agent/backend/codex/mcp-bridge.mjs as a subprocess.
+// In the bundled main process `import.meta.url` is empty, so getCraftMcpBridgePath() looks next to
+// dist/main.cjs; ship the script there. dist/**/* is already in electron-builder's `files`, so every
+// packaging path (build-*.sh, build-win.ps1, electron:dist) picks it up.
+const CODEX_MCP_BRIDGE_SOURCE = join(ROOT_DIR, "packages/shared/src/agent/backend/codex/mcp-bridge.mjs");
+const CODEX_MCP_BRIDGE_OUTPUT = join(DIST_DIR, "mcp-bridge.mjs");
+
+function copyCodexMcpBridge(): void {
+  if (!existsSync(CODEX_MCP_BRIDGE_SOURCE)) {
+    console.error("❌ Codex MCP bridge not found at", CODEX_MCP_BRIDGE_SOURCE);
+    process.exit(1);
+  }
+  copyFileSync(CODEX_MCP_BRIDGE_SOURCE, CODEX_MCP_BRIDGE_OUTPUT);
+  console.log("✅ Codex MCP bridge copied to dist/mcp-bridge.mjs");
+}
+
 async function main(): Promise<void> {
   loadEnvFile();
 
@@ -315,6 +331,9 @@ async function main(): Promise<void> {
   // Build Crafty's native host (utility process with the selection-hook module)
   await buildCraftyNative();
   await buildCraftyInput();
+
+  // Codex MCP bridge script, resolved next to dist/main.cjs at runtime
+  copyCodexMcpBridge();
 
   const buildDefines = getBuildDefines();
 

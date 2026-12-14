@@ -22,7 +22,7 @@ import { getBrowserToolEnabled } from '../../config/storage.ts'
 import { DOC_REFS } from '../../docs/index.ts'
 
 const GIT_CONVENTIONS_HEADING = '## Git Conventions'
-const CO_AUTHOR_TRAILER = 'Co-Authored-By: Craft Agent <agents-noreply@craft.do>'
+const CO_AUTHOR_TRAILER = 'Co-Authored-By: Muskeg Hub <noreply@pocotech.ca>'
 
 describe('system prompt guidance', () => {
   it('keeps the default static prompt below the budget', () => {
@@ -413,4 +413,16 @@ describe('coding agent profile', () => {
     // The tool that edits preferences is not registered in coding mode, so the prompt must not offer it
     expect(prompt).not.toContain('update_user_preferences')
   })
+})
+
+describe('agent self-identity (Muskeg Hub rebrand)', () => {
+  for (const profile of [undefined, 'coding'] as const) {
+    it(`names the agent Muskeg Hub (${profile ?? 'default'} profile)`, () => {
+      const prompt = getSystemPrompt(undefined, undefined, '/tmp/workspace', '/tmp/workspace', undefined, 'Claude Code', undefined, undefined, profile)
+      expect(prompt).toContain('You are Muskeg Hub')
+      expect(prompt).toMatch(/refer to yourself as Muskeg Hub/i)
+      expect(prompt).not.toMatch(/You are Craft Agent|refer to yourself as Craft Agent/i)
+      expect(prompt).not.toContain('agents-noreply@craft.do')
+    })
+  }
 })

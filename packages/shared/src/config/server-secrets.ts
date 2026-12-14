@@ -18,10 +18,20 @@ export const CRAFT_SERVER_SECRET_ENV_KEYS = [
 
 export type CraftServerSecretEnvKey = typeof CRAFT_SERVER_SECRET_ENV_KEYS[number]
 
+/**
+ * Every env name that can carry a server secret or point at one: `CRAFT_<X>`, `CRAFT_<X>_FILE`
+ * and the `MUSKEG_` aliases of both. The alias layer (`env-aliases.ts`) already folds and deletes
+ * `MUSKEG_*` at process start; listing them here is defence in depth for child environments.
+ */
+export const SERVER_SECRET_ENV_KEYS_ALL_FORMS: readonly string[] = CRAFT_SERVER_SECRET_ENV_KEYS.flatMap((key) => {
+  const muskeg = `MUSKEG_${key.slice('CRAFT_'.length)}`
+  return [key, `${key}_FILE`, muskeg, `${muskeg}_FILE`]
+})
+
 /** A copy of `env` without the Craft server secrets, for a child process's environment. */
 export function withoutCraftServerSecrets(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const result: NodeJS.ProcessEnv = { ...env }
-  for (const key of CRAFT_SERVER_SECRET_ENV_KEYS) delete result[key]
+  for (const key of SERVER_SECRET_ENV_KEYS_ALL_FORMS) delete result[key]
   return result
 }
 
@@ -33,7 +43,11 @@ export function withoutCraftServerSecrets(env: NodeJS.ProcessEnv): NodeJS.Proces
  * 1. the variable itself (`CRAFT_SERVER_TOKEN`),
  * 2. a file named by `<NAME>_FILE` (`CRAFT_SERVER_TOKEN_FILE=/run/secrets/craft-token`),
  * 3. a systemd credential named after the variable (`LoadCredential=CRAFT_SERVER_TOKEN:/path`),
- *    read from `$CREDENTIALS_DIRECTORY`.
+ *    read from `$CREDENTIALS_DIRECTORY`. Credential names stay `CRAFT_` (no `MUSKEG_` alias).
+ *
+ * `MUSKEG_SERVER_TOKEN` / `MUSKEG_SERVER_TOKEN_FILE` env vars are folded into the `CRAFT_`
+ * names by `applyMuskegEnvAliases()` at process start (CRAFT wins). Any `MUSKEG_` form still
+ * present (an entry point that skipped the alias layer) is deleted here too.
  *
  * Prefer 2 or 3: a value that arrived in the process environment stays in the environment block
  * the OS gave the process (Bun's synchronous spawns without an explicit `env` still pass it on),
@@ -53,6 +67,7 @@ export function takeCraftServerSecretsFromEnv(
     delete env[key]
     delete env[fileKey]
   }
+  for (const key of SERVER_SECRET_ENV_KEYS_ALL_FORMS) delete env[key]
   return secrets
 }
 

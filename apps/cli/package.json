@@ -2,10 +2,11 @@
   "name": "@craft-agent/cli",
   "version": "0.16.3",
   "license": "Apache-2.0",
-  "description": "Terminal client for Craft Agent server",
+  "description": "Terminal client for the Muskeg Hub server",
   "type": "module",
   "main": "src/index.ts",
   "bin": {
+    "muskeg-cli": "src/index.ts",
     "craft-cli": "src/index.ts"
   },
   "scripts": {

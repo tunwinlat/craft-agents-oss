@@ -1,12 +1,20 @@
-# Craft Agents Windows Installer
-# Usage: irm https://thecraftagents.com/install-app.ps1 | iex
+# Muskeg Hub Windows Installer
+#
+# Downloads the latest release from this fork's GitHub Releases and verifies it against the
+# electron-builder manifest (latest.yml) attached to the release. Muskeg Hub does not publish
+# binary releases yet: until it does, this script stops with a pointer to building from source.
+#
+# Usage: irm https://raw.githubusercontent.com/tunwinlat/muskeg-hub/main/scripts/install-app.ps1 | iex
 
 & {
 $ErrorActionPreference = "Stop"
 
-$VERSIONS_URL = "https://thecraftagents.com/electron"
-$DOWNLOAD_DIR = "$env:TEMP\craft-agent-install"
-$APP_NAME = "Craft Agents"
+$REPO = "tunwinlat/muskeg-hub"
+# GitHub redirects /releases/latest/download/<asset> to the newest non-prerelease release.
+$VERSIONS_URL = "https://github.com/$REPO/releases/latest/download"
+$BUILD_FROM_SOURCE_URL = "https://github.com/$REPO#readme"
+$DOWNLOAD_DIR = "$env:TEMP\muskeg-hub-install"
+$APP_NAME = "Muskeg Hub"
 
 # Colors for output
 function Write-Info { Write-Host "> $args" -ForegroundColor Blue }
@@ -29,13 +37,13 @@ Write-Info "Detected platform: $platform (arch: $arch)"
 # Create download directory
 New-Item -ItemType Directory -Force -Path $DOWNLOAD_DIR | Out-Null
 
-# Fetch YAML manifest directly from /electron/latest/ (no version endpoint needed)
+# Fetch the YAML manifest attached to the latest GitHub release
 Write-Info "Fetching release info..."
 $yamlPath = Join-Path $DOWNLOAD_DIR "latest.yml"
 try {
-    Invoke-WebRequest -Uri "$VERSIONS_URL/latest/latest.yml" -OutFile $yamlPath -UseBasicParsing
+    Invoke-WebRequest -Uri "$VERSIONS_URL/latest.yml" -OutFile $yamlPath -UseBasicParsing
 } catch {
-    Write-Err "Failed to fetch release info: $_"
+    Write-Err "No Muskeg Hub release with latest.yml was found at https://github.com/$REPO/releases`n  Muskeg Hub does not publish prebuilt apps yet. Build it from source instead:`n    $BUILD_FROM_SOURCE_URL"
 }
 
 $yamlContent = Get-Content $yamlPath -Raw
@@ -58,7 +66,7 @@ Write-Info "Latest version: $version"
 # Parse YAML to extract sha512, url (filename), and size for our architecture
 # YAML format:
 #   files:
-#     - url: Craft-Agents-x64.exe
+#     - url: Muskeg-Hub-x64.exe
 #       sha512: <base64>
 #       size: 123456789
 #       arch: x64
@@ -108,10 +116,10 @@ if (-not $checksum -or $checksum.Length -lt 80) {
 
 # Use default filename if not found
 if (-not $filename) {
-    $filename = "Craft-Agents-$arch.exe"
+    $filename = "Muskeg-Hub-$arch.exe"
 }
 
-$installerUrl = "$VERSIONS_URL/latest/$filename"
+$installerUrl = "$VERSIONS_URL/$filename"
 
 Write-Info "Expected sha512: $($checksum.Substring(0, 20))..."
 
@@ -192,9 +200,9 @@ if ($actualHash -ne $checksum) {
 Write-Success "Checksum verified!"
 
 # Close the app if it's running
-$process = Get-Process -Name "Craft Agents" -ErrorAction SilentlyContinue
+$process = Get-Process -Name $APP_NAME -ErrorAction SilentlyContinue
 if ($process) {
-    Write-Info "Closing Craft Agents..."
+    Write-Info "Closing $APP_NAME..."
     $process | Stop-Process -Force
     Start-Sleep -Seconds 2
 }
@@ -227,11 +235,12 @@ Write-Info "Cleaning up..."
 Remove-Item -Path $installerPath -Force -ErrorAction SilentlyContinue
 
 # Add command line shortcut
-Write-Info "Adding 'craft-agents' command to PATH..."
+Write-Info "Adding 'muskeg-hub' command to PATH..."
 
-$binDir = "$env:LOCALAPPDATA\Craft Agents\bin"
-$cmdFile = "$binDir\craft-agents.cmd"
-$exePath = "$env:LOCALAPPDATA\Programs\Craft Agents\Craft Agents.exe"
+$binDir = "$env:LOCALAPPDATA\$APP_NAME\bin"
+$cmdFile = "$binDir\muskeg-hub.cmd"
+# NSIS per-user install dir and exe name both come from productName in electron-builder.yml
+$exePath = "$env:LOCALAPPDATA\Programs\$APP_NAME\$APP_NAME.exe"
 
 # Create bin directory
 New-Item -ItemType Directory -Force -Path $binDir | Out-Null
@@ -245,9 +254,9 @@ $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
 if ($userPath -notlike "*$binDir*") {
     $newPath = "$userPath;$binDir"
     [Environment]::SetEnvironmentVariable("Path", $newPath, "User")
-    Write-Success "Added to PATH (restart terminal to use 'craft-agents' command)"
+    Write-Success "Added to PATH (restart terminal to use 'muskeg-hub' command)"
 } else {
-    Write-Success "Command 'craft-agents' is ready"
+    Write-Success "Command 'muskeg-hub' is ready"
 }
 
 Write-Host ""
@@ -255,10 +264,10 @@ Write-Host "--------------------------------------------------------------------
 Write-Host ""
 Write-Success "Installation complete!"
 Write-Host ""
-Write-Host "  Craft Agents has been installed."
+Write-Host "  Muskeg Hub has been installed."
 Write-Host ""
 Write-Host "  Launch from:"
 Write-Host "    - Start Menu or desktop shortcut"
-Write-Host "    - Command line: craft-agents (restart terminal first)"
+Write-Host "    - Command line: muskeg-hub (restart terminal first)"
 Write-Host ""
 }

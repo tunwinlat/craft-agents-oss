@@ -120,6 +120,7 @@
       "name": "@craft-agent/cli",
       "version": "0.16.3",
       "bin": {
+        "muskeg-cli": "src/index.ts",
         "craft-cli": "src/index.ts",
       },
       "dependencies": {
@@ -288,6 +289,7 @@
       "name": "@craft-agent/server",
       "version": "0.16.3",
       "bin": {
+        "muskeg-server": "src/index.ts",
         "craft-server": "src/index.ts",
       },
       "dependencies": {

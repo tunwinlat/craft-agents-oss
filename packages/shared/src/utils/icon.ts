@@ -140,7 +140,7 @@ export async function downloadIcon(
   try {
     const response = await fetch(iconUrl, {
       headers: {
-        'User-Agent': 'Craft-Agent/1.0',
+        'User-Agent': 'Muskeg-Hub/1.0',
       },
     });
 

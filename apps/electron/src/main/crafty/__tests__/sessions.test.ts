@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { RemoteServerConfig, Workspace } from '@craft-agent/core/types'
 import { listLabelsFlat } from '@craft-agent/shared/labels/storage'
+import { createLabel } from '@craft-agent/shared/labels/crud'
 import { RPC_CHANNELS, type Session } from '@craft-agent/shared/protocol'
 
 mock.module('../../logger', () => {
@@ -130,12 +131,22 @@ describe('remoteCraftySessions', () => {
   it('creates the crafty label on the server when it has none', async () => {
     const { calls, sessions } = fakeServer({
       [RPC_CHANNELS.labels.LIST]: () => [{ id: 'work', name: 'Work' }],
-      [RPC_CHANNELS.labels.CREATE]: (_workspaceId: string, input: { name: string }) => ({ id: 'crafty', ...input }),
+      [RPC_CHANNELS.labels.CREATE]: (_workspaceId: string, input: { name: string }) => ({ id: 'muskie', ...input }),
       [RPC_CHANNELS.sessions.CREATE]: () => session('new'),
     })
     await sessions.create({})
-    expect(calls.find(call => call.channel === RPC_CHANNELS.labels.CREATE)?.args).toEqual(['remote-ws', { name: 'Crafty', color: 'foreground/50' }])
-    expect(calls.at(-1)?.args).toEqual(['remote-ws', { labels: ['crafty'] }])
+    expect(calls.find(call => call.channel === RPC_CHANNELS.labels.CREATE)?.args).toEqual(['remote-ws', { name: 'Muskie', color: 'foreground/50' }])
+    expect(calls.at(-1)?.args).toEqual(['remote-ws', { labels: ['muskie'] }])
+  })
+
+  it('reuses a muskie label on the server instead of creating another', async () => {
+    const { calls, sessions } = fakeServer({
+      [RPC_CHANNELS.labels.LIST]: () => [{ id: 'muskie', name: 'Muskie' }],
+      [RPC_CHANNELS.sessions.CREATE]: () => session('new'),
+    })
+    await sessions.create({})
+    expect(calls.some(call => call.channel === RPC_CHANNELS.labels.CREATE)).toBe(false)
+    expect(calls.at(-1)?.args).toEqual(['remote-ws', { labels: ['muskie'] }])
   })
 
   it('still creates the session when the label can not be set up', async () => {
@@ -158,7 +169,7 @@ describe('remoteCraftySessions', () => {
 
   it('says a one-shot needs a newer server instead of calling a channel it lacks', async () => {
     const { calls, sessions } = fakeServer({}, [RPC_CHANNELS.sessions.GET])
-    await expect(sessions.complete('x', {})).rejects.toThrow('Rewrite and Translate need a newer version of Craft Agents on the server of “Home server”.')
+    await expect(sessions.complete('x', {})).rejects.toThrow('Rewrite and Translate need a newer version of Muskeg Hub on the server of “Home server”.')
     expect(calls).toEqual([])
   })
 
@@ -238,8 +249,8 @@ describe('localCraftySessions', () => {
   }
 
   const localWorkspace = (rootPath: string) => ({ id: 'ws', name: 'Work', slug: 'work', rootPath, createdAt: 0 }) as Workspace
-  /** A new workspace starts with default labels; these are Crafty's (a duplicate would be `crafty-2`). */
-  const craftyLabels = (rootPath: string) => listLabelsFlat(rootPath).filter(label => label.id.startsWith('crafty'))
+  /** A new workspace starts with default labels; these are Crafty's (a duplicate would be `muskie-2`). */
+  const craftyLabels = (rootPath: string) => listLabelsFlat(rootPath).filter(label => label.id.startsWith('crafty') || label.id.startsWith('muskie'))
 
   it('finds a target once sessions have loaded, only in its own workspace', async () => {
     const { manager } = fakeManager([session('mine', { workspaceId: 'ws' }), session('theirs', { workspaceId: 'other' })])
@@ -261,9 +272,9 @@ describe('localCraftySessions', () => {
     root = mkdtempSync(join(tmpdir(), 'crafty-sessions-'))
     const { created, manager } = fakeManager([])
     const result = await localCraftySessions(manager, localWorkspace(root)).create({ model: 'claude-opus-5-5' })
-    expect(created).toEqual([{ workspaceId: 'ws', options: { labels: ['crafty'], model: 'claude-opus-5-5' } }])
+    expect(created).toEqual([{ workspaceId: 'ws', options: { labels: ['muskie'], model: 'claude-opus-5-5' } }])
     expect(result).toEqual({ sessionId: 'new', workspaceId: 'ws', llmConnection: undefined, model: undefined, thinkingLevel: 'medium' })
-    expect(craftyLabels(root).map(({ id, name, color }) => ({ id, name, color }))).toEqual([{ id: 'crafty', name: 'Crafty', color: 'foreground/50' }])
+    expect(craftyLabels(root).map(({ id, name, color }) => ({ id, name, color }))).toEqual([{ id: 'muskie', name: 'Muskie', color: 'foreground/50' }])
   })
 
   it('creates the label once, also for two sessions at the same time', async () => {
@@ -272,8 +283,17 @@ describe('localCraftySessions', () => {
     const sessions = localCraftySessions(manager, localWorkspace(root))
     await Promise.all([sessions.create({}), sessions.create({})])
     await sessions.create({})
+    expect(craftyLabels(root).map(label => label.id)).toEqual(['muskie'])
+    expect(created.map(entry => entry.options)).toEqual([{ labels: ['muskie'] }, { labels: ['muskie'] }, { labels: ['muskie'] }])
+  })
+
+  it('keeps using a crafty label from an older build', async () => {
+    root = mkdtempSync(join(tmpdir(), 'crafty-sessions-'))
+    expect(createLabel(root, { name: 'Crafty', color: 'foreground/50' }).id).toBe('crafty')
+    const { created, manager } = fakeManager([])
+    await localCraftySessions(manager, localWorkspace(root)).create({})
     expect(craftyLabels(root).map(label => label.id)).toEqual(['crafty'])
-    expect(created.map(entry => entry.options)).toEqual([{ labels: ['crafty'] }, { labels: ['crafty'] }, { labels: ['crafty'] }])
+    expect(created.map(entry => entry.options)).toEqual([{ labels: ['crafty'] }])
   })
 
   it('runs a one-shot with the pick connection and model only', async () => {

@@ -1027,4 +1027,13 @@ export interface DeepLinkNavigation {
   tabParams?: Record<string, string>
   action?: string
   actionParams?: Record<string, string>
+  /**
+   * false when the link came from outside the app: OS open-url, a second instance,
+   * or a page in the in-app browser. The renderer must treat it as view-only:
+   * ignore mode/send/workdir/systemPrompt (main already strips them), never
+   * auto-send, and confirm create/delete/change actions. true only for the app's
+   * own links (its openUrl, links clicked in the app window, Crafty, the bundled
+   * browser empty-state page). Treat a missing value as false.
+   */
+  trusted: boolean
 }

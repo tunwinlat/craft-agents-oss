@@ -1,12 +1,14 @@
 #!/usr/bin/env bun
 /**
- * craft-cli — Terminal client for Craft Agent server.
+ * muskeg-cli (alias: craft-cli) — Terminal client for the Muskeg Hub server.
  *
- * Connects over WebSocket (ws:// or wss://) to a running Craft Agent server
+ * Connects over WebSocket (ws:// or wss://) to a running Muskeg Hub server
  * and provides commands for listing resources, managing sessions, sending
  * messages with real-time streaming, and validating server health.
  */
 
+// Must stay the first import: folds MUSKEG_* env vars into CRAFT_* before any module reads them.
+import '@craft-agent/shared/config/apply-env-aliases'
 import { resolve } from 'path'
 import { CliRpcClient } from './client.ts'
 
@@ -1399,7 +1401,7 @@ export function getValidateSteps(): ValidateStep[] {
 mkdir -p "${skillDir}" && cat > "${skillDir}/SKILL.md" << 'SKILLEOF'
 ---
 name: "CLI Validate Skill"
-description: "Validation skill created by craft-cli"
+description: "Validation skill created by muskeg-cli"
 requiredSources:
   - "${sourceSlug}"
 ---
@@ -1918,13 +1920,14 @@ export async function runValidation(
 // ---------------------------------------------------------------------------
 
 function printHelp(): void {
-  process.stdout.write(`craft-cli — Terminal client for Craft Agent server
+  process.stdout.write(`muskeg-cli — Terminal client for the Muskeg Hub server
+(craft-cli is kept as an alias)
 
-Usage: craft-cli [options] <command> [args...]
+Usage: muskeg-cli [options] <command> [args...]
 
 Connection:
-  --url <ws[s]://...>    Server URL (default: $CRAFT_SERVER_URL)
-  --token <secret>       Auth token (default: $CRAFT_SERVER_TOKEN)
+  --url <ws[s]://...>    Server URL (default: $CRAFT_SERVER_URL or $MUSKEG_SERVER_URL)
+  --token <secret>       Auth token (default: $CRAFT_SERVER_TOKEN or $MUSKEG_SERVER_TOKEN)
   --workspace <id>       Workspace ID (auto-detected if omitted)
   --timeout <ms>         Request timeout (default: 10000)
   --tls-ca <path>        Custom CA cert for self-signed TLS
@@ -1964,21 +1967,21 @@ Commands:
                          --verbose, -v       Show server stderr output
 
 Examples:
-  craft-cli run "What files are in the current directory?"
-  craft-cli run --source craft-kb "Summarize today's daily note"
-  craft-cli run --workspace-dir .github/agents --source craft-public "Read the doc"
-  craft-cli run --provider openai --model gpt-4o "Summarize this repo"
-  OPENAI_API_KEY=sk-... craft-cli run --provider openai "Hello"
-  GOOGLE_API_KEY=... craft-cli run --provider google --model gemini-2.0-flash "Hello"
-  DEEPSEEK_API_KEY=sk-... craft-cli run --provider deepseek --model deepseek-flash "Hello"
-  echo "Analyze this code" | craft-cli run
-  craft-cli ping
-  craft-cli sessions
-  craft-cli send abc-123 "What files are in the current directory?"
-  echo "Summarize this" | craft-cli send abc-123
-  craft-cli --validate-server
-  craft-cli invoke system:homeDir
-  craft-cli --json workspaces | jq '.[].name'
+  muskeg-cli run "What files are in the current directory?"
+  muskeg-cli run --source craft-kb "Summarize today's daily note"
+  muskeg-cli run --workspace-dir .github/agents --source craft-public "Read the doc"
+  muskeg-cli run --provider openai --model gpt-4o "Summarize this repo"
+  OPENAI_API_KEY=sk-... muskeg-cli run --provider openai "Hello"
+  GOOGLE_API_KEY=... muskeg-cli run --provider google --model gemini-2.0-flash "Hello"
+  DEEPSEEK_API_KEY=sk-... muskeg-cli run --provider deepseek --model deepseek-flash "Hello"
+  echo "Analyze this code" | muskeg-cli run
+  muskeg-cli ping
+  muskeg-cli sessions
+  muskeg-cli send abc-123 "What files are in the current directory?"
+  echo "Summarize this" | muskeg-cli send abc-123
+  muskeg-cli --validate-server
+  muskeg-cli invoke system:homeDir
+  muskeg-cli --json workspaces | jq '.[].name'
 `)
 }
 
@@ -2019,7 +2022,7 @@ export async function main(argv: string[] = process.argv): Promise<void> {
 
   // All other commands need a server URL
   if (!args.url) {
-    err('No server URL. Use --url <ws://...> or set $CRAFT_SERVER_URL')
+    err('No server URL. Use --url <ws://...> or set $CRAFT_SERVER_URL (or $MUSKEG_SERVER_URL)')
     process.exit(1)
   }
 

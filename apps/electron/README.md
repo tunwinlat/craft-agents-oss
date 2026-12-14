@@ -1,6 +1,6 @@
-# Craft Agents Electron App
+# Muskeg Hub Electron App
 
-The primary desktop interface for Craft Agents, built with Electron + React. Provides a multi-session inbox with chat interface for interacting with Claude via Craft workspaces.
+The primary desktop interface for Muskeg Hub (a fork of Craft Agents), built with Electron + React. Provides a multi-session inbox with chat interface for interacting with Claude via workspaces.
 
 ## Quick Start
 
@@ -160,11 +160,11 @@ bun run electron:build           # All of the above
 
 ## macOS Liquid Glass Icon
 
-The app includes a pre-compiled `Assets.car` for macOS 26+ Liquid Glass icons. This enables the layered glass effect on macOS Tahoe. On older macOS versions, the app falls back to `icon.icns`.
+The repo does not currently ship a pre-compiled `Assets.car` (the upstream one was built from the Craft icon and was removed in the rebrand), so all macOS versions use `icon.icns`. `scripts/afterPack.cjs` copies `resources/Assets.car` into the app bundle if one is present.
 
-**Regenerating after icon changes:**
+**Adding a Liquid Glass icon:**
 
-If you modify `resources/icon.icon`, regenerate the Assets.car:
+Compile `resources/icon.icon` into `resources/Assets.car`, then commit it:
 
 ```bash
 cd apps/electron
@@ -173,7 +173,7 @@ xcrun actool "resources/icon.icon" --compile "resources" \
   --platform macosx --output-partial-info-plist /dev/null
 ```
 
-> **Note:** This requires macOS 26 with Xcode 26 (macOS 26 SDK). The pre-compiled Assets.car is committed to the repo so CI builds work without the SDK.
+> **Note:** This requires macOS 26 with Xcode 26 (macOS 26 SDK), which CI doesn't have, so the compiled `Assets.car` has to be committed.
 
 ## Debugging
 

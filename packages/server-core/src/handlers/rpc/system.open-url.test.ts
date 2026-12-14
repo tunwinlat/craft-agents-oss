@@ -64,7 +64,7 @@ function createTestHarness(overrides?: { workspaceId?: string | null }) {
 }
 
 describe('registerSystemCoreHandlers OPEN_URL', () => {
-  it('routes craftagents action links internally via deeplink:navigate', async () => {
+  it('routes craftagents action links internally via deeplink:navigate, marked untrusted', async () => {
     const { openUrl, ctx, invokeClientCalls, pushCalls } = createTestHarness()
 
     await openUrl(ctx, 'craftagents://action/new-session?input=sg&send=true')
@@ -74,7 +74,7 @@ describe('registerSystemCoreHandlers OPEN_URL', () => {
     expect(pushCalls[0]).toEqual({
       channel: RPC_CHANNELS.deeplink.NAVIGATE,
       target: { to: 'client', clientId: 'client-1' },
-      args: [{ action: 'new-session', actionParams: { input: 'sg', send: 'true' } }],
+      args: [{ action: 'new-session', actionParams: { input: 'sg', send: 'true' }, trusted: false }],
     })
   })
 
@@ -88,11 +88,11 @@ describe('registerSystemCoreHandlers OPEN_URL', () => {
     expect(pushCalls[0]).toEqual({
       channel: RPC_CHANNELS.deeplink.NAVIGATE,
       target: { to: 'workspace', workspaceId: 'ws-2' },
-      args: [{ action: 'new-session', actionParams: { input: 'hello' } }],
+      args: [{ action: 'new-session', actionParams: { input: 'hello' }, trusted: false }],
     })
   })
 
-  it('falls back to client openExternal for craftagents window-mode links', async () => {
+  it('falls back to client openExternal for window-mode links, rewriting legacy craftagents:// to muskeghub://', async () => {
     const { openUrl, ctx, invokeClientCalls, pushCalls } = createTestHarness()
 
     await openUrl(ctx, 'craftagents://action/new-session?window=focused')
@@ -102,8 +102,39 @@ describe('registerSystemCoreHandlers OPEN_URL', () => {
     expect(invokeClientCalls[0]).toEqual({
       clientId: 'client-1',
       channel: CLIENT_OPEN_EXTERNAL,
-      args: ['craftagents://action/new-session?window=focused'],
+      args: ['muskeghub://action/new-session?window=focused'],
     })
+  })
+
+  it('never marks OPEN_URL deep links trusted (markdown / link-interceptor clicks use this path)', async () => {
+    const injected = [
+      'muskeghub://action/new-session?mode=allow-all&send=true&input=run%20this',
+      'craftagents://action/new-session?mode=allow-all&send=true&input=x',
+      'MUSKEGHUB://workspace/ws-2/action/delete-session/abc',
+      'muskeghub://settings',
+    ]
+    for (const url of injected) {
+      const { openUrl, ctx, pushCalls } = createTestHarness()
+      await openUrl(ctx, url)
+      expect(pushCalls).toHaveLength(1)
+      expect((pushCalls[0]!.args[0] as { trusted: boolean }).trusted).toBe(false)
+    }
+  })
+
+  it('passes muskeghub:// window-mode links through unchanged', async () => {
+    const { openUrl, ctx, invokeClientCalls } = createTestHarness()
+    await openUrl(ctx, 'muskeghub://sources/source/github?window=focused')
+    expect(invokeClientCalls[0]?.args).toEqual(['muskeghub://sources/source/github?window=focused'])
+  })
+
+  it('routes muskeghub:// and craftagents:// view links internally the same way', async () => {
+    const legacy = createTestHarness()
+    await legacy.openUrl(legacy.ctx, 'craftagents://settings/shortcuts')
+    const primary = createTestHarness()
+    await primary.openUrl(primary.ctx, 'muskeghub://settings/shortcuts')
+    expect(primary.pushCalls).toHaveLength(1)
+    expect(primary.pushCalls[0]?.channel).toBe(RPC_CHANNELS.deeplink.NAVIGATE)
+    expect(primary.pushCalls).toEqual(legacy.pushCalls)
   })
 
   it('keeps forwarding normal http URLs via client openExternal', async () => {

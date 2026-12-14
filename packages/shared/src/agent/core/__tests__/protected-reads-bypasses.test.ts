@@ -244,7 +244,7 @@ describe('F3: session tools that read files in the server', () => {
   it('processAttachment refuses protected files in any mode (defence in depth)', async () => {
     const result = await processAttachment(secret(), 0, sessionDir);
     expect(result).toMatchObject({ type: 'error' });
-    expect((result as { message: string }).message).toContain("Craft's private files");
+    expect((result as { message: string }).message).toContain("Muskeg Hub's private files");
     expect(await processAttachment('../../../../config.json', 0, sessionDir)).toMatchObject({ type: 'error' });
     writeFileSync(join(sessionDir, 'plans', 'notes.md'), 'hello');
     expect(await processAttachment('plans/notes.md', 0, sessionDir)).toMatchObject({ type: 'text' });

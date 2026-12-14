@@ -1,6 +1,6 @@
 # Agent Teams Guide
 
-This guide explains how to create and edit **Agent Teams** in Craft Agent. Read it before creating or changing a team.
+This guide explains how to create and edit **Agent Teams** in Muskeg Hub. Read it before creating or changing a team.
 
 ## What Is a Team?
 

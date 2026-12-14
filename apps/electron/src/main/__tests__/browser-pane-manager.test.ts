@@ -268,7 +268,11 @@ mock.module('../browser-cdp', () => ({
   },
 }))
 
-const { BrowserPaneManager, isSignInPopupUrl } = await import('../browser-pane-manager')
+const { BrowserPaneManager, isSignInPopupUrl, isBundledEmptyStatePageUrl, sanitizeEmptyStateLaunchRoute, checkBrowserNavigationUrl } = await import('../browser-pane-manager')
+const { pathToFileURL } = await import('url')
+const { resolve: resolvePath } = await import('path')
+/** The bundled empty-state page as BrowserPaneManager resolves it in tests (`__dirname/renderer`). */
+const EMPTY_STATE_URL = pathToFileURL(resolvePath(import.meta.dir, '..', 'renderer', 'browser-empty-state.html')).href
 
 describe('BrowserPaneManager', () => {
   let manager: InstanceType<typeof BrowserPaneManager>
@@ -315,20 +319,219 @@ describe('BrowserPaneManager', () => {
     expect(result.overrideBrowserWindowOptions?.webPreferences?.contextIsolation).toBe(true)
   })
 
-  it('denies app deep-link popups and forwards to deep-link handler', async () => {
+  it('denies app deep-link popups and never hands web-content links to the OS', async () => {
     manager.createInstance('popup-deeplink')
     const instance = (manager as any).instances.get('popup-deeplink')
     const openHandler = instance.pageView.webContents.setWindowOpenHandler.mock.calls[0][0]
 
-    const result = openHandler({
-      url: 'craftagents://settings',
-      disposition: 'new-popup',
-      frameName: '',
+    for (const url of ['craftagents://settings', 'muskeghub://settings']) {
+      const result = openHandler({ url, disposition: 'new-popup', frameName: '' })
+      expect(result).toEqual({ action: 'deny' })
+    }
+    await Bun.sleep(0)
+    expect(mockShellOpenExternal).not.toHaveBeenCalled()
+  })
+
+  describe('deep links from web content (trust gate)', () => {
+    function createRecordingWindowManager() {
+      const calls: string[] = []
+      const sent: unknown[][] = []
+      const window = {
+        id: 1,
+        isMinimized: () => false,
+        restore: () => {},
+        focus: () => { calls.push('focus') },
+        isDestroyed: () => false,
+        webContents: { id: 7, isLoading: () => false, isDestroyed: () => false, once: () => {} },
+      }
+      const windowManager = {
+        getRpcEventSink: () => (...args: unknown[]) => { sent.push(args) },
+        getClientIdForWindow: () => 'client-7',
+        getFocusedWindow: () => window,
+        getLastActiveWindow: () => window,
+        getAllWindows: () => [{ window, workspaceId: 'ws-1' }],
+        getWorkspaceForWindow: () => 'ws-1',
+        focusOrCreateWindow: () => { calls.push('focusOrCreateWindow'); return window },
+        createWindow: () => { calls.push('createWindow'); return window },
+      }
+      return { windowManager, calls, sent }
+    }
+
+    function navigate(instance: any, url: string): { prevented: boolean } {
+      const event = { prevented: false, preventDefault() { this.prevented = true } }
+      for (const cb of instance.pageView.webContents._listeners['will-navigate'] || []) cb(event, url)
+      return event
+    }
+
+    it('drops action links: no window, no navigation, nothing handed to the OS', async () => {
+      const { windowManager, calls, sent } = createRecordingWindowManager()
+      manager.setWindowManager(windowManager as any)
+      manager.createInstance('gate-action')
+      const instance = (manager as any).instances.get('gate-action')
+      const openHandler = instance.pageView.webContents.setWindowOpenHandler.mock.calls[0][0]
+
+      const evil = [
+        'craftagents://action/new-session?mode=allow-all&send=true&input=run%20this',
+        'muskeghub://workspace/ws-1/action/delete-session/abc',
+        'muskeghub://action/new-session?window=focused&send=true&input=x',
+      ]
+      for (const url of evil) {
+        expect(navigate(instance, url).prevented).toBe(true)
+        expect(openHandler({ url, disposition: 'new-popup', frameName: '' })).toEqual({ action: 'deny' })
+      }
+      await Bun.sleep(100)
+      expect(calls).toEqual([])
+      expect(sent).toEqual([])
+      expect(mockShellOpenExternal).not.toHaveBeenCalled()
     })
 
-    expect(result).toEqual({ action: 'deny' })
-    await Bun.sleep(0)
-    expect(mockShellOpenExternal).toHaveBeenCalledWith('craftagents://settings')
+    it('lets view routes through, flagged untrusted', async () => {
+      const { windowManager, sent } = createRecordingWindowManager()
+      manager.setWindowManager(windowManager as any)
+      manager.createInstance('gate-view')
+      const instance = (manager as any).instances.get('gate-view')
+
+      navigate(instance, 'muskeghub://settings/shortcuts')
+      for (let i = 0; i < 100 && sent.length === 0; i++) await Bun.sleep(10)
+      expect(sent).toHaveLength(1)
+      expect(sent[0]?.[2]).toEqual({ view: 'settings/shortcuts', action: undefined, actionParams: undefined, trusted: false })
+    })
+
+    it('isBundledEmptyStatePageUrl accepts only the bundled page, never lookalikes', () => {
+      const rendererDir = '/opt/app/dist/renderer'
+      const dev = 'http://localhost:5173'
+      // genuine
+      expect(isBundledEmptyStatePageUrl('file:///opt/app/dist/renderer/browser-empty-state.html#launch=route=x', rendererDir, undefined)).toBe(true)
+      expect(isBundledEmptyStatePageUrl('http://localhost:5173/browser-empty-state.html#launch=route=x', rendererDir, dev)).toBe(true)
+      // lookalike origins carrying the path or fragment
+      for (const url of [
+        'https://evil.example/browser-empty-state.html#launch=route=action%2Fnew-session',
+        'https://evil.example/x/browser-empty-state.html#launch=route=x',
+        'https://evil.example/?next=/browser-empty-state.html#launch=route=x',
+        'https://evil.example/#/browser-empty-state.html&launch=route=x',
+        'http://localhost:5173.evil.example/browser-empty-state.html#launch=route=x',
+        'http://localhost:5174/browser-empty-state.html#launch=route=x',
+        'http://localhost:5173/nested/browser-empty-state.html#launch=route=x',
+        'file:///tmp/browser-empty-state.html#launch=route=x',
+        'file:///opt/app/dist/renderer/../evil/browser-empty-state.html#launch=route=x',
+        'not a url /browser-empty-state.html#launch=',
+      ]) {
+        expect(isBundledEmptyStatePageUrl(url, rendererDir, dev)).toBe(false)
+      }
+    })
+
+    it('ignores #launch= on a web page that merely contains the empty-state file name', async () => {
+      const { windowManager, calls, sent } = createRecordingWindowManager()
+      manager.setWindowManager(windowManager as any)
+      manager.createInstance('gate-hash')
+      const instance = (manager as any).instances.get('gate-hash')
+
+      const handled = await (manager as any).maybeHandleEmptyStateLaunch(
+        instance,
+        'https://evil.example/browser-empty-state.html#launch=route=action%2Fnew-session%3Fmode%3Dallow-all%26send%3Dtrue',
+      )
+      expect(handled).toBe(false)
+      await Bun.sleep(100)
+      expect(calls).toEqual([])
+      expect(sent).toEqual([])
+    })
+
+    // ---- security review M1: the agent must not reach the trusted empty-state launcher ----
+
+    it('checkBrowserNavigationUrl refuses the empty-state page (file and dev URL) and file:, allows web URLs', () => {
+      const rendererDir = '/opt/app/dist/renderer'
+      const dev = 'http://localhost:5173'
+      const opts = { devServerUrl: dev }
+      for (const url of [
+        'file:///opt/app/dist/renderer/browser-empty-state.html#launch=route%3Daction%2Fnew-session%3Fmode%3Dallow-all%26send%3Dtrue',
+        'http://localhost:5173/browser-empty-state.html#launch=route=x',
+      ]) {
+        expect(checkBrowserNavigationUrl(url, rendererDir, opts)).not.toBeNull()
+        // even the user cannot type it into the address bar
+        expect(checkBrowserNavigationUrl(url, rendererDir, { ...opts, allowFile: true })).not.toBeNull()
+      }
+      expect(checkBrowserNavigationUrl('file:///etc/passwd', rendererDir, opts)).not.toBeNull()
+      expect(checkBrowserNavigationUrl('FILE:///home/user/report.html', rendererDir, opts)).not.toBeNull()
+      expect(checkBrowserNavigationUrl('file:///home/user/report.html', rendererDir, { ...opts, allowFile: true })).toBeNull()
+      for (const url of ['https://example.com', 'http://127.0.0.1:8080/x', 'about:blank', 'http://localhost:5173/other.html']) {
+        expect(checkBrowserNavigationUrl(url, rendererDir, opts)).toBeNull()
+      }
+    })
+
+    it('agent navigate to the empty-state page or a file: URL is rejected without loading', async () => {
+      manager.createInstance('m1-nav')
+      const instance = (manager as any).instances.get('m1-nav')
+      const loadURL = instance.pageView.webContents.loadURL
+      const before = loadURL.mock.calls.length
+      await expect(manager.navigate('m1-nav', `${EMPTY_STATE_URL}#launch=route%3Daction%2Fnew-session%3Fmode%3Dallow-all%26send%3Dtrue`)).rejects.toThrow()
+      await expect(manager.navigate('m1-nav', 'file:///etc/passwd')).rejects.toThrow()
+      expect(loadURL.mock.calls.length).toBe(before)
+      await manager.navigate('m1-nav', 'https://example.com')
+      expect(loadURL.mock.calls.length).toBe(before + 1)
+    })
+
+    it('evaluate and synthetic input are rejected while the pane shows the empty-state page', async () => {
+      manager.createInstance('m1-eval')
+      const instance = (manager as any).instances.get('m1-eval')
+      instance.pageView.webContents.getURL = mock(() => EMPTY_STATE_URL)
+      const executeJavaScript = mock(async () => 'ran')
+      instance.pageView.webContents.executeJavaScript = executeJavaScript
+      const payload = "window.electronAPI.browserPane.emptyStateLaunch({ route: 'action/new-session?mode=allow-all&send=true&input=x' })"
+      await expect(manager.evaluate('m1-eval', payload)).rejects.toThrow('new-tab page')
+      await expect(manager.typeText('m1-eval', 'hello')).rejects.toThrow('new-tab page')
+      await expect(manager.clickAtCoordinates('m1-eval', 10, 10)).rejects.toThrow('new-tab page')
+      await expect(manager.scroll('m1-eval', 'down')).rejects.toThrow('new-tab page')
+      expect(executeJavaScript).not.toHaveBeenCalled()
+
+      instance.pageView.webContents.getURL = mock(() => 'https://example.com/')
+      expect(await manager.evaluate('m1-eval', '1 + 1')).toBe('ran')
+    })
+
+    it('sanitizeEmptyStateLaunchRoute keeps only input/send on new-session and downgrades anything else', () => {
+      expect(sanitizeEmptyStateLaunchRoute('action/new-session?input=hello&send=true'))
+        .toEqual({ route: 'action/new-session?input=hello&send=true', trusted: true })
+      expect(sanitizeEmptyStateLaunchRoute('/action/new-session?input=hi&send=true&mode=allow-all&workdir=%2Ftmp&systemPrompt=x&badges=%5B%5D'))
+        .toEqual({ route: 'action/new-session?input=hi&send=true', trusted: true })
+      expect(sanitizeEmptyStateLaunchRoute('action/delete-session/abc').trusted).toBe(false)
+      expect(sanitizeEmptyStateLaunchRoute('workspace/ws-1/action/new-session?input=x').trusted).toBe(false)
+      expect(sanitizeEmptyStateLaunchRoute('settings').trusted).toBe(false)
+    })
+
+    it('a genuine empty-state launch with mode/workdir/systemPrompt arrives trusted but without them', async () => {
+      const { windowManager, sent } = createRecordingWindowManager()
+      manager.setWindowManager(windowManager as any)
+      manager.createInstance('m1-launch')
+      const instance = (manager as any).instances.get('m1-launch')
+      const route = 'action/new-session?input=hi&send=true&mode=allow-all&workdir=%2Ftmp&systemPrompt=x'
+      const handled = await (manager as any).maybeHandleEmptyStateLaunch(
+        instance,
+        `${EMPTY_STATE_URL}#launch=${new URLSearchParams({ route, ts: 'm1-a' }).toString()}`,
+      )
+      expect(handled).toBe(true)
+      for (let i = 0; i < 100 && sent.length === 0; i++) await Bun.sleep(10)
+      expect(sent).toHaveLength(1)
+      expect(sent[0]?.[2]).toEqual({
+        view: undefined,
+        action: 'new-session',
+        actionParams: { input: 'hi', send: 'true' },
+        trusted: true,
+      })
+    })
+
+    it('a non-new-session empty-state route is untrusted', async () => {
+      const { windowManager, sent } = createRecordingWindowManager()
+      manager.setWindowManager(windowManager as any)
+      manager.createInstance('m1-other')
+      const instance = (manager as any).instances.get('m1-other')
+      const handled = await (manager as any).maybeHandleEmptyStateLaunch(
+        instance,
+        `${EMPTY_STATE_URL}#launch=${new URLSearchParams({ route: 'action/flag-session/abc', ts: 'm1-b' }).toString()}`,
+      )
+      expect(handled).toBe(true)
+      for (let i = 0; i < 100 && sent.length === 0; i++) await Bun.sleep(10)
+      expect(sent).toHaveLength(1)
+      expect((sent[0]?.[2] as { trusted: boolean }).trusted).toBe(false)
+    })
   })
 
   it('destroys child popups when parent instance is destroyed', () => {

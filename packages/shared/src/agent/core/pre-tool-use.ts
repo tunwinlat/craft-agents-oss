@@ -667,13 +667,13 @@ export interface PreToolUseInput {
 function describeProtectedRead(hit: ProtectedReadHit): string {
   switch (hit.reason) {
     case 'working-directory':
-      return `This searches ${hit.path} recursively, and that folder contains Craft's private settings or credentials. Narrow the search to a specific project folder (pass that path instead of a parent folder or the home folder).`;
+      return `This searches ${hit.path} recursively, and that folder contains Muskeg Hub's private settings or credentials. Narrow the search to a specific project folder (pass that path instead of a parent folder or the home folder).`;
     case 'unresolvable':
-      return `Craft cannot tell which files this reads (${hit.path}: a previous directory, popd, /proc/self or a similar indirection), so it is treated as reading Craft's private settings or credentials. Use plain absolute paths.`;
+      return `Muskeg Hub cannot tell which files this reads (${hit.path}: a previous directory, popd, /proc/self or a similar indirection), so it is treated as reading Muskeg Hub's private settings or credentials. Use plain absolute paths.`;
     case 'too-complex':
-      return 'This is too long or complex for Craft to check for reads of its private settings or credentials. Split it into smaller commands.';
+      return 'This is too long or complex for Muskeg Hub to check for reads of its private settings or credentials. Split it into smaller commands.';
     default:
-      return `This reads ${hit.path}, which holds Craft's private settings or credentials.`;
+      return `This reads ${hit.path}, which holds Muskeg Hub's private settings or credentials.`;
   }
 }
 

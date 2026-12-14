@@ -1,12 +1,15 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg width="299px" height="300px" viewBox="0 0 299 300" version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
-    <title>craft_logo_c</title>
-    <g id="craft_logo_c" stroke="none" fill="none" fill-rule="evenodd" stroke-width="1">
-        <g id="Group">
-            <path d="M137.879,300.001 L137.875,300.001 C62.3239,300.001 0.966154,239.232 0.0117188,163.908 L2.56478e-10,162.126 L137.879,162.126 L137.879,300.001 Z" id="Path" fill="#06367A"></path>
-            <path d="M137.879,0 L137.875,0 C61.729,0 0,61.729 0,137.875 L0,137.878 L137.879,137.878 L137.879,0 Z" id="Path" fill="#FF51FF"></path>
-            <path d="M160.558,137.883 L160.561,137.883 C236.707,137.883 298.436,76.1537 298.436,0.00758561 L298.436,0.00562043 L160.558,0.00562043 L160.558,137.883 Z" id="Path" fill="#007CFF"></path>
-            <path d="M160.558,162.123 L160.561,162.123 C236.112,162.123 297.471,222.891 298.426,298.216 L298.436,299.998 L160.558,299.998 L160.558,162.123 Z" id="Path" fill="#0A377B"></path>
-        </g>
-    </g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Muskeg Hub</title>
+  <defs>
+    <clipPath id="mh-tile"><rect width="1024" height="1024" rx="228"/></clipPath>
+  </defs>
+  <g clip-path="url(#mh-tile)">
+    <rect width="1024" height="1024" fill="#DCE9E0"/>
+    <circle cx="520" cy="430" r="236" fill="#F2A33A"/>
+    <path d="M0,686 C220,662 724,654 1024,674 L1024,726 L0,726 Z" fill="#7A4B2A"/>
+    <rect x="0" y="724" width="1024" height="300" fill="#2D6A99"/>
+    <rect x="312" y="812" width="400" height="44" rx="22.0" fill="#8DC2E0"/>
+    <rect x="392" y="900" width="240" height="44" rx="22.0" fill="#8DC2E0"/>
+    <path d="M376,118 L411.9,230.8 L403.3,211.1 L444,343.6 L423.6,323.9 L474.8,456.4 L445.1,436.7 L504.7,569.2 L466.1,549.5 L534,682 L218,682 L285.9,549.5 L247.3,569.2 L306.9,436.7 L277.2,456.4 L328.4,323.9 L308,343.6 L348.7,211.1 L340.1,230.8 Z M648,176 L682.1,277.2 L673.9,259.5 L712.6,378.4 L693.2,360.7 L741.8,479.6 L713.6,461.9 L770.2,580.8 L733.5,563.1 L798,682 L498,682 L562.5,563.1 L525.8,580.8 L582.4,461.9 L554.2,479.6 L602.8,360.7 L583.4,378.4 L622.1,259.5 L613.9,277.2 Z" fill="#173A2C"/>
+  </g>
 </svg>
