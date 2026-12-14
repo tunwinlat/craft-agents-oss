@@ -169,6 +169,9 @@ export function ActivityRow({
         : null
     : null
 
+  // Live status text of a running tool call (e.g. "Generating video ~42% (120s)"); gone once it finishes
+  const progressMessage = activity.status === 'running' ? activity.progressMessage : undefined
+
   // Object: intent (plain) · tool slug · input summary (mono). Informative mode keeps intent only.
   const objectParts: Array<{ key: string; text: string; mono?: boolean }> = []
   if (!isBackgrounded) {
@@ -207,6 +210,11 @@ export function ActivityRow({
         <span className="flex-1" />
       )}
       {backgroundInfo && <span className="min-w-0 max-w-[300px] truncate text-accent">{backgroundInfo}</span>}
+      {progressMessage && (
+        <span role="status" aria-atomic="true" className="min-w-0 max-w-[300px] truncate tabular-nums text-secondary" title={progressMessage}>
+          {progressMessage}
+        </span>
+      )}
       <span className="ml-auto inline-flex shrink-0 items-center gap-1.5 pl-1 text-label-sm tabular-nums text-tertiary">
         {hasDiff && diffStats && (
           <span className="whitespace-nowrap">

@@ -447,6 +447,8 @@ export interface TaskProgressEvent {
   toolUseId: string
   elapsedSeconds: number
   turnId?: string
+  /** Status text of a running tool call (e.g. generate_video progress), server-throttled */
+  message?: string
 }
 
 /**

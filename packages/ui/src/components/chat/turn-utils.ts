@@ -239,6 +239,7 @@ function messageToActivity(message: Message, existingActivities: ActivityItem[] 
     shellId: message.shellId,
     elapsedSeconds: message.elapsedSeconds,
     isBackground: message.isBackground,
+    progressMessage: message.toolProgressMessage,
   }
 
   // Calculate depth incrementally using existing activities

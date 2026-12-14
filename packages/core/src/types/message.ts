@@ -273,6 +273,8 @@ export interface Message {
   shellId?: string;         // For Bash with run_in_background
   elapsedSeconds?: number;  // Live progress updates
   isBackground?: boolean;   // Flag for UI differentiation
+  /** Live status text of a running tool (e.g. generate_video's "~42% (120s)"). Renderer-only, cleared on tool_result. */
+  toolProgressMessage?: string;
   // Stored attachments for user messages (persistent, no base64)
   attachments?: StoredAttachment[];
   // Content badges for inline display (sources, skills)

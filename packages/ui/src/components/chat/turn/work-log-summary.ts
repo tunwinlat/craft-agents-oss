@@ -29,6 +29,11 @@ export function getWorkLogPreview(
   hasResponse?: boolean,
   isComplete?: boolean
 ): WorkLogPreview {
+  // A running tool's live status text (generate_video's "~42% (120s)", #29) is the most current
+  // thing to show; the work log is collapsed by default, so the row alone would hide it.
+  const progressMessage = activities.find(a => a.status === 'running' && a.progressMessage)?.progressMessage
+  if (progressMessage) return { text: progressMessage }
+
   // If we have an explicit intent, use it
   if (intent) return { text: intent }
 

@@ -123,6 +123,7 @@ export interface ActivityItem {
   shellId?: string        // For background Bash shells
   elapsedSeconds?: number // Live progress updates
   isBackground?: boolean  // Flag for UI differentiation
+  progressMessage?: string // Live status text of a running tool (server-provided, untranslated)
 }
 
 export interface ResponseContent {

@@ -103,6 +103,7 @@ export function handleToolResult(
       toolStatus: newToolStatus,
       isError: effectiveIsError,
       errorCode: isPersistedOutput ? 'response_too_large' : undefined,
+      toolProgressMessage: undefined,
       ...(event.toolInput ? { toolInput: event.toolInput } : {}),
     })
 
@@ -227,11 +228,12 @@ export function handleShellBackgrounded(
 }
 
 /**
- * Handle task_progress - update elapsed time for background task
+ * Handle task_progress - update elapsed time / status text of a tool call
  *
  * The SDK emits tool_progress events with elapsed_time_seconds for
- * background tasks. This event updates the elapsedSeconds field on
- * the tool message to display live progress in the UI.
+ * background tasks; session tools such as generate_video also send a
+ * status `message`. This updates elapsedSeconds (and toolProgressMessage
+ * while the call is still running) to display live progress in the UI.
  */
 export function handleTaskProgress(
   state: SessionState,
@@ -242,9 +244,13 @@ export function handleTaskProgress(
   const toolIndex = findToolMessage(session.messages, event.toolUseId)
 
   if (toolIndex !== -1) {
-    // Update elapsed time for live progress display
+    // Update elapsed time for live progress display. A status line (generate_video's progress)
+    // is kept only while the call runs: a late event after tool_result must not bring it back.
+    const existing = session.messages[toolIndex]!
+    const isFinished = existing.toolStatus === 'completed' || existing.toolStatus === 'error'
     const updatedSession = updateMessageAt(session, toolIndex, {
       elapsedSeconds: event.elapsedSeconds,
+      ...(event.message && !isFinished ? { toolProgressMessage: event.message } : {}),
     })
     return { session: updatedSession, streaming }
   }
