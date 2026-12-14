@@ -15,9 +15,9 @@ We expect all participants to:
 
 ## Enforcement
 
-Instances of unacceptable behavior may be reported privately to the maintainer of this fork
-(the owner of the [muskeg-hub](https://github.com/tunwinlat/muskeg-hub) repository, via the contact
-options on their GitHub profile). Please do not report them to the upstream Craft Agents project.
+Instances of unacceptable behavior may be reported privately to the maintainers of this fork at
+[compliance@pocotech.ca](mailto:compliance@pocotech.ca). Please do not report them to the upstream
+Craft Agents project.
 
 All complaints will be reviewed and investigated promptly and fairly.
 
