@@ -4,7 +4,7 @@ import tailwindcss from '@tailwindcss/vite'
 import { resolve } from 'path'
 import { applyMuskegEnvAliases } from './vite-env-alias'
 
-// Accept VITE_MUSKEG_* / MUSKEG_* as aliases for VITE_CRAFT_* / CRAFT_* (Muskeg name wins).
+// Accept VITE_MUSKEG_* / MUSKEG_* as aliases for VITE_CRAFT_* / CRAFT_* (the Craft name wins on conflict).
 // Runs before the config below reads process.env.
 applyMuskegEnvAliases(process.env)
 
