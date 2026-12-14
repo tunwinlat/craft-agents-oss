@@ -97,7 +97,8 @@ asar: false
 mac:
   category: public.app-category.productivity
   icon: resources/icon.icns
-  # macOS 26+ Liquid Glass: Tell macOS to look for icon in Assets.car
+  # macOS 26+ Liquid Glass: tells macOS to look for the icon in Assets.car (none shipped yet,
+  # so macOS falls back to icon.icns; see scripts/afterPack.cjs)
   # The value must match --app-icon used in actool (see afterPack.js)
   extendInfo:
     CFBundleIconName: AppIcon

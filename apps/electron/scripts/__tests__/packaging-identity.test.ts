@@ -36,6 +36,19 @@ describe('electron-builder packaging identity', () => {
     }
   })
 
+  it('uses the Muskie label in the macOS Apple Events usage string', () => {
+    expect(builder.mac.extendInfo.NSAppleEventsUsageDescription).toBe(
+      "Muskie reads the address of the page you're on when you call it from a browser.",
+    )
+    expect(builder.mac.extendInfo.NSLocalNetworkUsageDescription).toStartWith('Muskeg Hub ')
+  })
+
+  it('sizes the DMG window to the 1x background image', () => {
+    // PNG IHDR: width and height are big-endian uint32 at byte offsets 16 and 20.
+    const png = readFileSync(join(electronDir, 'resources', 'dmg-background.png'))
+    expect(builder.dmg.window).toEqual({ width: png.readUInt32BE(16), height: png.readUInt32BE(20) })
+  })
+
   it('carries no upstream-only identifiers', () => {
     const raw = readFileSync(join(electronDir, 'electron-builder.yml'), 'utf8')
     expect(raw).not.toContain('lukilabs')
