@@ -51,7 +51,7 @@ import { EventQueue } from './backend/event-queue.ts';
 import type { CodexAppServerClient } from './backend/codex/app-server-client.ts';
 import { CodexRpcError } from './backend/codex/app-server-client.ts';
 import { CRAFT_CALL_TOOL, CodexTurnEventMapper, fromCodexToolName, tokenTotals, type CodexTokenTotals } from './backend/codex/event-mapper.ts';
-import { CRAFT_MCP_BRIDGE_PATH, CRAFT_MCP_SECRET_ENV, CRAFT_MCP_SERVER_NAME, CraftCodexMcpServer, defaultCraftMcpRuntimeDirs, fromCraftMcpToolName, toCraftMcpToolName } from './backend/codex/mcp-server.ts';
+import { getCraftMcpBridgePath, CRAFT_MCP_SECRET_ENV, CRAFT_MCP_SERVER_NAME, CraftCodexMcpServer, defaultCraftMcpRuntimeDirs, fromCraftMcpToolName, toCraftMcpToolName } from './backend/codex/mcp-server.ts';
 import { unwrapShellCommand } from './backend/codex/command-unwrap.ts';
 import { NATIVE_CODEX_MODEL_PREFIX, NATIVE_CODEX_THREAD_CONFIG, readNativeCodexUsage, startCodexSessionClient } from './backend/codex/session-client.ts';
 import { enforceCraftRules } from './backend/codex/setup.ts';
@@ -813,7 +813,7 @@ export class NativeCodexAgent extends BaseAgent {
     return {
       mcp_servers: {
         [CRAFT_MCP_SERVER_NAME]: {
-          command: process.execPath, args: [CRAFT_MCP_BRIDGE_PATH, socket], env: { [CRAFT_MCP_SECRET_ENV]: token },
+          command: process.execPath, args: [getCraftMcpBridgePath(), socket], env: { [CRAFT_MCP_SECRET_ENV]: token },
           tool_timeout_sec: 3_600, startup_timeout_sec: 30,
         },
       },
