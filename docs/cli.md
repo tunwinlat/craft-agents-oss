@@ -1,12 +1,14 @@
-# craft-cli — CLI Reference
+# muskeg-cli — CLI Reference
 
-Terminal client for Craft Agent server. Connects over WebSocket (`ws://` or `wss://`) to a running headless server.
+Terminal client for the Muskeg Hub server. Connects over WebSocket (`ws://` or `wss://`) to a running headless server.
+
+`craft-cli` is kept as an alias of `muskeg-cli` (same entry point), so existing scripts keep working.
 
 ## Prerequisites
 
 - [Bun](https://bun.sh/) runtime installed
 - For `run` and `--validate-server`: an API key via `--api-key`, `$LLM_API_KEY`, or a provider-specific env var (e.g., `$ANTHROPIC_API_KEY`)
-- For all other commands: a running Craft Agent headless server with URL and token
+- For all other commands: a running Muskeg Hub headless server with URL and token
 
 ## Installation
 
@@ -21,9 +23,9 @@ bun install
 # Option A: Run directly
 bun run apps/cli/src/index.ts <command>
 
-# Option B: Link globally (adds craft-cli to PATH)
+# Option B: Link globally (adds muskeg-cli, and the craft-cli alias, to PATH)
 cd apps/cli && bun link
-craft-cli <command>
+muskeg-cli <command>
 ```
 
 ### Quick Start
@@ -39,55 +41,55 @@ ANTHROPIC_API_KEY=sk-... bun run apps/cli/src/index.ts run "Hello, world!"
 
 | Flag | Env var | Default | Description |
 |------|---------|---------|-------------|
-| `--url <ws[s]://...>` | `CRAFT_SERVER_URL` | — | Server WebSocket URL |
-| `--token <secret>` | `CRAFT_SERVER_TOKEN` | — | Authentication token |
+| `--url <ws[s]://...>` | `CRAFT_SERVER_URL` (or `MUSKEG_SERVER_URL`) | — | Server WebSocket URL |
+| `--token <secret>` | `CRAFT_SERVER_TOKEN` (or `MUSKEG_SERVER_TOKEN`) | — | Authentication token |
 | `--workspace <id>` | — | auto-detect | Workspace ID |
 | `--timeout <ms>` | — | `10000` | Request timeout |
-| `--tls-ca <path>` | `CRAFT_TLS_CA` | — | Custom CA cert for self-signed TLS |
+| `--tls-ca <path>` | `CRAFT_TLS_CA` (or `MUSKEG_TLS_CA`) | — | Custom CA cert for self-signed TLS |
 | `--json` | — | `false` | Raw JSON output for scripting |
 | `--send-timeout <ms>` | — | `300000` | Timeout for `send` command (5 min) |
 
-Flags take precedence over environment variables. If `--workspace` is omitted, the CLI auto-detects the first available workspace.
+Flags take precedence over environment variables. Every `CRAFT_<X>` variable can also be given as `MUSKEG_<X>`; when both are set, `CRAFT_<X>` wins and a warning names the ignored key. If `--workspace` is omitted, the CLI auto-detects the first available workspace.
 
 ## Commands
 
 ### Info & Health
 
 ```bash
-craft-cli ping              # Verify connectivity (clientId + latency)
-craft-cli health            # Check credential store health
-craft-cli versions          # Show server runtime versions
+muskeg-cli ping              # Verify connectivity (clientId + latency)
+muskeg-cli health            # Check credential store health
+muskeg-cli versions          # Show server runtime versions
 ```
 
 ### Resource Listing
 
 ```bash
-craft-cli workspaces        # List all workspaces
-craft-cli sessions          # List sessions in workspace
-craft-cli connections       # List LLM connections
-craft-cli sources           # List configured sources
+muskeg-cli workspaces        # List all workspaces
+muskeg-cli sessions          # List sessions in workspace
+muskeg-cli connections       # List LLM connections
+muskeg-cli sources           # List configured sources
 ```
 
 ### Session Operations
 
 ```bash
-craft-cli session create [--name <n>] [--mode <m>]  # Create session
-craft-cli session messages <id>                       # Print message history
-craft-cli session delete <id>                         # Delete session
-craft-cli cancel <id>                                 # Cancel processing
+muskeg-cli session create [--name <n>] [--mode <m>]  # Create session
+muskeg-cli session messages <id>                       # Print message history
+muskeg-cli session delete <id>                         # Delete session
+muskeg-cli cancel <id>                                 # Cancel processing
 ```
 
 ### Send Message (Streaming)
 
 ```bash
 # Send a message and stream the AI response in real time
-craft-cli send <session-id> <message>
+muskeg-cli send <session-id> <message>
 
 # Pipe text from stdin
-echo "Summarize this file" | craft-cli send <session-id>
+echo "Summarize this file" | muskeg-cli send <session-id>
 
 # Read from stdin explicitly
-cat document.txt | craft-cli send <session-id> --stdin
+cat document.txt | muskeg-cli send <session-id> --stdin
 ```
 
 The `send` command subscribes to session events and streams them to stdout:
@@ -102,24 +104,24 @@ The `send` command subscribes to session events and streams them to stdout:
 
 ```bash
 # Raw RPC call — send any channel with JSON args
-craft-cli invoke <channel> [json-args...]
+muskeg-cli invoke <channel> [json-args...]
 
 # Subscribe to push events (Ctrl+C to stop)
-craft-cli listen <channel>
+muskeg-cli listen <channel>
 ```
 
 Examples:
 ```bash
-craft-cli invoke system:homeDir
-craft-cli invoke sessions:get '"workspace-123"'
-craft-cli listen session:event
+muskeg-cli invoke system:homeDir
+muskeg-cli invoke sessions:get '"workspace-123"'
+muskeg-cli listen session:event
 ```
 
 ### Run (Self-Contained)
 
 ```bash
-craft-cli run <prompt>
-craft-cli run --workspace-dir ./project --source github "List open PRs"
+muskeg-cli run <prompt>
+muskeg-cli run --workspace-dir ./project --source github "List open PRs"
 ```
 
 The `run` command is fully self-contained — it spawns a headless server, creates a session, sends the prompt, streams the response, and exits. No separate server setup needed. An API key is resolved from `--api-key`, `$LLM_API_KEY`, or a provider-specific env var (e.g., `$ANTHROPIC_API_KEY`, `$OPENAI_API_KEY`).
@@ -144,25 +146,25 @@ The `run` command is fully self-contained — it spawns a headless server, creat
 
 ```bash
 # Multi-provider examples
-craft-cli run --provider openai --model gpt-4o "Summarize this repo"
-GOOGLE_API_KEY=... craft-cli run --provider google --model gemini-2.0-flash "Hello"
-craft-cli run --provider anthropic --base-url https://openrouter.ai/api/v1 --api-key $OR_KEY "Hello"
+muskeg-cli run --provider openai --model gpt-4o "Summarize this repo"
+GOOGLE_API_KEY=... muskeg-cli run --provider google --model gemini-2.0-flash "Hello"
+muskeg-cli run --provider anthropic --base-url https://openrouter.ai/api/v1 --api-key $OR_KEY "Hello"
 ```
 
 Prompt can also be piped via stdin:
 ```bash
-echo "Summarize this file" | craft-cli run
-cat error.log | craft-cli run "What's causing these errors?"
+echo "Summarize this file" | muskeg-cli run
+cat error.log | muskeg-cli run "What's causing these errors?"
 ```
 
 ### Validate Server
 
 ```bash
 # Against a running server
-craft-cli --validate-server --url ws://127.0.0.1:9100 --token <token>
+muskeg-cli --validate-server --url ws://127.0.0.1:9100 --token <token>
 
 # Self-contained (auto-spawns a server)
-craft-cli --validate-server
+muskeg-cli --validate-server
 ```
 
 When no `--url` is provided, `--validate-server` automatically spawns a local headless server (same as the `run` command), runs the validation, and shuts it down.
@@ -197,22 +199,22 @@ Runs a 21-step integration test covering the full server lifecycle including sou
 
 ```bash
 # Get workspace IDs
-WORKSPACES=$(craft-cli --json workspaces | jq -r '.[].id')
+WORKSPACES=$(muskeg-cli --json workspaces | jq -r '.[].id')
 
 # Count sessions per workspace
 for ws in $WORKSPACES; do
-  COUNT=$(craft-cli --json --workspace "$ws" sessions | jq length)
+  COUNT=$(muskeg-cli --json --workspace "$ws" sessions | jq length)
   echo "$ws: $COUNT sessions"
 done
 
 # Create a session and capture its ID
-SESSION_ID=$(craft-cli --json session create --name "CI Run" | jq -r '.id')
+SESSION_ID=$(muskeg-cli --json session create --name "CI Run" | jq -r '.id')
 
 # Send a message and wait for completion
-craft-cli send "$SESSION_ID" "Run the test suite and report results"
+muskeg-cli send "$SESSION_ID" "Run the test suite and report results"
 
 # Clean up
-craft-cli session delete "$SESSION_ID"
+muskeg-cli session delete "$SESSION_ID"
 ```
 
 ## TLS / wss://
@@ -221,10 +223,10 @@ For remote servers with TLS:
 
 ```bash
 # Trusted certificate (Let's Encrypt, etc.)
-craft-cli --url wss://server.example.com:9100 ping
+muskeg-cli --url wss://server.example.com:9100 ping
 
 # Self-signed certificate
-craft-cli --url wss://server.example.com:9100 --tls-ca /path/to/ca.pem ping
+muskeg-cli --url wss://server.example.com:9100 --tls-ca /path/to/ca.pem ping
 ```
 
 The `--tls-ca` flag sets `NODE_EXTRA_CA_CERTS` before connecting. You can also set `CRAFT_TLS_CA` in your environment.
