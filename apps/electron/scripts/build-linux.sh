@@ -33,16 +33,12 @@ UPLOAD_SCRIPT=false
 
 show_help() {
     cat << EOF
-Usage: build-linux.sh [x64|arm64] [--upload] [--latest] [--script]
+Usage: build-linux.sh [x64|arm64]
 
 Arguments:
   x64|arm64    Target architecture (default: x64)
-  --upload     Upload AppImage to S3 after building
-  --latest     Also update electron/latest (requires --upload)
-  --script     Also upload install-app.sh (requires --upload)
 
-Environment variables (from .env or environment):
-  S3_VERSIONS_BUCKET_*      - S3 credentials (for --upload)
+The upstream --upload/--latest/--script options are disabled in Muskeg Hub.
 EOF
     exit 0
 }
@@ -50,9 +46,13 @@ EOF
 while [[ $# -gt 0 ]]; do
     case $1 in
         x64|arm64)     ARCH="$1"; shift ;;
-        --upload)      UPLOAD=true; shift ;;
-        --latest)      UPLOAD_LATEST=true; shift ;;
-        --script)      UPLOAD_SCRIPT=true; shift ;;
+        --upload|--latest|--script)
+            # Uploading went to upstream's release bucket via scripts/upload.ts, which this
+            # fork does not ship. Publish by attaching release/ artifacts to a GitHub release.
+            echo "ERROR: $1 is not supported in Muskeg Hub (no upstream S3 upload)."
+            echo "Attach the files in apps/electron/release/ to a GitHub release instead."
+            exit 1
+            ;;
         -h|--help)     show_help ;;
         *)
             echo "Unknown option: $1"
@@ -65,7 +65,7 @@ done
 # Configuration
 BUN_VERSION="bun-v1.3.9"  # Pinned version for reproducible builds
 
-echo "=== Building Craft Agents AppImage (${ARCH}) using electron-builder ==="
+echo "=== Building Muskeg Hub AppImage (${ARCH}) using electron-builder ==="
 if [ "$UPLOAD" = true ]; then
     echo "Will upload to S3 after build"
 fi
@@ -201,8 +201,8 @@ else
     LINUX_ARCH="aarch64"
 fi
 
-# electron-builder outputs: Craft-Agents-x86_64.AppImage or Craft-Agents-aarch64.AppImage
-BUILT_APPIMAGE_NAME="Craft-Agents-${LINUX_ARCH}.AppImage"
+# electron-builder outputs: Muskeg-Hub-x86_64.AppImage or Muskeg-Hub-aarch64.AppImage
+BUILT_APPIMAGE_NAME="Muskeg-Hub-${LINUX_ARCH}.AppImage"
 BUILT_APPIMAGE_PATH="$ELECTRON_DIR/release/$BUILT_APPIMAGE_NAME"
 
 if [ ! -f "$BUILT_APPIMAGE_PATH" ]; then
@@ -212,8 +212,8 @@ if [ ! -f "$BUILT_APPIMAGE_PATH" ]; then
     exit 1
 fi
 
-# Rename to our standard naming convention: Craft-Agents-x64.AppImage, Craft-Agents-arm64.AppImage
-APPIMAGE_NAME="Craft-Agents-${ARCH}.AppImage"
+# Rename to our standard naming convention: Muskeg-Hub-x64.AppImage, Muskeg-Hub-arm64.AppImage
+APPIMAGE_NAME="Muskeg-Hub-${ARCH}.AppImage"
 APPIMAGE_PATH="$ELECTRON_DIR/release/$APPIMAGE_NAME"
 mv "$BUILT_APPIMAGE_PATH" "$APPIMAGE_PATH"
 echo "Renamed $BUILT_APPIMAGE_NAME -> $APPIMAGE_NAME"

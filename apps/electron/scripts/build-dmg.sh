@@ -44,20 +44,18 @@ UPLOAD_SCRIPT=false
 
 show_help() {
     cat << EOF
-Usage: build-dmg.sh [arm64|x64] [--upload] [--latest] [--script]
+Usage: build-dmg.sh [arm64|x64]
 
 Arguments:
   arm64|x64    Target architecture (default: arm64)
-  --upload     Upload DMG to S3 after building
-  --latest     Also update electron/latest (requires --upload)
-  --script     Also upload install-app.sh (requires --upload)
 
 Environment variables (from .env or environment):
   APPLE_SIGNING_IDENTITY    - Code signing identity
   APPLE_ID                  - Apple ID for notarization
   APPLE_TEAM_ID             - Apple Team ID
   APPLE_APP_SPECIFIC_PASSWORD - App-specific password
-  S3_VERSIONS_BUCKET_*      - S3 credentials (for --upload)
+
+The upstream --upload/--latest/--script options are disabled in Muskeg Hub.
 EOF
     exit 0
 }
@@ -65,9 +63,13 @@ EOF
 while [[ $# -gt 0 ]]; do
     case $1 in
         arm64|x64)     ARCH="$1"; shift ;;
-        --upload)      UPLOAD=true; shift ;;
-        --latest)      UPLOAD_LATEST=true; shift ;;
-        --script)      UPLOAD_SCRIPT=true; shift ;;
+        --upload|--latest|--script)
+            # Uploading went to upstream's release bucket via scripts/upload.ts, which this
+            # fork does not ship. Publish by attaching release/ artifacts to a GitHub release.
+            echo "ERROR: $1 is not supported in Muskeg Hub (no upstream S3 upload)."
+            echo "Attach the files in apps/electron/release/ to a GitHub release instead."
+            exit 1
+            ;;
         -h|--help)     show_help ;;
         *)
             echo "Unknown option: $1"
@@ -80,7 +82,7 @@ done
 # Configuration
 BUN_VERSION="bun-v1.3.9"  # Pinned version for reproducible builds
 
-echo "=== Building Craft Agents DMG (${ARCH}) using electron-builder ==="
+echo "=== Building Muskeg Hub DMG (${ARCH}) using electron-builder ==="
 if [ "$UPLOAD" = true ]; then
     echo "Will upload to S3 after build"
 fi
@@ -245,8 +247,8 @@ fi
 npx electron-builder $BUILDER_ARGS
 
 # 8. Verify the DMG was built
-# electron-builder.yml uses artifactName to output: Craft-Agents-${arch}.dmg
-DMG_NAME="Craft-Agents-${ARCH}.dmg"
+# electron-builder.yml uses artifactName to output: Muskeg-Hub-${arch}.dmg
+DMG_NAME="Muskeg-Hub-${ARCH}.dmg"
 DMG_PATH="$ELECTRON_DIR/release/$DMG_NAME"
 
 if [ ! -f "$DMG_PATH" ]; then
