@@ -1,8 +1,9 @@
-// Source-level parity test for the NAS's verified OpenAI Codex catalog override.
+// Source-level parity check for the OpenAI Codex model catalog override: the worker's resolved model
+// and the picker entry must agree on context window and output limits.
 import { getModels } from '@earendil-works/pi-ai/compat';
-import { getPiModelsForAuthProvider } from '../../packages/shared/src/config/models-pi.ts';
-import { resolvePiModel } from '../../packages/pi-agent-server/src/model-resolution.ts';
-import { compactionReserveFor } from '../../packages/pi-agent-server/src/session-settings.ts';
+import { getPiModelsForAuthProvider } from '../packages/shared/src/config/models-pi.ts';
+import { resolvePiModel } from '../packages/pi-agent-server/src/model-resolution.ts';
+import { compactionReserveFor } from '../packages/pi-agent-server/src/session-settings.ts';
 
 const models = getModels('openai-codex');
 const picker = getPiModelsForAuthProvider('openai-codex');
