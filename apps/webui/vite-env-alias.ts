@@ -1,18 +1,29 @@
 /**
  * Lets Muskeg Hub names stand in for the build's Craft env vars.
  *
- * `VITE_MUSKEG_<X>` is copied to `VITE_CRAFT_<X>` and `MUSKEG_<X>` to `CRAFT_<X>`; when both are
- * set, the Muskeg name wins. The Muskeg copy is then removed, so the rest of the build (and the
- * bundle, through `import.meta.env`) only ever sees the Craft names it already reads. Builds that
- * set only `CRAFT_*` names are unaffected.
+ * `VITE_MUSKEG_<X>` maps to `VITE_CRAFT_<X>` and `MUSKEG_<X>` to `CRAFT_<X>`, following the
+ * project-wide rule: the Craft name wins. A Muskeg value only fills a Craft name that is unset or
+ * empty, an empty Muskeg value never counts, and when both are set to different values a warning
+ * names the key (never the value). The Muskeg copy is then removed, so the rest of the build (and
+ * the bundle, through `import.meta.env`) only ever sees the Craft names it already reads. Builds
+ * that set only `CRAFT_*` names are unaffected.
  */
-export function applyMuskegEnvAliases(env: Record<string, string | undefined>): void {
+export function applyMuskegEnvAliases(
+  env: Record<string, string | undefined>,
+  warn: (message: string) => void = message => console.warn(message),
+): void {
   for (const key of Object.keys(env)) {
     const target = craftName(key)
     if (!target) continue
     const value = env[key]
-    if (value !== undefined) env[target] = value
     delete env[key]
+    if (value === undefined || value === '') continue
+    const current = env[target]
+    if (current === undefined || current === '') {
+      env[target] = value
+    } else if (current !== value) {
+      warn(`[env] ${key} and ${target} are both set to different values; using ${target}.`)
+    }
   }
 }
 
