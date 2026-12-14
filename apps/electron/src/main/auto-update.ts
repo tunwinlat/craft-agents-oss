@@ -2,8 +2,18 @@
  * Auto-update module using electron-updater
  *
  * Handles checking for updates, downloading, and installing via the standard
- * electron-updater library. Updates are served from https://thecraftagents.com/electron/latest
- * using the generic provider (YAML manifests + binaries on R2/S3).
+ * electron-updater library.
+ *
+ * AUTO-UPDATE IS DISABLED in Muskeg Hub (see UPDATES_ENABLED below). The fork publishes no
+ * signed releases yet, and unsigned macOS builds cannot auto-update, so packaged builds make no
+ * update request at all: checks report "no update" without touching the network, and
+ * electron-builder.yml has `publish: null`, so no app-update.yml feed file is generated.
+ *
+ * To re-enable once signed releases exist on GitHub:
+ *   1. electron-builder.yml: replace `publish: null` with
+ *        publish: { provider: github, owner: tunwinlat, repo: muskeg-hub }
+ *      and attach the generated latest*.yml files to each GitHub release.
+ *   2. Set UPDATES_ENABLED = true below.
  *
  * Platform behavior:
  * - macOS: Downloads zip, extracts and swaps app bundle atomically
@@ -28,6 +38,13 @@ import {
 import { readJsonFileSync } from '@craft-agent/shared/utils/files'
 import { RPC_CHANNELS, type UpdateInfo } from '../shared/types'
 import type { EventSink } from '@craft-agent/server-core/transport'
+
+/**
+ * Master switch for auto-update. While false, checkForUpdates() returns the idle
+ * "no update available" state without calling electron-updater, so no network
+ * request is made and the UI reports the current version instead of an error.
+ */
+export const UPDATES_ENABLED = false
 
 // Platform detection
 const PLATFORM = platform()
@@ -357,6 +374,11 @@ function checkForExistingDownload(): { exists: boolean; version?: string } {
  * @param options.autoDownload - If false, only checks without downloading (for manual "Check Now")
  */
 export async function checkForUpdates(options: CheckOptions = {}): Promise<UpdateInfo> {
+  if (!UPDATES_ENABLED) {
+    mainLog.info('[auto-update] Auto-update is disabled in this build; skipping update check')
+    return getUpdateInfo()
+  }
+
   const { autoDownload = true } = options
 
   // Temporarily override autoDownload for this check if needed
