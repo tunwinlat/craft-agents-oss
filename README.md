@@ -1,13 +1,15 @@
-# Muskeg Hub: a fork of Craft Agents
+# Muskeg Hub
+
+![Muskeg Hub: two black spruce in front of a low sun, above a bog pool](docs/images/muskeg-hub-header.png)
 
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![Contributor Covenant](https://img.shields.io/badge/Contributor%20Covenant-2.1-4baaaa.svg)](CODE_OF_CONDUCT.md)
 
-This repository is a **community fork** of [Craft Agents](https://github.com/craft-ai-agents/craft-agents-oss), the open source agent desktop app, headless server, Web UI and CLI by Craft Docs Ltd. It tracks upstream and adds a native Codex provider, image and video generation, agent teams, private session lists and a set of security fixes.
+Muskeg Hub is a **community fork** of [Craft Agents](https://github.com/craft-ai-agents/craft-agents-oss), the open source agent desktop app, headless server, Web UI and CLI by Craft Docs Ltd. It tracks upstream and adds a native Codex provider, image and video generation, agent teams, private session lists and a set of security fixes.
 
-This fork is **not affiliated with or endorsed by Craft Docs Ltd.** "Craft" and "Craft Agents" are trademarks of Craft Docs Ltd. (see [Trademark](#trademark)). For the official app, releases and support, use the [upstream project](https://github.com/craft-ai-agents/craft-agents-oss).
+Muskeg Hub is **not affiliated with or endorsed by Craft Docs Ltd.** "Craft" and "Craft Agents" are trademarks of Craft Docs Ltd. (see [Trademark](#trademark)). For the official app, releases and support, use the [upstream project](https://github.com/craft-ai-agents/craft-agents-oss).
 
-Muskeg Hub is this fork's name. A rebrand away from Craft names, logos and identifiers is in progress; until it is finished, the app itself still shows "Craft Agents" in places.
+The name comes from muskeg, the northern Canadian peatland of black spruce, moss and open water. A few internal names still say Craft, such as the `~/.craft-agent` data folder and the `MUSKEG_*` environment variables. See [Names kept from upstream](#names-kept-from-upstream).
 
 The current version is 0.16.3, the same version number as the upstream release it is based on.
 
@@ -38,8 +40,8 @@ Each item below is a pull request merged into this fork's `main`. To list every 
 
 | Change | Pull requests |
 |--------|---------------|
-| **Native Codex provider.** Runs OpenAI's Codex agent as a regular Craft session backend, with ChatGPT sign-in, a bundled Codex binary, sub-agents shown inside the session, steering and plan-usage display | [#3](https://github.com/tunwinlat/muskeg-hub/pull/3), [#4](https://github.com/tunwinlat/muskeg-hub/pull/4) |
-| **Codex permission modes.** Maps Explore, Ask to Edit, Guarded and Execute onto Codex sandbox profiles that deny reads of Craft's secrets | [#49](https://github.com/tunwinlat/muskeg-hub/pull/49), [#53](https://github.com/tunwinlat/muskeg-hub/pull/53), [#57](https://github.com/tunwinlat/muskeg-hub/pull/57) |
+| **Native Codex provider.** Runs OpenAI's Codex agent as a regular session backend, with ChatGPT sign-in, a bundled Codex binary, sub-agents shown inside the session, steering and plan-usage display | [#3](https://github.com/tunwinlat/muskeg-hub/pull/3), [#4](https://github.com/tunwinlat/muskeg-hub/pull/4) |
+| **Codex permission modes.** Maps Explore, Ask to Edit, Guarded and Execute onto Codex sandbox profiles that deny reads of the app's secrets | [#49](https://github.com/tunwinlat/muskeg-hub/pull/49), [#53](https://github.com/tunwinlat/muskeg-hub/pull/53), [#57](https://github.com/tunwinlat/muskeg-hub/pull/57) |
 | **Pi SDK 1.9.0.** Upgrades the `@earendil-works/pi-*` dependencies | [#2](https://github.com/tunwinlat/muskeg-hub/pull/2) |
 | **Image and video generation.** Generates media through any OpenAI-style or Venice-style media API, with a per-chat model picker and hardened downloads | [#5](https://github.com/tunwinlat/muskeg-hub/pull/5), [#58](https://github.com/tunwinlat/muskeg-hub/pull/58) |
 | **Automation runs and Private lists.** Gives automation sessions their own sidebar list and adds a PIN-protected Private list that the server enforces | [#6](https://github.com/tunwinlat/muskeg-hub/pull/6), [#53](https://github.com/tunwinlat/muskeg-hub/pull/53), [#55](https://github.com/tunwinlat/muskeg-hub/pull/55) |
@@ -76,7 +78,7 @@ bun run electron:dev     # development mode with hot reload
 
 To build an installer, run `bun run electron:dist:mac`, `electron:dist:win` or `electron:dist:linux`. The output lands under `apps/electron/`.
 
-> **Auto-update points at upstream.** Packaged builds check for updates at launch and download them automatically. The feed is set by `publish.url` in [`apps/electron/electron-builder.yml`](apps/electron/electron-builder.yml) and points at upstream's release feed. A packaged build of this fork can therefore replace itself with an official upstream release that does not have this fork's changes. Point `publish.url` at your own feed before you distribute packaged builds. Builds you run with `electron:start` or `electron:dev` are not packaged and never check for updates.
+> **Auto-update is off.** Packaged builds of this fork never check for or download updates, because the fork publishes no releases yet. To update, pull and rebuild.
 
 On first launch:
 
@@ -88,7 +90,7 @@ On first launch:
 **Thin-client mode.** The desktop app can also connect to a [headless server](#headless-server) instead of running sessions locally. In this mode all session logic, tool calls and LLM calls run on the server:
 
 ```bash
-CRAFT_SERVER_URL=wss://example.ts.net:9100 CRAFT_SERVER_TOKEN=<token> bun run electron:start
+MUSKEG_SERVER_URL=wss://example.ts.net:9100 MUSKEG_SERVER_TOKEN=<token> bun run electron:start
 ```
 
 ![The Settings window with the settings categories in a sidebar](docs/images/settings.png)
@@ -102,10 +104,10 @@ The server runs sessions on a remote machine so they stay alive when no client i
 bun run packages/server/src/index.ts --generate-token
 
 # Start the server, listening on 127.0.0.1:9100 by default
-CRAFT_SERVER_TOKEN=<token> bun run server:start
+MUSKEG_SERVER_TOKEN=<token> bun run server:start
 ```
 
-On startup the server prints `CRAFT_SERVER_URL=ws://127.0.0.1:9100` and `CRAFT_SERVER_TOKEN=<token>`. Set `CRAFT_PRINT_SERVER_TOKEN=0` to stop it from printing the token, for example under a service manager that journals stdout.
+On startup the server prints `CRAFT_SERVER_URL=ws://127.0.0.1:9100` and `CRAFT_SERVER_TOKEN=<token>`. Set `MUSKEG_PRINT_SERVER_TOKEN=0` to stop it from printing the token, for example under a service manager that journals stdout.
 
 The server rejects weak tokens and refuses to start without one. It also refuses to bind to a non-localhost address without TLS, because the token would cross the network in cleartext. Enable TLS, or pass `--allow-insecure-bind` if you accept that risk on a trusted network.
 
@@ -113,10 +115,10 @@ The server rejects weak tokens and refuses to start without one. It also refuses
 
 ```bash
 ./scripts/generate-dev-cert.sh   # writes certs/cert.pem and certs/key.pem
-CRAFT_SERVER_TOKEN=<token> \
-CRAFT_RPC_HOST=0.0.0.0 \
-CRAFT_RPC_TLS_CERT=certs/cert.pem \
-CRAFT_RPC_TLS_KEY=certs/key.pem \
+MUSKEG_SERVER_TOKEN=<token> \
+MUSKEG_RPC_HOST=0.0.0.0 \
+MUSKEG_RPC_TLS_CERT=certs/cert.pem \
+MUSKEG_RPC_TLS_KEY=certs/key.pem \
 bun run server:start
 ```
 
@@ -124,22 +126,22 @@ In production, use a certificate from a trusted CA, or put the server behind a r
 
 #### Keeping the token away from agents
 
-Agents run shell commands, so anything in their environment can be printed by a prompt-injected page or file. The server reads `CRAFT_SERVER_TOKEN`, `CRAFT_WEBUI_PASSWORD` and `CRAFT_WEBUI_SESSION_SECRET` once at startup and removes them from its environment. It never passes them to agents, MCP servers or scripts. Web UI session cookies are signed with a key derived from the token (HKDF), never with the token itself.
+Agents run shell commands, so anything in their environment can be printed by a prompt-injected page or file. The server reads `MUSKEG_SERVER_TOKEN`, `MUSKEG_WEBUI_PASSWORD` and `MUSKEG_WEBUI_SESSION_SECRET` (or their `CRAFT_*` forms) once at startup and removes them from its environment. It never passes them to agents, MCP servers or scripts. Web UI session cookies are signed with a key derived from the token (HKDF), never with the token itself.
 
 A variable the OS put into the server's environment still remains in that process's original environment block. For a managed deployment, supply the secrets from files instead. Each secret can come from:
 
-1. the variable itself, such as `CRAFT_SERVER_TOKEN`,
-2. a file named by `<NAME>_FILE`, such as `CRAFT_SERVER_TOKEN_FILE=/run/secrets/craft-server-token` (Docker secrets and similar), or
-3. a systemd credential with the same name:
+1. the variable itself, such as `MUSKEG_SERVER_TOKEN`,
+2. a file named by `<NAME>_FILE`, such as `MUSKEG_SERVER_TOKEN_FILE=/run/secrets/server-token` (Docker secrets and similar), or
+3. a systemd credential. Credential names always use the `CRAFT_*` form:
 
 ```ini
 [Service]
-LoadCredential=CRAFT_SERVER_TOKEN:/etc/craft-agents/server-token
-LoadCredential=CRAFT_WEBUI_PASSWORD:/etc/craft-agents/webui-password
-Environment=CRAFT_PRINT_SERVER_TOKEN=0
+LoadCredential=CRAFT_SERVER_TOKEN:/etc/muskeg-hub/server-token
+LoadCredential=CRAFT_WEBUI_PASSWORD:/etc/muskeg-hub/webui-password
+Environment=MUSKEG_PRINT_SERVER_TOKEN=0
 ```
 
-Set a `CRAFT_WEBUI_PASSWORD` that differs from the token, so a leaked login password is not also the RPC bearer token.
+Set a `MUSKEG_WEBUI_PASSWORD` that differs from the token, so a leaked login password is not also the RPC bearer token.
 
 > **Upgrading from a build before [#45](https://github.com/tunwinlat/muskeg-hub/pull/45):** agents could read `CRAFT_SERVER_TOKEN` and `CRAFT_WEBUI_PASSWORD` from their environment. Rotate both after upgrading. Existing Web UI sessions end on upgrade, because cookies are now signed with a derived key, so you need to sign in again.
 
@@ -148,10 +150,10 @@ Set a `CRAFT_WEBUI_PASSWORD` that differs from the token, so a leaked login pass
 The server can serve a browser UI on its RPC port. `server:prod` builds the Pi subprocess and the Web UI, then starts the server with `CRAFT_WEBUI_DIR=apps/webui/dist`:
 
 ```bash
-CRAFT_SERVER_TOKEN=<token> CRAFT_WEBUI_PASSWORD=<password> bun run server:prod
+MUSKEG_SERVER_TOKEN=<token> MUSKEG_WEBUI_PASSWORD=<password> bun run server:prod
 ```
 
-Open the printed `CRAFT_WEBUI_URL` in a browser and sign in with `CRAFT_WEBUI_PASSWORD`. If no password is set, the login accepts the server token and the server logs a warning. To build the Web UI on its own, run `bun run webui:build`. For development with hot reload, run `bun run webui:dev`. See [`apps/webui/README.md`](apps/webui/README.md).
+Open the printed `CRAFT_WEBUI_URL` in a browser and sign in with `MUSKEG_WEBUI_PASSWORD`. If no password is set, the login accepts the server token and the server logs a warning. To build the Web UI on its own, run `bun run webui:build`. For development with hot reload, run `bun run webui:dev`. See [`apps/webui/README.md`](apps/webui/README.md).
 
 ![The Web UI sign-in page](docs/images/webui-login.png)
 
@@ -163,22 +165,22 @@ Open the printed `CRAFT_WEBUI_URL` in a browser and sign in with `CRAFT_WEBUI_PA
 VITE_CRAFT_WEBUI_SAME_ORIGIN=true bun run webui:build
 ```
 
-The browser then connects to the page's own host and port, using `wss` under HTTPS. The proxy must forward WebSocket upgrades. Without this setting, the browser uses the URL from `/api/config`, which you can set with `CRAFT_WEBUI_WS_URL`.
+The browser then connects to the page's own host and port, using `wss` under HTTPS. The proxy must forward WebSocket upgrades. Without this setting, the browser uses the URL from `/api/config`, which you can set with `MUSKEG_WEBUI_WS_URL`.
 
 **WebSocket Origin check.** A WebSocket that authenticates with the Web UI session cookie (no bearer token) must come from the page that serves the Web UI. The server compares the `Origin` header with the browser-facing host. That host is the first value of `X-Forwarded-Host`, otherwise `Forwarded: host=`, otherwise `Host`. If a scheme is known from `X-Forwarded-Proto` or the TLS socket, it must match too. A missing, `null` or different Origin is rejected with close code `4003`. This blocks cross-site WebSocket hijacking from sites that share the cookie, such as sibling subdomains or other ports on the same host. Bearer-token clients (desktop app, CLI) are not affected.
 
-A proxy that preserves `Host` or sets `X-Forwarded-Host` needs no extra configuration. If the page is served from a different origin than its WebSocket endpoint, list the page's origin. This applies, for example, to a separate-origin build, a separate `CRAFT_WEBUI_WS_URL` host, or the Vite dev server:
+A proxy that preserves `Host` or sets `X-Forwarded-Host` needs no extra configuration. If the page is served from a different origin than its WebSocket endpoint, list the page's origin. This applies, for example, to a separate-origin build, a separate `MUSKEG_WEBUI_WS_URL` host, or the Vite dev server:
 
 ```bash
-CRAFT_WEBUI_ALLOWED_ORIGINS=https://example.ts.net,http://127.0.0.1:5175
+MUSKEG_WEBUI_ALLOWED_ORIGINS=https://example.ts.net,http://127.0.0.1:5175
 ```
 
-Entries must be bare origins (`scheme://host[:port]`). Wildcards, paths and malformed values stop the server at startup with an `Invalid CRAFT_WEBUI_…` error. Under systemd that becomes a restart loop, so check `journalctl -u <service>` after you edit any `CRAFT_WEBUI_*` variable.
+Entries must be bare origins (`scheme://host[:port]`). Wildcards, paths and malformed values stop the server at startup with an `Invalid CRAFT_WEBUI_…` error. Under systemd that becomes a restart loop, so check `journalctl -u <service>` after you edit any `MUSKEG_WEBUI_*` or `CRAFT_WEBUI_*` variable.
 
 **Login rate limiting.** `/api/auth` allows 5 attempts per client per minute and at most 30 failed password checks per minute across all clients. The client is identified by the TCP peer address. Behind a reverse proxy every request arrives from the proxy, so list the proxy as trusted:
 
 ```bash
-CRAFT_WEBUI_TRUSTED_PROXIES=127.0.0.1
+MUSKEG_WEBUI_TRUSTED_PROXIES=127.0.0.1
 ```
 
 The server honors `X-Forwarded-For` only when the peer is in this list. The client is then the right-most `X-Forwarded-For` entry that is not itself a trusted proxy. `X-Real-IP` is never used.
@@ -193,27 +195,27 @@ Other limits on the auth and HTTP endpoints:
 
 ### CLI
 
-`craft-cli` is a terminal client for a running server. It is useful for scripting, CI and validating a server. The full reference is in [`docs/cli.md`](docs/cli.md).
+`muskeg-cli` is a terminal client for a running server. The older `craft-cli` command name still works as an alias. It is useful for scripting, CI and validating a server. The full reference is in [`docs/cli.md`](docs/cli.md).
 
 ```bash
 bun run apps/cli/src/index.ts --help
 # or put it on your PATH
 cd apps/cli && bun link
 
-export CRAFT_SERVER_URL=ws://127.0.0.1:9100
-export CRAFT_SERVER_TOKEN=<token>
-craft-cli ping
-craft-cli sessions
-craft-cli send <session-id> "What files are in the current directory?"
+export MUSKEG_SERVER_URL=ws://127.0.0.1:9100
+export MUSKEG_SERVER_TOKEN=<token>
+muskeg-cli ping
+muskeg-cli sessions
+muskeg-cli send <session-id> "What files are in the current directory?"
 
 # Self-contained: start a temporary server, run one prompt, exit
-ANTHROPIC_API_KEY=... craft-cli run "Summarize the README"
+ANTHROPIC_API_KEY=... muskeg-cli run "Summarize the README"
 
 # Run the integration check (starts its own server if no --url is given)
-craft-cli --validate-server
+muskeg-cli --validate-server
 ```
 
-For a server with a self-signed certificate, pass `--tls-ca /path/to/ca.pem` or set `CRAFT_TLS_CA`.
+For a server with a self-signed certificate, pass `--tls-ca /path/to/ca.pem` or set `MUSKEG_TLS_CA`.
 
 ### Docker
 
@@ -222,50 +224,50 @@ For a server with a self-signed certificate, pass `--tls-ca /path/to/ca.pem` or 
 > **Known issue:** `Dockerfile.server` comes from upstream and copies package manifests for `packages/craft-agents-commands`, `packages/craft-cli`, `apps/marketing` and `apps/docs-site`. Those directories are not in the open source tree, so the build fails at those `COPY` steps until they are removed.
 
 ```bash
-docker buildx build -f Dockerfile.server -t craft-agent-server .
+docker buildx build -f Dockerfile.server -t muskeg-hub-server .
 
 docker run -d -p 9100:9100 \
   --user "$(id -u):$(id -g)" \
   -e HOME=/home/craftagents \
-  -e CRAFT_SERVER_TOKEN_FILE=/run/secrets/craft-server-token \
-  -e CRAFT_RPC_TLS_CERT=/certs/cert.pem \
-  -e CRAFT_RPC_TLS_KEY=/certs/key.pem \
-  -v /path/to/server-token:/run/secrets/craft-server-token:ro \
+  -e MUSKEG_SERVER_TOKEN_FILE=/run/secrets/server-token \
+  -e MUSKEG_RPC_TLS_CERT=/certs/cert.pem \
+  -e MUSKEG_RPC_TLS_KEY=/certs/key.pem \
+  -v /path/to/server-token:/run/secrets/server-token:ro \
   -v /path/to/certs:/certs:ro \
-  -v craft-data:/home/craftagents/.craft-agent \
-  craft-agent-server
+  -v muskeg-hub-data:/home/craftagents/.craft-agent \
+  muskeg-hub-server
 ```
 
 ## Fork features
 
 ### Native Codex provider
 
-**ChatGPT Codex (native)** runs OpenAI's Codex agent with your ChatGPT plan as a full Craft session backend. Codex sub-agents appear inside the session the same way Claude subagents do. You can steer a running turn, and the composer shows the plan usage next to the permission mode.
+**ChatGPT Codex (native)** runs OpenAI's Codex agent with your ChatGPT plan as a full session backend. Codex sub-agents appear inside the session the same way Claude subagents do. You can steer a running turn, and the composer shows the plan usage next to the permission mode.
 
-- **Sign in.** Add the connection in onboarding or in AI settings, then choose **Sign in with ChatGPT** to start a device-code sign-in. The credential lives in Craft's own Codex profile, `<config dir>/codex/auth.json`, not in your personal Codex configuration.
+- **Sign in.** Add the connection in onboarding or in AI settings, then choose **Sign in with ChatGPT** to start a device-code sign-in. The credential lives in Muskeg Hub's own Codex profile, `<config dir>/codex/auth.json`, not in your personal Codex configuration.
 - **Model.** **Codex (account default)** uses your account's default model.
 - **Bundled binary.** The Codex binary is bundled through the `@openai/codex` package for macOS, Linux and Windows on x64 and arm64. Server builds include the platform binary.
 - **Live sign-in changes.** Signing in or out applies to live sessions. A running turn stops with a notice, and the next message resumes the thread in a fresh Codex process.
 
-Craft's permission modes map onto Codex sandbox profiles:
+Muskeg Hub's permission modes map onto Codex sandbox profiles:
 
 | Mode | Codex profile | Behavior |
 |------|---------------|----------|
 | Explore | `craft-explore` | Can read everything except protected paths. Writes only to the session's plans and data folders and a private temp folder. No network. The sandbox is the gate, so there are no per-command prompts |
-| Ask to Edit | `craft-workspace` | Can write to the working directory, plans, data and private temp folder, with network. Every command and patch goes to Craft's approval prompt |
+| Ask to Edit | `craft-workspace` | Can write to the working directory, plans, data and private temp folder, with network. Every command and patch goes to the app's approval prompt |
 | Guarded | `craft-workspace` | Same sandbox as Ask to Edit. Commands go through Guarded's risk check instead of a prompt |
-| Execute | `:danger-full-access` | No sandbox. Commands can read anything, including Craft's own secrets |
+| Execute | `:danger-full-access` | No sandbox. Commands can read anything, including Muskeg Hub's own secrets |
 
-In every mode except Execute, Craft's credentials, the Codex profile, the Docker socket and user-runtime sockets are denied. Commands that need to write outside the working directory need Execute. Examples are global installs, `git init` or `git commit`, `sudo`, `docker` and `ssh-agent`.
+In every mode except Execute, Muskeg Hub's credentials, the Codex profile, the Docker socket and user-runtime sockets are denied. Commands that need to write outside the working directory need Execute. Examples are global installs, `git init` or `git commit`, `sudo`, `docker` and `ssh-agent`.
 
 The design and the known limits are documented in [`packages/shared/src/agent/backend/codex/README.md`](packages/shared/src/agent/backend/codex/README.md).
 
 | Variable | Effect |
 |----------|--------|
-| `CRAFT_CODEX_DISABLE=1` | Turn Native Codex off |
-| `CRAFT_CODEX_HOME` | Absolute path to use as the Codex profile directory instead of `<config dir>/codex` |
-| `CRAFT_CODEX_BINARY` | Path to a different `codex` executable |
-| `CRAFT_CODEX_IDLE_MS` | Idle time before the Codex process shuts down (default 10 minutes) |
+| `MUSKEG_CODEX_DISABLE=1` | Turn Native Codex off |
+| `MUSKEG_CODEX_HOME` | Absolute path to use as the Codex profile directory instead of `<config dir>/codex` |
+| `MUSKEG_CODEX_BINARY` | Path to a different `codex` executable |
+| `MUSKEG_CODEX_IDLE_MS` | Idle time before the Codex process shuts down (default 10 minutes) |
 
 ### Image and video generation
 
@@ -335,7 +337,7 @@ These features come from upstream and work the same in this fork:
 - **Permission modes.** Explore (read-only), Ask to Edit (prompts before edits), Guarded (autonomous, with actions the decision model flags as risky asking first) and Execute (no prompts). Press **Shift+Tab** to cycle modes. Rules are configured per workspace and per source; see [`apps/electron/resources/docs/permissions.md`](apps/electron/resources/docs/permissions.md).
 - **Automations.** Start agent sessions on label changes, status changes, tool use, session start or end, or a cron schedule. See [`apps/electron/resources/docs/automations.md`](apps/electron/resources/docs/automations.md).
 - **Messaging gateway** for Telegram, WhatsApp and Lark.
-- **Attachments, multi-file diffs, themes and deep links** (`craftagents://`).
+- **Attachments, multi-file diffs, themes and deep links** (`muskeghub://`; existing `craftagents://` links still work).
 
 ### LLM connections
 
@@ -348,7 +350,9 @@ These features come from upstream and work the same in this fork:
 
 ## Configuration
 
-App state lives in `~/.craft-agent/` by default. Set `CRAFT_CONFIG_DIR` to use another directory, for example to run a second instance.
+App state lives in `~/.craft-agent/` by default. Set `MUSKEG_CONFIG_DIR` to use another directory, for example to run a second instance.
+
+> **Don't share a data folder with upstream.** Don't run the upstream Craft Agents desktop app and Muskeg Hub at the same time against the same `~/.craft-agent` folder. To run both, give Muskeg Hub its own folder with `MUSKEG_CONFIG_DIR`.
 
 ```
 ~/.craft-agent/
@@ -367,43 +371,62 @@ App state lives in `~/.craft-agent/` by default. Set `CRAFT_CONFIG_DIR` to use a
     └── statuses/
 ```
 
+### Names kept from upstream
+
+Muskeg Hub keeps some upstream names so that existing setups keep working and upstream changes merge cleanly:
+
+- **Data folder.** App state stays in `~/.craft-agent/`, and the desktop app keeps using an existing `Craft Agents` app-data folder if it finds one. Nothing is moved or copied.
+- **Environment variables.** Every `CRAFT_*` variable still works. See [Environment variable names](#environment-variable-names).
+- **CLI and links.** `craft-cli` still works as an alias for `muskeg-cli`, and `craftagents://` deep links still open the app.
+- **Internal identifiers.** Package scopes (`@craft-agent/*`), log folders, OS keychain entries and source file names are unchanged.
+
+### Environment variable names
+
+Every `CRAFT_*` variable can also be set as `MUSKEG_*`, for example `MUSKEG_SERVER_TOKEN` for `CRAFT_SERVER_TOKEN`. This README uses the `MUSKEG_*` names. `MUSKEG_*` is used when the `CRAFT_*` form is not set; if both are set, `CRAFT_*` wins and a warning is logged. Setups that set only `CRAFT_*` behave exactly as before.
+
+A few places still use the `CRAFT_*` form:
+
+- systemd `LoadCredential=` names, such as `LoadCredential=CRAFT_SERVER_TOKEN:/path/to/token`
+- build-time Web UI variables, such as `VITE_CRAFT_WEBUI_SAME_ORIGIN`
+- the server's startup output and error messages
+
 ### Environment variables
 
 **Server**
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `CRAFT_SERVER_TOKEN` | required | Bearer token for clients. You can also supply it as `CRAFT_SERVER_TOKEN_FILE` or a systemd credential |
-| `CRAFT_PRINT_SERVER_TOKEN` | print | Set to `0` to stop printing the token at startup |
-| `CRAFT_RPC_HOST` | `127.0.0.1` | Bind address |
-| `CRAFT_RPC_PORT` | `9100` | Bind port, shared by the RPC WebSocket and the Web UI |
-| `CRAFT_RPC_TLS_CERT` / `CRAFT_RPC_TLS_KEY` | — | PEM certificate and key. Setting both enables `wss://` |
-| `CRAFT_RPC_TLS_CA` | — | PEM CA chain |
-| `CRAFT_CONFIG_DIR` | `~/.craft-agent` | App state directory |
-| `CRAFT_DEBUG` | off | Set to `1` or `true` for debug logging |
-| `CRAFT_HEALTH_PORT` | off | Port for an HTTP health endpoint |
-| `CRAFT_DISABLE_MESSAGING` | off | Set to `1` or `true` to skip messaging init, for example for a test server that shares a config dir with a live app |
+| `MUSKEG_SERVER_TOKEN` | required | Bearer token for clients. You can also supply it as `MUSKEG_SERVER_TOKEN_FILE` or a systemd credential |
+| `MUSKEG_PRINT_SERVER_TOKEN` | print | Set to `0` to stop printing the token at startup |
+| `MUSKEG_RPC_HOST` | `127.0.0.1` | Bind address |
+| `MUSKEG_RPC_PORT` | `9100` | Bind port, shared by the RPC WebSocket and the Web UI |
+| `MUSKEG_RPC_TLS_CERT` / `MUSKEG_RPC_TLS_KEY` | — | PEM certificate and key. Setting both enables `wss://` |
+| `MUSKEG_RPC_TLS_CA` | — | PEM CA chain |
+| `MUSKEG_CONFIG_DIR` | `~/.craft-agent` | App state directory |
+| `MUSKEG_DEBUG` | off | Set to `1` or `true` for debug logging |
+| `MUSKEG_HEALTH_PORT` | off | Port for an HTTP health endpoint |
+| `MUSKEG_DISABLE_MESSAGING` | off | Set to `1` or `true` to skip messaging init, for example for a test server that shares a config dir with a live app |
 
 **Web UI**
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `CRAFT_WEBUI_DIR` | — | Built Web UI assets (`apps/webui/dist`). Setting it enables the Web UI |
-| `CRAFT_WEBUI_PASSWORD` | the token | Login password. You can also supply it as `CRAFT_WEBUI_PASSWORD_FILE` or a systemd credential |
-| `CRAFT_WEBUI_SESSION_SECRET` | derived from the token | Key for signing session cookies. You can also supply it as a `_FILE` or a systemd credential |
-| `CRAFT_WEBUI_SECURE_COOKIE` | automatic | `true` or `false` override for the cookie's `Secure` flag |
-| `CRAFT_WEBUI_WS_URL` | — | Browser-facing `ws://` or `wss://` URL returned by `/api/config` |
-| `CRAFT_WEBUI_ALLOWED_ORIGINS` | own origin only | Extra origins allowed to open cookie-authenticated WebSockets |
-| `CRAFT_WEBUI_TRUSTED_PROXIES` | none | Proxy IPs or CIDRs whose `X-Forwarded-For` identifies the client for rate limiting |
+| `MUSKEG_WEBUI_DIR` | — | Built Web UI assets (`apps/webui/dist`). Setting it enables the Web UI |
+| `MUSKEG_WEBUI_PASSWORD` | the token | Login password. You can also supply it as `MUSKEG_WEBUI_PASSWORD_FILE` or a systemd credential |
+| `MUSKEG_WEBUI_SESSION_SECRET` | derived from the token | Key for signing session cookies. You can also supply it as a `_FILE` or a systemd credential |
+| `MUSKEG_WEBUI_SECURE_COOKIE` | automatic | `true` or `false` override for the cookie's `Secure` flag |
+| `MUSKEG_WEBUI_WS_URL` | — | Browser-facing `ws://` or `wss://` URL returned by `/api/config` |
+| `MUSKEG_WEBUI_ALLOWED_ORIGINS` | own origin only | Extra origins allowed to open cookie-authenticated WebSockets |
+| `MUSKEG_WEBUI_TRUSTED_PROXIES` | none | Proxy IPs or CIDRs whose `X-Forwarded-For` identifies the client for rate limiting |
 | `VITE_CRAFT_WEBUI_SAME_ORIGIN` | unset | Build-time. Set to `true` when the page and WebSocket share one origin |
 
 **Clients**
 
 | Variable | Description |
 |----------|-------------|
-| `CRAFT_SERVER_URL` / `CRAFT_SERVER_TOKEN` | Server to connect to, for the desktop app in thin-client mode and for the CLI |
-| `CRAFT_TLS_CA` | CA certificate the CLI uses for self-signed `wss://` servers |
-| `LLM_API_KEY`, `LLM_PROVIDER`, `LLM_MODEL`, `LLM_BASE_URL` | Defaults for `craft-cli run` |
+| `MUSKEG_SERVER_URL` / `MUSKEG_SERVER_TOKEN` | Server to connect to, for the desktop app in thin-client mode and for the CLI |
+| `MUSKEG_TLS_CA` | CA certificate the CLI uses for self-signed `wss://` servers |
+| `LLM_API_KEY`, `LLM_PROVIDER`, `LLM_MODEL`, `LLM_BASE_URL` | Defaults for `muskeg-cli run` |
 
 The Native Codex variables are listed under [Native Codex provider](#native-codex-provider).
 
@@ -417,7 +440,7 @@ These flows redirect through the upstream-hosted callback `https://thecraftagent
 
 ```
 apps/
-├── cli/                        # Terminal client (craft-cli)
+├── cli/                        # Terminal client (muskeg-cli)
 ├── electron/                   # Desktop app: main, preload, React renderer
 ├── viewer/                     # Web viewer for shared session transcripts
 └── webui/                      # Browser UI served by the headless server
@@ -489,10 +512,15 @@ Changes that are not specific to this fork are best proposed upstream, so everyo
 
 - **Secrets out of subprocesses.** Server secrets never reach agents, MCP servers or scripts. See [Keeping the token away from agents](#keeping-the-token-away-from-agents).
 - **Local MCP server environment.** Local (stdio) MCP servers start with sensitive variables filtered out, such as `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, AWS keys, `GITHUB_TOKEN`, `GH_TOKEN`, `OPENAI_API_KEY`, `GOOGLE_API_KEY`, `STRIPE_SECRET_KEY` and `NPM_TOKEN`. To pass a variable to one server, use the `env` field in that source's config.
-- **Codex sandbox.** Native Codex commands run under sandbox profiles that deny Craft's credentials, as described in [Native Codex provider](#native-codex-provider).
+- **Codex sandbox.** Native Codex commands run under sandbox profiles that deny Muskeg Hub's credentials, as described in [Native Codex provider](#native-codex-provider).
 - **Web UI protection.** The Web UI enforces the WebSocket Origin check and login rate limiting described in [Web UI behind a reverse proxy](#web-ui-behind-a-reverse-proxy).
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
+### Privacy
+
+- **OAuth relay.** OAuth sign-in for some providers, such as Slack, Microsoft and Google sources, goes through upstream's relay at `https://thecraftagents.com/auth/callback`. The relay sees your Web UI callback URL, and the authorization code passes through it.
+- **No update checks.** Auto-update is off, so packaged builds make no update requests.
 
 ## License
 
