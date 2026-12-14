@@ -129,7 +129,8 @@ async function authorizedFetch(ep: MediaEndpoint, url: string, init: RequestInit
     // The connection's own origin is trusted for private addresses (local providers), never for
     // metadata ones; every hop (redirects included) is re-checked, as literal and at connect time.
     const { url: target } = checkDownloadUrl(current, ep.baseUrl, true);
-    const headers: Record<string, string> = Object.fromEntries(baseHeaders);
+    const headers: Record<string, string> = {};
+    baseHeaders.forEach((value, name) => { headers[name] = value; });
     if (payload.contentType) headers['content-type'] = payload.contentType;
     headers.authorization = `Bearer ${ep.apiKey}`;
     // Uncompressed only: an inflating client would decompress ahead of any byte cap (gzip bomb).
