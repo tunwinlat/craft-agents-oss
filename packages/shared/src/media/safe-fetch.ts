@@ -306,16 +306,31 @@ const NULL_BODY_STATUS = new Set([101, 103, 204, 205, 304]);
 /** Most bytes any response may deliver (the video cap); callers pass smaller caps where they apply. */
 export const DEFAULT_MAX_RESPONSE_BYTES = 512 * 1024 * 1024;
 /**
- * Most bytes that may sit received but unread. Bun's HTTP client buffers at network speed (no
- * backpressure from pausing), so a consumer slower than the sender must fail rather than buffer.
+ * Most bytes that may sit received but unread. Bun's HTTP client buffers at network speed: neither
+ * `res.pause()` nor `res.socket.pause()` pushes back on the sender, so a consumer slower than the
+ * sender must fail rather than buffer without bound. Untrusted (cross-origin) downloads: 64 MB.
  */
 export const MAX_QUEUED_BYTES = 64 * 1024 * 1024;
+/**
+ * The same limit for the connection's own origin (trusted hops and keyed calls): the video arrival
+ * cap, i.e. no separate unread limit. Under Bun, async file writes do not apply backpressure to the
+ * socket (Bun keeps reading during every `await write()`, and pausing does not push back either), so
+ * a local provider on loopback or 2.5 GbE+ queues nearly the whole video however fast the disk is;
+ * any smaller limit made such videos fail. Trusted origins are user-configured and were buffered in
+ * full before #31; memory stays bounded by the arrival cap (DEFAULT_MAX_RESPONSE_BYTES).
+ */
+export const MAX_QUEUED_BYTES_TRUSTED = 512 * 1024 * 1024;
 
-/** The sender outpaced the consumer by more than MAX_QUEUED_BYTES. */
+/** The unread-bytes limit for a hop. */
+export function queuedLimitFor(trusted: boolean): number {
+  return trusted ? MAX_QUEUED_BYTES_TRUSTED : MAX_QUEUED_BYTES;
+}
+
+/** The sender outpaced the consumer by more than the unread-bytes limit. */
 export class MediaTooSlowError extends Error {
   readonly code = 'EMEDIATOOSLOW';
-  constructor() {
-    super(`The download arrived faster than it could be stored (over ${MAX_QUEUED_BYTES} bytes queued); stopped.`);
+  constructor(limit = MAX_QUEUED_BYTES) {
+    super(`The download arrived faster than it could be stored (over ${limit} bytes queued); stopped.`);
     this.name = 'MediaTooSlowError';
   }
 }
@@ -330,13 +345,15 @@ export interface PinnedRequestOptions {
   resolve?: HostResolver;
   /** Bytes accepted as they ARRIVE, whatever the consumer does (default DEFAULT_MAX_RESPONSE_BYTES). */
   maxBytes?: number;
+  /** Unread-bytes limit; default queuedLimitFor(trusted). Test seam: config cannot set it. */
+  maxQueuedBytes?: number;
 }
 
 /**
  * A response body that counts bytes as they arrive: past `maxBytes`, or with more than
- * MAX_QUEUED_BYTES received but unread, the socket is destroyed and the stream errors.
+ * `maxQueued` received but unread, the socket is destroyed and the stream errors.
  */
-function arrivalCappedBody(res: http.IncomingMessage, maxBytes: number): ReadableStream<Uint8Array> {
+function arrivalCappedBody(res: http.IncomingMessage, maxBytes: number, maxQueued: number): ReadableStream<Uint8Array> {
   let arrived = 0;
   let settled = false;
   return new ReadableStream<Uint8Array>({
@@ -351,7 +368,7 @@ function arrivalCappedBody(res: http.IncomingMessage, maxBytes: number): Readabl
         if (settled) return;
         arrived += chunk.byteLength;
         if (arrived > maxBytes) return fail(new MediaTooLargeError(maxBytes));
-        if ((controller.desiredSize ?? 0) < -MAX_QUEUED_BYTES) return fail(new MediaTooSlowError());
+        if ((controller.desiredSize ?? 0) < -maxQueued) return fail(new MediaTooSlowError(maxQueued));
         controller.enqueue(chunk);
       });
       res.on('end', () => {
@@ -402,7 +419,7 @@ export function pinnedRequest(url: URL, o: PinnedRequestOptions): Promise<Respon
         return;
       }
       try {
-        resolvePromise(new Response(arrivalCappedBody(res, o.maxBytes ?? DEFAULT_MAX_RESPONSE_BYTES), { status, statusText: res.statusMessage, headers }));
+        resolvePromise(new Response(arrivalCappedBody(res, o.maxBytes ?? DEFAULT_MAX_RESPONSE_BYTES, o.maxQueuedBytes ?? queuedLimitFor(o.trusted)), { status, statusText: res.statusMessage, headers }));
       } catch (error) {
         res.destroy();
         reject(error);

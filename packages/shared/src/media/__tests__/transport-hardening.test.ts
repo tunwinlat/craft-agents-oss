@@ -8,14 +8,14 @@
  * - P4: metadata addresses carried inside IPv6 forms, Azure WireServer and Oracle metadata.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { generateImage, generateVideo, provenMediaType, type MediaEndpoint, type VideoPollOptions } from '../client.ts';
 import {
-  isBlockedAddress, isMetadataAddress, MAX_QUEUED_BYTES, MediaTooLargeError, MediaTooSlowError, readBodyCapped, safeFetch,
-  writeBodyToTempFile, type HostResolver,
+  isBlockedAddress, isMetadataAddress, MAX_QUEUED_BYTES, MediaTooLargeError, MediaTooSlowError, pinnedRequest,
+  queuedLimitFor, readBodyCapped, safeFetch, writeBodyToTempFile, type HostResolver,
 } from '../safe-fetch.ts';
 
 const MB = 1024 * 1024;
@@ -64,6 +64,7 @@ function flood(res: http.ServerResponse, totalMb: number, report: { sentMb: numb
 }
 
 /** Peak RSS growth while `run` executes. */
+/** Peak RSS growth while `run` executes. */
 async function peakGrowth<T>(run: () => Promise<T>): Promise<{ result: T | Error; growthMb: number }> {
   Bun.gc(true);
   const base = process.memoryUsage().rss;
@@ -75,6 +76,9 @@ async function peakGrowth<T>(run: () => Promise<T>): Promise<{ result: T | Error
   peak = Math.max(peak, process.memoryUsage().rss);
   return { result, growthMb: (peak - base) / MB };
 }
+
+/** Coarse ceiling for a trusted (same-origin) 1 GB flood: twice the 512 MB arrival cap. */
+const TRUSTED_FLOOD_RSS_MB = 2 * 512;
 
 /** A reader that consumes slowly (~1 MB per 20 ms) until the stream fails. */
 async function slowRead(res: Response): Promise<number> {
@@ -107,7 +111,9 @@ describe('P1: arrival-time caps keep a 1 GB flood from filling memory', () => {
     const { result, growthMb } = await peakGrowth(async () =>
       writeBodyToTempFile(await safeFetch(`${srv.origin}/v.mp4`, { allowedOrigin: srv.origin, maxBytes: 512 * MB }), 512 * MB, undefined, mediaDir));
     expect(result instanceof MediaTooLargeError || result instanceof MediaTooSlowError).toBe(true);
-    expect(growthMb).toBeLessThan(MAX_QUEUED_BYTES / MB + 96);
+    // Loopback is the trusted origin: up to the 512 MB arrival cap may queue unread. Measured peak RSS is
+    // ~1.2-1.7x that (written chunks awaiting GC, Bun's native receive buffers); an uncapped flood is 1.4-2 GB+.
+    expect(growthMb).toBeLessThan(TRUSTED_FLOOD_RSS_MB);
     expect(partials(mediaDir)).toEqual([]);
     await Bun.sleep(200);
     expect(report.sentMb).toBeLessThan(1024); // the client closed the socket early; the server stopped
@@ -126,7 +132,9 @@ describe('P1: arrival-time caps keep a 1 GB flood from filling memory', () => {
     const { result, growthMb } = await peakGrowth(() => generateVideo(ep, { id: 'v', role: 'text-to-video' }, { prompt: 'p' }, undefined, undefined, undefined, 60_000, fast));
     expect(result).toBeInstanceOf(Error);
     expect(String((result as Error).message)).toMatch(/too large|faster than it could be stored/i);
-    expect(growthMb).toBeLessThan(MAX_QUEUED_BYTES / MB + 96);
+    // Loopback is the trusted origin: up to the 512 MB arrival cap may queue unread. Measured peak RSS is
+    // ~1.2-1.7x that (written chunks awaiting GC, Bun's native receive buffers); an uncapped flood is 1.4-2 GB+.
+    expect(growthMb).toBeLessThan(TRUSTED_FLOOD_RSS_MB);
     expect(partials(mediaDir)).toEqual([]);
     await Bun.sleep(200);
     expect(report.sentMb).toBeLessThan(1024); // the client closed the socket early; the server stopped
@@ -139,6 +147,43 @@ describe('P1: arrival-time caps keep a 1 GB flood from filling memory', () => {
     const out = await writeBodyToTempFile(await safeFetch(`${srv.origin}/v.mp4`, { allowedOrigin: srv.origin, maxBytes: 512 * MB }), 512 * MB, undefined, mediaDir);
     expect(out.size).toBe(MP4.length + 40 * MB);
     expect(provenMediaType(out.head, 'video')).toBe('video/mp4');
+  }, 60_000);
+});
+
+describe('unread-bytes limit: the arrival cap (512 MB) on the connection origin, 64 MB elsewhere', () => {
+  test('limits by trust', () => {
+    expect(queuedLimitFor(true)).toBe(512 * MB);
+    expect(queuedLimitFor(false)).toBe(64 * MB);
+    expect(MAX_QUEUED_BYTES).toBe(64 * MB);
+  });
+
+  test('a trusted local provider sending a ~400 MB video at full speed succeeds (download and keyed /content)', async () => {
+    const report = { sentMb: 0 };
+    const srv = await nodeServer((req, res) => {
+      if (req.url === '/v1/videos' && req.method === 'POST') { req.resume(); res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"id":"j1"}'); return; }
+      if (req.url === '/v1/videos/j1') { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"status":"completed"}'); return; }
+      report.sentMb = 0;
+      flood(res, 400, report, MP4);
+    });
+    const { mediaDir } = tempSession();
+    const direct = await writeBodyToTempFile(await safeFetch(`${srv.origin}/files/v.mp4`, { allowedOrigin: srv.origin, maxBytes: 512 * MB }), 512 * MB, undefined, mediaDir);
+    expect(direct.size).toBe(MP4.length + 400 * MB);
+    rmSync(direct.filePath);
+    const ep: MediaEndpoint = { baseUrl: `${srv.origin}/v1`, apiKey: 'sk-test', api: { style: 'openai' }, mediaDir };
+    const keyed = await generateVideo(ep, { id: 'v', role: 'text-to-video' }, { prompt: 'p' }, undefined, undefined, undefined, 60_000, fast);
+    expect(keyed.mimeType).toBe('video/mp4');
+    expect(statSync(keyed.filePath!).size).toBe(MP4.length + 400 * MB);
+  }, 120_000);
+
+  test('the untrusted 64 MB limit still stops a sender that outpaces the reader', async () => {
+    const report = { sentMb: 0 };
+    const srv = await nodeServer((_req, res) => flood(res, 1024, report, MP4));
+    // Cross-origin hops can't reach loopback, so apply the untrusted limit through the test seam.
+    const res = await pinnedRequest(new URL(`${srv.origin}/v.mp4`), { trusted: true, maxBytes: 512 * MB, maxQueuedBytes: queuedLimitFor(false) });
+    const { result, growthMb } = await peakGrowth(() => slowRead(res));
+    expect(result).toBeInstanceOf(MediaTooSlowError);
+    expect((result as Error).message).toContain(String(64 * MB));
+    expect(growthMb).toBeLessThan(MAX_QUEUED_BYTES / MB + 96);
   }, 60_000);
 });
 
