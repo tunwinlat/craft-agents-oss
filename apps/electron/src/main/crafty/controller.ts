@@ -214,8 +214,8 @@ export class CraftyController {
   // ---------------------------------------------------------------------------
 
   get unavailableReason(): string | undefined {
-    if (process.platform !== 'darwin') return 'Crafty is available on macOS only.'
-    if (!this.deps.sessionManager) return 'Crafty needs the local server; it is off in thin-client mode.'
+    if (process.platform !== 'darwin') return 'Muskie is available on macOS only.'
+    if (!this.deps.sessionManager) return 'Muskie needs the local server; it is off in thin-client mode.'
     return undefined
   }
 
@@ -469,7 +469,7 @@ export class CraftyController {
       return null
     }
     const summary = await this.findSession(target)
-    if (!summary) throw new Error('Crafty can only send to a session that still exists and isn\'t archived.')
+    if (!summary) throw new Error('Muskie can only send to a session that still exists and isn\'t archived.')
     this.storeTarget(target, summary, reason)
     return target
   }
@@ -625,7 +625,7 @@ export class CraftyController {
       roundedCorners: false,
       enableLargerThanScreen: true,
       alwaysOnTop: true,
-      title: 'Crafty',
+      title: 'Muskie',
       webPreferences: {
         preload: join(__dirname, 'bootstrap-preload.cjs'),
         contextIsolation: true,
@@ -1014,7 +1014,7 @@ export class CraftyController {
         discard: client => this.remote.discard(workspace.id, client),
       })
     }
-    if (!this.deps.sessionManager) throw new Error('Crafty needs the local server.')
+    if (!this.deps.sessionManager) throw new Error('Muskie needs the local server.')
     return localCraftySessions(this.deps.sessionManager, workspace)
   }
 
@@ -1022,7 +1022,7 @@ export class CraftyController {
   private invocationWorkspace(invocationId: string): Workspace {
     const workspaceId = this.invocation?.id === invocationId ? this.invocation.workspaceId : this.windowWorkspaceId
     const workspace = workspaceId ? getWorkspaceByNameOrId(workspaceId) : null
-    if (!workspace) throw new Error('Crafty has no workspace to work in.')
+    if (!workspace) throw new Error('Muskie has no workspace to work in.')
     return workspace
   }
 

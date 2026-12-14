@@ -127,7 +127,7 @@ export function CraftySettingsSection() {
     <SettingsSection title={t('settings.app.crafty.title')} description={t('settings.app.crafty.description')}>
       <SettingsCard>
         <SettingsToggle
-          label="Crafty"
+          label="Muskie"
           description={status.unavailableReason ?? t('settings.app.crafty.toggleDescription')}
           checked={status.enabled && !blocked}
           disabled={blocked}

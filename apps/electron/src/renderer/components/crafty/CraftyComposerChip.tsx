@@ -23,7 +23,7 @@ export function CraftyChip({ onStop }: { onStop: () => void }) {
           className={cn(COMPOSER_CHIP, 'shrink-0 gap-1.5 pl-2 pr-1.5')}
         >
           <span className="size-2 shrink-0 rounded-full bg-accent-solid" />
-          <span data-badge-label>Crafty</span>
+          <span data-badge-label>Muskie</span>
           <X className="size-3" />
         </button>
       </TooltipTrigger>

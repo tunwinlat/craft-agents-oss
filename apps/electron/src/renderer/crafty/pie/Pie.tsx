@@ -89,7 +89,7 @@ export function PieView({ ring, items, active, aim, drawn, hub, exit, listboxId,
             <circle r={hubR} className="fill-floating" />
           </svg>
 
-          <div role="listbox" id={listboxId} aria-label="Crafty actions">
+          <div role="listbox" id={listboxId} aria-label="Muskie actions">
             {ring.slots.map((slot, i) => {
               const item = items[i]
               if (!item) return null
