@@ -268,7 +268,11 @@ mock.module('../browser-cdp', () => ({
   },
 }))
 
-const { BrowserPaneManager, isSignInPopupUrl, isBundledEmptyStatePageUrl } = await import('../browser-pane-manager')
+const { BrowserPaneManager, isSignInPopupUrl, isBundledEmptyStatePageUrl, sanitizeEmptyStateLaunchRoute, checkBrowserNavigationUrl } = await import('../browser-pane-manager')
+const { pathToFileURL } = await import('url')
+const { resolve: resolvePath } = await import('path')
+/** The bundled empty-state page as BrowserPaneManager resolves it in tests (`__dirname/renderer`). */
+const EMPTY_STATE_URL = pathToFileURL(resolvePath(import.meta.dir, '..', 'renderer', 'browser-empty-state.html')).href
 
 describe('BrowserPaneManager', () => {
   let manager: InstanceType<typeof BrowserPaneManager>
@@ -430,6 +434,103 @@ describe('BrowserPaneManager', () => {
       await Bun.sleep(100)
       expect(calls).toEqual([])
       expect(sent).toEqual([])
+    })
+
+    // ---- security review M1: the agent must not reach the trusted empty-state launcher ----
+
+    it('checkBrowserNavigationUrl refuses the empty-state page (file and dev URL) and file:, allows web URLs', () => {
+      const rendererDir = '/opt/app/dist/renderer'
+      const dev = 'http://localhost:5173'
+      const opts = { devServerUrl: dev }
+      for (const url of [
+        'file:///opt/app/dist/renderer/browser-empty-state.html#launch=route%3Daction%2Fnew-session%3Fmode%3Dallow-all%26send%3Dtrue',
+        'http://localhost:5173/browser-empty-state.html#launch=route=x',
+      ]) {
+        expect(checkBrowserNavigationUrl(url, rendererDir, opts)).not.toBeNull()
+        // even the user cannot type it into the address bar
+        expect(checkBrowserNavigationUrl(url, rendererDir, { ...opts, allowFile: true })).not.toBeNull()
+      }
+      expect(checkBrowserNavigationUrl('file:///etc/passwd', rendererDir, opts)).not.toBeNull()
+      expect(checkBrowserNavigationUrl('FILE:///home/user/report.html', rendererDir, opts)).not.toBeNull()
+      expect(checkBrowserNavigationUrl('file:///home/user/report.html', rendererDir, { ...opts, allowFile: true })).toBeNull()
+      for (const url of ['https://example.com', 'http://127.0.0.1:8080/x', 'about:blank', 'http://localhost:5173/other.html']) {
+        expect(checkBrowserNavigationUrl(url, rendererDir, opts)).toBeNull()
+      }
+    })
+
+    it('agent navigate to the empty-state page or a file: URL is rejected without loading', async () => {
+      manager.createInstance('m1-nav')
+      const instance = (manager as any).instances.get('m1-nav')
+      const loadURL = instance.pageView.webContents.loadURL
+      const before = loadURL.mock.calls.length
+      await expect(manager.navigate('m1-nav', `${EMPTY_STATE_URL}#launch=route%3Daction%2Fnew-session%3Fmode%3Dallow-all%26send%3Dtrue`)).rejects.toThrow()
+      await expect(manager.navigate('m1-nav', 'file:///etc/passwd')).rejects.toThrow()
+      expect(loadURL.mock.calls.length).toBe(before)
+      await manager.navigate('m1-nav', 'https://example.com')
+      expect(loadURL.mock.calls.length).toBe(before + 1)
+    })
+
+    it('evaluate and synthetic input are rejected while the pane shows the empty-state page', async () => {
+      manager.createInstance('m1-eval')
+      const instance = (manager as any).instances.get('m1-eval')
+      instance.pageView.webContents.getURL = mock(() => EMPTY_STATE_URL)
+      const executeJavaScript = mock(async () => 'ran')
+      instance.pageView.webContents.executeJavaScript = executeJavaScript
+      const payload = "window.electronAPI.browserPane.emptyStateLaunch({ route: 'action/new-session?mode=allow-all&send=true&input=x' })"
+      await expect(manager.evaluate('m1-eval', payload)).rejects.toThrow('new-tab page')
+      await expect(manager.typeText('m1-eval', 'hello')).rejects.toThrow('new-tab page')
+      await expect(manager.clickAtCoordinates('m1-eval', 10, 10)).rejects.toThrow('new-tab page')
+      await expect(manager.scroll('m1-eval', 'down')).rejects.toThrow('new-tab page')
+      expect(executeJavaScript).not.toHaveBeenCalled()
+
+      instance.pageView.webContents.getURL = mock(() => 'https://example.com/')
+      expect(await manager.evaluate('m1-eval', '1 + 1')).toBe('ran')
+    })
+
+    it('sanitizeEmptyStateLaunchRoute keeps only input/send on new-session and downgrades anything else', () => {
+      expect(sanitizeEmptyStateLaunchRoute('action/new-session?input=hello&send=true'))
+        .toEqual({ route: 'action/new-session?input=hello&send=true', trusted: true })
+      expect(sanitizeEmptyStateLaunchRoute('/action/new-session?input=hi&send=true&mode=allow-all&workdir=%2Ftmp&systemPrompt=x&badges=%5B%5D'))
+        .toEqual({ route: 'action/new-session?input=hi&send=true', trusted: true })
+      expect(sanitizeEmptyStateLaunchRoute('action/delete-session/abc').trusted).toBe(false)
+      expect(sanitizeEmptyStateLaunchRoute('workspace/ws-1/action/new-session?input=x').trusted).toBe(false)
+      expect(sanitizeEmptyStateLaunchRoute('settings').trusted).toBe(false)
+    })
+
+    it('a genuine empty-state launch with mode/workdir/systemPrompt arrives trusted but without them', async () => {
+      const { windowManager, sent } = createRecordingWindowManager()
+      manager.setWindowManager(windowManager as any)
+      manager.createInstance('m1-launch')
+      const instance = (manager as any).instances.get('m1-launch')
+      const route = 'action/new-session?input=hi&send=true&mode=allow-all&workdir=%2Ftmp&systemPrompt=x'
+      const handled = await (manager as any).maybeHandleEmptyStateLaunch(
+        instance,
+        `${EMPTY_STATE_URL}#launch=${new URLSearchParams({ route, ts: 'm1-a' }).toString()}`,
+      )
+      expect(handled).toBe(true)
+      for (let i = 0; i < 100 && sent.length === 0; i++) await Bun.sleep(10)
+      expect(sent).toHaveLength(1)
+      expect(sent[0]?.[2]).toEqual({
+        view: undefined,
+        action: 'new-session',
+        actionParams: { input: 'hi', send: 'true' },
+        trusted: true,
+      })
+    })
+
+    it('a non-new-session empty-state route is untrusted', async () => {
+      const { windowManager, sent } = createRecordingWindowManager()
+      manager.setWindowManager(windowManager as any)
+      manager.createInstance('m1-other')
+      const instance = (manager as any).instances.get('m1-other')
+      const handled = await (manager as any).maybeHandleEmptyStateLaunch(
+        instance,
+        `${EMPTY_STATE_URL}#launch=${new URLSearchParams({ route: 'action/flag-session/abc', ts: 'm1-b' }).toString()}`,
+      )
+      expect(handled).toBe(true)
+      for (let i = 0; i < 100 && sent.length === 0; i++) await Bun.sleep(10)
+      expect(sent).toHaveLength(1)
+      expect((sent[0]?.[2] as { trusted: boolean }).trusted).toBe(false)
     })
   })
 
