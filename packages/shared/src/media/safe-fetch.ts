@@ -36,7 +36,6 @@ import { mkdir, open, unlink, type FileHandle } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { Readable } from 'node:stream';
 import type { MediaOutput } from './types.ts';
 
 export const MAX_REDIRECTS = 5;
@@ -56,6 +55,8 @@ export interface SafeFetchOptions {
   resolve?: HostResolver;
   /** Whether the hops before this URL were all on `allowedOrigin` (default true). */
   trusted?: boolean;
+  /** Bytes the final response may deliver, counted as they arrive (default DEFAULT_MAX_RESPONSE_BYTES). */
+  maxBytes?: number;
 }
 
 /** A URL or address rejected by the download policy. */
@@ -147,7 +148,7 @@ function mappedV4(g: number[]): number | undefined {
 
 function blockedV6(g: number[]): boolean {
   const mapped = mappedV4(g);
-  if (mapped !== undefined) return blockedV4(mapped);
+  if (mapped !== undefined) return blockedV4(mapped) || inV4(mapped, METADATA_V4);
   // Only global unicast 2000::/3 is acceptable. This drops ::, ::1, IPv4-compatible ::/96,
   // NAT64 64:ff9b::/96 and 64:ff9b:1::/48, discard 100::/64, ULA fc00::/7, link-local fe80::/10,
   // site-local fec0::/10, multicast ff00::/8 and the rest of the reserved space.
@@ -163,17 +164,38 @@ function blockedV6(g: number[]): boolean {
 export function isBlockedAddress(address: string): boolean {
   const ip = address.replace(/^\[|\]$/g, '');
   const n4 = parseV4(ip);
-  if (n4 !== undefined) return blockedV4(n4);
+  if (n4 !== undefined) return blockedV4(n4) || inV4(n4, METADATA_V4); // incl. public-range metadata (Azure WireServer)
   const g6 = parseV6(ip);
   return g6 ? blockedV6(g6) : true;
 }
 
-const METADATA_V4: Range[] = [[v4(169, 254, 0, 0), 16], [v4(100, 100, 100, 200), 32]];
+/**
+ * Link-local and cloud metadata IPv4: 169.254/16 (AWS/GCP/Azure IMDS), 100.100.100.200 (Alibaba),
+ * 168.63.129.16 (Azure WireServer), 192.0.0.192 (Oracle Cloud).
+ */
+const METADATA_V4: Range[] = [
+  [v4(169, 254, 0, 0), 16], [v4(100, 100, 100, 200), 32], [v4(168, 63, 129, 16), 32], [v4(192, 0, 0, 192), 32],
+];
 const inV4 = (n: number, ranges: Range[]) => ranges.some(([base, bits]) => (n >>> (32 - bits)) === (base >>> (32 - bits)));
 
 /**
- * Link-local and cloud metadata addresses (169.254/16, 100.100.100.200, fe80::/10, fd00:ec2::254,
- * also IPv4-mapped). Blocked even on the connection's own origin. Non-IPs are blocked.
+ * The IPv4 address an IPv6 address carries, in any form a network may translate to IPv4:
+ * mapped/SIIT, IPv4-compatible (::a.b.c.d), NAT64 (64:ff9b::/96, 64:ff9b:1::/48) and 6to4 (2002::/16).
+ */
+function embeddedV4(g: number[]): number | undefined {
+  const mapped = mappedV4(g);
+  if (mapped !== undefined) return mapped;
+  const zero = (from: number, to: number) => g.slice(from, to).every(x => x === 0);
+  const last32 = ((g[6]! << 16) | g[7]!) >>> 0;
+  if (zero(0, 6) && last32 > 1) return last32; // IPv4-compatible (not :: or ::1)
+  if (g[0] === 0x64 && g[1] === 0xff9b) return last32; // NAT64 (well-known and local-use prefixes)
+  if (g[0] === 0x2002) return ((g[1]! << 16) | g[2]!) >>> 0; // 6to4
+  return undefined;
+}
+
+/**
+ * Link-local and cloud metadata addresses (see METADATA_V4, fe80::/10, fd00:ec2::254), also when
+ * carried inside an IPv6 address. Blocked even on the connection's own origin. Non-IPs are blocked.
  */
 export function isMetadataAddress(address: string): boolean {
   const ip = address.replace(/^\[|\]$/g, '');
@@ -181,8 +203,8 @@ export function isMetadataAddress(address: string): boolean {
   if (n4 !== undefined) return inV4(n4, METADATA_V4);
   const g = parseV6(ip);
   if (!g) return true;
-  const mapped = mappedV4(g);
-  if (mapped !== undefined) return inV4(mapped, METADATA_V4);
+  const carried = embeddedV4(g);
+  if (carried !== undefined && inV4(carried, METADATA_V4)) return true;
   if ((g[0]! & 0xffc0) === 0xfe80) return true;
   return g.join(':') === [0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254].join(':');
 }
@@ -225,17 +247,17 @@ export function checkDownloadUrl(raw: string | URL, allowedOrigin?: string, trus
   let url: URL;
   try { url = new URL(String(raw)); } catch { throw new UnsafeUrlError('The provider returned an invalid download URL.'); }
   if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-    throw new UnsafeUrlError(`Refusing to download from a ${url.protocol} URL.`);
+    throw new UnsafeUrlError(`Refusing to connect to a ${url.protocol} URL.`);
   }
-  if (url.username || url.password) throw new UnsafeUrlError(`Refusing to download from a URL with credentials (${shown(url)}).`);
+  if (url.username || url.password) throw new UnsafeUrlError(`Refusing to connect to a URL with credentials (${shown(url)}).`);
   const trusted = trustedSoFar && isSameOrigin(url, allowedOrigin);
   if (!trusted && url.protocol !== 'https:') {
-    throw new UnsafeUrlError(`Refusing to download from ${shown(url)}: only https URLs (or the connection's own origin) are allowed.`);
+    throw new UnsafeUrlError(`Refusing to connect to ${shown(url)}: only https URLs (or the connection's own origin) are allowed.`);
   }
   const host = bareHost(url);
   if (!host) throw new UnsafeUrlError('The provider returned a download URL without a host.');
   if (isIP(host) && addressBlocked(host, trusted)) {
-    throw new UnsafeUrlError(`Refusing to download from ${shown(url)}: not a public address.`);
+    throw new UnsafeUrlError(`Refusing to connect to ${shown(url)}: not a public address.`);
   }
   return { url, trusted };
 }
@@ -246,7 +268,7 @@ export const defaultResolver: HostResolver = async hostname =>
 /** Resolve `hostname` and require every address to pass (fail closed if any record is bad). */
 export async function resolveAllowed(hostname: string, trusted: boolean, resolve: HostResolver = defaultResolver): Promise<ResolvedAddress[]> {
   if (isIP(hostname)) {
-    if (addressBlocked(hostname, trusted)) throw new UnsafeUrlError(`Refusing to download from ${hostname}: not a public address.`);
+    if (addressBlocked(hostname, trusted)) throw new UnsafeUrlError(`Refusing to connect to ${hostname}: not a public address.`);
     return [{ address: hostname, family: isIP(hostname) }];
   }
   let addresses: ResolvedAddress[];
@@ -257,7 +279,7 @@ export async function resolveAllowed(hostname: string, trusted: boolean, resolve
   }
   if (!addresses.length) throw new UnsafeUrlError(`Could not resolve ${hostname}.`);
   const bad = addresses.find(a => addressBlocked(a.address, trusted));
-  if (bad) throw new UnsafeUrlError(`Refusing to download from ${hostname}: it resolves to a non-public address (${bad.address}).`);
+  if (bad) throw new UnsafeUrlError(`Refusing to connect to ${hostname}: it resolves to a non-public address (${bad.address}).`);
   return addresses;
 }
 
@@ -281,19 +303,92 @@ export function validatingLookup(trusted: boolean, resolve: HostResolver = defau
 
 const NULL_BODY_STATUS = new Set([101, 103, 204, 205, 304]);
 
+/** Most bytes any response may deliver (the video cap); callers pass smaller caps where they apply. */
+export const DEFAULT_MAX_RESPONSE_BYTES = 512 * 1024 * 1024;
 /**
- * One GET over node:http(s): no Authorization, no connection reuse, no decompression, no
- * redirects, and the socket only connects to addresses the validating lookup allowed.
+ * Most bytes that may sit received but unread. Bun's HTTP client buffers at network speed (no
+ * backpressure from pausing), so a consumer slower than the sender must fail rather than buffer.
  */
-function nodeGet(url: URL, trusted: boolean, signal: AbortSignal | undefined, resolve: HostResolver | undefined): Promise<Response> {
+export const MAX_QUEUED_BYTES = 64 * 1024 * 1024;
+
+/** The sender outpaced the consumer by more than MAX_QUEUED_BYTES. */
+export class MediaTooSlowError extends Error {
+  readonly code = 'EMEDIATOOSLOW';
+  constructor() {
+    super(`The download arrived faster than it could be stored (over ${MAX_QUEUED_BYTES} bytes queued); stopped.`);
+    this.name = 'MediaTooSlowError';
+  }
+}
+
+export interface PinnedRequestOptions {
+  method?: string;
+  headers?: Record<string, string>;
+  body?: Uint8Array;
+  /** Every hop so far is on the connection's origin: private addresses allowed, metadata never. */
+  trusted: boolean;
+  signal?: AbortSignal;
+  resolve?: HostResolver;
+  /** Bytes accepted as they ARRIVE, whatever the consumer does (default DEFAULT_MAX_RESPONSE_BYTES). */
+  maxBytes?: number;
+}
+
+/**
+ * A response body that counts bytes as they arrive: past `maxBytes`, or with more than
+ * MAX_QUEUED_BYTES received but unread, the socket is destroyed and the stream errors.
+ */
+function arrivalCappedBody(res: http.IncomingMessage, maxBytes: number): ReadableStream<Uint8Array> {
+  let arrived = 0;
+  let settled = false;
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      const fail = (error: unknown) => {
+        if (settled) return;
+        settled = true;
+        controller.error(error);
+        res.destroy();
+      };
+      res.on('data', (chunk: Uint8Array) => {
+        if (settled) return;
+        arrived += chunk.byteLength;
+        if (arrived > maxBytes) return fail(new MediaTooLargeError(maxBytes));
+        if ((controller.desiredSize ?? 0) < -MAX_QUEUED_BYTES) return fail(new MediaTooSlowError());
+        controller.enqueue(chunk);
+      });
+      res.on('end', () => {
+        if (settled) return;
+        settled = true;
+        controller.close();
+      });
+      res.on('error', fail);
+      res.on('aborted', () => fail(new Error('The connection closed before the body was complete.')));
+      res.on('close', () => fail(new Error('The connection closed before the body was complete.')));
+    },
+    cancel() {
+      settled = true;
+      res.destroy();
+    },
+  }, new ByteLengthQueuingStrategy({ highWaterMark: 0 }));
+}
+
+/**
+ * One request over node:http(s): no connection reuse, no decompression, no redirects, and the
+ * socket only connects to addresses the validating lookup allowed (connect-time pinning). Used for
+ * provider-supplied downloads and for the keyed provider API calls alike.
+ */
+export function pinnedRequest(url: URL, o: PinnedRequestOptions): Promise<Response> {
   return new Promise((resolvePromise, reject) => {
     const mod = url.protocol === 'https:' ? https : http;
     const req = mod.request(url, {
-      method: 'GET',
+      method: o.method ?? 'GET',
       agent: false,
-      headers: { accept: '*/*', 'accept-encoding': 'identity' },
-      lookup: validatingLookup(trusted, resolve),
-      ...(signal && { signal }),
+      headers: {
+        accept: '*/*',
+        ...o.headers,
+        'accept-encoding': 'identity',
+        ...(o.body && { 'content-length': String(o.body.byteLength) }),
+      },
+      lookup: validatingLookup(o.trusted, o.resolve),
+      ...(o.signal && { signal: o.signal }),
     }, res => {
       const headers = new Headers();
       for (const [name, value] of Object.entries(res.headers)) {
@@ -301,21 +396,20 @@ function nodeGet(url: URL, trusted: boolean, signal: AbortSignal | undefined, re
         for (const v of Array.isArray(value) ? value : [value]) headers.append(name, v);
       }
       const status = res.statusCode ?? 0;
-      if (NULL_BODY_STATUS.has(status)) {
+      if (NULL_BODY_STATUS.has(status) || o.method === 'HEAD') {
         res.resume();
         resolvePromise(new Response(null, { status, headers }));
         return;
       }
-      const body = Readable.toWeb(res) as unknown as ReadableStream<Uint8Array>;
       try {
-        resolvePromise(new Response(body, { status, statusText: res.statusMessage, headers }));
+        resolvePromise(new Response(arrivalCappedBody(res, o.maxBytes ?? DEFAULT_MAX_RESPONSE_BYTES), { status, statusText: res.statusMessage, headers }));
       } catch (error) {
         res.destroy();
         reject(error);
       }
     });
     req.on('error', reject);
-    req.end();
+    req.end(o.body);
   });
 }
 
@@ -327,7 +421,7 @@ async function hop(url: URL, trusted: boolean, opts: SafeFetchOptions): Promise<
       method: 'GET', redirect: 'manual', headers: { 'accept-encoding': 'identity' }, ...(opts.signal && { signal: opts.signal }),
     });
   }
-  return nodeGet(url, trusted, opts.signal, opts.resolve);
+  return pinnedRequest(url, { trusted, signal: opts.signal, resolve: opts.resolve, maxBytes: opts.maxBytes });
 }
 
 /** Discard a response body we are not going to read. */

@@ -3,8 +3,8 @@ import {
   type MediaOutput, type MediaProgress, type MediaRequestBase, type MediaRole,
 } from './types.ts';
 import {
-  discardBody, discardMediaOutput, isSameOrigin, MAX_REDIRECTS, MediaTooLargeError, readBodyCapped, readTextCapped, readTextPrefix, safeFetch,
-  UnsafeUrlError,
+  checkDownloadUrl, discardBody, discardMediaOutput, isSameOrigin, MAX_REDIRECTS, MediaTooLargeError, MediaTooSlowError, pinnedRequest,
+  readBodyCapped, readTextCapped, readTextPrefix, resolveAllowed, safeFetch, UnsafeUrlError,
   writeBodyToTempFile, type HostResolver,
 } from './safe-fetch.ts';
 
@@ -119,37 +119,59 @@ function connectionOrigin(ep: MediaEndpoint): string {
  */
 async function authorizedFetch(ep: MediaEndpoint, url: string, init: RequestInit, signal: AbortSignal): Promise<Response> {
   let current = url;
-  let request = init;
+  let method = (init.method ?? 'GET').toUpperCase();
+  const baseHeaders = new Headers(init.headers);
+  let payload = await serializeBody(init.body);
   for (let hops = 0; ; hops++) {
     if (!isSameOrigin(current, ep.baseUrl)) {
       throw new Error(`Refusing to send the API key to ${safeOrigin(current)}: it is not the connection's origin (${connectionOrigin(ep)}).`);
     }
-    const headers = new Headers(request.headers);
-    headers.set('Authorization', `Bearer ${ep.apiKey}`);
-    // Uncompressed only: Bun inflates ahead of the reader, past any byte cap (gzip bomb).
-    headers.set('Accept-Encoding', 'identity');
-    const res = await (ep.fetchImpl ?? fetch)(current, { ...request, headers, redirect: 'manual', signal, decompress: false } as RequestInit);
+    // The connection's own origin is trusted for private addresses (local providers), never for
+    // metadata ones; every hop (redirects included) is re-checked, as literal and at connect time.
+    const { url: target } = checkDownloadUrl(current, ep.baseUrl, true);
+    const headers: Record<string, string> = Object.fromEntries(baseHeaders);
+    if (payload.contentType) headers['content-type'] = payload.contentType;
+    headers.authorization = `Bearer ${ep.apiKey}`;
+    // Uncompressed only: an inflating client would decompress ahead of any byte cap (gzip bomb).
+    headers['accept-encoding'] = 'identity';
+    let res: Response;
+    if (ep.fetchImpl) {
+      // Test transport: check an injected resolver like the real lookup would.
+      if (ep.resolveHost) await resolveAllowed(target.hostname.replace(/^\[|\]$/g, ''), true, ep.resolveHost);
+      res = await ep.fetchImpl(current, { method, headers, body: payload.raw, redirect: 'manual', signal });
+    } else {
+      res = await pinnedRequest(target, { method, headers, body: payload.bytes, trusted: true, signal, resolve: ep.resolveHost, maxBytes: MAX_VIDEO_BYTES });
+    }
     const location = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;
     if (!location) return res;
     await discardBody(res);
     if (hops >= MAX_REDIRECTS) throw new UnsafeUrlError(`Too many redirects (more than ${MAX_REDIRECTS}) from the provider.`);
     let next: string;
     try { next = new URL(location, current).href; } catch { throw new UnsafeUrlError('The provider redirected to an invalid URL.'); }
-    const method = (request.method ?? 'GET').toUpperCase();
     if (res.status === 303 || ((res.status === 301 || res.status === 302) && method === 'POST')) {
-      const plain = new Headers(request.headers);
-      plain.delete('content-type');
-      request = { ...request, method: 'GET', body: undefined, headers: plain };
+      method = 'GET';
+      payload = {};
+      baseHeaders.delete('content-type');
     }
     if (!isSameOrigin(next, ep.baseUrl)) {
-      const nextMethod = (request.method ?? 'GET').toUpperCase();
-      if (nextMethod !== 'GET') throw new UnsafeUrlError(`The provider redirected a ${nextMethod} request to another origin (${safeOrigin(next)}).`);
+      if (method !== 'GET') throw new UnsafeUrlError(`The provider redirected a ${method} request to another origin (${safeOrigin(next)}).`);
       return safeFetch(next, {
-        allowedOrigin: ep.baseUrl, trusted: false, signal, fetchImpl: ep.fetchImpl, resolve: ep.resolveHost, maxRedirects: MAX_REDIRECTS - hops - 1,
+        allowedOrigin: ep.baseUrl, trusted: false, signal, fetchImpl: ep.fetchImpl, resolve: ep.resolveHost,
+        maxRedirects: MAX_REDIRECTS - hops - 1, maxBytes: MAX_VIDEO_BYTES,
       });
     }
     current = next;
   }
+}
+
+/** A request body as bytes for node:http (FormData gets its multipart bytes and boundary type). */
+async function serializeBody(body: RequestInit['body']): Promise<{ bytes?: Uint8Array; raw?: RequestInit['body']; contentType?: string }> {
+  if (body === undefined || body === null) return {};
+  if (typeof body === 'string') return { bytes: new TextEncoder().encode(body), raw: body };
+  const encoded = new Response(body);
+  // Read the type (with the multipart boundary) first: Bun drops it once the body is consumed.
+  const contentType = encoded.headers.get('content-type') ?? undefined;
+  return { bytes: new Uint8Array(await encoded.arrayBuffer()), raw: body, contentType };
 }
 
 function safeOrigin(url: string): string {
@@ -182,19 +204,51 @@ async function describeError(res: Response): Promise<string> {
 }
 
 /**
+ * The media type proven by the file's own magic bytes, or undefined: PNG (full signature), JPEG,
+ * WebP and GIF87a/89a for images; ISO-BMFF (`ftyp`) and WebM/Matroska for videos. Unlike
+ * sniffMimeType there is no fallback, so an HTML/JSON/text body is never stored as media (#31).
+ */
+export function provenMediaType(b: Uint8Array, kind: 'image' | 'video'): string | undefined {
+  const at = (offset: number, ...bytes: number[]) => b.length >= offset + bytes.length && bytes.every((x, i) => b[offset + i] === x);
+  const ascii = (offset: number, text: string) => at(offset, ...Array.from(text, ch => ch.charCodeAt(0)));
+  if (kind === 'image') {
+    if (at(0, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return 'image/png';
+    if (at(0, 0xff, 0xd8, 0xff)) return 'image/jpeg';
+    if (ascii(0, 'RIFF') && ascii(8, 'WEBP')) return 'image/webp';
+    if (ascii(0, 'GIF87a') || ascii(0, 'GIF89a')) return 'image/gif';
+    return undefined;
+  }
+  if (ascii(4, 'ftyp')) return ascii(8, 'qt') ? 'video/quicktime' : 'video/mp4';
+  if (at(0, 0x1a, 0x45, 0xdf, 0xa3)) return 'video/webm';
+  return undefined;
+}
+
+function notMedia(kind: 'image' | 'video', contentType: string | null | undefined): Error {
+  // Never echo the body: it may be what an SSRF tried to read back.
+  return new Error(`The provider's response is not a supported ${kind} file (content-type: ${(contentType ?? 'none').slice(0, 60)}); nothing was saved.`);
+}
+
+/**
  * Read a binary provider response body into output, capped by kind. Images are buffered (up to
  * MAX_IMAGE_BYTES); videos are streamed (up to MAX_VIDEO_BYTES) to a `.partial-*` file in
  * `stagingDir` (pass `ep.mediaDir`), returned as `filePath` and removed again on error or abort.
  */
-async function mediaFromResponse(res: Response, kind: 'image' | 'video', fallbackMime: string, signal?: AbortSignal, stagingDir?: string): Promise<MediaOutput> {
-  const header = res.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
-  const fallback = header?.startsWith(`${kind}/`) ? header : fallbackMime;
+async function mediaFromResponse(res: Response, kind: 'image' | 'video', _fallbackMime: string, signal?: AbortSignal, stagingDir?: string): Promise<MediaOutput> {
+  // The type comes from the magic bytes only (no fallback to the header or `_fallbackMime`, #31 P3).
+  const contentType = res.headers.get('content-type');
   if (kind === 'image') {
     const bytes = await readBodyCapped(res, MAX_IMAGE_BYTES, signal);
-    return { bytes, mimeType: sniffMimeType(bytes, fallback) };
+    const mimeType = provenMediaType(bytes, 'image');
+    if (!mimeType) throw notMedia('image', contentType);
+    return { bytes, mimeType };
   }
   const { filePath, head } = await writeBodyToTempFile(res, MAX_VIDEO_BYTES, signal, stagingDir);
-  return { filePath, mimeType: sniffMimeType(head, fallback) };
+  const mimeType = provenMediaType(head, 'video');
+  if (!mimeType) {
+    discardMediaOutput({ filePath, mimeType: '' });
+    throw notMedia('video', contentType);
+  }
+  return { filePath, mimeType };
 }
 
 /**
@@ -205,7 +259,10 @@ async function mediaFromResponse(res: Response, kind: 'image' | 'video', fallbac
 async function downloadMedia(ep: MediaEndpoint, url: string, kind: 'image' | 'video', fallbackMime: string, signal?: AbortSignal): Promise<MediaOutput> {
   const timeout = AbortSignal.timeout(kind === 'video' ? VIDEO_DOWNLOAD_TIMEOUT_MS : IMAGE_DOWNLOAD_TIMEOUT_MS);
   const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
-  const res = await safeFetch(url, { allowedOrigin: ep.baseUrl, signal: combined, fetchImpl: ep.fetchImpl, resolve: ep.resolveHost });
+  const res = await safeFetch(url, {
+    allowedOrigin: ep.baseUrl, signal: combined, fetchImpl: ep.fetchImpl, resolve: ep.resolveHost,
+    maxBytes: kind === 'video' ? MAX_VIDEO_BYTES : MAX_IMAGE_BYTES,
+  });
   if (!res.ok) {
     await discardBody(res);
     throw new Error(`Could not download the generated ${kind} (HTTP ${res.status}).`);
@@ -239,7 +296,9 @@ async function imageFromResponse(ep: MediaEndpoint, res: Response, signal?: Abor
     : undefined;
   if (b64) {
     const bytes = decodeBase64Image(b64);
-    return { bytes, mimeType: sniffMimeType(bytes, 'image/png') };
+    const mimeType = provenMediaType(bytes, 'image');
+    if (!mimeType) throw notMedia('image', 'base64 JSON');
+    return { bytes, mimeType };
   }
   if (typeof first?.url === 'string') return downloadMedia(ep, first.url, 'image', 'image/png', signal);
   throw new Error(`The provider returned no image: ${JSON.stringify(json).slice(0, 300)}`);
@@ -419,7 +478,7 @@ function jobError(job: VideoJob, message: string, mayStillFinish: boolean, cause
  */
 function isTransient(err: unknown): boolean {
   if (err instanceof MediaHttpError) return err.status === 408 || err.status === 429 || err.status >= 500;
-  if (err instanceof UnsafeUrlError || err instanceof MediaTooLargeError) return false;
+  if (err instanceof UnsafeUrlError || err instanceof MediaTooLargeError || err instanceof MediaTooSlowError) return false;
   return true;
 }
 
@@ -545,7 +604,8 @@ export async function generateVideo(
         const state = String(status?.status ?? '');
         if (state === 'completed') {
           // Fetched inside the check so a transient failure here is retried like a status check.
-          return { kind: 'done', value: await call(ep, `${retrieveUrl}/content`, { method: 'GET' }, signal) };
+          // The video body is read under this call's timeout: a download's, not a status check's.
+          return { kind: 'done', value: await call(ep, `${retrieveUrl}/content`, { method: 'GET' }, signal, VIDEO_DOWNLOAD_TIMEOUT_MS) };
         }
         if (state === 'failed' || state === 'cancelled') {
           return { kind: 'failed', message: `Video generation ${state}: ${JSON.stringify(status?.error ?? status).slice(0, 400)}` };
