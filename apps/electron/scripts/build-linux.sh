@@ -218,6 +218,11 @@ APPIMAGE_PATH="$ELECTRON_DIR/release/$APPIMAGE_NAME"
 mv "$BUILT_APPIMAGE_PATH" "$APPIMAGE_PATH"
 echo "Renamed $BUILT_APPIMAGE_NAME -> $APPIMAGE_NAME"
 
+# 8a. No Sentry DSN may be baked into the packaged app (a local .env overrides the shell).
+#     Set MUSKEG_ALLOW_SENTRY=1 to allow one on purpose. See scripts/check-bundle-telemetry.ts.
+echo "Checking the packaged app for a baked-in Sentry DSN..."
+(cd "$ROOT_DIR" && bun run scripts/check-bundle-telemetry.ts "$ELECTRON_DIR/release/linux-unpacked/resources/app/dist")
+
 echo ""
 echo "=== Build Complete ==="
 echo "AppImage: $ELECTRON_DIR/release/${APPIMAGE_NAME}"

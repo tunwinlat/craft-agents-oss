@@ -258,6 +258,16 @@ if [ ! -f "$DMG_PATH" ]; then
     exit 1
 fi
 
+# 8a. No Sentry DSN may be baked into the packaged app (a local .env overrides the shell).
+#     Set MUSKEG_ALLOW_SENTRY=1 to allow one on purpose. See scripts/check-bundle-telemetry.ts.
+echo "Checking the packaged app for a baked-in Sentry DSN..."
+APP_BUNDLE=$(find "$ELECTRON_DIR/release" -maxdepth 2 -type d -name "*.app" | head -1)
+if [ -z "$APP_BUNDLE" ]; then
+    echo "ERROR: packaged .app not found under $ELECTRON_DIR/release"
+    exit 1
+fi
+(cd "$ROOT_DIR" && bun run scripts/check-bundle-telemetry.ts "$APP_BUNDLE/Contents/Resources/app/dist")
+
 echo ""
 echo "=== Build Complete ==="
 echo "DMG: $ELECTRON_DIR/release/${DMG_NAME}"
