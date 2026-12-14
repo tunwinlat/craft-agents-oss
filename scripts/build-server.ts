@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * Build script for standalone Craft Agent server.
+ * Build script for the standalone Muskeg Hub server.
  *
  * Assembles a self-contained distribution directory with all runtime
  * dependencies, resources, and platform-specific binaries.
@@ -85,7 +85,7 @@ interface ServerBuildConfig {
 
 function showHelp(): void {
   console.log(`
-Standalone server build script for Craft Agent
+Standalone server build script for Muskeg Hub
 
 Usage:
   bun run scripts/build-server.ts [options]
@@ -557,7 +557,7 @@ function createRootConfig(config: ServerBuildConfig): void {
 
   // Root package.json with workspaces (Bun resolves @craft-agent/* through this)
   const rootPkg = {
-    name: 'craft-server-dist',
+    name: 'muskeg-hub-server-dist',
     version,
     private: true,
     workspaces: ['packages/*'],
@@ -619,8 +619,8 @@ function createEntryScripts(config: ServerBuildConfig): void {
   const binDir = join(outputDir, 'bin');
   mkdirSync(binDir, { recursive: true });
 
-  // bin/craft-server — main entry wrapper
-  const craftServer = `#!/bin/sh
+  // bin/muskeg-server — main entry wrapper (bin/craft-server stays as a legacy alias)
+  const serverEntry = `#!/bin/sh
 set -e
 
 # Resolve the distribution root
@@ -643,13 +643,20 @@ export PATH="$ROOT/resources/bin:$ROOT/vendor/bun:$PATH"
 # Use bundled Bun runtime
 exec "$ROOT/vendor/bun/bun" run "$ROOT/packages/server/src/index.ts" "$@"
 `;
-  writeFileSync(join(binDir, 'craft-server'), craftServer);
+  writeFileSync(join(binDir, 'muskeg-server'), serverEntry);
+
+  // bin/craft-server — legacy alias so existing systemd units and scripts keep working
+  const legacyServer = `#!/bin/sh
+# Legacy name for bin/muskeg-server
+exec "$(cd "$(dirname "$0")" && pwd)/muskeg-server" "$@"
+`;
+  writeFileSync(join(binDir, 'craft-server'), legacyServer);
 
   // start.sh — convenience entry
   const startSh = `#!/bin/sh
-# Craft Agent Server — convenience entry point
+# Muskeg Hub Server — convenience entry point
 DIR="$(cd "$(dirname "$0")" && pwd)"
-exec "$DIR/bin/craft-server" "$@"
+exec "$DIR/bin/muskeg-server" "$@"
 `;
   writeFileSync(join(outputDir, 'start.sh'), startSh);
 
@@ -659,11 +666,11 @@ set -euo pipefail
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
 
-echo "=== Craft Agent Server Setup ==="
+echo "=== Muskeg Hub Server Setup ==="
 echo ""
 
 # Make binaries executable
-chmod +x "$DIR/bin/craft-server" "$DIR/start.sh"
+chmod +x "$DIR/bin/muskeg-server" "$DIR/bin/craft-server" "$DIR/start.sh"
 [ -f "$DIR/vendor/bun/bun" ] && chmod +x "$DIR/vendor/bun/bun"
 [ -f "$DIR/resources/bin/uv" ] && chmod +x "$DIR/resources/bin/uv"
 
@@ -700,12 +707,19 @@ if [ "\${1:-}" = "--systemd" ]; then
     exit 1
   fi
 
-  SERVICE_USER="\${CRAFT_USER:-\$(logname 2>/dev/null || echo craft)}"
-  SERVICE_FILE="/etc/systemd/system/craft-server.service"
+  SERVICE_USER="\${CRAFT_USER:-\$(logname 2>/dev/null || echo muskeg)}"
+  # Reuse a unit installed by an older (pre-rename) build instead of adding a second
+  # service on the same port.
+  SERVICE_NAME="muskeg-hub-server"
+  if [ -f /etc/systemd/system/craft-server.service ]; then
+    SERVICE_NAME="craft-server"
+    echo "Updating the existing craft-server.service (legacy name kept)."
+  fi
+  SERVICE_FILE="/etc/systemd/system/\$SERVICE_NAME.service"
 
   cat > "$SERVICE_FILE" <<UNIT
 [Unit]
-Description=Craft Agent Server
+Description=Muskeg Hub Server
 After=network.target
 
 [Service]
@@ -715,7 +729,7 @@ WorkingDirectory=$DIR
 EnvironmentFile=$DIR/.env
 Environment=CRAFT_RPC_HOST=127.0.0.1
 Environment=CRAFT_RPC_PORT=9100
-ExecStart=$DIR/bin/craft-server
+ExecStart=$DIR/bin/muskeg-server
 Restart=on-failure
 RestartSec=5
 
@@ -724,13 +738,13 @@ WantedBy=multi-user.target
 UNIT
 
   systemctl daemon-reload
-  systemctl enable craft-server
+  systemctl enable "\$SERVICE_NAME"
 
   echo ""
   echo "Systemd service installed."
-  echo "  Start:   sudo systemctl start craft-server"
-  echo "  Status:  sudo systemctl status craft-server"
-  echo "  Logs:    journalctl -u craft-server -f"
+  echo "  Start:   sudo systemctl start \$SERVICE_NAME"
+  echo "  Status:  sudo systemctl status \$SERVICE_NAME"
+  echo "  Logs:    journalctl -u \$SERVICE_NAME -f"
   echo ""
   exit 0
 fi
@@ -747,6 +761,7 @@ echo ""
 
   // Make scripts executable at build time
   for (const script of [
+    join(binDir, 'muskeg-server'),
     join(binDir, 'craft-server'),
     join(outputDir, 'start.sh'),
     join(outputDir, 'install.sh'),
@@ -770,7 +785,7 @@ WORKDIR /app
 COPY . .
 
 # Make binaries executable
-RUN chmod +x bin/craft-server vendor/bun/bun resources/bin/uv && \\
+RUN chmod +x bin/muskeg-server bin/craft-server vendor/bun/bun resources/bin/uv && \\
     for f in resources/bin/*; do [ -f "$f" ] && chmod +x "$f"; done
 
 ENV CRAFT_IS_PACKAGED=true
@@ -785,13 +800,13 @@ ENV PATH="/app/resources/bin:/app/vendor/bun:\${PATH}"
 
 EXPOSE 9100
 
-ENTRYPOINT ["/app/bin/craft-server"]
+ENTRYPOINT ["/app/bin/muskeg-server"]
 `;
   writeFileSync(join(outputDir, 'Dockerfile'), dockerfile);
 
   const dockerCompose = `version: "3.8"
 services:
-  craft-server:
+  muskeg-hub-server:
     build: .
     ports:
       - "9100:9100"
@@ -802,6 +817,7 @@ services:
       # - CRAFT_RPC_TLS_CERT=/certs/cert.pem
       # - CRAFT_RPC_TLS_KEY=/certs/key.pem
     volumes:
+      # Volume name kept from the pre-rename build so existing data stays attached.
       - craft-data:/root/.craft-agent
       # TLS — mount cert directory
       # - ./certs:/certs:ro
@@ -874,7 +890,7 @@ async function main(): Promise<void> {
     version,
   };
 
-  console.log(`=== Building Craft Agent Server ${version} for ${platform}-${arch} ===`);
+  console.log(`=== Building Muskeg Hub Server ${version} for ${platform}-${arch} ===`);
   console.log(`  Output: ${outputDir}`);
 
   // Step 1: Clean
@@ -938,7 +954,7 @@ async function main(): Promise<void> {
 
   // Compress if requested
   if (config.compress) {
-    const archiveName = `craft-server-${version}-${platform}-${arch}.tar.gz`;
+    const archiveName = `muskeg-hub-server-${version}-${platform}-${arch}.tar.gz`;
     const archivePath = join(dirname(outputDir), archiveName);
     console.log(`\nCompressing to ${archiveName}...`);
     await $`tar -czf ${archivePath} -C ${outputDir} .`;
