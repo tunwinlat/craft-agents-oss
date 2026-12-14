@@ -2,6 +2,10 @@ import {
   DEFAULT_MEDIA_PATHS, type MediaApiConfig, type MediaApiPaths, type MediaImageInput, type MediaModelDefinition,
   type MediaOutput, type MediaProgress, type MediaRequestBase, type MediaRole,
 } from './types.ts';
+import {
+  discardBody, isSameOrigin, MAX_REDIRECTS, MediaTooLargeError, readBodyCapped, readTextCapped, safeFetch, UnsafeUrlError,
+  writeBodyToTempFile, type HostResolver,
+} from './safe-fetch.ts';
 
 /** HTTP client for image/video generation on OpenAI-style and Venice-style APIs. */
 
@@ -9,12 +13,27 @@ export interface MediaEndpoint {
   baseUrl: string;
   apiKey: string;
   api: MediaApiConfig;
+  /** Transport override (tests). */
   fetchImpl?: typeof fetch;
+  /** DNS resolver override for download URL checks (tests). */
+  resolveHost?: HostResolver;
+  /**
+   * Where streamed outputs (videos) are staged as `.partial-*` files: the session's media folder
+   * (`MediaStore.dir`), so `MediaStore.save` can rename them into place. It is created only if its
+   * parent (the session's data folder) exists. Without it, os.tmpdir() is used.
+   */
+  mediaDir?: string;
 }
 
 const REQUEST_TIMEOUT_MS = 5 * 60_000;
 const VIDEO_TIMEOUT_MS = 30 * 60_000;
-const MAX_MEDIA_BYTES = 512 * 1024 * 1024;
+/** Caps on generated media (#31): images are buffered, videos are streamed to a temp file. */
+export const MAX_IMAGE_BYTES = 50 * 1024 * 1024;
+export const MAX_VIDEO_BYTES = 512 * 1024 * 1024;
+/** JSON image responses carry base64 (4/3 of the bytes) plus a little JSON. */
+export const MAX_IMAGE_JSON_BYTES = Math.ceil(MAX_IMAGE_BYTES * 4 / 3) + 1024 * 1024;
+const IMAGE_DOWNLOAD_TIMEOUT_MS = 5 * 60_000;
+const VIDEO_DOWNLOAD_TIMEOUT_MS = 20 * 60_000;
 
 type Json = Record<string, unknown>;
 
@@ -22,10 +41,33 @@ function object(value: unknown): Json | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Json : undefined;
 }
 
+/**
+ * Why a `mediaApi.paths` override is not allowed, or undefined when it is. Overrides receive the
+ * API key: a relative path, or an absolute URL whose origin is exactly the base URL's origin.
+ * Protocol-relative paths and paths with `\` or `@` are refused.
+ */
+export function mediaPathOverrideError(key: string, override: string, baseUrl: string | undefined): string | undefined {
+  const problem = `The media API path for ${key} (${override.slice(0, 200)})`;
+  if (override.startsWith('//') || /[\\@]/.test(override)) {
+    return `${problem} must be a plain path relative to the connection's base URL (no "//" prefix, "\\" or "@").`;
+  }
+  if (/^[a-z][a-z0-9+.-]*:/i.test(override) && !isSameOrigin(override, baseUrl)) {
+    return `${problem} must be relative to the connection's base URL, or a URL on the same origin.`;
+  }
+  return undefined;
+}
+
 function path(ep: MediaEndpoint, key: keyof MediaApiPaths, vars: Record<string, string> = {}): string {
-  const raw = ep.api.paths?.[key] || DEFAULT_MEDIA_PATHS[ep.api.style][key];
+  const defaults = DEFAULT_MEDIA_PATHS[ep.api.style];
+  if (!defaults) throw new Error(`Unknown media API style "${String(ep.api.style)}". Use "venice" or "openai".`);
+  const override = ep.api.paths?.[key];
+  if (override) {
+    const error = mediaPathOverrideError(key, override, ep.baseUrl);
+    if (error) throw new Error(error);
+  }
+  const raw = override || defaults[key];
   const filled = raw.replace(/\{(\w+)\}/g, (_, name: string) => encodeURIComponent(vars[name] ?? ''));
-  if (/^https?:\/\//i.test(filled)) return filled;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(filled)) return filled;
   return `${ep.baseUrl.replace(/\/+$/, '')}/${filled.replace(/^\/+/, '')}`;
 }
 
@@ -56,11 +98,57 @@ function dataUrl(image: MediaImageInput): string {
 async function call(ep: MediaEndpoint, url: string, init: RequestInit, signal?: AbortSignal, timeoutMs = REQUEST_TIMEOUT_MS): Promise<Response> {
   const timeout = AbortSignal.timeout(timeoutMs);
   const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
-  const headers = new Headers(init.headers);
-  headers.set('Authorization', `Bearer ${ep.apiKey}`);
-  const res = await (ep.fetchImpl ?? fetch)(url, { ...init, headers, signal: combined });
+  const res = await authorizedFetch(ep, url, init, combined);
   if (!res.ok) throw new MediaHttpError(res.status, await describeError(res), parseRetryAfter(res.headers.get('retry-after')));
   return res;
+}
+
+function connectionOrigin(ep: MediaEndpoint): string {
+  try { return new URL(ep.baseUrl).origin; } catch { return ep.baseUrl; }
+}
+
+/**
+ * A request to the provider API with the bearer token. The token is only ever sent to the origin
+ * of `baseUrl`; redirects are followed by hand: same-origin hops keep the token, a hop to any other
+ * origin continues as a download under the safe-fetch policy without it.
+ */
+async function authorizedFetch(ep: MediaEndpoint, url: string, init: RequestInit, signal: AbortSignal): Promise<Response> {
+  let current = url;
+  let request = init;
+  for (let hops = 0; ; hops++) {
+    if (!isSameOrigin(current, ep.baseUrl)) {
+      throw new Error(`Refusing to send the API key to ${safeOrigin(current)}: it is not the connection's origin (${connectionOrigin(ep)}).`);
+    }
+    const headers = new Headers(request.headers);
+    headers.set('Authorization', `Bearer ${ep.apiKey}`);
+    // Uncompressed only: Bun inflates ahead of the reader, past any byte cap (gzip bomb).
+    headers.set('Accept-Encoding', 'identity');
+    const res = await (ep.fetchImpl ?? fetch)(current, { ...request, headers, redirect: 'manual', signal, decompress: false } as RequestInit);
+    const location = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;
+    if (!location) return res;
+    await discardBody(res);
+    if (hops >= MAX_REDIRECTS) throw new UnsafeUrlError(`Too many redirects (more than ${MAX_REDIRECTS}) from the provider.`);
+    let next: string;
+    try { next = new URL(location, current).href; } catch { throw new UnsafeUrlError('The provider redirected to an invalid URL.'); }
+    const method = (request.method ?? 'GET').toUpperCase();
+    if (res.status === 303 || ((res.status === 301 || res.status === 302) && method === 'POST')) {
+      const plain = new Headers(request.headers);
+      plain.delete('content-type');
+      request = { ...request, method: 'GET', body: undefined, headers: plain };
+    }
+    if (!isSameOrigin(next, ep.baseUrl)) {
+      const nextMethod = (request.method ?? 'GET').toUpperCase();
+      if (nextMethod !== 'GET') throw new UnsafeUrlError(`The provider redirected a ${nextMethod} request to another origin (${safeOrigin(next)}).`);
+      return safeFetch(next, {
+        allowedOrigin: ep.baseUrl, trusted: false, signal, fetchImpl: ep.fetchImpl, resolve: ep.resolveHost, maxRedirects: MAX_REDIRECTS - hops - 1,
+      });
+    }
+    current = next;
+  }
+}
+
+function safeOrigin(url: string): string {
+  try { return new URL(url).origin; } catch { return 'an invalid URL'; }
 }
 
 async function describeError(res: Response): Promise<string> {
@@ -83,11 +171,43 @@ async function describeError(res: Response): Promise<string> {
   return `Provider returned HTTP ${res.status}${detail ? `: ${detail.trim().slice(0, 1_000)}` : ''}`;
 }
 
-async function readBytes(res: Response): Promise<Uint8Array> {
-  const length = Number(res.headers.get('content-length') ?? 0);
-  if (length > MAX_MEDIA_BYTES) throw new Error(`Media is too large (${length} bytes).`);
-  const bytes = new Uint8Array(await res.arrayBuffer());
-  if (bytes.byteLength > MAX_MEDIA_BYTES) throw new Error(`Media is too large (${bytes.byteLength} bytes).`);
+/**
+ * Read a binary provider response body into output, capped by kind. Images are buffered (up to
+ * MAX_IMAGE_BYTES); videos are streamed (up to MAX_VIDEO_BYTES) to a `.partial-*` file in
+ * `stagingDir` (pass `ep.mediaDir`), returned as `filePath` and removed again on error or abort.
+ */
+async function mediaFromResponse(res: Response, kind: 'image' | 'video', fallbackMime: string, signal?: AbortSignal, stagingDir?: string): Promise<MediaOutput> {
+  const header = res.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
+  const fallback = header?.startsWith(`${kind}/`) ? header : fallbackMime;
+  if (kind === 'image') {
+    const bytes = await readBodyCapped(res, MAX_IMAGE_BYTES, signal);
+    return { bytes, mimeType: sniffMimeType(bytes, fallback) };
+  }
+  const { filePath, head } = await writeBodyToTempFile(res, MAX_VIDEO_BYTES, signal, stagingDir);
+  return { filePath, mimeType: sniffMimeType(head, fallback) };
+}
+
+/**
+ * Fetch a provider-supplied download URL (never with the Authorization header) and return output.
+ * Same-origin URLs are allowed as is; others must be https to public addresses (see safe-fetch.ts).
+ * A download timeout always applies, also when the caller passes a signal.
+ */
+async function downloadMedia(ep: MediaEndpoint, url: string, kind: 'image' | 'video', fallbackMime: string, signal?: AbortSignal): Promise<MediaOutput> {
+  const timeout = AbortSignal.timeout(kind === 'video' ? VIDEO_DOWNLOAD_TIMEOUT_MS : IMAGE_DOWNLOAD_TIMEOUT_MS);
+  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  const res = await safeFetch(url, { allowedOrigin: ep.baseUrl, signal: combined, fetchImpl: ep.fetchImpl, resolve: ep.resolveHost });
+  if (!res.ok) {
+    await discardBody(res);
+    throw new Error(`Could not download the generated ${kind} (HTTP ${res.status}).`);
+  }
+  return mediaFromResponse(res, kind, fallbackMime, combined, ep.mediaDir);
+}
+
+function decodeBase64Image(b64: string): Uint8Array {
+  const clean = b64.replace(/^data:[^;]+;base64,/, '');
+  if (Math.floor(clean.length * 3 / 4) > MAX_IMAGE_BYTES + 3) throw new MediaTooLargeError(MAX_IMAGE_BYTES);
+  const bytes = new Uint8Array(Buffer.from(clean, 'base64'));
+  if (bytes.byteLength > MAX_IMAGE_BYTES) throw new MediaTooLargeError(MAX_IMAGE_BYTES, bytes.byteLength);
   return bytes;
 }
 
@@ -98,25 +218,20 @@ function isBinary(res: Response): boolean {
 
 /** Bytes from an image API response: raw bytes, { data: [{ b64_json | url }] }, or { images: [b64] }. */
 async function imageFromResponse(ep: MediaEndpoint, res: Response, signal?: AbortSignal): Promise<MediaOutput> {
-  if (isBinary(res)) {
-    const bytes = await readBytes(res);
-    return { bytes, mimeType: sniffMimeType(bytes, res.headers.get('content-type') ?? 'image/png') };
-  }
-  const json = object(await res.json());
+  if (isBinary(res)) return mediaFromResponse(res, 'image', 'image/png', signal);
+  const text = await readTextCapped(res, MAX_IMAGE_JSON_BYTES, signal);
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); } catch { throw new Error(`The provider returned no image: ${text.slice(0, 300)}`); }
+  const json = object(parsed);
   const first = object(Array.isArray(json?.data) ? json.data[0] : undefined);
   const b64 = typeof first?.b64_json === 'string' ? first.b64_json
     : Array.isArray(json?.images) && typeof json.images[0] === 'string' ? json.images[0] as string
     : undefined;
   if (b64) {
-    const bytes = new Uint8Array(Buffer.from(b64.replace(/^data:[^;]+;base64,/, ''), 'base64'));
+    const bytes = decodeBase64Image(b64);
     return { bytes, mimeType: sniffMimeType(bytes, 'image/png') };
   }
-  if (typeof first?.url === 'string') {
-    const download = await (ep.fetchImpl ?? fetch)(first.url, { signal: signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
-    if (!download.ok) throw new Error(`Could not download the generated image (HTTP ${download.status}).`);
-    const bytes = await readBytes(download);
-    return { bytes, mimeType: sniffMimeType(bytes, download.headers.get('content-type') ?? 'image/png') };
-  }
+  if (typeof first?.url === 'string') return downloadMedia(ep, first.url, 'image', 'image/png', signal);
   throw new Error(`The provider returned no image: ${JSON.stringify(json).slice(0, 300)}`);
 }
 
@@ -150,25 +265,6 @@ export async function editImage(
     body: JSON.stringify({ ...body(model, req), image: base64(image.bytes) }),
   }, signal);
   return imageFromResponse(ep, res, signal);
-}
-
-// ---------------------------------------------------------------------------------------------
-// Download helpers. Interface contract with the #31 stream: these are thin versions of today's
-// behaviour; #31 replaces them (SSRF checks, size caps, streaming to disk, download timeout).
-// Keep the names and signatures. Treat MediaOutput as opaque.
-// ---------------------------------------------------------------------------------------------
-
-/** The media in a binary response body. */
-async function mediaFromResponse(res: Response, kind: 'image' | 'video', fallbackMime: string, signal?: AbortSignal): Promise<MediaOutput> {
-  const bytes = await readBytes(res);
-  return { bytes, mimeType: sniffMimeType(bytes, fallbackMime) };
-}
-
-/** Fetch a generated file from a provider URL (no auth header). */
-async function downloadMedia(ep: MediaEndpoint, url: string, kind: 'image' | 'video', fallbackMime: string, signal?: AbortSignal): Promise<MediaOutput> {
-  const download = await (ep.fetchImpl ?? fetch)(url, { signal: signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
-  if (!download.ok) throw new Error(`Could not download the generated ${kind} (HTTP ${download.status}).`);
-  return mediaFromResponse(download, kind, fallbackMime, signal);
 }
 
 // ---------------------------------------------------------------------------------------------

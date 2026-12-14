@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { extname, isAbsolute, join, resolve } from 'node:path';
 import { sniffMimeType } from './client.ts';
 import type { MediaAsset, MediaImageInput, MediaOutput } from './types.ts';
@@ -14,6 +14,34 @@ const EXTENSIONS: Record<string, string> = {
 const MIME_BY_EXT: Record<string, string> = {
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif',
 };
+
+/** Move a streamed temp file into place: rename, or copy + delete across filesystems (EXDEV). */
+function moveInto(from: string, to: string): void {
+  try {
+    renameSync(from, to);
+    return;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EXDEV') {
+      rmSync(from, { force: true });
+      throw error;
+    }
+  }
+  try {
+    copyFileSync(from, to, constants.COPYFILE_EXCL);
+  } catch (error) {
+    rmSync(to, { force: true });
+    throw error;
+  } finally {
+    rmSync(from, { force: true });
+  }
+}
+
+/** Remove the temp file of an output that will not be saved (e.g. the task was cancelled). */
+export function discardMediaOutput(output: MediaOutput | undefined): void {
+  if (output?.filePath) {
+    try { unlinkSync(output.filePath); } catch { /* already gone */ }
+  }
+}
 
 /** Generated media for one session, kept in `<session>/data/media` with a small index. */
 export class MediaStore {
@@ -37,15 +65,23 @@ export class MediaStore {
     return this.list().filter(a => a.kind === 'image' && existsSync(a.path)).at(-1);
   }
 
+  /** Save an output (taking ownership of its temp file, which is moved or removed). */
   save(output: MediaOutput, meta: Omit<MediaAsset, 'path' | 'kind' | 'mimeType' | 'createdAt'>): MediaAsset {
-    mkdirSync(this.dir, { recursive: true });
+    try {
+      mkdirSync(this.dir, { recursive: true });
+    } catch (error) {
+      discardMediaOutput(output);
+      throw error;
+    }
     const kind: MediaAsset['kind'] = output.mimeType.startsWith('video/') ? 'video' : 'image';
     const ext = EXTENSIONS[output.mimeType] ?? (kind === 'video' ? 'mp4' : 'png');
     const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '').replace('T', '-');
     const slug = meta.prompt.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || kind;
     let file = join(this.dir, `${kind}-${stamp}-${slug}.${ext}`);
     for (let i = 2; existsSync(file); i++) file = join(this.dir, `${kind}-${stamp}-${slug}-${i}.${ext}`);
-    writeFileSync(file, output.bytes);
+    if (output.filePath) moveInto(output.filePath, file);
+    else if (output.bytes) writeFileSync(file, output.bytes);
+    else throw new Error('The provider returned no media.');
     const asset: MediaAsset = { ...meta, path: file, kind, mimeType: output.mimeType, createdAt: Date.now() };
     writeFileSync(join(this.dir, INDEX), JSON.stringify([...this.list(), asset], null, 2));
     return asset;

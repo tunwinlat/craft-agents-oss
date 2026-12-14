@@ -16,8 +16,8 @@ import { pushTyped, type RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
 import { randomUUID } from 'node:crypto'
 import { CLIENT_OPEN_EXTERNAL } from '@craft-agent/server-core/transport'
-import { loadStoredConfig, saveConfig } from '@craft-agent/shared/config'
-import { discoverMediaModels, mediaApiFor, MEDIA_ROLES, type MediaApiConfig, type MediaModelDefinition } from '@craft-agent/shared/media'
+import { loadStoredConfig, saveConfig, MediaApiSchema } from '@craft-agent/shared/config'
+import { discoverMediaModels, mediaApiFor, mediaPathOverrideError, MEDIA_ROLES, type MediaApiConfig, type MediaModelDefinition } from '@craft-agent/shared/media'
 import { NATIVE_CODEX_CONNECTION_SLUG, prepareNativeCodexConnection } from '../../webui/native-codex-default'
 import {
   cancelNativeCodexSignIn, getCachedNativeCodexAccountStatus, getNativeCodexAccountStatus, signInNativeCodex, signOutNativeCodex,
@@ -84,6 +84,30 @@ export const HANDLED_CHANNELS = [
   RPC_CHANNELS.pi.GET_PROVIDER_BASE_URL,
   RPC_CHANNELS.pi.GET_PROVIDER_MODELS,
 ] as const
+
+
+/** `MediaApiSchema` without unknown keys (stored configs keep the lenient schema). */
+const StrictMediaApiSchema = MediaApiSchema.extend({ paths: MediaApiSchema.shape.paths.unwrap().strict().optional() }).strict()
+
+/**
+ * Validate a connection's `mediaApi` (#31): the schema (known style, known keys, string paths),
+ * and path overrides, which receive the API key: relative, or an absolute URL on exactly the base
+ * URL's origin (no `//`, `\\` or `@`). Returns the parsed value or an error message. Only new
+ * settings are checked here; stored configs still load, and `call()` re-checks at request time.
+ */
+export function parseMediaApi(value: unknown, baseUrl: string | undefined): { mediaApi?: MediaApiConfig; error?: string } {
+  if (value === undefined || value === null) return {}
+  const parsed = StrictMediaApiSchema.safeParse(value)
+  if (!parsed.success) {
+    const detail = parsed.error.issues.map(issue => `${['mediaApi', ...issue.path].join('.')}: ${issue.message}`).join('; ')
+    return { error: `Invalid media API settings: ${detail}` }
+  }
+  for (const [key, path] of Object.entries(parsed.data.paths ?? {})) {
+    const error = path ? mediaPathOverrideError(key, path, baseUrl) : undefined
+    if (error) return { error }
+  }
+  return { mediaApi: parsed.data }
+}
 
 export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerDeps): void {
   const { sessionManager } = deps
@@ -516,6 +540,12 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
     try {
       // Check if this is an update or create
       const existing = getLlmConnection(connection.slug)
+      // New or changed media settings are validated (#31). Unchanged stored ones are passed through, so a
+      // rename or vision toggle (which resend the whole connection) still works; call() re-checks at use.
+      if (connection?.mediaApi !== undefined && JSON.stringify(connection.mediaApi) !== JSON.stringify(existing?.mediaApi)) {
+        const api = parseMediaApi(connection.mediaApi, connection.baseUrl)
+        if (api.error) return { success: false, error: api.error }
+      }
       if (existing) {
         // Update existing connection (can't change slug)
         const { slug: _slug, ...updates } = connection
@@ -677,9 +707,12 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
   server.handle(RPC_CHANNELS.llmConnections.SET_MEDIA, async (_ctx, slug: string, media: { mediaModels?: MediaModelDefinition[]; mediaApi?: MediaApiConfig }): Promise<{ success: boolean; error?: string }> => {
     const connection = getLlmConnection(slug)
     if (!connection) return { success: false, error: 'Connection not found' }
-    const models = (media.mediaModels ?? []).filter(m => m && typeof m.id === 'string' && m.id.trim() && (MEDIA_ROLES as readonly string[]).includes(m.role))
+    if (!media || typeof media !== 'object') return { success: false, error: 'Invalid media settings' }
+    const api = parseMediaApi(media.mediaApi, connection.baseUrl)
+    if (api.error) return { success: false, error: api.error }
+    const models = (Array.isArray(media.mediaModels) ? media.mediaModels : []).filter(m => m && typeof m.id === 'string' && m.id.trim() && (MEDIA_ROLES as readonly string[]).includes(m.role))
       .map(m => ({ id: m.id.trim(), role: m.role, ...(m.name && { name: m.name }), ...(m.defaults && { defaults: m.defaults }) }))
-    const ok = updateLlmConnection(slug, { mediaModels: models.length ? models : undefined, mediaApi: media.mediaApi })
+    const ok = updateLlmConnection(slug, { mediaModels: models.length ? models : undefined, mediaApi: api.mediaApi })
     if (!ok) return { success: false, error: 'Failed to update connection' }
     pushTyped(server, RPC_CHANNELS.llmConnections.CHANGED, { to: 'all' })
     return { success: true }
@@ -689,10 +722,12 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
     const connection = getLlmConnection(slug)
     if (!connection) return { success: false, error: 'Connection not found' }
     if (!connection.baseUrl) return { success: false, error: 'This connection has no base URL.' }
+    const api = parseMediaApi(mediaApi, connection.baseUrl)
+    if (api.error) return { success: false, error: api.error }
     const apiKey = await getCredentialManager().getLlmApiKey(slug)
     if (!apiKey) return { success: false, error: 'This connection has no API key.' }
     try {
-      const models = await discoverMediaModels({ baseUrl: connection.baseUrl, apiKey, api: mediaApi ?? mediaApiFor(connection) })
+      const models = await discoverMediaModels({ baseUrl: connection.baseUrl, apiKey, api: api.mediaApi ?? mediaApiFor(connection) })
       return { success: true, models }
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : String(error) }
