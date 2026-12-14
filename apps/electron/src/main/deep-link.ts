@@ -1,7 +1,9 @@
 /**
  * Deep Link Handler
  *
- * Parses craftagents:// URLs and routes to appropriate actions.
+ * Parses muskeghub:// URLs and routes to appropriate actions. The pre-rebrand
+ * craftagents:// scheme (and a configured CRAFT_DEEPLINK_SCHEME) are accepted as
+ * aliases; the examples below use craftagents:// but any app scheme works.
  *
  * URL Formats (workspace is optional - uses active window if omitted):
  *
@@ -39,6 +41,7 @@ import { mainLog } from './logger'
 import type { WindowManager } from './window-manager'
 import { RPC_CHANNELS } from '../shared/types'
 import type { EventSink } from '@craft-agent/server-core/transport'
+import { isAppDeepLinkProtocol } from '@craft-agent/shared/branding'
 
 export interface DeepLinkTarget {
   /** Workspace ID - undefined means use active window */
@@ -96,7 +99,8 @@ export function parseDeepLink(url: string): DeepLinkTarget | null {
   try {
     const parsed = new URL(url)
 
-    if (parsed.protocol !== 'craftagents:') {
+    // muskeghub:, legacy craftagents:, or the configured CRAFT_DEEPLINK_SCHEME
+    if (!isAppDeepLinkProtocol(parsed.protocol)) {
       return null
     }
 

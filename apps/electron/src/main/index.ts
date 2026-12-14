@@ -1,9 +1,31 @@
+// Must stay the first import: folds MUSKEG_* env vars into CRAFT_* before any module reads them
+// (config/paths.ts computes CONFIG_DIR at import time).
+import '@craft-agent/shared/config/apply-env-aliases'
+import { applyMuskegEnvAliases, formatMuskegEnvConflictWarning } from '@craft-agent/shared/config/env-aliases'
+
 // Load user's shell environment first (before other imports that may use env)
 // This ensures tools like Homebrew, nvm, etc. are available to the agent
 import { loadShellEnv } from './shell-env'
 loadShellEnv()
+// The login shell can add MUSKEG_* vars (macOS Finder launch): fold them in too.
+{
+  const warning = formatMuskegEnvConflictWarning(applyMuskegEnvAliases(process.env).conflicts)
+  if (warning) console.warn(warning)
+}
 
 import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, shell } from 'electron'
+import { lstatSync } from 'fs'
+import { applyAppIdentity, lstatPathKind, getDeepLinkSchemesToRegister, shouldClaimLegacyScheme, findDeepLinkArg } from './app-identity'
+import { getAppDeepLinkSchemes, PRODUCT_NAME } from '@craft-agent/shared/branding'
+
+// App identity, at module top level and before anything touches userData (Sentry, the
+// single-instance lock below): setName -> setPath('userData') -> Windows AppUserModelID.
+// Installs from before the rebrand keep using '<appData>/Craft Agents' in place.
+const userDataDecision = applyAppIdentity(app, {
+  env: process.env,
+  platform: process.platform,
+  lstat: lstatPathKind(lstatSync),
+})
 import { createHash, randomUUID } from 'crypto'
 import { hostname, homedir } from 'os'
 import * as Sentry from '@sentry/electron/main'
@@ -116,6 +138,7 @@ import { validateGitBashPath, checkVCRedistInstalled } from '@craft-agent/server
 
 // Initialize electron-log for renderer process support
 log.initialize()
+mainLog.info('[identity] userData folder', { source: userDataDecision.source, dir: app.getPath('userData') })
 
 // Diagnostic: report main-process i18n hydration result. We log here (not inline
 // at the hydration site above) because mainLog is only available after this point.
@@ -197,9 +220,10 @@ registerPiModelResolver((piAuthProvider) =>
   piAuthProvider ? getPiModelsForAuthProvider(piAuthProvider) : getAllPiModels()
 )
 
-// Custom URL scheme for deeplinks (e.g., craftagents://auth-complete)
-// Supports multi-instance dev: CRAFT_DEEPLINK_SCHEME env var (craftagents1, craftagents2, etc.)
-const DEEPLINK_SCHEME = process.env.CRAFT_DEEPLINK_SCHEME || 'craftagents'
+// Custom URL schemes for deeplinks: muskeghub:// (primary) and the legacy craftagents://.
+// Multi-instance dev: CRAFT_DEEPLINK_SCHEME (craftagents1, craftagents2, ...) replaces both.
+const DEEPLINK_SCHEMES_TO_REGISTER = getDeepLinkSchemesToRegister(process.env.CRAFT_DEEPLINK_SCHEME)
+const DEEPLINK_SCHEME = DEEPLINK_SCHEMES_TO_REGISTER[0]!
 
 let windowManager: WindowManager | null = null
 let sessionManager: SessionManager | null = null
@@ -219,20 +243,33 @@ let messagingHandle: MessagingBootstrapHandle | null = null
 // Store pending deep link if app not ready yet (cold start)
 let pendingDeepLink: string | null = null
 
-// Set app name early (before app.whenReady) to ensure correct macOS menu bar title
-// Supports multi-instance dev: CRAFT_APP_NAME env var (e.g., "Craft Agents [1]")
-app.setName(process.env.CRAFT_APP_NAME || 'Craft Agents')
+// App name and userData were set at the top of this module (applyAppIdentity).
+// Multi-instance dev: CRAFT_APP_NAME env var (e.g., "Muskeg Hub [1]") overrides the name.
 
-// Register as default protocol client for craftagents:// URLs
-// This must be done before app.whenReady() on some platforms
-if (process.defaultApp) {
-  // Development mode: need to pass the app path
-  if (process.argv.length >= 2) {
-    app.setAsDefaultProtocolClient(DEEPLINK_SCHEME, process.execPath, [process.argv[1]])
+// Register as default protocol client for muskeghub:// (and legacy craftagents://) URLs.
+// This must be done before app.whenReady() on some platforms. The primary scheme is always
+// claimed; a legacy scheme only if no other app (e.g. an upstream Craft Agents install) owns it.
+for (const [index, scheme] of DEEPLINK_SCHEMES_TO_REGISTER.entries()) {
+  const devArgs: [string, string[]] | undefined =
+    process.defaultApp && process.argv.length >= 2 ? [process.execPath, [process.argv[1]!]] : undefined
+  if (process.defaultApp && !devArgs) continue
+  if (index > 0) {
+    const isDefaultClient = devArgs
+      ? app.isDefaultProtocolClient(scheme, ...devArgs)
+      : app.isDefaultProtocolClient(scheme)
+    const claim = shouldClaimLegacyScheme({
+      isDefaultClient,
+      currentOwnerName: app.getApplicationNameForProtocol(`${scheme}://`),
+    })
+    if (!claim) continue
   }
-} else {
-  // Production mode
-  app.setAsDefaultProtocolClient(DEEPLINK_SCHEME)
+  if (devArgs) {
+    // Development mode: need to pass the app path
+    app.setAsDefaultProtocolClient(scheme, ...devArgs)
+  } else {
+    // Production mode
+    app.setAsDefaultProtocolClient(scheme)
+  }
 }
 
 // Apply network proxy settings early (Node-level only — Electron sessions require app.whenReady)
@@ -303,7 +340,7 @@ if (!gotTheLock) {
   app.on('second-instance', (_event, commandLine, _workingDirectory) => {
     // Someone tried to run a second instance, we should focus our window.
     // On Windows/Linux, the deeplink is in commandLine
-    const url = commandLine.find(arg => arg.startsWith(`${DEEPLINK_SCHEME}://`))
+    const url = findDeepLinkArg(commandLine, getAppDeepLinkSchemes(process.env.CRAFT_DEEPLINK_SCHEME))
     if (url && windowManager) {
       mainLog.info('Received deeplink from second instance:', url)
       handleDeepLink(url, windowManager, moduleSink ?? undefined, moduleClientResolver ?? undefined).catch(err => {
@@ -1078,7 +1115,7 @@ app.whenReady().then(async () => {
         windowManager: windows,
         sessionManager,
         openSession: async (workspaceId, sessionId) => {
-          // A click in Crafty, whose window never activates Craft: bring Craft in front of the app you were in
+          // A click in Crafty, whose window never activates the app: bring it in front of the app you were in
           app.focus({ steal: true })
           const url = `${DEEPLINK_SCHEME}://workspace/${workspaceId}/allSessions/session/${sessionId}`
           const result = await handleDeepLink(url, windows, moduleSink ?? undefined, moduleClientResolver ?? undefined)
@@ -1087,7 +1124,7 @@ app.whenReady().then(async () => {
         openCraft: async (workspaceId) => {
           const window = workspaceId ? windows.focusOrCreateWindow(workspaceId) : windows.getLastActiveWindow()
           if (!window || window.isDestroyed()) {
-            mainLog.warn('[crafty] no Craft window to open', { workspaceId })
+            mainLog.warn('[crafty] no app window to open', { workspaceId })
             return
           }
           if (window.isMinimized()) window.restore()
@@ -1167,7 +1204,7 @@ app.whenReady().then(async () => {
         type: 'error',
         title: 'Update failed',
         message: 'The update could not be installed.',
-        detail: 'Craft Agents will restart now. The update will be retried on the next launch.',
+        detail: `${PRODUCT_NAME} will restart now. The update will be retried on the next launch.`,
       })
       app.relaunch()
       app.exit(0)

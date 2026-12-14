@@ -5,6 +5,7 @@ import { execSync } from 'child_process'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { getWorkspaceByNameOrId, getGitBashPath, setGitBashPath, clearGitBashPath } from '@craft-agent/shared/config'
 import { classifyExternalUrl, formatBlockedUrlError } from '@craft-agent/shared/utils/url-safety'
+import { LEGACY_DEEPLINK_SCHEMES, getPrimaryDeepLinkScheme, isAppDeepLinkProtocol } from '@craft-agent/shared/branding'
 import { isUsableGitBashPath, validateGitBashPath } from '@craft-agent/server-core/services'
 import { validateFilePath, getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
 import type { RpcServer } from '@craft-agent/server-core/transport'
@@ -69,8 +70,18 @@ function collectDeepLinkParams(parsed: URL, pathId?: string): Record<string, str
   return Object.keys(params).length > 0 ? params : undefined
 }
 
+/**
+ * Rewrite a legacy `craftagents://` link to the primary scheme before handing it to the OS,
+ * so it opens this app even when upstream Craft Agents also registers `craftagents://`.
+ */
+export function toPrimaryDeepLinkScheme(url: string): string {
+  const match = /^([a-z][a-z0-9+.-]*):/i.exec(url)
+  if (!match || !LEGACY_DEEPLINK_SCHEMES.includes(match[1]!.toLowerCase())) return url
+  return `${getPrimaryDeepLinkScheme()}${url.slice(match[1]!.length)}`
+}
+
 function parseInternalCraftAgentsDeepLink(parsed: URL): ParsedInternalDeepLink | null {
-  if (parsed.protocol !== 'craftagents:') return null
+  if (!isAppDeepLinkProtocol(parsed.protocol)) return null
 
   const host = parsed.hostname
   const pathParts = parsed.pathname.split('/').filter(Boolean)
@@ -270,7 +281,7 @@ export function registerSystemCoreHandlers(server: RpcServer, deps: HandlerDeps)
     deps.platform.logger.info('[renderer]', ...args)
   })
 
-  // Shell operations - open URL in external browser (or handle craftagents:// internally)
+  // Shell operations - open URL in external browser (or handle muskeghub:// / craftagents:// internally)
   server.handle(RPC_CHANNELS.shell.OPEN_URL, async (ctx, url: string) => {
     deps.platform.logger.info('[OPEN_URL] Received request:', url)
     try {
@@ -294,15 +305,15 @@ export function registerSystemCoreHandlers(server: RpcServer, deps: HandlerDeps)
             ? { to: 'workspace' as const, workspaceId: deepLink.workspaceId }
             : { to: 'client' as const, clientId: ctx.clientId }
 
-          deps.platform.logger.info('[OPEN_URL] Routing craftagents:// URL internally via deeplink:navigate')
+          deps.platform.logger.info('[OPEN_URL] Routing app deep link internally via deeplink:navigate')
           server.push(RPC_CHANNELS.deeplink.NAVIGATE, target, deepLink.navigation)
           return
         }
 
         // For links requiring window management (e.g. window=focused/full), or
         // unknown deep-link shapes, fall back to the client protocol handler.
-        deps.platform.logger.info('[OPEN_URL] Falling back to client openExternal for craftagents:// URL')
-        const deepLinkResult = await requestClientOpenExternal(server, ctx.clientId, url)
+        deps.platform.logger.info('[OPEN_URL] Falling back to client openExternal for app deep link')
+        const deepLinkResult = await requestClientOpenExternal(server, ctx.clientId, toPrimaryDeepLinkScheme(url))
         if (!deepLinkResult.opened) {
           deps.platform.logger.error(`[OPEN_URL] Client capability failed: ${deepLinkResult.error}`)
           throw new Error(`Cannot open URL on client: ${deepLinkResult.error}`)

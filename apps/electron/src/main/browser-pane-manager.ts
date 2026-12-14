@@ -7,6 +7,7 @@
  */
 
 import { join, parse as parsePath } from 'path'
+import { getPrimaryDeepLinkScheme, isAppDeepLinkProtocol } from '@craft-agent/shared/branding'
 import { existsSync, mkdirSync } from 'fs'
 import { validateFilePath, getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
 import { BrowserView, BrowserWindow, app, ipcMain, nativeTheme, screen, session, shell, type Session as ElectronSession } from 'electron'
@@ -65,7 +66,14 @@ const THEME_OBSERVER_MIN_INTERVAL_MS = 120
 const EARLY_THEME_EXTRACTION_DELAY_MS = 100
 const BROWSER_EMPTY_STATE_PAGE = 'browser-empty-state.html'
 
-const CRAFT_DEEPLINK_SCHEME_PREFIX = `${process.env.CRAFT_DEEPLINK_SCHEME || 'craftagents'}://`
+/** Prefix for deep links this pane builds (primary app scheme). */
+const CRAFT_DEEPLINK_SCHEME_PREFIX = `${getPrimaryDeepLinkScheme()}://`
+
+/** True for any of the app's own deep-link schemes (muskeghub:, craftagents:, configured override). */
+function isAppDeepLinkUrl(url: string): boolean {
+  const match = /^([a-z][a-z0-9+.-]*):/i.exec(url)
+  return !!match && isAppDeepLinkProtocol(`${match[1]}:`)
+}
 
 /** A URL's origin ("null" for opaque ones such as about:blank and file:). */
 function originOf(url: string): string {
@@ -2368,7 +2376,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   private async handleDeepLinkUrl(url: string): Promise<void> {
-    if (!url.startsWith(CRAFT_DEEPLINK_SCHEME_PREFIX)) return
+    if (!isAppDeepLinkUrl(url)) return
 
     try {
       if (!this.windowManager) {
@@ -3785,7 +3793,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     })
 
     pageWc.on('will-navigate', (event, url) => {
-      if (url.startsWith(CRAFT_DEEPLINK_SCHEME_PREFIX)) {
+      if (isAppDeepLinkUrl(url)) {
         event.preventDefault()
         void this.handleDeepLinkUrl(url)
       }
@@ -3801,7 +3809,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
         `[browser-pane] window-open requested id=${instance.id} url=${details.url} disposition=${details.disposition ?? 'unknown'} frameName=${details.frameName || 'none'}`,
       )
 
-      if (details.url.startsWith(CRAFT_DEEPLINK_SCHEME_PREFIX)) {
+      if (isAppDeepLinkUrl(details.url)) {
         void this.handleDeepLinkUrl(details.url)
         return { action: 'deny' }
       }
