@@ -230,7 +230,7 @@ export function useNotifications({
     const title = isPrivate ? 'Private session' : session.name || 'New message'
 
     // Get message preview (truncate if needed)
-    let body = isPrivate ? 'Craft Agent has a new message for you' : messagePreview || 'Craft Agent has a new message for you'
+    let body = isPrivate ? 'Muskeg Hub has a new message for you' : messagePreview || 'Muskeg Hub has a new message for you'
     if (body.length > 100) {
       body = body.substring(0, 97) + '...'
     }
