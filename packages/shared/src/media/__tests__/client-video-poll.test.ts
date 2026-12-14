@@ -3,12 +3,20 @@
  * Venice COMPLETED without a file, and cancellation (#29 client side, #33).
  * Timings are injected (fake clock + recording sleep), so nothing here waits for real.
  */
-import { describe, expect, mock, test } from 'bun:test';
+import { afterAll, describe, expect, mock, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   generateImage, generateVideo, MediaCancelledError, MediaHttpError, MediaJobError, parseRetryAfter, sleep,
   type MediaEndpoint, type VideoPollOptions,
 } from '../client.ts';
 import type { MediaApiStyle, MediaModelDefinition } from '../types.ts';
+
+// Streamed videos are staged in a per-file temp "session" (not os.tmpdir()) and removed afterwards (#31).
+const MEDIA_SESSION = mkdtempSync(join(tmpdir(), 'craft-media-test-'));
+const MEDIA_DIR = join(MEDIA_SESSION, 'data', 'media');
+afterAll(() => rmSync(MEDIA_SESSION, { recursive: true, force: true }));
 
 const MP4 = new Uint8Array([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 9, 9]);
 const MODEL: MediaModelDefinition = { id: 'm', role: 'text-to-video' };
@@ -28,7 +36,7 @@ function fakeEndpoint(style: MediaApiStyle, routes: Route[]) {
     }
     return new Response('not found', { status: 404 });
   }) as typeof fetch;
-  const ep: MediaEndpoint = { baseUrl: 'https://api.example.test/v1', apiKey: 'k', api: { style }, fetchImpl };
+  const ep: MediaEndpoint = { baseUrl: 'https://api.example.test/v1', apiKey: 'k', mediaDir: MEDIA_DIR, api: { style }, fetchImpl };
   return { ep, calls };
 }
 

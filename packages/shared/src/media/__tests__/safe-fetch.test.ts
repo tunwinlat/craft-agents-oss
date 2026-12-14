@@ -356,7 +356,7 @@ describe('capped body reading', () => {
 });
 
 describe('streaming to a temp file', () => {
-  test('writes a .partial-* file (0600) in the media dir; creates the dir only if the data folder exists', async () => {
+  test('writes a .partial-* file (0600) in the media dir; creates the dir only inside a session folder that exists', async () => {
     const data = tempDir();
     const media = join(data, 'media');
     const out = await writeBodyToTempFile(new Response(new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 1, 2])), MB, undefined, media);

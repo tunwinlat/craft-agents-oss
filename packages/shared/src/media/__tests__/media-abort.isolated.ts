@@ -40,13 +40,15 @@ let videoImpl: VideoImpl;
 let imageImpl: ImageImpl;
 const videoCalls: Array<{ onProgress?: unknown; signal?: unknown }> = [];
 let imageCalls = 0;
+const endpoints: Array<{ mediaDir?: string }> = [];
 
 mock.module('../client.ts', () => ({
   sniffMimeType: (_bytes: Uint8Array, fallback = 'application/octet-stream') => fallback,
   inferMediaApiStyle: () => 'openai',
-  generateImage: async (_ep: unknown, _model: unknown, _req: unknown, signal?: AbortSignal) => { imageCalls++; return imageImpl(signal); },
+  generateImage: async (ep: { mediaDir?: string }, _model: unknown, _req: unknown, signal?: AbortSignal) => { endpoints.push(ep); imageCalls++; return imageImpl(signal); },
   editImage: async (_ep: unknown, _model: unknown, _req: unknown, _image: unknown, signal?: AbortSignal) => { imageCalls++; return imageImpl(signal); },
-  generateVideo: async (_ep: unknown, _model: unknown, _req: unknown, _image: unknown, onProgress?: (m: string) => void, signal?: AbortSignal) => {
+  generateVideo: async (ep: { mediaDir?: string }, _model: unknown, _req: unknown, _image: unknown, onProgress?: (m: string) => void, signal?: AbortSignal) => {
+    endpoints.push(ep);
     videoCalls.push({ onProgress, signal });
     return videoImpl(onProgress, signal);
   },
@@ -64,6 +66,7 @@ beforeEach(() => {
   dataDir = join(sessionDir, 'data');
   mkdirSync(dataDir, { recursive: true });
   videoCalls.length = 0;
+  endpoints.length = 0;
   imageCalls = 0;
   videoImpl = async () => ({ bytes: MP4, mimeType: 'video/mp4' });
   imageImpl = async () => ({ bytes: PNG, mimeType: 'image/png' });
@@ -149,4 +152,20 @@ test('MediaStore.save refuses a missing session folder, and still creates data/m
   rmSync(dataDir, { recursive: true, force: true });
   const asset = new MediaStore(dataDir).save({ bytes: PNG, mimeType: 'image/png' }, { model: 'm', connection: 'c', prompt: 'p' });
   expect(existsSync(asset.path)).toBe(true);
+});
+
+test('streamed outputs are staged in the session media folder, so save is a same-folder rename (#31)', async () => {
+  const staged = join(dataDir, 'media', '.partial-test');
+  videoImpl = async () => {
+    mkdirSync(join(dataDir, 'media'), { recursive: true });
+    writeFileSync(staged, MP4);
+    return { mimeType: 'video/mp4', filePath: staged };
+  };
+  const result = await runGenerateVideo({ dataFolderPath: dataDir }, { prompt: 'a clip' });
+  expect(endpoints[0]?.mediaDir).toBe(new MediaStore(dataDir).dir);
+  expect(existsSync(staged)).toBe(false);
+  expect(existsSync(result.asset.path)).toBe(true);
+  expect(readdirSync(join(dataDir, 'media')).filter(f => f.startsWith('.partial-'))).toEqual([]);
+  await runGenerateImage({ dataFolderPath: dataDir }, { prompt: 'p' });
+  expect(endpoints[1]?.mediaDir).toBe(new MediaStore(dataDir).dir);
 });
