@@ -64,6 +64,7 @@ import { isMicrosoftOAuthConfigured as isMicrosoftOAuthConfiguredImpl } from '..
 import { debug } from '../utils/debug.ts';
 import { getSessionPlansPath, getSessionPath, getSessionDataPath } from '../sessions/storage.ts';
 import { describeMediaModels, runEditImage, runGenerateImage, runGenerateVideo, sanitizeMediaSelection, type MediaToolResult } from '../media/service.ts';
+import { mediaInputAllowedDirs } from '../media/input-dirs.ts';
 import type { MediaToolOutput, SessionToolCallOptions } from '@craft-agent/session-tools-core';
 import { updatePreferences as updatePreferencesImpl } from '../config/preferences.ts';
 
@@ -310,6 +311,7 @@ export function createClaudeContext(options: ClaudeContextOptions): SessionToolC
       sessionConnection: info?.llmConnection,
       dataFolderPath: getSessionDataPath(workspacePath, sessionId),
       workingDirectory: info?.workingDirectory,
+      allowedInputDirs: mediaInputAllowedDirs(workspacePath, sessionId, info?.workingDirectory),
       selection: sanitizeMediaSelection(info?.mediaSelection),
     };
   };

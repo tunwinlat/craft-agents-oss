@@ -482,7 +482,8 @@ test('media tools: Explore blocks, Ask prompts once per tool, Execute runs (shar
 
     agent.setPermissionMode('ask');
     expect((await authorize('generate_image')).ok).toBe(false); // user declined
-    expect(prompts.at(-1)).toEqual({ toolName: 'mcp__session__generate_image', description: 'Generate an image: a fox in neon rain' });
+    // #32: the prompt names the model and options, not just the prompt text.
+    expect(prompts.at(-1)).toEqual({ toolName: 'mcp__session__generate_image', description: 'Generate an image · model: z-image-turbo · options: {} — a fox in neon rain' });
     answer = true;
     expect((await authorize('generate_video')).ok).toBe(true);
     expect(prompts.at(-1)?.toolName).toBe('mcp__session__generate_video');
