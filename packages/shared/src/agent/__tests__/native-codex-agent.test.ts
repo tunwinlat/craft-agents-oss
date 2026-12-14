@@ -151,8 +151,15 @@ createInterface({ input: process.stdin }).on('line', line => {
     return send({ method: 'turn/completed', params: { threadId: THREAD, turn: { id: TURN, status: 'completed' } } });
   }
   if (method === 'turn/start' && msg.params.input[0].text.includes('WAIT_FOR_STEER')) {
-    send({ id, result: { turn: { id: TURN, status: 'inProgress' } } });
-    return send({ method: 'turn/started', params: { threadId: THREAD, turn: { id: TURN, status: 'inProgress' } } });
+    const reply = () => {
+      send({ id, result: { turn: { id: TURN, status: 'inProgress' } } });
+      send({ method: 'turn/started', params: { threadId: THREAD, turn: { id: TURN, status: 'inProgress' } } });
+      // PING_AFTER_START: a server request after the reply. The client reads stdout in order, so its
+      // answer (logged above) proves it has processed the turn/start reply.
+      if (msg.params.input[0].text.includes('PING_AFTER_START')) send({ id: 'ping-after-start', method: 'craft/test/ping', params: {} });
+    };
+    // slow-turn-start: the reply comes 200 ms after the request is logged.
+    return flag('slow-turn-start') ? setTimeout(reply, 200) : reply();
   }
   if (method === 'turn/start') {
     send({ id, result: { turn: { id: TURN, status: 'inProgress' } } });
@@ -1932,13 +1939,16 @@ test('#20 perms: the systemd credentials dir and new config-dir entries are deni
   }
 });
 
-test('#20 F3: a sign-in change closes a running completion app-server and waits for it to exit', async () => {
+async function closeRunningCompletion(): Promise<void> {
   const agent = agentFor();
   try {
     // The completion's turn never ends on its own (it would run until the 120 s completion timeout).
-    const completion = agent.queryLlm({ prompt: 'WAIT_FOR_STEER' });
+    const completion = agent.queryLlm({ prompt: 'WAIT_FOR_STEER PING_AFTER_START' });
     completion.catch(() => undefined);
-    await waitFor(() => existsSync(join(profile, 'log.jsonl')) && messages().some(m => m.method === 'turn/start'));
+    // Close only once the client has processed the turn/start reply (it answered the ping sent after
+    // it), not when the server merely logged the request: the turn is running, awaiting completion.
+    await waitFor(() => existsSync(join(profile, 'log.jsonl')) && messages().some(m => m.id === 'ping-after-start' && m.error));
+    expect(messages().some(m => m.id === 'ping-after-start' && m.error)).toBe(true);
     const [start] = clientStarts();
     expect(alive(start!.pid)).toBe(true);
     expect(liveNativeCodexClientCount()).toBe(1);
@@ -1955,6 +1965,15 @@ test('#20 F3: a sign-in change closes a running completion app-server and waits 
   } finally {
     agent.destroy();
   }
+}
+
+test('#20 F3: a sign-in change closes a running completion app-server and waits for it to exit', async () => {
+  await closeRunningCompletion();
+});
+
+test('#20 F3: the same when the turn/start reply arrives late (close waits for the reply to be processed)', async () => {
+  writeFileSync(join(profile, 'slow-turn-start'), '');
+  await closeRunningCompletion();
 });
 
 test('#20 S1: a deny entry that is a symlink reaches the sandbox only as its target (bwrap cannot mount on a symlink)', () => {
