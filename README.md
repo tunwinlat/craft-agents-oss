@@ -54,7 +54,7 @@ Each item below is a pull request merged into this fork's `main`. To list every 
 
 This fork has no prebuilt installers. You build it from source.
 
-> **Upstream installers install upstream, not this fork.** The `thecraftagents.com` one-line installers (`scripts/install-app.sh`, `scripts/install-app.ps1`) and the official downloads install the upstream Craft Agents app.
+> **Upstream installers install upstream, not this fork.** The one-line installers hosted on `thecraftagents.com` and the official downloads install the upstream Craft Agents app. This repo's own `scripts/install-app.sh` and `scripts/install-app.ps1` download from this fork's GitHub Releases, which has no releases yet, so they stop with a "build from source" message.
 
 ### Prerequisites
 
