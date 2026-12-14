@@ -197,12 +197,16 @@ function handleBackgroundTaskEvent(
     }
   } else if (event.type === 'task_progress' && 'toolUseId' in evt && 'elapsedSeconds' in evt) {
     const currentTasks = store.get(backgroundTasksAtom)
-    const now = Date.now()
-    store.set(backgroundTasksAtom, currentTasks.map(t =>
-      t.toolUseId === evt.toolUseId
-        ? { ...markBackgroundTaskSignal(t, now), elapsedSeconds: evt.elapsedSeconds as number }
-        : t
-    ))
+    // Foreground tool progress (generate_video, #29) matches no chip: keep the array identity
+    // so nothing re-renders.
+    if (currentTasks.some(t => t.toolUseId === evt.toolUseId)) {
+      const now = Date.now()
+      store.set(backgroundTasksAtom, currentTasks.map(t =>
+        t.toolUseId === evt.toolUseId
+          ? { ...markBackgroundTaskSignal(t, now), elapsedSeconds: evt.elapsedSeconds as number }
+          : t
+      ))
+    }
   } else if (event.type === 'task_activity' && 'taskId' in evt) {
     // What a running task is doing: the chip card shows its live line and step count. No write when
     // no chip matches (the array identity stays, so nothing re-renders).

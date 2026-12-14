@@ -77,8 +77,10 @@ import {
   SESSION_BACKEND_TOOL_NAMES,
   SESSION_TOOL_REGISTRY,
   parseSessionToolArgs,
+  type SessionToolCallOptions,
   type ToolResult as SessionToolResult,
 } from '@craft-agent/session-tools-core';
+import { createToolProgressReporter } from './tool-call-options.ts';
 import { createClaudeContext, type SessionToolContext } from './claude-context.ts';
 import { getPermissionModeDiagnostics } from './mode-manager.ts';
 
@@ -1534,7 +1536,16 @@ export class PiAgent extends BaseAgent {
     try {
       // The approved args no longer carry `_intent`; the pre-tool-use bridge kept it by call id.
       const intent = request.toolCallId ? this.preToolMetadataByCallId.get(request.toolCallId)?.intent : undefined;
-      const result = await this.routeToolCall(request.toolName, request.args, intent);
+      // This call's own cancellation (Stop aborts the turn) and progress line (#29).
+      const call: SessionToolCallOptions = {
+        signal: this.turnAbort.signal,
+        onProgress: createToolProgressReporter({
+          sessionId: this.config.session?.id || '',
+          toolUseId: request.toolCallId,
+          signal: this.turnAbort.signal,
+        }),
+      };
+      const result = await this.routeToolCall(request.toolName, request.args, intent, call);
       this.send({
         type: 'tool_execute_response',
         requestId: request.requestId,
@@ -1566,6 +1577,7 @@ export class PiAgent extends BaseAgent {
     toolName: string,
     args: Record<string, unknown>,
     intent?: string,
+    call?: SessionToolCallOptions,
   ): Promise<{ content: string; isError: boolean }> {
     // Session-scoped tools — strip mcp__session__ prefix added by the Pi SDK
     // registration (tools are registered as mcp__session__SubmitPlan, etc.)
@@ -1574,7 +1586,7 @@ export class PiAgent extends BaseAgent {
       : toolName;
 
     if (SESSION_TOOL_NAMES.has(strippedName)) {
-      return this.executeSessionTool(strippedName, args);
+      return this.executeSessionTool(strippedName, args, call);
     }
 
     // MCP source tools — route through centralized pool
@@ -1626,6 +1638,7 @@ export class PiAgent extends BaseAgent {
   private async executeSessionTool(
     toolName: string,
     args: Record<string, unknown>,
+    call?: SessionToolCallOptions,
   ): Promise<{ content: string; isError: boolean }> {
     try {
       // call_llm uses the shared pre-execution pipeline from BaseAgent
@@ -1719,7 +1732,7 @@ export class PiAgent extends BaseAgent {
       if (!validated.ok) return { content: validated.error, isError: true };
 
       const ctx = this.getSessionToolContext();
-      const result: SessionToolResult = await def.handler(ctx, validated.args);
+      const result: SessionToolResult = await def.handler(ctx, validated.args, call);
 
       // Convert ToolResult to subprocess response format
       const text = result.content.map(c => c.text).join('\n');

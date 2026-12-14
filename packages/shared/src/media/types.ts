@@ -110,9 +110,15 @@ export interface MediaImageInput {
   mimeType: string;
 }
 
+/**
+ * A generated file: exactly one of `bytes` (in memory, e.g. images) or `filePath` (a temp file
+ * outside the session folder, e.g. streamed videos). `MediaStore.save` moves `filePath` into
+ * place; a caller that does not save must call `discardMediaOutput` to remove it.
+ */
 export interface MediaOutput {
-  bytes: Uint8Array;
   mimeType: string;
+  bytes?: Uint8Array;
+  filePath?: string;
 }
 
 export type MediaProgress = (message: string) => void;

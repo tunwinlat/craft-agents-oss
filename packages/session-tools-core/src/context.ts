@@ -214,13 +214,25 @@ export interface MediaToolRequest {
   options?: Record<string, unknown>;
 }
 
+/**
+ * What a backend knows about one tool call, passed to its handler next to the args. Per call, not on
+ * the context: a session's context (and the Claude SDK's tool list) is built once and shared by every
+ * call, and a call's signal and progress sink are its own.
+ */
+export interface SessionToolCallOptions {
+  /** Aborted when the call is cancelled (the user pressed Stop, the turn ended). */
+  signal?: AbortSignal;
+  /** Status text for the running call ("Generating video (~42%, 120s)"); the backend throttles it. */
+  onProgress?: (message: string) => void;
+}
+
 /** Image/video generation on the user's provider connections (injected by the backend). */
 export interface MediaCapability {
   describe(): string;
-  generateImage(req: MediaToolRequest): Promise<MediaToolOutput>;
-  editImage(req: MediaToolRequest): Promise<MediaToolOutput>;
+  generateImage(req: MediaToolRequest, call?: SessionToolCallOptions): Promise<MediaToolOutput>;
+  editImage(req: MediaToolRequest, call?: SessionToolCallOptions): Promise<MediaToolOutput>;
   /** Text→video, or image→video when `image` is set. Waits until the video is ready. */
-  generateVideo(req: MediaToolRequest): Promise<MediaToolOutput>;
+  generateVideo(req: MediaToolRequest, call?: SessionToolCallOptions): Promise<MediaToolOutput>;
 }
 
 export interface SessionToolContext {

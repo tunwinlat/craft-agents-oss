@@ -2,10 +2,10 @@ import { getCredentialManager } from '../credentials/manager.ts';
 import { getLlmConnection, getLlmConnections, loadStoredConfig } from '../config/storage.ts';
 import type { LlmConnection } from '../config/llm-connections.ts';
 import { editImage, generateImage, generateVideo, inferMediaApiStyle, type MediaEndpoint } from './client.ts';
-import { MediaStore } from './store.ts';
+import { assertMediaOptionsAllowed, discardMediaOutput, MediaStore, type MediaInputOptions } from './store.ts';
 import {
   MEDIA_ROLE_LABELS, MEDIA_ROLES, type MediaApiConfig, type MediaAsset, type MediaModelChoice, type MediaModelDefinition,
-  type MediaProgress, type MediaRole, type MediaRoleChoices, type MediaSelection,
+  type MediaOutput, type MediaProgress, type MediaRole, type MediaRoleChoices, type MediaSelection,
 } from './types.ts';
 
 /**
@@ -21,6 +21,11 @@ export interface MediaTaskContext {
   dataFolderPath: string;
   /** Working directory, for resolving relative image paths. */
   workingDirectory?: string;
+  /**
+   * Folders input images (edit_image, generate_video) may come from (#32); see
+   * mediaInputAllowedDirs(). Default: the data folder and the working directory.
+   */
+  allowedInputDirs?: string[];
   /** The chat's media picker. */
   selection?: MediaSelection;
   onProgress?: MediaProgress;
@@ -98,42 +103,88 @@ export function resolveMediaConnection(role: MediaRole, sessionConnection?: stri
   throw new Error(`No ${MEDIA_ROLE_LABELS[role]} model is set up. Add one in Settings → AI → (connection) → Media models.`);
 }
 
-async function endpointFor(connection: LlmConnection): Promise<MediaEndpoint> {
+/** The provider endpoint; streamed outputs are staged in the session's media folder (`store.dir`). */
+async function endpointFor(connection: LlmConnection, store: MediaStore): Promise<MediaEndpoint> {
   if (!connection.baseUrl) throw new Error(`Connection "${connection.name}" has no base URL for media requests.`);
   const apiKey = await getCredentialManager().getLlmApiKey(connection.slug);
   if (!apiKey) throw new Error(`Connection "${connection.name}" has no API key.`);
-  return { baseUrl: connection.baseUrl, apiKey, api: mediaApiFor(connection) };
+  return { baseUrl: connection.baseUrl, apiKey, api: mediaApiFor(connection), mediaDir: store.dir };
 }
 
 export interface ImageRequest { prompt: string; model?: string; options?: Record<string, unknown> }
 export interface EditRequest extends ImageRequest { image?: string }
 export interface VideoRequest extends ImageRequest { image?: string }
 
+/** An abort error for a stopped call (the signal's own reason when it is one). */
+function abortError(signal: AbortSignal): Error {
+  const reason: unknown = signal.reason;
+  if (reason instanceof Error && reason.name === 'AbortError') return reason;
+  const error = new Error('The media request was cancelled.');
+  error.name = 'AbortError';
+  return error;
+}
+
+/** Stop before any (more) work once the call is cancelled. */
+function throwIfAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) throw abortError(signal);
+}
+
+/**
+ * Save a finished output, unless the call was cancelled meanwhile: a stopped job writes nothing
+ * (the provider may have finished in the same poll), and its result has no reader (#29).
+ */
+function saveUnlessAborted(store: MediaStore, output: MediaOutput, meta: Parameters<MediaStore['save']>[1], signal?: AbortSignal): MediaAsset {
+  if (signal?.aborted) {
+    discardMediaOutput(output);
+    throw abortError(signal);
+  }
+  try {
+    return store.save(output, meta);
+  } catch (error) {
+    discardMediaOutput(output);
+    throw error;
+  }
+}
+
 export async function runGenerateImage(ctx: MediaTaskContext, req: ImageRequest): Promise<MediaToolResult> {
+  throwIfAborted(ctx.signal);
+  assertMediaOptionsAllowed(req.options);
   const { connection, model, ...pick } = resolveMediaConnection('image', ctx.sessionConnection, req.model, ctx.selection);
-  const output = await generateImage(await endpointFor(connection), model, req, ctx.signal);
-  const asset = new MediaStore(ctx.dataFolderPath).save(output, { model: model.id, connection: connection.slug, prompt: req.prompt });
+  const store = new MediaStore(ctx.dataFolderPath);
+  const output = await generateImage(await endpointFor(connection, store), model, req, ctx.signal);
+  const asset = saveUnlessAborted(store, output, { model: model.id, connection: connection.slug, prompt: req.prompt }, ctx.signal);
   return { asset, model, connection: { slug: connection.slug, name: connection.name }, ...pick };
 }
 
+function inputOptions(ctx: MediaTaskContext): MediaInputOptions {
+  return {
+    allowedDirs: ctx.allowedInputDirs ?? [ctx.dataFolderPath, ...(ctx.workingDirectory ? [ctx.workingDirectory] : [])],
+    ...(ctx.workingDirectory && { baseDir: ctx.workingDirectory }),
+  };
+}
+
 export async function runEditImage(ctx: MediaTaskContext, req: EditRequest): Promise<MediaToolResult> {
+  throwIfAborted(ctx.signal);
+  assertMediaOptionsAllowed(req.options);
   const store = new MediaStore(ctx.dataFolderPath);
-  const { image, path } = store.readImage(req.image, ctx.workingDirectory);
+  const { image, path } = store.readImage(req.image, inputOptions(ctx));
   const { connection, model, ...pick } = resolveMediaConnection('image-edit', ctx.sessionConnection, req.model, ctx.selection);
-  const output = await editImage(await endpointFor(connection), model, req, image, ctx.signal);
-  const asset = store.save(output, { model: model.id, connection: connection.slug, prompt: req.prompt, source: path });
+  const output = await editImage(await endpointFor(connection, store), model, req, image, ctx.signal);
+  const asset = saveUnlessAborted(store, output, { model: model.id, connection: connection.slug, prompt: req.prompt, source: path }, ctx.signal);
   return { asset, model, connection: { slug: connection.slug, name: connection.name }, ...pick };
 }
 
 export async function runGenerateVideo(ctx: MediaTaskContext, req: VideoRequest): Promise<MediaToolResult> {
+  throwIfAborted(ctx.signal);
+  assertMediaOptionsAllowed(req.options);
   const store = new MediaStore(ctx.dataFolderPath);
-  const source = req.image ? store.readImage(req.image, ctx.workingDirectory) : undefined;
+  const source = req.image ? store.readImage(req.image, inputOptions(ctx)) : undefined;
   const role: MediaRole = source ? 'image-to-video' : 'text-to-video';
   const { connection, model, ...pick } = resolveMediaConnection(role, ctx.sessionConnection, req.model, ctx.selection);
-  const output = await generateVideo(await endpointFor(connection), model, req, source?.image, ctx.onProgress, ctx.signal);
-  const asset = store.save(output, {
+  const output = await generateVideo(await endpointFor(connection, store), model, req, source?.image, ctx.onProgress, ctx.signal);
+  const asset = saveUnlessAborted(store, output, {
     model: model.id, connection: connection.slug, prompt: req.prompt, ...(source && { source: source.path }),
-  });
+  }, ctx.signal);
   return { asset, model, connection: { slug: connection.slug, name: connection.name }, ...pick };
 }
 

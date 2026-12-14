@@ -98,7 +98,8 @@ const MediaModelSchema = z.object({
   defaults: z.record(z.string(), z.unknown()).optional(),
 });
 
-const MediaApiSchema = z.object({
+/** A connection's `mediaApi` (style + optional path overrides). Used by SET_MEDIA/SAVE validation. */
+export const MediaApiSchema = z.object({
   style: z.enum(['venice', 'openai']),
   paths: z.object({
     imageGeneration: z.string().optional(),

@@ -32,8 +32,10 @@ import type { AgentEvent } from '@craft-agent/core/types';
 import {
   SESSION_TOOL_REGISTRY,
   parseSessionToolArgs,
+  type SessionToolCallOptions,
   type ToolResult as SessionToolResult,
 } from '@craft-agent/session-tools-core';
+import { createToolProgressReporter } from './tool-call-options.ts';
 import { CONFIG_DIR, resolveConfigDir } from '../config/paths.ts';
 import type { Workspace } from '../config/storage.ts';
 import { getRtkEnabled, getRtkExcludeCommands } from '../config/storage.ts';
@@ -138,6 +140,8 @@ interface ActiveTurn {
   markTurnKnown: () => void;
   /** /compact: adopt the next turn Codex starts on this thread. */
   acceptAnyTurn?: boolean;
+  /** Aborts the Craft tool calls this turn is running (Stop, the turn ended); made on first use (#29). */
+  toolAbort?: AbortController;
   /** Permission mode whose policy was sent with turn/start (Codex keeps it for the whole turn). */
   mode?: PermissionMode;
   /** Last mode a mid-turn change notice was shown for (no repeats). */
@@ -1450,6 +1454,8 @@ export class NativeCodexAgent extends BaseAgent {
   private settle(active: ActiveTurn): void {
     if (active.settled) return;
     active.settled = true;
+    // A Craft tool still running has no turn to report to (#29).
+    active.toolAbort?.abort();
     for (const event of active.mapper.closeOpenTools(active.stopped ? 'Interrupted.' : 'Did not complete.')) {
       active.events.enqueue(event);
     }
@@ -1510,6 +1516,8 @@ export class NativeCodexAgent extends BaseAgent {
     const active = this.active;
     if (!active || active.settled) return false;
     active.stopped = true;
+    // Stop cancels the turn's running Craft tools now, not when Codex confirms the interrupt (#29).
+    active.toolAbort?.abort();
     for (const [id, pending] of this.pendingPermissions) {
       this.pendingPermissions.delete(id);
       pending.resolve(false);
@@ -1647,7 +1655,8 @@ export class NativeCodexAgent extends BaseAgent {
   private async runBridgeTool(name: string, args: Record<string, unknown>, meta?: Record<string, unknown>): Promise<{ text: string; isError: boolean }> {
     const active = await this.liveTurn();
     if (!active || !(await this.bridgeCallOwned(active, name, meta))) return { text: 'No matching live turn; tool not run.', isError: true };
-    return this.runCraftTool(fromCraftMcpToolName(name), args);
+    const callId = typeof meta?.callId === 'string' && meta.callId ? meta.callId : undefined;
+    return this.runCraftTool(fromCraftMcpToolName(name), args, callId);
   }
 
   /**
@@ -1753,6 +1762,7 @@ export class NativeCodexAgent extends BaseAgent {
   }
 
   private async runDynamicTool(params: Json): Promise<Json> {
+    const callId = typeof params.callId === 'string' && params.callId ? params.callId : undefined;
     let toolName = typeof params.tool === 'string' ? params.tool : '';
     let input = object(params.arguments) ?? {};
     if (typeof params.namespace === 'string' && params.namespace) toolName = `${params.namespace}__${toolName}`;
@@ -1761,12 +1771,12 @@ export class NativeCodexAgent extends BaseAgent {
       input = object(input.arguments) ?? {};
     }
     // Threads created before the MCP bridge registered Craft tools as dynamic tools.
-    const result = await this.runCraftTool(fromCodexToolName(toolName), input);
+    const result = await this.runCraftTool(fromCodexToolName(toolName), input, callId);
     return { success: !result.isError, contentItems: [{ type: 'inputText', text: result.text }] };
   }
 
   /** Run a Craft session/source tool (by its Craft name) through Craft's permission pipeline. */
-  private async runCraftTool(toolName: string, input: Record<string, unknown>): Promise<{ text: string; isError: boolean }> {
+  private async runCraftTool(toolName: string, input: Record<string, unknown>, callId?: string): Promise<{ text: string; isError: boolean }> {
     const bare = toolName.startsWith('mcp__session__') ? toolName.slice('mcp__session__'.length) : toolName;
     const isSessionTool = SESSION_TOOL_NAMES.has(bare);
     if (!isSessionTool && !toolName.startsWith('mcp__')) return { text: `Unknown Craft tool: ${toolName || '(none)'}`, isError: true };
@@ -1780,7 +1790,7 @@ export class NativeCodexAgent extends BaseAgent {
 
     try {
       if (isSessionTool) {
-        const result = await this.executeSessionTool(bare, args);
+        const result = await this.executeSessionTool(bare, args, this.toolCallOptions(callId));
         return { text: result.content, isError: result.isError };
       }
       const pool = this.config.mcpPool;
@@ -1927,7 +1937,23 @@ export class NativeCodexAgent extends BaseAgent {
     return this.sessionToolContext;
   }
 
-  private async executeSessionTool(toolName: string, args: Record<string, unknown>): Promise<{ content: string; isError: boolean }> {
+  /**
+   * The abort signal and progress sink of a Craft tool call of the live turn (#29). The signal fires
+   * on Stop and when the turn ends. (Callers already refuse calls without a live turn.)
+   */
+  private toolCallOptions(callId?: string): SessionToolCallOptions {
+    const active = this.active;
+    let signal: AbortSignal | undefined;
+    if (active) {
+      active.toolAbort ??= new AbortController();
+      if (active.settled || active.stopped) active.toolAbort.abort();
+      signal = active.toolAbort.signal;
+    }
+    const onProgress = createToolProgressReporter({ sessionId: this.config.session?.id || '', toolUseId: callId, signal });
+    return { ...(signal && { signal }), ...(onProgress && { onProgress }) };
+  }
+
+  private async executeSessionTool(toolName: string, args: Record<string, unknown>, call?: SessionToolCallOptions): Promise<{ content: string; isError: boolean }> {
     try {
       if (toolName === 'call_llm') {
         const result = await this.preExecuteCallLlm(args);
@@ -1963,7 +1989,7 @@ export class NativeCodexAgent extends BaseAgent {
       // Codex does not enforce the advertised JSON schema; validate as the Claude SDK path does (#12).
       const validated = parseSessionToolArgs(def, args);
       if (!validated.ok) return { content: validated.error, isError: true };
-      const result: SessionToolResult = await def.handler(this.getSessionToolContext(), validated.args);
+      const result: SessionToolResult = await def.handler(this.getSessionToolContext(), validated.args, call);
       return { content: result.content.map(c => c.text).join('\n'), isError: !!result.isError };
     } catch (error) {
       return { content: `Session tool error: ${error instanceof Error ? error.message : String(error)}`, isError: true };

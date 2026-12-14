@@ -2,8 +2,9 @@
  * The chat's media picker: a picked model is always used for its role. Isolated (mock.module):
  * the connections and credentials are fakes.
  */
-import { afterEach, expect, mock, test } from 'bun:test';
+import { afterAll, afterEach, expect, mock, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
+import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { LlmConnection } from '../../config/llm-connections.ts';
@@ -35,10 +36,26 @@ mock.module('../../credentials/manager.ts', () => ({
 const { mediaChoices, resolveMediaConnection, runGenerateImage, sanitizeMediaSelection, describeMediaModels } = await import('../service.ts');
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
-const realFetch = globalThis.fetch;
+
+// The "openai" connection is a loopback provider: keyed calls go over the pinned node transport (#31), not fetch.
+const calls: Array<{ url: string; body: any }> = [];
+const provider = http.createServer((req, res) => {
+  let body = '';
+  req.on('data', (c: Buffer) => { body += c; });
+  req.on('end', () => {
+    calls.push({ url: req.url ?? '', body: JSON.parse(body) });
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ data: [{ b64_json: Buffer.from(PNG).toString('base64') }] }));
+  });
+});
+await new Promise<void>(resolve => provider.listen(0, '127.0.0.1', resolve));
+const providerBase = `http://127.0.0.1:${(provider.address() as { port: number }).port}/v1`;
+(CONNECTIONS[1] as { baseUrl: string }).baseUrl = providerBase;
+afterAll(() => { provider.closeAllConnections(); provider.close(); });
+
 let dir: string | undefined;
 afterEach(() => {
-  globalThis.fetch = realFetch;
+  calls.length = 0;
   if (dir) rmSync(dir, { recursive: true, force: true });
   dir = undefined;
 });
@@ -82,16 +99,11 @@ test('picker choices: options per role, the pick, and what automatic resolves to
 
 test('generation calls the picked provider and model', async () => {
   dir = mkdtempSync(join(tmpdir(), 'craft-media-pick-'));
-  const calls: Array<{ url: string; body: any }> = [];
-  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    calls.push({ url: String(input), body: JSON.parse(String(init?.body)) });
-    return new Response(JSON.stringify({ data: [{ b64_json: Buffer.from(PNG).toString('base64') }] }), { headers: { 'content-type': 'application/json' } });
-  }) as typeof fetch;
   const result = await runGenerateImage(
     { sessionConnection: 'venice', dataFolderPath: dir, selection: { image: { connection: 'openai', model: 'gpt-image-2' } } },
     { prompt: 'a fox', model: 'z-image-turbo' },
   );
-  expect(calls[0]!.url).toBe('https://openai.example.test/v1/images/generations');
+  expect(calls[0]!.url).toBe('/v1/images/generations'); // the picked "openai" connection's provider
   expect(calls[0]!.body.model).toBe('gpt-image-2');
   expect(result).toMatchObject({ model: { id: 'gpt-image-2' }, connection: { slug: 'openai' }, chosenInChat: true });
   expect(result.note).toContain('instead of z-image-turbo');

@@ -64,7 +64,8 @@ import { isMicrosoftOAuthConfigured as isMicrosoftOAuthConfiguredImpl } from '..
 import { debug } from '../utils/debug.ts';
 import { getSessionPlansPath, getSessionPath, getSessionDataPath } from '../sessions/storage.ts';
 import { describeMediaModels, runEditImage, runGenerateImage, runGenerateVideo, sanitizeMediaSelection, type MediaToolResult } from '../media/service.ts';
-import type { MediaToolOutput } from '@craft-agent/session-tools-core';
+import { mediaInputAllowedDirs } from '../media/input-dirs.ts';
+import type { MediaToolOutput, SessionToolCallOptions } from '@craft-agent/session-tools-core';
 import { updatePreferences as updatePreferencesImpl } from '../config/preferences.ts';
 
 // Re-export types that may be needed by consumers
@@ -310,9 +311,16 @@ export function createClaudeContext(options: ClaudeContextOptions): SessionToolC
       sessionConnection: info?.llmConnection,
       dataFolderPath: getSessionDataPath(workspacePath, sessionId),
       workingDirectory: info?.workingDirectory,
+      allowedInputDirs: mediaInputAllowedDirs(workspacePath, sessionId, info?.workingDirectory),
       selection: sanitizeMediaSelection(info?.mediaSelection),
     };
   };
+  // The call's own abort signal and progress sink (#29): per call, as this context is shared by every call.
+  const forCall = (call?: SessionToolCallOptions) => ({
+    ...mediaContext(),
+    ...(call?.signal && { signal: call.signal }),
+    ...(call?.onProgress && { onProgress: call.onProgress }),
+  });
   const toOutput = (result: MediaToolResult): MediaToolOutput => ({
     path: result.asset.path,
     kind: result.asset.kind,
@@ -327,9 +335,9 @@ export function createClaudeContext(options: ClaudeContextOptions): SessionToolC
       const ctx = mediaContext();
       return describeMediaModels(ctx.sessionConnection, ctx.dataFolderPath, ctx.selection);
     },
-    generateImage: async (req) => toOutput(await runGenerateImage(mediaContext(), req)),
-    editImage: async (req) => toOutput(await runEditImage(mediaContext(), req)),
-    generateVideo: async (req) => toOutput(await runGenerateVideo(mediaContext(), req)),
+    generateImage: async (req, call) => toOutput(await runGenerateImage(forCall(call), req)),
+    editImage: async (req, call) => toOutput(await runEditImage(forCall(call), req)),
+    generateVideo: async (req, call) => toOutput(await runGenerateVideo(forCall(call), req)),
   };
 
   return context;

@@ -208,6 +208,20 @@ const runningGrepActivity: ActivityItem = {
   timestamp: now - 1000,
 }
 
+// generate_video while the provider renders: the server's throttled progress line (#29)
+const runningVideoActivity: ActivityItem = {
+  id: 'tool-running-video',
+  type: 'tool',
+  status: 'running',
+  toolName: 'mcp__session__generate_video',
+  toolInput: { prompt: 'A paper boat drifting down a rainy street', seconds: 8 },
+  intent: 'Generate a short clip of a paper boat',
+  displayName: 'Generate Video',
+  timestamp: now - 120000,
+  elapsedSeconds: 120,
+  progressMessage: 'Generating video ~42% (120s)',
+}
+
 const runningReadActivity: ActivityItem = {
   id: 'tool-running-2',
   type: 'tool',
@@ -527,6 +541,30 @@ export const turnCardComponents: ComponentEntry[] = [
           isStreaming: true,
           isComplete: false,
           intent: 'Finding error handling patterns',
+        },
+      },
+      // Video job with live progress text (#29)
+      {
+        name: 'Video Generating (Progress)',
+        description: 'generate_video running with the server progress line in the collapsed preview',
+        props: {
+          activities: [completedGrepActivity, runningVideoActivity],
+          response: undefined,
+          isStreaming: true,
+          isComplete: false,
+          intent: 'Generate a short clip of a paper boat',
+        },
+      },
+      {
+        name: 'Video Generating (Progress, Expanded)',
+        description: 'generate_video row showing its progress line in the expanded work log',
+        props: {
+          activities: [completedGrepActivity, runningVideoActivity],
+          response: undefined,
+          isStreaming: true,
+          isComplete: false,
+          defaultExpanded: true,
+          intent: 'Generate a short clip of a paper boat',
         },
       },
       // Multiple tools running

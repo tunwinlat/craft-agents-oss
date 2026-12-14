@@ -5318,6 +5318,12 @@ export class SessionManager implements ISessionManager {
 
       // Wire up session self-management tools (set_session_labels, set_session_status, etc.)
       mergeSessionScopedToolCallbacks(managed.id, {
+        // Status text of a running session tool (generate_video's progress), already throttled per
+        // call: the tool's row shows it (#29). Nothing after Stop or for a session being deleted.
+        onToolProgress: ({ toolUseId, message, elapsedSeconds }) => {
+          if (managed.stopRequested || managed.deleting) return
+          this.sendEvent({ type: 'task_progress', sessionId: managed.id, toolUseId, elapsedSeconds, message }, managed.workspace.id)
+        },
         setSessionLabelsFn: async (sessionId: string | undefined, labels: string[]) => {
           await this.setSessionLabels(sessionId ?? managed.id, labels)
         },
