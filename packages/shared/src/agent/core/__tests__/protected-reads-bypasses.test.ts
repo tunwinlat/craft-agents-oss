@@ -1,7 +1,7 @@
 /**
  * Regression tests for the #20 security review (F1–F4) and the #17 Guarded/Explore dangling
- * symlink (F5), with the reviewer's exact repro commands. The layout matches WS03: the config dir
- * is ~/.local/state/craft-agents-ws03/server and the agent runs in a session folder inside it.
+ * symlink (F5), with the reviewer's exact repro commands. It uses a headless-server layout: the config
+ * dir is under ~/.local/state/... and the agent runs in a session folder inside it.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -25,10 +25,10 @@ let sessionDir: string;
 
 beforeEach(() => {
   home = realpathSync(mkdtempSync(join(tmpdir(), 'protected-bypass-')));
-  configDir = join(home, '.local', 'state', 'craft-agents-ws03', 'server');
-  workspace = join(configDir, 'workspaces', 'ws03');
+  configDir = join(home, '.local', 'state', 'craft-agents-server', 'server');
+  workspace = join(configDir, 'workspaces', 'my-workspace');
   sessionDir = join(workspace, 'sessions', SESSION);
-  for (const sub of ['codex', 'permissions', join('workspaces', 'ws03', 'sessions', SESSION, 'plans')]) mkdirSync(join(configDir, sub), { recursive: true });
+  for (const sub of ['codex', 'permissions', join('workspaces', 'my-workspace', 'sessions', SESSION, 'plans')]) mkdirSync(join(configDir, sub), { recursive: true });
   writeFileSync(join(configDir, 'config.json'), '{"secret":"synthetic"}');
   writeFileSync(join(configDir, 'credentials.enc'), 'synthetic');
   writeFileSync(join(configDir, 'codex', 'auth.json'), '{"token":"synthetic"}');
@@ -72,7 +72,7 @@ function pipeline(mode: PermissionMode, toolName: string, input: Record<string, 
   initializeModeState(SESSION, mode);
   return {
     toolName, input, sessionId: SESSION, permissionMode: mode,
-    workspaceRootPath: workspace, workspaceId: 'ws03', workingDirectory: sessionDir,
+    workspaceRootPath: workspace, workspaceId: 'my-workspace', workingDirectory: sessionDir,
     plansFolderPath: join(sessionDir, 'plans'),
     activeSourceSlugs: [], allSourceSlugs: [], hasSourceActivation: false,
     permissionManager: { isCommandWhitelisted: () => true, getBaseCommand: (c: string) => c.split(' ')[0]!, isDomainWhitelisted: () => true },
@@ -103,11 +103,11 @@ describe('F1: chained cd is followed', () => {
     expectStopped('Bash', { command });
   });
 
-  it('bare cd goes HOME: cd && cd .local/state/craft-agents-ws03/server && cat config.json', () => {
-    const command = 'cd && cd .local/state/craft-agents-ws03/server && cat config.json';
+  it('bare cd goes HOME: cd && cd .local/state/craft-agents-server/server && cat config.json', () => {
+    const command = 'cd && cd .local/state/craft-agents-server/server && cat config.json';
     // Matcher only: the pipeline uses os.homedir(), which Bun does not let a test redirect.
     expect(bash(command)).toMatchObject({ reason: 'protected' });
-    expect(bash('cd; cd .local/state/craft-agents-ws03/server/codex; cat auth.json')).toMatchObject({ reason: 'protected' });
+    expect(bash('cd; cd .local/state/craft-agents-server/server/codex; cat auth.json')).toMatchObject({ reason: 'protected' });
   });
 
   it('an unknown directory (cd -, popd, an opaque cd) makes later relative paths count', () => {
@@ -170,7 +170,7 @@ describe('N1: reserved words and prefixes before cd', () => {
   });
 
   it('CDPATH in the environment counts too', () => {
-    expect(bash('cd server && cat config.json', { env: { CDPATH: join(home, '.local', 'state', 'craft-agents-ws03') } })).not.toBeNull();
+    expect(bash('cd server && cat config.json', { env: { CDPATH: join(home, '.local', 'state', 'craft-agents-server') } })).not.toBeNull();
     expect(bash('cd ./plans && cat notes.md', { env: { CDPATH: '/x' } })).toBeNull(); // ./ is never searched
   });
 
@@ -265,7 +265,7 @@ describe('F4: a budget bounds the check', () => {
       if (size > 32 * 1024) expect(hit?.reason).toBe('too-complex');
     }
     // A secret after many words is not missed: over the candidate budget counts as a hit.
-    expect(bash(`cat ${words(3000)} ~/.local/state/craft-agents-ws03/server/config.json`.slice(0, 32_000))?.reason).toBe('too-complex');
+    expect(bash(`cat ${words(3000)} ~/.local/state/craft-agents-server/server/config.json`.slice(0, 32_000))?.reason).toBe('too-complex');
     expect(bash(`cat ${words(10)} config.json`, { budget: { maxCandidates: 5 } })?.reason).toBe('too-complex');
   });
 
