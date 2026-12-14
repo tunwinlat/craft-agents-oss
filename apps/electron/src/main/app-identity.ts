@@ -143,7 +143,14 @@ export interface ApplyAppIdentityOptions {
  */
 export function applyAppIdentity(app: IdentityApp, options: ApplyAppIdentityOptions): UserDataDecision {
   const appNameOverride = options.env.CRAFT_APP_NAME?.trim() || undefined
+  // Electron derives the default userData folder from the app name. Unpackaged runs
+  // (dev, source-built thin clients) have always used the folder Electron picked from
+  // package.json before any rename, so read it first and keep it after setName.
+  const userDataBeforeName = app.getPath('userData')
   app.setName(appNameOverride || PRODUCT_NAME)
+  if (!app.isPackaged && app.getPath('userData') !== userDataBeforeName) {
+    app.setPath('userData', userDataBeforeName)
+  }
 
   const decision = decideUserDataDir({
     isPackaged: app.isPackaged,

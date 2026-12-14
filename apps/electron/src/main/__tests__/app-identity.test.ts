@@ -136,6 +136,25 @@ describe('applyAppIdentity', () => {
     expect(calls).toEqual(['setName:Muskeg Hub'])
   })
 
+  it('keeps the pre-rename userData folder for unpackaged runs', () => {
+    // Model Electron: until setPath is called, userData follows the app name.
+    const calls: string[] = []
+    let name = '@craft-agent/electron'
+    let pinned: string | undefined
+    const app: IdentityApp = {
+      isPackaged: false,
+      commandLine: { hasSwitch: () => false },
+      setName: (n) => { calls.push(`setName:${n}`); name = n },
+      getPath: (p) => (p === 'appData' ? '/home/u/.config' : pinned ?? join('/home/u/.config', name)),
+      setPath: (_p, path) => { calls.push(`setPath:${path}`); pinned = path },
+      setAppUserModelId: (id) => { calls.push(`aumid:${id}`) },
+    }
+    const decision = applyAppIdentity(app, { env: {}, platform: 'linux', lstat: () => null })
+    expect(decision.source).toBe('default')
+    expect(app.getPath('userData')).toBe(join('/home/u/.config', '@craft-agent/electron'))
+    expect(calls).toEqual(['setName:Muskeg Hub', `setPath:${join('/home/u/.config', '@craft-agent/electron')}`])
+  })
+
   it('sets the AppUserModelID only for packaged Windows builds', () => {
     const { app, calls } = fakeApp({ appData: '/a', userData: '/a/dev' }, false)
     applyAppIdentity(app, { env: {}, platform: 'win32', lstat: () => null })
