@@ -1,7 +1,7 @@
 {
-  "name": "Craft",
-  "description": "The Craft Docs palette with Craft blue",
-  "author": "Craft Agent",
+  "name": "Glacier",
+  "description": "A cool, airy palette with a clear blue accent",
+  "author": "Muskeg Hub",
   "license": "MIT",
   "supportedModes": ["light", "dark"],
   "shikiTheme": {
