@@ -64,7 +64,7 @@ function createTestHarness(overrides?: { workspaceId?: string | null }) {
 }
 
 describe('registerSystemCoreHandlers OPEN_URL', () => {
-  it('routes craftagents action links internally via deeplink:navigate', async () => {
+  it('routes craftagents action links internally via deeplink:navigate, marked trusted (app openUrl)', async () => {
     const { openUrl, ctx, invokeClientCalls, pushCalls } = createTestHarness()
 
     await openUrl(ctx, 'craftagents://action/new-session?input=sg&send=true')
@@ -74,7 +74,7 @@ describe('registerSystemCoreHandlers OPEN_URL', () => {
     expect(pushCalls[0]).toEqual({
       channel: RPC_CHANNELS.deeplink.NAVIGATE,
       target: { to: 'client', clientId: 'client-1' },
-      args: [{ action: 'new-session', actionParams: { input: 'sg', send: 'true' } }],
+      args: [{ action: 'new-session', actionParams: { input: 'sg', send: 'true' }, trusted: true }],
     })
   })
 
@@ -88,7 +88,7 @@ describe('registerSystemCoreHandlers OPEN_URL', () => {
     expect(pushCalls[0]).toEqual({
       channel: RPC_CHANNELS.deeplink.NAVIGATE,
       target: { to: 'workspace', workspaceId: 'ws-2' },
-      args: [{ action: 'new-session', actionParams: { input: 'hello' } }],
+      args: [{ action: 'new-session', actionParams: { input: 'hello' }, trusted: true }],
     })
   })
 
