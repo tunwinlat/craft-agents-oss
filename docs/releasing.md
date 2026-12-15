@@ -647,10 +647,12 @@ result as INFO. If the app doesn't start, it relaxes the restriction for the res
 distributions without it. Ubuntu 22.04 has no such restriction.
 
 Known behaviour these runs record as INFO, not failures:
-- **Ubuntu 24.04 default AppArmor**: a plain AppImage launch doesn't stay up. An AppImage can't ship
-  a setuid `chrome-sandbox`, and the restriction blocks the namespace sandbox. Electron 39 (1.0.1)
-  aborts with `The SUID sandbox helper binary was found, but is not configured correctly`. Electron 45
-  starts, then its sandboxed helpers fail and it exits with `GPU process isn't usable. Goodbye.`
+- **Ubuntu 24.04 default AppArmor**: an AppImage can't ship a setuid `chrome-sandbox`, and the
+  restriction blocks the namespace sandbox. Launched without flags (a double-click), Electron 39
+  (1.0.1) always aborts with `The SUID sandbox helper binary was found, but is not configured
+  correctly`. Electron 45 stayed up in one probe and exited with `GPU process isn't usable. Goodbye.`
+  in another. The integrated `.desktop` entry (`Exec=AppRun --no-sandbox %U`) starts both. The update
+  jobs relax the restriction, so they don't cover this case.
   See [#89](https://github.com/tunwinlat/muskeg-hub/issues/89). electron-updater relaunches the
   updated AppImage **without arguments**, so a `--no-sandbox` passed by a launcher doesn't carry
   over to the relaunch.
