@@ -518,14 +518,19 @@ export interface DeletePageOutcome {
  * The single implementation behind BOTH the `pages:delete` RPC and the
  * `delete_page` session tool — keep it that way so the two paths cannot
  * drift (unpublish-before-delete is a policy, not a handler detail).
- * Unpublish failures are logged and folded into `publicCopyMayRemain`,
- * never blocking the local delete.
+ * By default (user-initiated delete in the UI) unpublish failures are logged
+ * and folded into `publicCopyMayRemain`, never blocking the local delete.
+ * With `keepPageIfUnpublishFails` (the agent's `delete_page`, #71) a failed
+ * or refused unpublish throws `PAGE_PUBLIC_COPY_STILL_ONLINE` and nothing is
+ * deleted, so the page and its vault token stay as the handle for removing
+ * the public copy. A missing vault token still deletes: there is no handle to
+ * keep.
  */
 export async function deletePageWithUnpublish(
   workspaceRootPath: string,
   workspaceId: string,
   pageSlug: string,
-  options?: { log?: (message: string) => void },
+  options?: { log?: (message: string) => void; keepPageIfUnpublishFails?: boolean },
 ): Promise<DeletePageOutcome> {
   let publicCopyMayRemain = false;
   const wasShared = Boolean(loadPageConfig(workspaceRootPath, pageSlug)?.share);
@@ -538,10 +543,16 @@ export async function deletePageWithUnpublish(
       const result = await publisher.unpublish(workspaceRootPath, workspaceId, pageSlug);
       publicCopyMayRemain = result.warning === 'remote-copy-may-remain';
     } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      options?.log?.(`Unpublish before delete failed for ${pageSlug}: ${reason}`);
+      if (options?.keepPageIfUnpublishFails) {
+        throw new Error(
+          `PAGE_PUBLIC_COPY_STILL_ONLINE: The page "${pageSlug}" is published and its public copy could not be removed ` +
+          `(${reason.replace(/^PAGE_[A-Z0-9_]+:\s*/, '')}). Nothing was deleted. The public copy is still online: ` +
+          'ask the user to unpublish it from the page\'s Share dialog first, or retry delete_page later.',
+        );
+      }
       publicCopyMayRemain = true;
-      options?.log?.(
-        `Unpublish before delete failed for ${pageSlug}: ${error instanceof Error ? error.message : String(error)}`,
-      );
     }
   }
   try {

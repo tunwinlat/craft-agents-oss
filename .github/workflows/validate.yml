@@ -59,6 +59,7 @@ jobs:
             ./apps/electron/src/shared/__tests__/ipc-channels.test.ts
           bun test ./packages/shared/src/sharing/__tests__/sharing-gate.isolated.ts
           bun test ./packages/server-core/src/sessions/session-sharing-gate.isolated.ts
+          bun test ./packages/server-core/src/pages/__tests__/agent-delete-published.isolated.ts
 
       # Fork identity, the GitHub update feed and the release contract (docs/releasing.md) live in
       # packaging config that only a packaged build would otherwise exercise.
