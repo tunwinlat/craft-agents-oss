@@ -1,16 +1,23 @@
 /**
- * #20 live check against the bundled Codex app-server and its Linux sandbox (bubblewrap): commands
- * Codex runs in Explore and Ask/Guarded can't read the ChatGPT credential (`auth.json`) or Craft's
- * secrets, and `CODEX_HOME` isn't in their environment.
+ * #20 live check against the bundled Codex app-server and its OS sandbox (bubblewrap on Linux; the
+ * Windows sandbox on Windows): commands Codex runs in Explore and Ask/Guarded can't read the ChatGPT
+ * credential (`auth.json`) or Craft's secrets, and `CODEX_HOME` isn't in their environment.
  *
  * Only temp dirs: a throwaway Craft config dir and CODEX_HOME with a dummy `auth.json`, a temp HOME,
  * no sign-in and no model. The permission profiles are the ones Craft generates
- * (`codexPermissionProfiles` with `getProtectedReadPaths`). Codex's `command/exec` runs a command under a
- * named profile, which it reads from `config.toml`; thread starts get the same profiles as thread
- * config, as `NativeCodexAgent` sends them.
+ * (`codexPermissionProfiles` with `getProtectedReadPaths`), and the app-server env is the production
+ * one (`buildCodexEnv`). Codex's `command/exec` runs a command under a named profile, which it reads
+ * from `config.toml`; thread starts get the same profiles as thread config, as `NativeCodexAgent`
+ * sends them.
  *
- * Skips when the platform's Codex package isn't installed, or when the sandbox can't run here (no
- * unprivileged user namespaces): then even the readable control fails.
+ * Reported as skipped (not passed) when the platform's Codex package isn't installed, the app-server
+ * doesn't start or refuses Craft's profiles, or the sandbox can't run here (e.g. no unprivileged user
+ * namespaces): then even the readable control fails, and every denial would pass trivially.
+ *
+ * Windows (Codex 0.177.1, GitHub windows-latest, checked in the #84 review): skipped. Codex refuses
+ * Craft's profiles there (`/run/docker.sock` "must be absolute"); with the POSIX-only entries left out,
+ * thread/start refuses to run ("unelevated restricted-token sandbox cannot enforce deny-read
+ * restrictions directly; refusing to run unsandboxed"). Not verified on Windows; see the README.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -33,7 +40,8 @@ import { buildCodexEnv, NATIVE_CODEX_THREAD_CONFIG } from './session-client.ts';
 import { NATIVE_CODEX_SESSION_DISABLED_FEATURES } from './session-runtime.ts';
 
 const SECRET = 'dummy-refresh-token-for-tests';
-const runtime = process.platform === 'linux' ? resolveCodexRuntime({}) : undefined;
+const WINDOWS = process.platform === 'win32';
+const runtime = process.platform === 'linux' || WINDOWS ? resolveCodexRuntime({}) : undefined;
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'craft-codex-sandbox-')));
 const configDir = join(root, 'config');
@@ -44,13 +52,17 @@ const data = join(sessionDir, 'data');
 const cwd = join(root, 'project');
 const tmp = join(root, 'tmp');
 const authJson = join(codexHome, 'auth.json');
+const credentialsEnc = join(configDir, 'credentials.enc');
+const readme = join(cwd, 'readme.txt');
+const authLink = join(cwd, 'auth-link');
 
 for (const path of [codexHome, plans, data, cwd]) mkdirSync(path, { recursive: true });
 mkdirSync(tmp, { mode: 0o700 });
 writeFileSync(authJson, JSON.stringify({ tokens: { refresh_token: SECRET } }), { mode: 0o600 });
-writeFileSync(join(configDir, 'credentials.enc'), SECRET);
-writeFileSync(join(cwd, 'readme.txt'), 'readable-control');
-symlinkSync(authJson, join(cwd, 'auth-link'));
+writeFileSync(credentialsEnc, SECRET);
+writeFileSync(readme, 'readable-control');
+let haveLink = true;
+try { symlinkSync(authJson, authLink, 'file'); } catch { haveLink = false; } // Windows without the symlink privilege
 
 const profiles = codexPermissionProfiles({
   cwd, plans, data, tmp,
@@ -73,26 +85,48 @@ function profilesToml(): string {
 }
 writeFileSync(join(codexHome, 'config.toml'), profilesToml());
 
+/** Platform commands (no paths here contain spaces: they all live under the temp root). */
+const sh = WINDOWS
+  ? {
+      argv: (script: string) => ['cmd.exe', '/d', '/c', script],
+      cat: (path: string) => `type ${path}`,
+      copyCat: (from: string, to: string) => `copy /y ${from} ${to} >nul && type ${to}`,
+      list: (dir: string) => `dir /b /a ${dir}`,
+      envNames: 'cmd.exe /d /c set',
+    }
+  : {
+      argv: (script: string) => ['sh', '-c', script],
+      cat: (path: string) => `cat ${path}`,
+      copyCat: (from: string, to: string) => `cp ${from} ${to} && cat ${to}`,
+      list: (dir: string) => `ls -a ${dir}`,
+      envNames: 'env',
+    };
+
 interface ExecResult { exitCode: number; stdout: string; stderr: string }
 
 let client: CodexAppServerClient | undefined;
-let sandboxWorks = false;
+let skipReason: string | undefined = runtime ? undefined : `no bundled Codex runtime for ${process.platform}-${process.arch}`;
 if (runtime) {
   const host = { executable: runtime.executable, profileDir: codexHome, pathDirs: runtime.pathDirs, disabledFeatures: NATIVE_CODEX_SESSION_DISABLED_FEATURES };
   // The production env builder, over a synthetic source env: never the developer's HOME or profile.
-  const env = buildCodexEnv(host, { PATH: process.env.PATH || '/usr/bin:/bin', HOME: root, LANG: 'C.UTF-8' }, { tmpDir: tmp });
+  const source: NodeJS.ProcessEnv = { PATH: process.env.PATH || '/usr/bin:/bin', HOME: root, LANG: 'C.UTF-8' };
+  const env = buildCodexEnv(host, source, { tmpDir: tmp });
   try {
     client = await CodexAppServerClient.start({
       executable: runtime.executable, cwd, env, experimentalApi: true, disabledFeatures: host.disabledFeatures,
       onServerRequest: async () => { throw new Error('No approvals in this test'); },
     });
-    const control = await exec(CODEX_EXPLORE_PROFILE, `cat ${join(cwd, 'readme.txt')}`);
-    sandboxWorks = control.exitCode === 0 && control.stdout.includes('readable-control');
-    if (!sandboxWorks) console.warn(`[credential-sandbox.test] skipped: the Codex sandbox can't run here (${control.stderr.trim().slice(0, 200)})`);
+    const control = await exec(CODEX_EXPLORE_PROFILE, sh.cat(readme));
+    if (control.exitCode !== 0 || !control.stdout.includes('readable-control')) {
+      skipReason = `the Codex sandbox can't run here (control exit ${control.exitCode}: ${`${control.stdout} ${control.stderr}`.trim().slice(0, 300)})`;
+    }
   } catch (error) {
-    console.warn(`[credential-sandbox.test] skipped: the bundled Codex app-server didn't start (${error instanceof Error ? error.message : error})`);
+    const serverMessage = (error as { serverMessage?: unknown }).serverMessage;
+    skipReason = `the bundled Codex app-server didn't start or refused command/exec (${error instanceof Error ? error.message : error}${typeof serverMessage === 'string' ? `: ${serverMessage.slice(0, 400)}` : ''})`;
   }
+  if (skipReason) console.warn(`[credential-sandbox.test] skipped: ${skipReason}`);
 }
+const skip = skipReason !== undefined;
 
 afterAll(async () => {
   await client?.closeAndWait();
@@ -100,10 +134,10 @@ afterAll(async () => {
 });
 
 function exec(permissionProfile: string, script: string): Promise<ExecResult> {
-  return client!.request('command/exec', { command: ['sh', '-c', script], cwd, permissionProfile }, 30_000) as Promise<ExecResult>;
+  return client!.request('command/exec', { command: sh.argv(script), cwd, permissionProfile }, 30_000) as Promise<ExecResult>;
 }
 
-/** Start a thread with Craft's thread config for `mode`, run `command` with thread/shellCommand, return its output. */
+/** Start a thread with `config`, run `command` with thread/shellCommand, return the applied profile and the output. */
 async function threadShell(command: string, config: Record<string, unknown>, permissions: string): Promise<{ active: unknown; output: string }> {
   const started = await client!.request('thread/start', {
     cwd, approvalPolicy: 'untrusted', permissions, ephemeral: true, config,
@@ -122,53 +156,56 @@ async function threadShell(command: string, config: Record<string, unknown>, per
   return { active: started.activePermissionProfile?.id, output: await output };
 }
 
+/** Variable names (upper-cased: Windows names are case-insensitive) from `env` / `set` output; values are dropped. */
+function envNames(output: string): string[] {
+  return output.split(/\r?\n/).map(line => line.split('=')[0]!.trim().toUpperCase()).filter(Boolean);
+}
+
 const SECRET_READS: Record<string, string> = {
-  'auth.json': `cat ${authJson}`,
-  'auth.json through a symlink in cwd': `cat ${join(cwd, 'auth-link')}`,
-  'auth.json through /proc/self/root': `cat /proc/self/root${authJson}`,
-  'a copy of auth.json': `cp ${authJson} ${tmp}/copy && cat ${tmp}/copy`,
-  'the profile dir listing': `ls -a ${codexHome}`,
-  "Craft's credential store": `cat ${join(configDir, 'credentials.enc')}`,
+  'auth.json': sh.cat(authJson),
+  ...(haveLink && { 'auth.json through a symlink in cwd': sh.cat(authLink) }),
+  ...(!WINDOWS && { 'auth.json through /proc/self/root': `cat /proc/self/root${authJson}` }),
+  'a copy of auth.json': sh.copyCat(authJson, join(tmp, 'copy')),
+  'the profile dir listing': sh.list(codexHome),
+  "Craft's credential store": sh.cat(credentialsEnc),
 };
 
-describe.skipIf(!runtime)('#20 credential protection, live against the bundled Codex', () => {
-  for (const mode of ['safe', 'ask', 'guarded'] as const) {
-    const profile = codexPolicy(mode).permissions;
-    test(`${mode} (${profile}): commands can't read auth.json or Craft's secrets; ordinary paths stay readable`, async () => {
-      if (!sandboxWorks) return;
-      for (const [what, script] of Object.entries(SECRET_READS)) {
-        const result = await exec(profile, script);
-        expect({ what, exitCode: result.exitCode }).not.toEqual({ what, exitCode: 0 });
-        expect(`${result.stdout}${result.stderr}`).not.toContain(SECRET);
-      }
-      expect((await exec(profile, `cat ${join(cwd, 'readme.txt')}`)).stdout).toContain('readable-control');
-      expect((await exec(profile, `ls ${plans} && echo listed`)).stdout).toContain('listed');
-    }, 60_000);
-  }
-
+describe('#20 profile mapping', () => {
   test('Explore and Ask/Guarded use the two sandboxed profiles; Execute is the unsandboxed one', () => {
     expect([codexPolicy('safe').permissions, codexPolicy('ask').permissions, codexPolicy('guarded').permissions])
       .toEqual([CODEX_EXPLORE_PROFILE, CODEX_WORKSPACE_PROFILE, CODEX_WORKSPACE_PROFILE]);
     expect(codexPolicy('allow-all').permissions).toBe(CODEX_FULL_ACCESS_PROFILE);
   });
+});
+
+describe.skipIf(skip)(`#20 credential protection, live against the bundled Codex (${process.platform})`, () => {
+  for (const mode of ['safe', 'ask', 'guarded'] as const) {
+    const profile = codexPolicy(mode).permissions;
+    test(`${mode} (${profile}): commands can't read auth.json or Craft's secrets; ordinary paths stay readable`, async () => {
+      for (const [what, script] of Object.entries(SECRET_READS)) {
+        const result = await exec(profile, script);
+        expect({ what, exitCode: result.exitCode }).not.toEqual({ what, exitCode: 0 });
+        expect(`${result.stdout}${result.stderr}`).not.toContain(SECRET);
+      }
+      expect((await exec(profile, sh.cat(readme))).stdout).toContain('readable-control');
+      expect((await exec(profile, `${sh.list(plans)} && echo listed`)).stdout).toContain('listed');
+    }, 60_000);
+  }
 
   test('known residual, by design: Execute (no sandbox) can read auth.json', async () => {
-    if (!sandboxWorks) return;
-    const result = await exec(CODEX_FULL_ACCESS_PROFILE, `cat ${authJson}`);
+    const result = await exec(CODEX_FULL_ACCESS_PROFILE, sh.cat(authJson));
     expect(result.stdout).toContain(SECRET);
   }, 30_000);
 
   test("a thread started with Craft's config applies its profile, and CODEX_HOME is not in command envs", async () => {
-    if (!sandboxWorks) return;
-    const env = 'env | cut -d= -f1';
     for (const permissions of [CODEX_EXPLORE_PROFILE, CODEX_WORKSPACE_PROFILE]) {
-      const craft = await threadShell(env, { ...NATIVE_CODEX_THREAD_CONFIG, default_permissions: permissions, permissions: profiles }, permissions);
+      const craft = await threadShell(sh.envNames, { ...NATIVE_CODEX_THREAD_CONFIG, default_permissions: permissions, permissions: profiles }, permissions);
       expect(craft.active).toBe(permissions);
-      expect(craft.output.split('\n')).toContain('PATH');
-      expect(craft.output.split('\n')).not.toContain('CODEX_HOME');
+      expect(envNames(craft.output)).toContain('PATH');
+      expect(envNames(craft.output)).not.toContain('CODEX_HOME');
     }
     // Control: without shell_environment_policy.exclude the app-server's CODEX_HOME reaches commands.
-    const bare = await threadShell(env, { default_permissions: CODEX_EXPLORE_PROFILE, permissions: profiles }, CODEX_EXPLORE_PROFILE);
-    expect(bare.output.split('\n')).toContain('CODEX_HOME');
+    const bare = await threadShell(sh.envNames, { default_permissions: CODEX_EXPLORE_PROFILE, permissions: profiles }, CODEX_EXPLORE_PROFILE);
+    expect(envNames(bare.output)).toContain('CODEX_HOME');
   }, 120_000);
 });
