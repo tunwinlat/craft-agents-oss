@@ -117,6 +117,18 @@ doesn't reference the installer by name.
 Not bundled in 1.0.x: the `uv` binary (`resources/bin/<platform>/uv`). The app falls back to a
 `uv` on the user's `PATH` for the document tools.
 
+**Patched dependency: electron-builder's NSIS template.** `patches/app-builder-lib@26.4.0.patch`
+(a `patchedDependencies` entry in the root `package.json`, applied by `bun install`) backports
+electron-builder PR #9769 (commit `a356198e`, released in 26.12.0) into
+`templates/nsis/multiUser.nsh`. Stock 26.4.0 over-reads the per-user Programs path in
+`setInstallModePerUser` and crashes about 1 in 3 first installs on some Windows versions
+(`System.dll`, `0xC0000005`, offset `0x1581`; electron-builder #10296). Update installs are not
+affected: that branch only runs when no `InstallLocation` is registered yet. The release workflow
+fails the build if the patched line is missing or the over-reading line is still there. **Drop the
+patch and its `patchedDependencies` entry when electron-builder is upgraded to 26.12.0 or later**
+(the patch is keyed to `app-builder-lib@26.4.0`, so it stops applying after an upgrade and the build
+step fails until the entry is removed).
+
 ### Build environment: everything baked in is public
 
 The main-process bundle **inlines some environment variables as string literals**, so their values
@@ -564,3 +576,4 @@ directory: the installer reuses the `InstallLocation` it recorded under the same
 | Windows app updates but ends up installed twice | appId, GUID or install-dir name changed | Revert to the values in section 12 |
 | Linux "updates not supported" | App not run as an AppImage (`APPIMAGE` unset), e.g. extracted or deb | Run the AppImage itself |
 | Updates fail behind a firewall/proxy | `github.com` or the release-asset CDN blocked | Allow the hosts in section 9 |
+| Windows installer crashes on first install, nothing installed (Event 1000: `System.dll` from `%TEMP%\nsy*.tmp`, `0xc0000005`, offset `0x1581`) | Installer built without the NSIS template patch (section 4, electron-builder #10296); a retry usually succeeds | Run the installer again; release a build with the patch (check the "NSIS template patch is applied" build step) |
