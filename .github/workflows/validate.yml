@@ -48,8 +48,18 @@ jobs:
       # packaging config that only a packaged build would otherwise exercise.
       - name: Packaging identity, release gate and auto-update checks
         run: |
-          bun test ./apps/electron/scripts/__tests__/packaging-identity.test.ts
-          bun test ./scripts/release/__tests__/check-release.test.ts ./scripts/release/__tests__/install-identity.test.ts ./scripts/release/__tests__/check-build-env.test.ts
+          # bun test silently skips a path that doesn't exist, so check the list first.
+          release_tests=(
+            ./apps/electron/scripts/__tests__/packaging-identity.test.ts
+            ./scripts/release/__tests__/check-release.test.ts
+            ./scripts/release/__tests__/install-identity.test.ts
+            ./scripts/release/__tests__/check-build-env.test.ts
+          )
+          for f in "${release_tests[@]}"; do
+            [ -f "$f" ] || { echo "::error::missing test file $f"; exit 1; }
+          done
+          bun test "${release_tests[0]}"
+          bun test "${release_tests[@]:1}"
           # *.isolated.ts files mock modules for the whole process: one bun process per file.
           shopt -s nullglob
           files=(apps/electron/src/main/__tests__/auto-update*.isolated.ts)
