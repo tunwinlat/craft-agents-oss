@@ -28,7 +28,8 @@
  * if one is ever used, stores file contents uncompressed, so raw bytes work either way. Files are
  * read in chunks with an overlap, so a match spanning a chunk boundary is still found exactly once.
  * Known vendored binaries (VENDORED_SKIP) are not scanned; they come from checksummed downloads,
- * not from this build's environment, and are reported as skipped.
+ * not from this build's environment, and are reported as skipped. Known-public third-party values
+ * (ALLOWED_PUBLIC_VALUES: path suffix + pattern + sha256 of the value) are reported as allowed.
  *
  * Known blind spots:
  *   - A Slack *client secret* is 32 bare hex characters, indistinguishable from any hash, so it
@@ -53,6 +54,7 @@
  */
 
 import { closeSync, lstatSync, openSync, readdirSync, readSync } from 'fs'
+import { createHash } from 'crypto'
 import { join, relative, resolve, sep } from 'path'
 
 /** Repo root, resolved from this file so the cwd doesn't matter. */
@@ -301,6 +303,43 @@ export const VENDORED_SKIP: readonly VendoredSkip[] = [
   { re: /(^|\/)vendor\/bun\/bun(\.exe)?$/, why: 'Bun runtime binary' },
 ]
 
+export interface AllowedPublicValue {
+  /** Path suffix (`/` separators) of the file the value may appear in; any other file still fails. */
+  pathSuffix: string
+  /** SECRET_PATTERNS id the value matches. */
+  pattern: string
+  /** sha256 (hex) of the exact matched bytes. Never store the value itself. */
+  sha256: string
+  /** Package that ships the value (printed when it is allowed). */
+  package: string
+}
+
+/**
+ * Known-public third-party values that a pattern flags, allowed only in the listed file. Anything
+ * else still fails: another value in that file, or this value in any other file. Each entry says
+ * where the value comes from and why it is public. To add one, hash the matched bytes locally
+ * (never paste the value into the repo, a log or a PR).
+ */
+export const ALLOWED_PUBLIC_VALUES: readonly AllowedPublicValue[] = [
+  {
+    // @earendil-works/pi-coding-agent 1.9.0, dist/core/client-identity.js, PI_GOOGLE_AI_ULTRA_CLIENT:
+    // pi's Google "Desktop app" OAuth client. Upstream documents the secret as public by design
+    // (an installed app can't keep it secret, RFC 8252 §8.5; Google treats it as non-confidential;
+    // PKCE + loopback redirect protect sign-in). It ships because packages/pi-agent-server bundles
+    // pi-coding-agent into resources/pi-agent-server/index.js (packaged at
+    // resources/app/resources/pi-agent-server/index.js).
+    pathSuffix: 'resources/pi-agent-server/index.js',
+    pattern: 'google-oauth-client-secret',
+    sha256: '4cfcbab0e26cc1dad201d9b482e2aa3cf674e2ad48f4e49ec8b88777ece03ad5',
+    package: '@earendil-works/pi-coding-agent',
+  },
+]
+
+export function pathHasSuffix(file: string, suffix: string): boolean {
+  const posix = file.split(sep).join('/').replace(/\\/g, '/')
+  return posix === suffix || posix.endsWith(`/${suffix}`)
+}
+
 export const DEFAULT_CHUNK_BYTES = 8 * 1024 * 1024
 
 export interface ScanFinding {
@@ -317,6 +356,8 @@ export interface ScanResult {
   filesScanned: number
   bytesScanned: number
   skipped: { file: string; bytes: number; why: string }[]
+  /** Matches allowed by ALLOWED_PUBLIC_VALUES (not problems). */
+  allowed: { file: string; offset: number; package: string; pattern: string }[]
   /** Paths that couldn't be read (problems). */
   errors: string[]
 }
@@ -327,9 +368,13 @@ export interface ScanOptions {
   chunkBytes?: number
   /** How many matches per file and pattern are listed individually. */
   maxListed?: number
+  /** Override ALLOWED_PUBLIC_VALUES (tests). */
+  allowlist?: readonly AllowedPublicValue[]
 }
 
 interface Matcher {
+  /** SECRET_PATTERNS id, or undefined for literal values (never allowlisted). */
+  id?: string
   label: string
   showPrefix: number
   /** First match starting in [from, limit) of `window`, or null. */
@@ -340,6 +385,7 @@ function patternMatcher(p: SecretPattern): Matcher {
   const anchor = Buffer.from(p.anchor, 'latin1')
   const re = new RegExp(p.re.source, p.re.flags.includes('g') ? p.re.flags : `${p.re.flags}g`)
   return {
+    id: p.id,
     label: p.label,
     showPrefix: p.showPrefix,
     find(window, from, limit) {
@@ -413,13 +459,16 @@ export function scanPaths(paths: string[], opts: ScanOptions = {}): ScanResult {
     filesScanned: 0,
     bytesScanned: 0,
     skipped: [],
+    allowed: [],
     errors: [],
   }
+  const allowlist = opts.allowlist ?? ALLOWED_PUBLIC_VALUES
   const buf = Buffer.allocUnsafe(carryBytes + chunkBytes)
 
   const scanFile = (file: string) => {
     const firstFinding = result.findings.length
     const counts = new Map<string, number>()
+    const allowHere = allowlist.filter((a) => pathHasSuffix(file, a.pathSuffix))
     const nextAbs = new Array<number>(matchers.length).fill(0)
     let fd: number
     try {
@@ -451,14 +500,23 @@ export function scanPaths(paths: string[], opts: ScanOptions = {}): ScanResult {
           while (from < ownEnd) {
             const m = matcher.find(window, from, ownEnd)
             if (!m || m.index >= ownEnd) break
+            from = m.index + Math.max(m.length, 1)
+            nextAbs[i] = abs + from
+            const candidates = allowHere.filter((a) => a.pattern === matcher.id)
+            if (candidates.length > 0) {
+              const digest = createHash('sha256').update(window.subarray(m.index, m.index + m.length)).digest('hex')
+              const entry = candidates.find((a) => a.sha256 === digest)
+              if (entry) {
+                result.allowed.push({ file, offset: abs + m.index, package: entry.package, pattern: entry.pattern })
+                continue
+              }
+            }
             const count = (counts.get(matcher.label) ?? 0) + 1
             counts.set(matcher.label, count)
             if (count <= maxListed) {
               const prefix = matcher.showPrefix > 0 ? window.toString('latin1', m.index, m.index + matcher.showPrefix) : ''
               result.findings.push({ file, label: matcher.label, offset: abs + m.index, shown: `${prefix}…` })
             }
-            from = m.index + Math.max(m.length, 1)
-            nextAbs[i] = abs + from
           }
         }
         if (eof) break
@@ -583,6 +641,9 @@ export function main(argv: string[], env: Record<string, string | undefined> = p
     }
     problems.push(...scan.errors)
     if (scan.filesScanned === 0) problems.push(`--scan found no files to scan in ${args.scan.map(rel).join(', ')}`)
+    for (const a of scan.allowed) {
+      console.error(`release:check-env: allowed: known public third-party value (${a.package}) in ${rel(a.file)} (${a.pattern} at byte ${a.offset})`)
+    }
     for (const s of scan.skipped) {
       console.error(`release:check-env: skipped ${rel(s.file)} (${s.why}${s.bytes ? `, ${mib(s.bytes)}` : ''})`)
     }

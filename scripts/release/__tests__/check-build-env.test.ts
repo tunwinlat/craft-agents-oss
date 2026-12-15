@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'fs'
+import { createHash } from 'crypto'
 import { tmpdir } from 'os'
 import { join, resolve } from 'path'
 import {
+  ALLOWED_PUBLIC_VALUES,
   DEFAULT_CHUNK_BYTES,
   FORBIDDEN_BUILD_ENV,
   MAX_PATTERN_MATCH,
@@ -316,6 +318,77 @@ describe('scan patterns', () => {
     // Only the exact binaries are skipped; the package.json next to one is still scanned.
     expect(result.findings).toHaveLength(1)
     expect(result.filesScanned).toBe(1)
+  })
+})
+
+describe('allowlist of known-public third-party values', () => {
+  const value = FAKE['google-oauth-client-secret']
+  const allowlist = [
+    {
+      pathSuffix: 'resources/pi-agent-server/index.js',
+      pattern: 'google-oauth-client-secret',
+      sha256: createHash('sha256').update(value).digest('hex'),
+      package: '@example/pkg',
+    },
+  ]
+  const label = SECRET_PATTERNS.find((p) => p.id === 'google-oauth-client-secret')!.label
+
+  it('allows a listed value in the listed path', () => {
+    const file = write('resources/app/resources/pi-agent-server/index.js', `x={clientSecret:"${value}"}`)
+    const result = scanPaths([join(root, 'resources')], { allowlist })
+    expect(result.findings).toEqual([])
+    expect(result.allowed).toEqual([{ file, offset: 'x={clientSecret:"'.length, package: '@example/pkg', pattern: 'google-oauth-client-secret' }])
+  })
+
+  it('fails the same value at another path', () => {
+    write('resources/app/dist/main.cjs', `x="${value}"`)
+    write('resources/app/resources/pi-agent-server/index.js.bak', `x="${value}"`)
+    write('resources/app/resources/not-pi-agent-server/index.js', `x="${value}"`)
+    const result = scanPaths([join(root, 'resources')], { allowlist })
+    expect(result.allowed).toEqual([])
+    expect(result.findings.map((f) => f.label)).toEqual([label, label, label])
+  })
+
+  it('fails a different value at the listed path, and still lists the allowed one', () => {
+    const other = j('GOC', 'SPX-', 'AnotherFakeValue0123456789xy')
+    write('resources/app/resources/pi-agent-server/index.js', `a="${value}";b="${other}"`)
+    const result = scanPaths([join(root, 'resources')], { allowlist })
+    expect(result.allowed).toHaveLength(1)
+    expect(result.findings).toEqual([expect.objectContaining({ label, offset: 3 + value.length + 5 }) as never])
+  })
+
+  it('does not allow a listed value under a different pattern', () => {
+    write('resources/pi-agent-server/index.js', `x="${value}"`)
+    const result = scanPaths([root], { allowlist: [{ ...allowlist[0]!, pattern: 'slack-token' }] })
+    expect(result.findings).toHaveLength(1)
+  })
+
+  it('ships well-formed entries', () => {
+    const ids = new Set(SECRET_PATTERNS.map((p) => p.id))
+    for (const entry of ALLOWED_PUBLIC_VALUES) {
+      expect(entry.sha256).toMatch(/^[0-9a-f]{64}$/)
+      expect(ids.has(entry.pattern)).toBe(true)
+      expect(entry.package.length).toBeGreaterThan(0)
+      expect(entry.pathSuffix).not.toStartWith('/')
+    }
+  })
+
+  // End to end with the real upstream file, when node_modules is installed. The value itself never
+  // appears in this repo; only its hash does (ALLOWED_PUBLIC_VALUES).
+  const piClientIdentity = resolve(import.meta.dir, '../../../node_modules/@earendil-works/pi-coding-agent/dist/core/client-identity.js')
+  it.skipIf(!existsSync(piClientIdentity))('allows the real pi client in the packaged pi-agent-server bundle only', () => {
+    mkdirSync(join(root, 'res/app/resources/pi-agent-server'), { recursive: true })
+    mkdirSync(join(root, 'res/app/dist'), { recursive: true })
+    copyFileSync(piClientIdentity, join(root, 'res/app/resources/pi-agent-server/index.js'))
+    const ok = runCli(['--scan', 'res'])
+    expect(ok.code).toBe(0)
+    expect(ok.stderr).toContain('allowed: known public third-party value (@earendil-works/pi-coding-agent) in res/app/resources/pi-agent-server/index.js')
+    expect(ok.stderr).not.toMatch(/GOCSPX-[A-Za-z0-9_-]{8}/)
+    copyFileSync(piClientIdentity, join(root, 'res/app/dist/main.cjs'))
+    const bad = runCli(['--scan', 'res'])
+    expect(bad.code).toBe(1)
+    expect(bad.stderr).toContain(`res/app/dist/main.cjs: ${label}`)
+    expect(bad.stderr).not.toMatch(/GOCSPX-[A-Za-z0-9_-]{8}/)
   })
 })
 
