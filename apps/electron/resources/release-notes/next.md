@@ -8,4 +8,6 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 
 ## Bug Fixes
 
+- **Works next to Craft Agents** — Muskeg Hub no longer registers the `craftagents://` link scheme, which belongs to upstream Craft Agents. With both apps installed, whichever app opened last used to receive the other's links. Muskeg Hub now registers only `muskeghub://` and, on macOS and Windows, gives back a `craftagents://` registration left by 1.0.0 or 1.0.1. `craftagents://` links in old sessions still open inside Muskeg Hub. (#73)
+
 ## Breaking Changes

@@ -15,8 +15,8 @@ loadShellEnv()
 
 import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, shell } from 'electron'
 import { lstatSync } from 'fs'
-import { applyAppIdentity, lstatPathKind, getDeepLinkSchemesToRegister, shouldClaimLegacyScheme, findDeepLinkArg } from './app-identity'
-import { getAppDeepLinkSchemes, PRODUCT_NAME } from '@craft-agent/shared/branding'
+import { applyAppIdentity, lstatPathKind, getDeepLinkSchemesToRegister, releaseOwnedLegacySchemes, findDeepLinkArg } from './app-identity'
+import { getAppDeepLinkSchemes, getPrimaryDeepLinkScheme, PRODUCT_NAME } from '@craft-agent/shared/branding'
 
 // App identity, at module top level and before anything touches userData (Sentry, the
 // single-instance lock below): setName -> setPath('userData') -> Windows AppUserModelID.
@@ -220,10 +220,14 @@ registerPiModelResolver((piAuthProvider) =>
   piAuthProvider ? getPiModelsForAuthProvider(piAuthProvider) : getAllPiModels()
 )
 
-// Custom URL schemes for deeplinks: muskeghub:// (primary) and the legacy craftagents://.
-// Multi-instance dev: CRAFT_DEEPLINK_SCHEME (craftagents1, craftagents2, ...) replaces both.
+// Custom URL scheme for deeplinks: muskeghub://. The legacy craftagents:// is parsed but never
+// registered (it belongs to upstream Craft Agents).
+// Multi-instance dev: CRAFT_DEEPLINK_SCHEME (muskeghub1, muskeghub2, ...) replaces it.
 const DEEPLINK_SCHEMES_TO_REGISTER = getDeepLinkSchemesToRegister(process.env.CRAFT_DEEPLINK_SCHEME)
-const DEEPLINK_SCHEME = DEEPLINK_SCHEMES_TO_REGISTER[0]!
+const DEEPLINK_SCHEME = getPrimaryDeepLinkScheme(process.env.CRAFT_DEEPLINK_SCHEME)
+if (process.env.CRAFT_DEEPLINK_SCHEME?.trim() && DEEPLINK_SCHEMES_TO_REGISTER.length === 0) {
+  mainLog.warn('Ignoring invalid or reserved CRAFT_DEEPLINK_SCHEME; no deep-link scheme registered')
+}
 
 let windowManager: WindowManager | null = null
 let sessionManager: SessionManager | null = null
@@ -246,29 +250,27 @@ let pendingDeepLink: string | null = null
 // App name and userData were set at the top of this module (applyAppIdentity).
 // Multi-instance dev: CRAFT_APP_NAME env var (e.g., "Muskeg Hub [1]") overrides the name.
 
-// Register as default protocol client for muskeghub:// (and legacy craftagents://) URLs.
-// This must be done before app.whenReady() on some platforms. The primary scheme is always
-// claimed; a legacy scheme only if no other app (e.g. an upstream Craft Agents install) owns it.
-for (const [index, scheme] of DEEPLINK_SCHEMES_TO_REGISTER.entries()) {
+// Register as default protocol client for muskeghub:// URLs.
+// This must be done before app.whenReady() on some platforms.
+{
   const devArgs: [string, string[]] | undefined =
     process.defaultApp && process.argv.length >= 2 ? [process.execPath, [process.argv[1]!]] : undefined
-  if (process.defaultApp && !devArgs) continue
-  if (index > 0) {
-    const isDefaultClient = devArgs
-      ? app.isDefaultProtocolClient(scheme, ...devArgs)
-      : app.isDefaultProtocolClient(scheme)
-    const claim = shouldClaimLegacyScheme({
-      isDefaultClient,
-      currentOwnerName: app.getApplicationNameForProtocol(`${scheme}://`),
-    })
-    if (!claim) continue
-  }
-  if (devArgs) {
-    // Development mode: need to pass the app path
-    app.setAsDefaultProtocolClient(scheme, ...devArgs)
-  } else {
-    // Production mode
-    app.setAsDefaultProtocolClient(scheme)
+  if (!process.defaultApp || devArgs) {
+    for (const scheme of DEEPLINK_SCHEMES_TO_REGISTER) {
+      if (devArgs) {
+        // Development mode: need to pass the app path
+        app.setAsDefaultProtocolClient(scheme, ...devArgs)
+      } else {
+        // Production mode
+        app.setAsDefaultProtocolClient(scheme)
+      }
+    }
+    // 1.0.0/1.0.1 also claimed craftagents:// at every launch. Give it back if we still own it,
+    // so an upstream Craft Agents install gets its links again. Never touches another app's claim.
+    for (const { scheme, outcome } of releaseOwnedLegacySchemes(app, { platform: process.platform, devArgs })) {
+      if (outcome === 'released') mainLog.info(`Released legacy deep-link scheme ${scheme}://`)
+      else if (outcome !== 'not-owned') mainLog.warn(`Could not release legacy deep-link scheme ${scheme}:// (${outcome})`)
+    }
   }
 }
 

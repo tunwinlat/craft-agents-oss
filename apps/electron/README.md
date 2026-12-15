@@ -229,15 +229,19 @@ navigate(routes.sidebar.flagged())        // Show flagged
 
 ### Deep Links
 
-External apps can navigate using `craftagents://` URLs:
+External apps can navigate using `muskeghub://` URLs:
 
 ```
-craftagents://settings
-craftagents://allSessions/session/session123
-craftagents://sources/source/github
-craftagents://action/new-chat
-craftagents://workspace/{id}/allSessions/session/abc123
+muskeghub://settings
+muskeghub://allSessions/session/session123
+muskeghub://sources/source/github
+muskeghub://action/new-chat
+muskeghub://workspace/{id}/allSessions/session/abc123
 ```
+
+The app doesn't register the pre-rebrand `craftagents://` scheme with the OS, because upstream
+Craft Agents owns it. Legacy links that reach the app another way (old session content, in-app
+links) are still parsed as an alias.
 
 See `CLAUDE.md` for complete route reference.
 

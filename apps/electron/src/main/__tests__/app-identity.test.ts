@@ -8,8 +8,9 @@ import {
   findDeepLinkArg,
   getDeepLinkSchemesToRegister,
   lstatPathKind,
-  shouldClaimLegacyScheme,
+  releaseOwnedLegacySchemes,
   type IdentityApp,
+  type ProtocolClientApp,
   type UserDataDecisionInput,
 } from '../app-identity'
 import { getAppDeepLinkSchemes } from '@craft-agent/shared/branding'
@@ -144,19 +145,20 @@ describe('applyAppIdentity', () => {
 })
 
 describe('deep-link scheme registration', () => {
-  it('registers muskeghub first, then the legacy craftagents', () => {
-    expect(getDeepLinkSchemesToRegister(undefined)).toEqual(['muskeghub', 'craftagents'])
-    expect(getDeepLinkSchemesToRegister('  ')).toEqual(['muskeghub', 'craftagents'])
+  it('registers only muskeghub, never the legacy craftagents', () => {
+    expect(getDeepLinkSchemesToRegister(undefined)).toEqual(['muskeghub'])
+    expect(getDeepLinkSchemesToRegister('  ')).toEqual(['muskeghub'])
+    expect(getDeepLinkSchemesToRegister(undefined)).not.toContain('craftagents')
   })
 
   it('registers only the configured dev scheme when CRAFT_DEEPLINK_SCHEME is set', () => {
-    expect(getDeepLinkSchemesToRegister('CraftAgents1')).toEqual(['craftagents1'])
+    expect(getDeepLinkSchemesToRegister('MuskegHub1')).toEqual(['muskeghub1'])
   })
 
-  it('claims the legacy scheme only when unowned or already ours', () => {
-    expect(shouldClaimLegacyScheme({ isDefaultClient: false, currentOwnerName: '' })).toBe(true)
-    expect(shouldClaimLegacyScheme({ isDefaultClient: true, currentOwnerName: 'Muskeg Hub' })).toBe(true)
-    expect(shouldClaimLegacyScheme({ isDefaultClient: false, currentOwnerName: 'Craft Agents' })).toBe(false)
+  it('registers nothing for an invalid or reserved CRAFT_DEEPLINK_SCHEME', () => {
+    for (const bad of ['https', 'http', 'file', 'javascript', 'craftagents', 'x', 'bad scheme']) {
+      expect(getDeepLinkSchemesToRegister(bad)).toEqual([])
+    }
   })
 
   it('second-instance finds a deep link under either scheme or the override', () => {
@@ -165,5 +167,77 @@ describe('deep-link scheme registration', () => {
     expect(findDeepLinkArg(['/app', 'craftagents://allSessions'], schemes)).toBe('craftagents://allSessions')
     expect(findDeepLinkArg(['/app', 'CraftAgents2://settings'], schemes)).toBe('CraftAgents2://settings')
     expect(findDeepLinkArg(['/app', 'https://example.com', 'other://x'], schemes)).toBeUndefined()
+  })
+})
+
+/** Fake protocol-client API: `owned` is what isDefaultProtocolClient reports for each scheme. */
+function fakeProtocolApp(owned: Record<string, boolean>, removeResult: boolean | 'throw' = true) {
+  const calls: string[] = []
+  const app: ProtocolClientApp = {
+    isDefaultProtocolClient(protocol, path, args) {
+      calls.push(`is:${protocol}${path ? `:${path}:${args?.join(',')}` : ''}`)
+      return owned[protocol] ?? false
+    },
+    removeAsDefaultProtocolClient(protocol, path, args) {
+      calls.push(`remove:${protocol}${path ? `:${path}:${args?.join(',')}` : ''}`)
+      if (removeResult === 'throw') throw new Error('registry access denied')
+      return removeResult
+    },
+  }
+  return { app, calls }
+}
+
+describe('releaseOwnedLegacySchemes', () => {
+  it('releases craftagents when a 1.0.x install left us as its default handler (macOS, Windows)', () => {
+    for (const platform of ['darwin', 'win32'] as const) {
+      const { app, calls } = fakeProtocolApp({ craftagents: true })
+      expect(releaseOwnedLegacySchemes(app, { platform })).toEqual([{ scheme: 'craftagents', outcome: 'released' }])
+      expect(calls).toEqual(['is:craftagents', 'remove:craftagents'])
+    }
+  })
+
+  it('leaves an upstream Craft Agents registration alone', () => {
+    for (const platform of ['darwin', 'win32', 'linux'] as const) {
+      const { app, calls } = fakeProtocolApp({ craftagents: false })
+      expect(releaseOwnedLegacySchemes(app, { platform })).toEqual([{ scheme: 'craftagents', outcome: 'not-owned' }])
+      expect(calls).toEqual(['is:craftagents'])
+    }
+  })
+
+  it('never touches the primary scheme', () => {
+    const { app, calls } = fakeProtocolApp({ craftagents: true, muskeghub: true })
+    releaseOwnedLegacySchemes(app, { platform: 'darwin' })
+    expect(calls.some((c) => c.includes('muskeghub'))).toBe(false)
+  })
+
+  it('reports unsupported on Linux instead of calling the missing Electron API', () => {
+    const { app, calls } = fakeProtocolApp({ craftagents: true })
+    expect(releaseOwnedLegacySchemes(app, { platform: 'linux' })).toEqual([{ scheme: 'craftagents', outcome: 'unsupported' }])
+    expect(calls).toEqual(['is:craftagents'])
+  })
+
+  it('reports a failed or throwing release without crashing startup', () => {
+    expect(releaseOwnedLegacySchemes(fakeProtocolApp({ craftagents: true }, false).app, { platform: 'win32' })).toEqual([
+      { scheme: 'craftagents', outcome: 'release-failed' },
+    ])
+    expect(releaseOwnedLegacySchemes(fakeProtocolApp({ craftagents: true }, 'throw').app, { platform: 'win32' })).toEqual([
+      { scheme: 'craftagents', outcome: 'release-failed' },
+    ])
+    const throwingCheck: ProtocolClientApp = {
+      isDefaultProtocolClient: () => {
+        throw new Error('xdg-settings missing')
+      },
+      removeAsDefaultProtocolClient: () => true,
+    }
+    expect(releaseOwnedLegacySchemes(throwingCheck, { platform: 'linux' })).toEqual([{ scheme: 'craftagents', outcome: 'not-owned' }])
+  })
+
+  it('checks and releases the dev registration with the dev executable and script', () => {
+    const { app, calls } = fakeProtocolApp({ craftagents: true })
+    releaseOwnedLegacySchemes(app, { platform: 'win32', devArgs: ['/path/to/electron', ['/path/to/main.cjs']] })
+    expect(calls).toEqual([
+      'is:craftagents:/path/to/electron:/path/to/main.cjs',
+      'remove:craftagents:/path/to/electron:/path/to/main.cjs',
+    ])
   })
 })
