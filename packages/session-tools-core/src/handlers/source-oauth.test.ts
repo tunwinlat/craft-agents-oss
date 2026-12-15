@@ -175,7 +175,9 @@ describe('Microsoft trigger: app registration', () => {
     expect(result.isError).toBe(true);
     expect(text(result)).toContain('"microsoftOAuthClientId"');
     expect(text(result)).toContain('Mobile and desktop applications');
-    expect(text(result)).toContain('https://thecraftagents.com/auth/callback');
+    expect(text(result)).toContain('http://localhost/callback');
+    expect(text(result)).toContain('/api/oauth/callback');
+    expect(text(result)).not.toContain('thecraftagents.com');
     expect(authRequests).toHaveLength(0);
     expect(calls).toEqual([]);
   });

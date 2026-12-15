@@ -7,6 +7,7 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 ## Improvements
 
 - Desktop sign-in for Google, Microsoft, OAuth API and MCP sources now redirects straight to the app on your own computer (`http://127.0.0.1:{port}/callback`) instead of passing through a third-party relay, so no third party sees the authorization code or state.
+- Setup guidance (README, in-app source docs, the agent's sign-in hints) now lists the redirect URIs to register for the desktop app and for your Web UI, instead of upstream's relay. (#69)
 
 ## Bug Fixes
 
