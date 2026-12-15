@@ -8,4 +8,6 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 
 ## Bug Fixes
 
+- Updated dependencies with known security vulnerabilities to patched versions: sharp 0.35.6 (libvips, libheif and librsvg fixes), tar 8, zod 4.6, KaTeX 0.18 and glob (removed, it was unused).
+
 ## Breaking Changes

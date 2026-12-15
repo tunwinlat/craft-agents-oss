@@ -1,15 +1,12 @@
 import { mkdir, chmod, symlink, unlink, lstat, access } from "fs/promises";
-import { PassThrough, pipeline } from "stream";
-import { promisify } from "util";
 import { getLatestVersion, getManifest } from "./manifest";
 import { createHash } from "crypto";
+import { gunzipSync } from "zlib";
 import { homedir } from "os";
 import { join } from "path";
 import * as tar from "tar";
 import { debug } from "../utils/debug";
 import { getUpdateToVersion, getCurrentVersion } from "./version";
-
-const pipelineAsync = promisify(pipeline);
 
 export async function downloadArchive(params: { url: string, sha256: string }): Promise<ArrayBuffer | null> {
   const { url, sha256 } = params;
@@ -33,16 +30,21 @@ export async function ensureDirectory(path: string): Promise<void> {
   }
 }
 
-async function extractArchive(params: { archiveData: ArrayBuffer, destination: string }): Promise<void> {
+/** Upper bound for a decompressed archive (the archive is checksum-verified before this). */
+const MAX_EXTRACTED_ARCHIVE_BYTES = 1024 * 1024 * 1024;
+
+/**
+ * Extract a gzipped tar archive into `destination`.
+ *
+ * The archive is gunzipped here and tar 8 gets plain tar bytes: tar 8's own gzip codec is a
+ * web stream that needs `WritableStreamDefaultController.signal`, which Bun does not have
+ * (the server and the tests run on Bun). tar's default safety checks stay on: absolute
+ * paths, `..` segments and writes through symlinks are refused (no `preservePaths`).
+ */
+export async function extractArchive(params: { archiveData: ArrayBuffer, destination: string }): Promise<void> {
   const { archiveData, destination } = params;
-  const buffer = Buffer.from(archiveData);
-  const stream = new PassThrough();
-  stream.end(buffer);
-  
-  await pipelineAsync(
-    stream,
-    tar.x({ C: destination, gzip: true })
-  );
+  const tarBytes = gunzipSync(new Uint8Array(archiveData), { maxOutputLength: MAX_EXTRACTED_ARCHIVE_BYTES });
+  await tar.extract({ input: new Uint8Array(tarBytes.buffer, tarBytes.byteOffset, tarBytes.byteLength), cwd: destination });
 }
 
 export async function installArchive(params: { archiveData: ArrayBuffer, version: string }): Promise<void> {
