@@ -1,0 +1,16 @@
+# Keeps GitHub Actions (pinned to full commit SHAs) up to date.
+# Dependabot opens one grouped PR per week that bumps the SHA and the
+# version comment together; CI (validate) must pass before merging.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      github-actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: "ci(deps)"
+    labels: ["dependencies", "github-actions"]
