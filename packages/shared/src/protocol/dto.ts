@@ -887,7 +887,16 @@ export interface UpdateInfo {
   latestVersion: string | null
   downloadState: 'idle' | 'downloading' | 'ready' | 'installing' | 'error'
   downloadProgress: number
+  /** Short, user-safe message (no stack, URLs or paths). Set when downloadState is 'error'. */
   error?: string
+  /** False when this build can't self-update. Absent ⇒ treat as true (older servers). */
+  updatesSupported?: boolean
+  /** Why updates are unsupported (only when updatesSupported is false). */
+  unsupportedReason?: 'dev' | 'platform' | 'not-appimage' | 'no-feed' | 'disabled' | 'web'
+  /** Epoch ms of the last completed update check (success or failure). */
+  lastCheckedAt?: number
+  /** True while an update check request is in flight. */
+  checking?: boolean
 }
 
 // ---------------------------------------------------------------------------

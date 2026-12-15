@@ -61,7 +61,7 @@ if (process.argv.includes('--generate-token')) {
   process.exit(0)
 }
 import { parseAllowedOrigins, type WsRpcTlsOptions } from '@craft-agent/server-core/transport'
-import { registerCoreRpcHandlers, cleanupRpcClientResources } from '@craft-agent/server-core/handlers/rpc'
+import { registerCoreRpcHandlers, registerUnsupportedUpdateHandlers, cleanupRpcClientResources } from '@craft-agent/server-core/handlers/rpc'
 import { SessionManager, setSessionPlatform, setSessionRuntimeHooks } from '@craft-agent/server-core/sessions'
 import { initModelRefreshService, setFetcherPlatform } from '@craft-agent/server-core/model-fetchers'
 import { setSearchPlatform, setImageProcessor } from '@craft-agent/server-core/services'
@@ -305,7 +305,11 @@ const instance = await (async () => {
           messagingRegistry: messagingHandle.registry,
         }
       },
-      registerAllRpcHandlers: registerCoreRpcHandlers,
+      // No desktop updater here: update RPCs report updatesSupported:false, reason 'web'.
+      registerAllRpcHandlers: (server, deps, serverCtx) => {
+        registerCoreRpcHandlers(server, deps, serverCtx)
+        registerUnsupportedUpdateHandlers(server)
+      },
       setSessionEventSink: (sessionManager, sink) => {
         if (!messagingHandle) {
           // createHandlerDeps always runs before setSessionEventSink, but be
