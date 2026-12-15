@@ -590,3 +590,143 @@ directory: the installer reuses the `InstallLocation` it recorded under the same
 | Linux "updates not supported" | App not run as an AppImage (`APPIMAGE` unset), e.g. extracted or deb | Run the AppImage itself |
 | Updates fail behind a firewall/proxy | `github.com` or the release-asset CDN blocked | Allow the hosts in section 9 |
 | Windows installer crashes on first install, nothing installed (Event 1000: `System.dll` from `%TEMP%\nsy*.tmp`, `0xc0000005`, offset `0x1581`) | Installer built without the NSIS template patch (section 4, electron-builder #10296); a retry usually succeeds | Run the installer again; release a build with the patch (check the "NSIS template patch is applied" build step) |
+
+## Release path verification
+
+Checks for the parts of the update path that a release build alone doesn't exercise
+([#75](https://github.com/tunwinlat/muskeg-hub/issues/75)): a real install of the previous
+version, the in-app update to the new one, and what users keep afterwards. Most of it runs on CI
+(`.github/workflows/release-verify.yml`). The Windows 10 and 11 desktop install is the owner's job,
+because GitHub's Windows runners are Windows Server images without SmartScreen.
+
+| Check | How | Where |
+|---|---|---|
+| GUI (non-silent) NSIS install on real Windows 10 and 11, SmartScreen prompt | **Manual** (owner), see below. CI covers the same installer's one-click UI install on Windows Server 2025 (no SmartScreen, no Mark of the Web) | Owner's desktops; job `Windows NSIS (gui install, windows-2025)` |
+| Silent NSIS install (`/S`) and in-app update | Automated | `Windows NSIS (silent install, windows-2022)` |
+| AppImage launched through a real FUSE mount (libfuse2, never `--appimage-extract-and-run`) and updated in place | Automated | `Linux AppImage (ubuntu-24.04)`, `Linux AppImage (ubuntu-22.04)` |
+| What's New shows the installed version's note after an update | Automated: the note is keyed to the new version, its text matches the GitHub release body, the unseen dot is back after the old note was seen, and the dialog renders it (screenshot in the evidence) | every job |
+| Settings, workspaces and sessions survive the update | Automated: seeded on the old version through the app's own API (three non-default settings, a second workspace, a named session with notes, a renderer `localStorage` value), then read back on the new version | every job |
+| Direct multi-version jump (for example 1.0.1 → 1.0.3) | Automated: run with `from_tag` two or more releases behind Latest | every job |
+| "Up to date" on the new version, kill switch (`MUSKEG_DISABLE_UPDATES=1`) | Automated | every job |
+
+### What a run does
+
+`release-verify.yml` is `workflow_dispatch` only. It has `contents: read`, the token reaches only
+the download step (`scripts/release/verify/fetch-assets.sh`), and it creates or edits nothing.
+Inputs: `from_tag` (installed release, `vX.Y.Z`), `to_version` (`X.Y.Z`, must be the repository's
+Latest release: the run fails otherwise, because Latest is what the app updates to) and `platforms`.
+Each job runs on a fresh runner:
+
+1. Downloads the `from_tag` installer and `SHA256SUMS`, plus the new release's manifest and body,
+   and checks the installer hash.
+2. Installs it like a user would. On Windows: the one-click UI install or `/S` into
+   `%LOCALAPPDATA%\Programs\muskeg-hub`, with one uninstall entry. On Linux: a file in
+   `~/Applications` started directly, so the AppImage runtime mounts it with FUSE (the job checks
+   the `/tmp/.mount_*` FUSE mount and `APPIMAGE`). It also checks that the embedded feed
+   (`app-update.yml`) points at this repository.
+3. Starts the app with `--remote-debugging-port` on 127.0.0.1 and drives it through
+   `window.electronAPI` (`scripts/release/verify/cdp.mjs`). It clicks "Setup later" on first run,
+   seeds the data above and opens What's New on the old version, which marks it seen.
+4. Waits until the app has found and downloaded `to_version` by itself, and checks that the pending
+   file's sha512 equals the manifest.
+5. "Restart to update" (`installUpdate()`, the same call as the button). Windows: the exe in the
+   same directory becomes `to_version`, the installer relaunches the app, there's still one
+   uninstall entry and the app quits cleanly. Linux: the AppImage file is replaced in place (same
+   path, executable, sha512 = manifest, no second AppImage left), the app relaunches from a new FUSE
+   mount, the old mount is released, and the app runs its launch check and quits cleanly.
+6. Starts the new version by hand and checks the version, the seeded data, What's New, then
+   `Already up to date (latest: X.Y.Z)` in `main.log`, then the kill switch.
+
+Evidence per job (artifact `evidence-*`, 30 days): `summary.md` (also the job summary), app and
+updater logs, `seed.json`, assertion output, What's New screenshots, and on Windows the
+Application Error/WER events.
+
+On Ubuntu 24.04 the job first probes a plain launch under the default AppArmor restriction on
+unprivileged user namespaces (`kernel.apparmor_restrict_unprivileged_userns=1`) and records the
+result as INFO. If the app doesn't start, it relaxes the restriction for the rest of the run, as on
+distributions without it. Ubuntu 22.04 has no such restriction.
+
+### After publishing a release (real repository)
+
+Once `vX.Y.Z` is published and Latest, run it against the previous release:
+
+```bash
+gh workflow run release-verify.yml -R tunwinlat/muskeg-hub -f from_tag=v1.0.1 -f to_version=1.0.2
+# Also a multi-version jump once there are older releases, e.g. -f from_tag=v1.0.1 -f to_version=1.0.3.
+gh run watch -R tunwinlat/muskeg-hub "$(gh run list -R tunwinlat/muskeg-hub -w release-verify.yml -L 1 --json databaseId --jq '.[0].databaseId')"
+```
+
+Expected: all four jobs green. Any FAIL row in a job summary is a release problem: follow section 10
+if it affects users.
+
+### Before a release: rehearsal in a throwaway repository
+
+Installed apps update only from the feed baked into them, so a rehearsal needs candidates built
+for a throwaway repository. The app reads the feed anonymously, so the repository must be **public
+while the verification runs**. Make it private again, or delete it, when the round is over. Give
+it the description "TEST ONLY, do not install".
+
+1. Create the repository, then push the candidates. For each version, use a separate worktree of
+   the ref to test:
+   ```bash
+   gh repo create <owner>/<throwaway> --private --description "TEST ONLY, do not install"
+   # previous release, feed retargeted (keeps its existing release note)
+   git worktree add --detach /path/to/cand-old v1.0.1
+   cp -r scripts/release/verify /path/to/cand-old/scripts/release/   # if the old ref lacks it
+   bun /path/to/cand-old/scripts/release/verify/prepare-candidate.ts 1.0.1 <owner>/<throwaway> --ref-label v1.0.1
+   # new candidate(s) from the ref under test (writes X.Y.Z.md from next.md, marked TEST ONLY)
+   git worktree add --detach /path/to/cand-new <ref>
+   bun /path/to/cand-new/scripts/release/verify/prepare-candidate.ts 1.0.2 <owner>/<throwaway> --ref-label "<ref> <sha>"
+   ```
+   Commit each tree and push it to its own branch of the throwaway repository (the oldest one to
+   `main`, together with `release-verify.yml` and `scripts/release/verify/`, so both workflows
+   can be dispatched). `prepare-candidate.ts` refuses `tunwinlat/muskeg-hub`, retargets the
+   feed (`electron-builder.yml`, `EXPECTED_FEED`), bumps the 14 package.json files and `bun.lock`.
+2. Build each candidate with a release dry run (no environment, publishes nothing):
+   `gh workflow run release.yml -R <owner>/<throwaway> --ref <branch>`.
+3. Publish each candidate from its dry-run artifacts, oldest first:
+   ```bash
+   gh run download <run-id> -R <owner>/<throwaway> -n release-assets -n release-notes -D cand-X.Y.Z
+   gh release create vX.Y.Z -R <owner>/<throwaway> --target <branch> --title "Muskeg Hub X.Y.Z" \
+     --notes-file cand-X.Y.Z/release-notes/release-notes.md cand-X.Y.Z/release-assets/*
+   ```
+4. Make the repository public, then run `release-verify.yml` in it for each path. Set Latest
+   first with `gh release edit vX.Y.Z --latest` and check
+   `curl -sI https://github.com/<owner>/<throwaway>/releases/latest`, which can lag by up to about
+   2 minutes. Then make it private again.
+5. To rerun against a new ref (for example an integration branch), add candidates with higher
+   versions (1.0.4, 1.0.5, ...) and repeat steps 2–4. Installed apps never downgrade, and versions
+   are released once.
+
+### Owner's manual check: GUI install on Windows 10 and Windows 11
+
+Once per release cycle, on one Windows 10 (22H2) and one Windows 11 (23H2 or later) desktop, using
+a Windows user account (or VM snapshot) without Muskeg Hub and without `%USERPROFILE%\.craft-agent`:
+
+1. **Download like a user.** In Edge, download `Muskeg-Hub-x64.exe` of the previous release from
+   the Releases page, so the file carries the Mark of the Web, and `SHA256SUMS`. In PowerShell,
+   `Get-FileHash .\Muskeg-Hub-x64.exe` should equal the `SHA256SUMS` line.
+2. **Install by double-click.** Expected: SmartScreen "Windows protected your PC" (unknown
+   publisher, unsigned build). "More info" → "Run anyway". **No UAC prompt** (per-user install).
+   A short progress window, then Muskeg Hub starts by itself. Record a screenshot of the SmartScreen
+   dialog and the Windows version (`winver`).
+3. **Check the install.** `%LOCALAPPDATA%\Programs\muskeg-hub\Muskeg Hub.exe` exists, there's a
+   "Muskeg Hub" Start menu entry, and Settings → Apps → Installed apps lists Muskeg Hub with the
+   previous version, once. Settings → About in the app shows the previous version.
+4. **Create data.** Choose "Setup later" (or connect a provider), create a workspace and a named
+   session (add a session note), change a setting (for example the color theme), open What's New
+   (shows the previous version's note).
+5. **Update.** Once the new release is published and Latest, wait about 10 seconds after launch, or
+   use Settings → About → Check for updates. Expected: the new version downloads, then
+   "Restart to update". Click it. Expected: **no SmartScreen or UAC prompt**, and the app restarts
+   by itself within about a minute.
+6. **Check the result.** Settings → About shows the new version. What's New has the unseen dot and
+   shows the new version's note. The workspace, the session and its note, and the setting are
+   unchanged. Settings → Apps lists one Muskeg Hub entry with the new version. Settings → About →
+   Check for updates says up to date.
+7. **Uninstall** (optional, at the end). Settings → Apps → Muskeg Hub → Uninstall removes
+   `%LOCALAPPDATA%\Programs\muskeg-hub` and `%APPDATA%\Muskeg Hub`. `%USERPROFILE%\.craft-agent`
+   (workspaces and sessions) stays.
+
+Report the Windows edition and build, pass or fail per step, and screenshots of anything unexpected,
+on the release's tracking issue.
