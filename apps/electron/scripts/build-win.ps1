@@ -259,6 +259,22 @@ try {
     Pop-Location
 }
 
+# 6a. Stage the Pi agent server (subprocess for Pi SDK sessions). electron:build bundles it into
+#     packages\pi-agent-server\dist; electron-builder ships it from resources\pi-agent-server
+#     (`files` in electron-builder.yml), where the packaged app looks for it. Keep the file list in
+#     sync with BUNDLE_FILES in packages/pi-agent-server/build.ts.
+$PiSource = "$RootDir\packages\pi-agent-server\dist"
+$PiDest = "$ElectronDir\resources\pi-agent-server"
+foreach ($f in @("index.js", "image-resize-worker.js", "photon_rs_bg.wasm")) {
+    if (-not (Test-Path "$PiSource\$f")) {
+        throw "Pi agent server bundle file $f not found in $PiSource"
+    }
+}
+Write-Host "Staging Pi agent server..."
+if (Test-Path $PiDest) { Remove-Item -Recurse -Force $PiDest }
+New-Item -ItemType Directory -Force -Path $PiDest | Out-Null
+Copy-Item -Recurse -Force "$PiSource\*" $PiDest
+
 # 7. Package with electron-builder
 Write-Host "Packaging app with electron-builder..."
 

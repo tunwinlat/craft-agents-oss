@@ -185,6 +185,20 @@ echo "Building Electron app..."
 cd "$ROOT_DIR"
 bun run electron:build
 
+# 6a. Stage the Pi agent server (subprocess for Pi SDK sessions). electron:build bundles it into
+#     packages/pi-agent-server/dist; electron-builder ships it from resources/pi-agent-server
+#     (`files` in electron-builder.yml), where the packaged app looks for it. Keep the file list in
+#     sync with BUNDLE_FILES in packages/pi-agent-server/build.ts.
+PI_SOURCE="$ROOT_DIR/packages/pi-agent-server/dist"
+PI_DEST="$ELECTRON_DIR/resources/pi-agent-server"
+for f in index.js image-resize-worker.js photon_rs_bg.wasm; do
+    require_path "$PI_SOURCE/$f" "Pi agent server bundle file $f" "bun run electron:build should have built it."
+done
+echo "Staging Pi agent server..."
+rm -rf "$PI_DEST"
+mkdir -p "$PI_DEST"
+cp -R "$PI_SOURCE/." "$PI_DEST/"
+
 # 7. Package with electron-builder
 echo "Packaging app with electron-builder..."
 cd "$ELECTRON_DIR"
