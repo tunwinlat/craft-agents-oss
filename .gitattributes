@@ -1,3 +1,3 @@
 # bun applies these patches byte for byte. Never convert line endings (core.autocrlf on Windows
-# would put CRLF on the added lines; release.yml pins the patched NSIS template by sha256).
+# would put CRLF on the added lines, so the patched file would differ between platforms).
 patches/*.patch -text

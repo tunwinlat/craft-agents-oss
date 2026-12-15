@@ -80,6 +80,8 @@ To build an installer, run `bun run electron:dist:mac`, `electron:dist:win` or `
 
 > **Updates.** The Windows installer and the Linux AppImage check this fork's GitHub Releases shortly after launch and every 6 hours, download a newer version in the background, and ask you to restart. macOS, other Linux packages, unpacked or dev builds, and the Web UI don't update themselves. Set `MUSKEG_DISABLE_UPDATES=1` to turn update checks off. Release process: [docs/releasing.md](docs/releasing.md).
 
+> **Document tools need `uv`.** The built-in document tools (`markitdown`, `pdf-tool`, `docx-tool`, `xlsx-tool`, `pptx-tool`, `img-tool`, `doc-diff`, `ical-tool`) run Python through [uv](https://docs.astral.sh/uv/getting-started/installation/), which the installers don't include. Install `uv` and restart the app; on Linux and macOS, start it from a session that has `uv` on its `PATH`. The first run downloads Python 3.12 and the tools' packages, so it needs network access.
+
 On first launch:
 
 1. Add an AI connection, for example Anthropic (API key or Claude subscription), ChatGPT Codex (native), Google AI Studio or GitHub Copilot.

@@ -6,6 +6,8 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 
 ## Improvements
 
+- **Smaller Windows install** — The Windows app no longer includes the bundled Bun runtime twice, so the installer is about 25 MB smaller and the installed app about 108 MB smaller. The document tools still need `uv` installed; the README explains how. (#74)
+
 ## Bug Fixes
 
 ## Breaking Changes
