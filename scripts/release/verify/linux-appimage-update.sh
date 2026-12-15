@@ -164,7 +164,19 @@ rc=$?; record "6 old process exited" "$(ok $rc)" "pid $old_pid"
 more_checks() { [ "$(log_count "$UPD_LOG" 'Checking for updates on launch')" -gt "$launch_checks" ]; }
 wait_until 90 more_checks
 rc=$?; record "6 relaunched app ran its launch check" "$(ok $rc)" "new 'Checking for updates on launch' in auto-update.log"
-record "6 old mount released" "$(grep -qF " $old_mnt " /proc/mounts && echo 0 || echo 1)" "$old_mnt"
+# The AppImage runtime unmounts when every process using the mount is gone; list any that linger.
+mount_holders() {  # processes whose exe or cwd is in mount $1
+  local d p
+  for d in /proc/[0-9]*; do
+    p=${d#/proc/}
+    case "$(readlink "$d/exe" 2>/dev/null)|$(readlink "$d/cwd" 2>/dev/null)" in
+      *"$1"*) printf '%s(%s) ' "$p" "$(tr '\0' ' ' < "$d/cmdline" 2>/dev/null | cut -c1-80)" ;;
+    esac
+  done
+}
+unmounted() { ! grep -qF " $old_mnt " /proc/mounts; }
+wait_until 30 unmounted
+rc=$?; record "6 old mount released" "$(ok $rc)" "$old_mnt$(unmounted || printf '; still used by: %s' "$(mount_holders "$old_mnt")")"
 stop_app
 rc=$?; record "6 relaunched app quits cleanly" "$(ok $rc)" "SIGTERM -> exit within 60s; fuse mounts left: $(grep -c '/tmp/.mount_' /proc/mounts || true)"
 
