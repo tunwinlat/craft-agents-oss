@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { getWorkspaceByNameOrId } from '@craft-agent/shared/config'
 import { loadSource, loadWorkspaceSources, getSourceCredentialManager, type LoadedSource } from '@craft-agent/shared/sources'
-import { createPendingFlow, type OAuthFlowWaiter, type PreparedOAuthFlow } from '@craft-agent/shared/auth'
+import { createPendingFlow, type OAuthFlowWaiter, type PendingOAuthFlow, type PreparedOAuthFlow } from '@craft-agent/shared/auth'
 import { pushTyped, type RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
 import { resolveOAuthCallbackUrl } from './oauth-callback-url'
@@ -105,10 +105,36 @@ export async function completeOAuthFlow(opts: {
   return result
 }
 
+/**
+ * Where the provider will send the user back, for a "register this redirect URI" hint:
+ * `redirectUri` is byte-identical to the `redirect_uri` sent to the provider, and
+ * `registerRedirectUri` is true only when the user registers it in their own OAuth app
+ * (not for MCP / OAuth discovery, which register themselves, or built-in clients).
+ */
+export interface OAuthRedirectHint {
+  redirectUri: string
+  registerRedirectUri: boolean
+}
+
 /** What oauth:start answers: a new flow to open in the browser, or the live one to wait on. */
 export type OAuthStartResponse =
-  | { joined: true; flowId: string; expiresInMs: number }
-  | { authUrl: string; state: string; flowId: string; expiresInMs: number }
+  | ({ joined: true; flowId: string; expiresInMs: number } & OAuthRedirectHint)
+  | ({ authUrl: string; state: string; flowId: string; expiresInMs: number } & OAuthRedirectHint)
+
+/** Whether the user registers this flow's redirect URI in an OAuth app of their own. */
+export function userRegistersRedirectUri(flow: Pick<PendingOAuthFlow, 'provider' | 'source'>): boolean {
+  const api = flow.source.config.api
+  switch (flow.provider) {
+    case 'google': return true
+    case 'microsoft': return !!api?.microsoftOAuthClientId
+    case 'generic': return !!api?.oauth
+    default: return false
+  }
+}
+
+function redirectHint(flow: PendingOAuthFlow): OAuthRedirectHint {
+  return { redirectUri: flow.redirectUri, registerRedirectUri: userRegistersRedirectUri(flow) }
+}
 
 /**
  * Start a sign-in for a source, or join the live one: single flight per (workspace, source),
@@ -120,8 +146,10 @@ export function createOAuthFlowStarter(deps: {
   flowStore: IOAuthFlowStore
   prepare: (source: LoadedSource, options: { callbackPort?: number; callbackUrl?: string }) => Promise<PreparedOAuthFlow>
   logger: { info(msg: string): void }
+  /** The Web UI's OAuth callback on its configured public origin; unset when there is none */
+  webCallbackUrl?: string
 }) {
-  const { flowStore, prepare, logger } = deps
+  const { flowStore, prepare, logger, webCallbackUrl } = deps
   // Starts still preparing their flow (MCP discovery is a network round trip), so a second
   // start for the same source waits for that flow instead of racing it with another
   const preparing = new Map<string, Promise<unknown>>()
@@ -141,8 +169,9 @@ export function createOAuthFlowStarter(deps: {
     restart?: boolean
   }): Promise<OAuthStartResponse> {
     const { workspaceId, clientId, source, sourceSlug, sessionId, authRequestId, restart } = request
-    // Refuse a callback URL the server would not send a provider to, before anything else
-    const callbackUrl = resolveOAuthCallbackUrl(request.callbackUrl)
+    // Where the provider sends the code: the desktop loopback, or this server's configured
+    // Web UI callback. Refused before anything else when neither applies.
+    const callbackUrl = resolveOAuthCallbackUrl(request.callbackUrl, webCallbackUrl)
 
     const key = `${workspaceId}\u0000${sourceSlug}`
     if (request.joinLive && !restart) {
@@ -154,7 +183,7 @@ export function createOAuthFlowStarter(deps: {
       if (live) {
         flowStore.join(live.state, { clientId, sessionId, authRequestId })
         logger.info(`[OAuth] Joined live flow for ${sourceSlug} (flow=${live.flowId}, waiters=${live.waiters.length})`)
-        return { joined: true, flowId: live.flowId, expiresInMs: live.expiresAt - Date.now() }
+        return { joined: true, flowId: live.flowId, expiresInMs: live.expiresAt - Date.now(), ...redirectHint(live) }
       }
     }
 
@@ -196,7 +225,7 @@ export function createOAuthFlowStarter(deps: {
     preparing.set(key, preparation)
     try {
       const { flow, authUrl } = await preparation
-      return { authUrl, state: flow.state, flowId: flow.flowId, expiresInMs: flow.expiresAt - Date.now() }
+      return { authUrl, state: flow.state, flowId: flow.flowId, expiresInMs: flow.expiresAt - Date.now(), ...redirectHint(flow) }
     } finally {
       if (preparing.get(key) === preparation) preparing.delete(key)
     }
@@ -211,6 +240,7 @@ export function registerOAuthHandlers(server: RpcServer, deps: HandlerDeps): voi
     flowStore,
     prepare: (source, options) => credManager.prepareOAuth(source, options),
     logger: log,
+    webCallbackUrl: deps.webOAuthCallbackUrl,
   })
 
   // ── oauth:start ──────────────────────────────────────────────

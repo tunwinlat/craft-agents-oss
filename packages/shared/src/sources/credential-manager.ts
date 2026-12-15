@@ -129,6 +129,18 @@ function microsoftScopesMissing(source: LoadedSource): string {
  * });
  * ```
  */
+/** A Web UI callback URL: https, or plain http on a loopback host (local development). */
+function isWebCallbackUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    if (url.username || url.password) return false;
+    if (url.protocol === 'https:') return true;
+    return url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
 export class SourceCredentialManager {
   // Track in-flight refresh promises to prevent concurrent refreshes for the same source
   // This prevents race conditions (especially important for Microsoft which rotates refresh tokens)
@@ -420,27 +432,27 @@ export class SourceCredentialManager {
   ): Promise<PreparedOAuthFlow> {
     const { callbackPort } = options;
     const provider = this.detectProvider(source);
-    // Desktop hands us its local callback server (http://localhost:{port}/callback).
-    // Use it directly as the redirect_uri: Google desktop clients, Microsoft
-    // "Mobile and desktop applications" registrations and MCP dynamic client
-    // registration accept loopback redirects, so no third-party relay sees the
-    // code, state or return target (#66). Slack keeps its own path below.
-    // The literal 127.0.0.1 where the provider takes any loopback URI (Google, MCP and
-    // OAuth discovery, which registers it dynamically); `localhost` where users register
-    // exactly that (Microsoft Entra, static api.oauth configs).
-    const loopbackCallbackUrl = provider !== 'slack' && isLoopbackCallbackUrl(options.callbackUrl)
-      ? (provider === 'microsoft' || source.config.api?.oauth
-        ? loopbackRedirectUri(options.callbackUrl, 'localhost')
-        : loopbackRedirectUri(options.callbackUrl, '127.0.0.1'))
-      : undefined;
-    // MCP servers that only accept loopback redirect URIs can opt out of the
-    // relay (`mcp.oauthRelay: false`); the callback URL is then used directly.
-    const directCallbackUrl = loopbackCallbackUrl
-      ?? (source.config.mcp?.oauthRelay === false ? options.callbackUrl : undefined);
-    const relayReturnTo = directCallbackUrl ? undefined : options.callbackUrl;
-    // WebUI (HTTPS callbackUrl) still goes through the relay: it keeps the
-    // provider-facing redirect_uri stable and unwraps the real server callback
-    // target from the outer state.
+    // The provider-facing redirect_uri. No third-party relay sees the code, state or
+    // return target; every provider below uses PKCE. Slack keeps its relay path until #70.
+    // - Desktop (#66): its loopback callback server. The literal 127.0.0.1 where the
+    //   provider takes any loopback URI (Google, MCP and OAuth discovery, which registers
+    //   it dynamically); `localhost` where users register exactly that (Microsoft Entra,
+    //   static api.oauth configs). The listener holds both families, so either reaches it.
+    // - Web UI (#68): the server's own callback on its configured public origin, chosen
+    //   server-side by oauth:start; used as-is.
+    const relayReturnTo = provider === 'slack' ? options.callbackUrl : undefined;
+    let directCallbackUrl: string | undefined;
+    if (!relayReturnTo && options.callbackUrl !== undefined) {
+      if (isLoopbackCallbackUrl(options.callbackUrl)) {
+        directCallbackUrl = provider === 'microsoft' || source.config.api?.oauth
+          ? loopbackRedirectUri(options.callbackUrl, 'localhost')
+          : loopbackRedirectUri(options.callbackUrl, '127.0.0.1');
+      } else if (isWebCallbackUrl(options.callbackUrl)) {
+        directCallbackUrl = options.callbackUrl;
+      } else {
+        throw new Error('OAuth callback URL must be https:// (or http:// on localhost) or the desktop loopback callback');
+      }
+    }
     const providerCallbackUrl = relayReturnTo
       ? OAUTH_RELAY_CALLBACK_URL
       : directCallbackUrl;
