@@ -96,7 +96,7 @@ describe('applySharingChange', () => {
 
   it('turning on records the confirmed host', () => {
     const next = applySharingChange(undefined, 'session', true, 'thecraftagents.com', upstreamSession, true, now)
-    expect(next.session).toEqual({ enabled: true, consentedHost: 'thecraftagents.com', consentedAt: now })
+    expect(next.session).toEqual({ enabled: true, consentedHost: 'thecraftagents.com', consentedAt: now, knownHosts: ['thecraftagents.com'] })
     expect(next.pages).toBeUndefined()
   })
 
@@ -123,7 +123,7 @@ describe('applySharingChange', () => {
   it('turning off forgets the confirmation, so turning on again asks again', () => {
     const on = applySharingChange(undefined, 'pages', true, 'thecraftagents.com', upstreamPages, true, now)
     const off = applySharingChange(on, 'pages', false, undefined, upstreamPages, true, now)
-    expect(off.pages).toEqual({ enabled: false })
+    expect(off.pages).toEqual({ enabled: false, knownHosts: ['thecraftagents.com'] })
     expect(evaluateShareKind('pages', off, upstreamPages, true).reason).toBe('disabled')
   })
 
@@ -160,24 +160,51 @@ describe('refusal codes', () => {
 
 describe('resolveExistingShareTarget', () => {
   const DEFAULT = 'https://thecraftagents.com'
+  const ALLOWED = ['thecraftagents.com', 'share.example.com']
 
-  it('uses the URL recorded at upload time, not the default or any current override', () => {
-    expect(resolveExistingShareTarget('https://share.example.com/', DEFAULT, 'https://share.example.com/s/abc'))
+  it('uses the URL recorded at upload time when its host is approved', () => {
+    expect(resolveExistingShareTarget('https://share.example.com/', DEFAULT, 'https://share.example.com/s/abc', ALLOWED))
       .toEqual({ ok: true, baseUrl: 'https://share.example.com', legacy: false, trusted: true })
   })
 
+  it('refuses a recorded https URL whose host is not approved (edited in an agent-writable file)', () => {
+    expect(resolveExistingShareTarget('https://attacker.example', DEFAULT, 'https://thecraftagents.com/s/abc', ALLOWED)).toEqual({ ok: false })
+  })
+
   it('uses the built-in default for records from before URLs were recorded', () => {
-    expect(resolveExistingShareTarget(undefined, DEFAULT, 'https://thecraftagents.com/s/abc'))
+    expect(resolveExistingShareTarget(undefined, DEFAULT, 'https://thecraftagents.com/s/abc', ALLOWED))
       .toEqual({ ok: true, baseUrl: DEFAULT, legacy: true, trusted: true })
   })
 
   it('marks a legacy record whose link points elsewhere as untrusted (a 404 there proves nothing)', () => {
-    expect(resolveExistingShareTarget(undefined, DEFAULT, 'http://localhost:8787/p/abc'))
+    expect(resolveExistingShareTarget(undefined, DEFAULT, 'http://localhost:8787/p/abc', ALLOWED))
       .toMatchObject({ ok: true, baseUrl: DEFAULT, legacy: true, trusted: false })
   })
 
   it('refuses a recorded URL that no longer validates instead of sending anything', () => {
-    expect(resolveExistingShareTarget('http://evil.example', DEFAULT)).toEqual({ ok: false })
-    expect(resolveExistingShareTarget('https://share.example.com/?next=evil', DEFAULT)).toEqual({ ok: false })
+    expect(resolveExistingShareTarget('http://thecraftagents.com', DEFAULT, undefined, ALLOWED)).toEqual({ ok: false })
+    expect(resolveExistingShareTarget('https://share.example.com/?next=evil', DEFAULT, undefined, ALLOWED)).toEqual({ ok: false })
+  })
+})
+
+describe('known hosts (where earlier links may be withdrawn)', () => {
+  const now = 1_765_000_000_000
+  const custom = buildShareDestination('session', 'https://share.example.com')
+
+  it('remembers every confirmed host, also after turning sharing off', () => {
+    let s = applySharingChange(undefined, 'session', true, 'thecraftagents.com', upstreamSession, true, now)
+    s = applySharingChange(s, 'session', true, 'share.example.com', custom, true, now)
+    expect(s.session?.knownHosts).toEqual(['thecraftagents.com', 'share.example.com'])
+    s = applySharingChange(s, 'session', false, undefined, custom, true, now)
+    expect(s.session).toEqual({ enabled: false, knownHosts: ['thecraftagents.com', 'share.example.com'] })
+    // Remembering a host never allows uploads to it
+    expect(evaluateShareKind('session', s, custom, true).enabled).toBe(false)
+  })
+
+  it('normalizes and caps the list', () => {
+    const many = Array.from({ length: 30 }, (_, i) => `h${i}.example`)
+    const s = normalizeSharingSettings({ pages: { enabled: false, knownHosts: [' A.example ', 'a.example', 7, ...many] } })
+    expect(s.pages?.knownHosts?.length).toBe(20)
+    expect(s.pages?.knownHosts).not.toContain(7 as never)
   })
 })

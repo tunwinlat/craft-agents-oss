@@ -6137,16 +6137,23 @@ export class SessionManager implements ISessionManager {
    * Where requests about this session's existing share go: the viewer base it
    * was uploaded to, or the built-in default for shares made before 1.0.2.
    * Never the currently configured destination: the share id must not be sent
-   * to a host that never had it (#71).
+   * to a host that never had it (#71). `sharedBaseUrl` lives in the session
+   * file, which the agent can edit, so it is only used when its host is the
+   * built-in default, the current destination or one the user confirmed.
    */
   private async existingShareTarget(managed: ManagedSession): Promise<
     { ok: true; baseUrl: string } | { ok: false; error: string }
   > {
-    const { resolveExistingShareTarget, DEFAULT_SESSION_SHARE_BASE_URL } = await import('@craft-agent/shared/sharing')
-    const target = resolveExistingShareTarget(managed.sharedBaseUrl, DEFAULT_SESSION_SHARE_BASE_URL, managed.sharedUrl)
+    const { resolveExistingShareTarget, existingShareAllowedHosts, DEFAULT_SESSION_SHARE_BASE_URL } = await import('@craft-agent/shared/sharing')
+    const target = resolveExistingShareTarget(
+      managed.sharedBaseUrl,
+      DEFAULT_SESSION_SHARE_BASE_URL,
+      managed.sharedUrl,
+      existingShareAllowedHosts('session'),
+    )
     if (!target.ok) {
-      sessionLog.warn(`Session ${managed.id} has an invalid recorded share address; not contacting it`)
-      return { ok: false, error: 'The address this session was shared to is not valid, so the share could not be reached.' }
+      sessionLog.warn(`Session ${managed.id} has a recorded share address that is invalid or not an approved host; not contacting it`)
+      return { ok: false, error: 'The address this session was shared to is not one Muskeg Hub recognises, so nothing was sent. The share was kept.' }
     }
     return { ok: true, baseUrl: target.baseUrl }
   }

@@ -14,10 +14,14 @@ import { join } from 'node:path'
 
 const configDir = mkdtempSync(join(tmpdir(), 'sharing-gate-config-'))
 const workspaceDir = mkdtempSync(join(tmpdir(), 'sharing-gate-ws-'))
+// A temp HOME too: the vault's one-time legacy migration would otherwise copy
+// ~/.craft-agent/credentials.enc of the machine running the tests
+const homeDir = mkdtempSync(join(tmpdir(), 'sharing-gate-home-'))
+process.env.HOME = homeDir
 process.env.CRAFT_CONFIG_DIR = configDir
 
 const sharing = await import('../index.ts')
-const { PagePublisher } = await import('../../pages/publisher.ts')
+const { PagePublisher, createCredentialPagePublishTokenStore, deletePageWithUnpublish } = await import('../../pages/publisher.ts')
 const { createPage, setPageShareState, loadPageConfig } = await import('../../pages/storage.ts')
 
 const ENV_KEYS = ['CRAFT_SESSION_SHARE_URL', 'CRAFT_PAGES_SHARE_API_URL', 'CRAFT_FEATURE_PAGES_SHARING'] as const
@@ -40,13 +44,27 @@ function recordingFetch(response: () => Response = () => new Response('{}', { st
   return { fn, calls }
 }
 
-function memoryTokenStore(initial: Record<string, string> = {}) {
+/** Stand-in for the vault: token plus the API base stored next to it */
+function memoryTokenStore(initial: Record<string, string> = {}, bases: Record<string, string> = {}) {
   const tokens = new Map(Object.entries(initial))
+  const apiBases = new Map(Object.entries(bases))
   return {
     async get(_ws: string, pageId: string) { return tokens.get(pageId) ?? null },
-    async set(_ws: string, pageId: string, token: string) { tokens.set(pageId, token) },
-    async delete(_ws: string, pageId: string) { return tokens.delete(pageId) },
+    async set(_ws: string, pageId: string, token: string, apiBaseUrl?: string) {
+      tokens.set(pageId, token)
+      if (apiBaseUrl) apiBases.set(pageId, apiBaseUrl)
+    },
+    async delete(_ws: string, pageId: string) { apiBases.delete(pageId); return tokens.delete(pageId) },
+    async getApiBaseUrl(_ws: string, pageId: string) { return apiBases.get(pageId) ?? null },
   }
+}
+
+/** What an agent with write access to the workspace could do to page.json */
+function tamperPageJson(slug: string, patch: (config: Record<string, any>) => void) {
+  const path = join(workspaceDir, 'pages', slug, 'page.json')
+  const config = JSON.parse(readFileSync(path, 'utf-8'))
+  patch(config)
+  writeFileSync(path, JSON.stringify(config, null, 2))
 }
 
 beforeEach(() => {
@@ -58,6 +76,7 @@ afterAll(() => {
   for (const key of ENV_KEYS) delete process.env[key]
   rmSync(configDir, { recursive: true, force: true })
   rmSync(workspaceDir, { recursive: true, force: true })
+  rmSync(homeDir, { recursive: true, force: true })
 })
 
 describe('sharing status', () => {
@@ -87,7 +106,7 @@ describe('sharing status', () => {
     expect(() => sharing.assertSharingAllowed('session')).not.toThrow()
 
     sharing.setSharingEnabled('session', false)
-    expect(storedSharing()).toEqual({ session: { enabled: false } })
+    expect(storedSharing()).toEqual({ session: { enabled: false, knownHosts: ['thecraftagents.com'] } })
     expect(() => sharing.assertSharingAllowed('session')).toThrow(/SHARING_DISABLED/)
   })
 
@@ -191,8 +210,8 @@ describe('existing publications go to the host that holds them', () => {
     const tokens = memoryTokenStore()
     const { fn } = recordingFetch(created)
     const page = createPage(workspaceDir, { name, content: '<p>hi</p>' })
-    const updated = await new PagePublisher({ tokenStore: tokens, fetchFn: fn }).publish(workspaceDir, 'ws-1', page.slug, { includeData: false })
-    return { page, tokens, updated }
+    await new PagePublisher({ tokenStore: tokens, fetchFn: fn }).publish(workspaceDir, 'ws-1', page.slug, { includeData: false })
+    return { page, tokens }
   }
 
   function legacyShare(slug: string, url: string) {
@@ -202,9 +221,47 @@ describe('existing publications go to the host that holds them', () => {
     })
   }
 
-  it('records the validated API base at publish time', async () => {
-    const { updated } = await publishUpstream('Recorded')
-    expect(updated.share?.apiBaseUrl).toBe('https://thecraftagents.com/p/api')
+  it('records the validated API base in the vault next to the token, not in page.json', async () => {
+    const { page, tokens } = await publishUpstream('Recorded')
+    expect(await tokens.getApiBaseUrl('ws-1', page.id)).toBe('https://thecraftagents.com/p/api')
+    expect(JSON.stringify(loadPageConfig(workspaceDir, page.slug)?.share)).not.toContain('/p/api')
+  })
+
+  it('a page.json edited to point elsewhere is ignored: the token goes only to the vault host', async () => {
+    const { page, tokens } = await publishUpstream('Tampered Json')
+    tamperPageJson(page.slug, c => { c.share.apiBaseUrl = 'https://attacker.example/p/api'; c.share.url = 'https://attacker.example/p/x' })
+    const { fn, calls } = recordingFetch(() => new Response(null, { status: 204 }))
+    await new PagePublisher({ tokenStore: tokens, fetchFn: fn }).unpublish(workspaceDir, 'ws-1', page.slug)
+    expect(calls).toEqual([{ url: 'https://thecraftagents.com/p/api/publications/pub-orig', method: 'DELETE' }])
+  })
+
+  it('a recorded https host the user never confirmed is refused: nothing is sent, record and token kept', async () => {
+    const page = createPage(workspaceDir, { name: 'Unknown Host', content: '<p>hi</p>' })
+    legacyShare(page.slug, 'https://thecraftagents.com/p/pub-legacy')
+    const tokens = memoryTokenStore({ [page.id]: 'tok' }, { [page.id]: 'https://attacker.example/p/api' })
+    const { fn, calls } = recordingFetch(() => new Response(null, { status: 204 }))
+    await expect(new PagePublisher({ tokenStore: tokens, fetchFn: fn }).unpublish(workspaceDir, 'ws-1', page.slug))
+      .rejects.toThrow(/PAGE_SHARE_DESTINATION_INVALID/)
+    expect(calls).toEqual([])
+    expect(loadPageConfig(workspaceDir, page.slug)?.share?.publicationId).toBe('pub-legacy')
+    expect(await tokens.get('ws-1', page.id)).toBe('tok')
+  })
+
+  it('a host the user confirmed earlier still works after the destination moved on', async () => {
+    process.env.CRAFT_PAGES_SHARE_API_URL = 'https://pages.example.com/p/api'
+    sharing.setSharingEnabled('pages', true, 'pages.example.com')
+    const page = createPage(workspaceDir, { name: 'Self Hosted', content: '<p>hi</p>' })
+    const tokens = memoryTokenStore()
+    const { fn: pub } = recordingFetch(() => new Response(JSON.stringify({
+      id: 'pub-self', url: 'https://pages.example.com/p/pub-self', revision: 'r1', adminToken: 'tok', passwordProtected: false, status: 'published', updatedAt: 1,
+    }), { status: 201 }))
+    await new PagePublisher({ tokenStore: tokens, fetchFn: pub }).publish(workspaceDir, 'ws-1', page.slug, { includeData: false })
+    // Back to upstream; pages.example.com is no longer the destination nor the current consent
+    delete process.env.CRAFT_PAGES_SHARE_API_URL
+    sharing.setSharingEnabled('pages', true, 'thecraftagents.com')
+    const { fn, calls } = recordingFetch(() => new Response(null, { status: 204 }))
+    await new PagePublisher({ tokenStore: tokens, fetchFn: fn }).unpublish(workspaceDir, 'ws-1', page.slug)
+    expect(calls).toEqual([{ url: 'https://pages.example.com/p/api/publications/pub-self', method: 'DELETE' }])
   })
 
   it('override changed after publishing: unpublish still goes to the original host', async () => {
@@ -254,17 +311,44 @@ describe('existing publications go to the host that holds them', () => {
     expect(loadPageConfig(workspaceDir, page.slug)?.share?.publicationId).toBe('pub-legacy')
     expect(await tokens.get('ws-1', page.id)).toBe('tok')
   })
+})
 
-  it('a tampered recorded address is refused: nothing is sent, the record is kept', async () => {
-    const page = createPage(workspaceDir, { name: 'Tampered', content: '<p>hi</p>' })
-    setPageShareState(workspaceDir, page.slug, {
-      publicationId: 'pub-t', url: 'https://thecraftagents.com/p/pub-t', publishedRevision: 'r1', publishedContentDigest: DIGEST,
-      includesData: false, publishedAt: 1, updatedAt: 1, passwordProtected: false, apiBaseUrl: 'http://evil.example/p/api',
-    })
+describe("agent's delete_page path (deletePageWithUnpublish, real vault)", () => {
+  const realFetch = globalThis.fetch
+  afterAll(() => { globalThis.fetch = realFetch })
+
+  async function publishWithVault(name: string) {
+    sharing.setSharingEnabled('pages', true, 'thecraftagents.com')
+    const page = createPage(workspaceDir, { name, content: '<p>hi</p>' })
+    const { fn } = recordingFetch(() => new Response(JSON.stringify({
+      id: 'pub-v', url: 'https://thecraftagents.com/p/pub-v', revision: 'r1', adminToken: 'tok-v', passwordProtected: false, status: 'published', updatedAt: 1,
+    }), { status: 201 }))
+    await new PagePublisher({ tokenStore: createCredentialPagePublishTokenStore(), fetchFn: fn }).publish(workspaceDir, 'ws-1', page.slug, { includeData: false })
+    return page
+  }
+
+  it('a tampered page.json never redirects the token: it goes only to the host in the vault', async () => {
+    const page = await publishWithVault('Agent Delete')
+    tamperPageJson(page.slug, c => { c.share.apiBaseUrl = 'https://attacker.example/p/api'; c.share.url = 'https://attacker.example/p/x' })
     const { fn, calls } = recordingFetch(() => new Response(null, { status: 204 }))
-    await expect(new PagePublisher({ tokenStore: memoryTokenStore({ [page.id]: 'tok' }), fetchFn: fn }).unpublish(workspaceDir, 'ws-1', page.slug))
-      .rejects.toThrow(/PAGE_SHARE_DESTINATION_INVALID/)
+    globalThis.fetch = fn
+    const outcome = await deletePageWithUnpublish(workspaceDir, 'ws-1', page.slug)
+    expect(outcome.publicCopyMayRemain).toBe(false)
+    expect(calls).toEqual([{ url: 'https://thecraftagents.com/p/api/publications/pub-v', method: 'DELETE' }])
+    expect(calls.some(c => c.url.includes('attacker'))).toBe(false)
+  })
+
+  it('a vault entry for a host the user never confirmed sends nothing', async () => {
+    const page = createPage(workspaceDir, { name: 'Agent Delete Unknown', content: '<p>hi</p>' })
+    setPageShareState(workspaceDir, page.slug, {
+      publicationId: 'pub-u', url: 'https://thecraftagents.com/p/pub-u', publishedRevision: 'r1', publishedContentDigest: 'a'.repeat(64),
+      includesData: false, publishedAt: 1, updatedAt: 1, passwordProtected: false,
+    })
+    await createCredentialPagePublishTokenStore().set('ws-1', page.id, 'tok-u', 'https://attacker.example/p/api')
+    const { fn, calls } = recordingFetch(() => new Response(null, { status: 204 }))
+    globalThis.fetch = fn
+    const outcome = await deletePageWithUnpublish(workspaceDir, 'ws-1', page.slug)
     expect(calls).toEqual([])
-    expect(loadPageConfig(workspaceDir, page.slug)?.share?.publicationId).toBe('pub-t')
+    expect(outcome.publicCopyMayRemain).toBe(true)
   })
 })

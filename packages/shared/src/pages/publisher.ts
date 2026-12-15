@@ -33,6 +33,7 @@ import type { PageConfig, PageShareInfo } from '@craft-agent/core';
 import {
   assertSharingAllowed,
   DEFAULT_PAGES_SHARE_API_BASE_URL,
+  existingShareAllowedHosts,
   normalizeShareBaseUrl,
   resolveExistingShareTarget,
   resolvePagesShareBaseUrl,
@@ -57,8 +58,15 @@ export function resolvePagesShareApiBaseUrl(): string {
 /** Minimal vault seam so tests can run without the real CredentialManager */
 export interface PagePublishTokenStore {
   get(workspaceId: string, pageId: string): Promise<string | null>;
-  set(workspaceId: string, pageId: string, token: string): Promise<void>;
+  /** `apiBaseUrl`: the publication API base the token belongs to, kept next to it */
+  set(workspaceId: string, pageId: string, token: string, apiBaseUrl?: string): Promise<void>;
   delete(workspaceId: string, pageId: string): Promise<boolean>;
+  /**
+   * API base stored next to the token (null for tokens stored before 1.0.2,
+   * or a store that doesn't record it). The vault is the source of truth:
+   * page.json is in the workspace, where the agent can edit it (#71).
+   */
+  getApiBaseUrl?(workspaceId: string, pageId: string): Promise<string | null>;
 }
 
 /**
@@ -74,9 +82,14 @@ export function createCredentialPagePublishTokenStore(): PagePublishTokenStore {
       const stored = await getCredentialManager().get(credentialId(workspaceId, pageId));
       return stored?.value ?? null;
     },
-    async set(workspaceId, pageId, token) {
+    async set(workspaceId, pageId, token, apiBaseUrl) {
       const { getCredentialManager } = await import('../credentials/index.ts');
-      await getCredentialManager().set(credentialId(workspaceId, pageId), { value: token });
+      await getCredentialManager().set(credentialId(workspaceId, pageId), apiBaseUrl ? { value: token, apiBaseUrl } : { value: token });
+    },
+    async getApiBaseUrl(workspaceId, pageId) {
+      const { getCredentialManager } = await import('../credentials/index.ts');
+      const stored = await getCredentialManager().get(credentialId(workspaceId, pageId));
+      return stored?.apiBaseUrl ?? null;
     },
     async delete(workspaceId, pageId) {
       const { getCredentialManager } = await import('../credentials/index.ts');
@@ -97,6 +110,8 @@ export interface PagePublisherOptions {
    * Settings opt-in (`assertSharingAllowed('pages', apiBaseUrl)`).
    */
   sharingGate?: (apiBaseUrl: string) => void;
+  /** Hosts requests about existing publications may go to (default: `existingShareAllowedHosts('pages')`) */
+  allowedHosts?: () => readonly string[];
 }
 
 export interface PublishPageOptions {
@@ -135,6 +150,7 @@ export class PagePublisher {
   private readonly apiBaseUrl: string;
   private readonly log: (message: string) => void;
   private readonly sharingGate: (apiBaseUrl: string) => void;
+  private readonly allowedHosts: () => readonly string[];
 
   constructor(options: PagePublisherOptions) {
     this.tokenStore = options.tokenStore;
@@ -142,6 +158,7 @@ export class PagePublisher {
     this.apiBaseUrl = (options.apiBaseUrl ?? resolvePagesShareApiBaseUrl()).replace(/\/+$/, '');
     this.log = options.log ?? (() => {});
     this.sharingGate = options.sharingGate ?? ((apiBaseUrl) => assertSharingAllowed('pages', apiBaseUrl));
+    this.allowedHosts = options.allowedHosts ?? (() => existingShareAllowedHosts('pages'));
   }
 
   /**
@@ -171,7 +188,7 @@ export class PagePublisher {
           'The key for managing this page\'s public copy is missing from secure storage. Unpublish the page, then publish it again.',
         );
       }
-      const target = this.existingTarget(existingShare, { forUpload: true });
+      const target = await this.existingTarget(workspaceId, config.id, existingShare, { forUpload: true });
       return this.uploadRevision(workspaceRootPath, pageSlug, config, existingShare, token, bundle, target.baseUrl);
     }
 
@@ -192,8 +209,11 @@ export class PagePublisher {
 
     // Vault write MUST succeed before we acknowledge the publication locally;
     // otherwise delete the remote copy so it never becomes unmanageable.
+    // The API base goes into the vault next to the token: later requests
+    // carrying the token are sent only there (#71)
+    const recordedBase = normalizeShareBaseUrl(this.apiBaseUrl) ?? this.apiBaseUrl;
     try {
-      await this.tokenStore.set(workspaceId, config.id, dto.adminToken);
+      await this.tokenStore.set(workspaceId, config.id, dto.adminToken, recordedBase);
     } catch (err) {
       this.log(`Vault write failed after publication create; rolling back remote ${dto.id}`);
       try {
@@ -211,8 +231,6 @@ export class PagePublisher {
 
     const now = Date.now();
     const share: PageShareInfo = {
-      // Where later republish/password/unpublish requests go (#71)
-      apiBaseUrl: normalizeShareBaseUrl(this.apiBaseUrl) ?? this.apiBaseUrl,
       publicationId: dto.id,
       url: dto.url,
       publishedRevision: dto.revision,
@@ -238,7 +256,7 @@ export class PagePublisher {
 
     const config = this.requirePage(workspaceRootPath, pageSlug);
     const share = this.requireShare(config);
-    const target = this.existingTarget(share, { forUpload: true });
+    const target = await this.existingTarget(workspaceId, config.id, share, { forUpload: true });
     const token = await this.requireToken(workspaceId, config.id);
 
     const form = new FormData();
@@ -274,9 +292,6 @@ export class PagePublisher {
   ): Promise<UnpublishResult> {
     const config = this.requirePage(workspaceRootPath, pageSlug);
     const share = this.requireShare(config);
-    // The host that holds the publication; throws (record kept) when the
-    // recorded address is no longer valid
-    const target = this.existingTarget(share, { forUpload: false });
 
     const token = await this.tokenStore.get(workspaceId, config.id);
     if (!token) {
@@ -285,6 +300,9 @@ export class PagePublisher {
       this.log(`Unpublished ${pageSlug} locally only — admin token missing from vault`);
       return { config: updated, warning: 'remote-copy-may-remain' };
     }
+    // The host that holds the publication (from the vault); throws, keeping
+    // the record and token, when it is invalid or not an approved host
+    const target = await this.existingTarget(workspaceId, config.id, share, { forUpload: false });
 
     const response = await this.request(
       'DELETE',
@@ -376,15 +394,24 @@ export class PagePublisher {
    * Where requests about an existing publication go: the API base recorded at
    * publish time, or the built-in default for pages published before 1.0.2.
    * Never the currently configured destination, so the management token is
-   * not sent to a host that never had the page (#71). Uploads (republish,
-   * password) additionally require that host to still be the destination.
+   * not sent to a host that never had the page (#71). The base comes from the
+   * vault entry next to the token, and must be an approved host (built-in
+   * default, current destination, or one the user confirmed). Uploads
+   * (republish, password) additionally require it to still be the destination.
    */
-  private existingTarget(share: PageShareInfo, { forUpload }: { forUpload: boolean }) {
-    const target = resolveExistingShareTarget(share.apiBaseUrl, DEFAULT_PAGES_SHARE_API_BASE_URL, share.url);
+  private async existingTarget(
+    workspaceId: string,
+    pageId: string,
+    share: PageShareInfo,
+    { forUpload }: { forUpload: boolean },
+  ) {
+    // Only the vault copy counts; page.json is agent-editable
+    const recorded = (await this.tokenStore.getApiBaseUrl?.(workspaceId, pageId)) ?? undefined;
+    const target = resolveExistingShareTarget(recorded, DEFAULT_PAGES_SHARE_API_BASE_URL, share.url, this.allowedHosts());
     if (!target.ok) {
       throw new PageShareError(
         'PAGE_SHARE_DESTINATION_INVALID',
-        'The address this page was published to is not valid, so the public copy could not be reached. The local record was kept.',
+        'The address this page was published to is not one Muskeg Hub recognises, so nothing was sent. The local record was kept.',
       );
     }
     const current = normalizeShareBaseUrl(this.apiBaseUrl);

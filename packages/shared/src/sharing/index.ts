@@ -23,6 +23,7 @@ import {
   buildShareDestination,
   evaluateShareKind,
   normalizeSharingSettings,
+  shareHostOf,
   sharingRefusalCode,
   sharingRefusalMessage,
   type ShareDestination,
@@ -66,6 +67,22 @@ export function getShareDestination(kind: ShareKind, env: Env = processEnv()): S
 /** Pages can also be switched off by the operator (CRAFT_FEATURE_PAGES_SHARING=0) */
 function isKindAvailable(kind: ShareKind): boolean {
   return kind === 'pages' ? isPagesSharingEnabled() : true;
+}
+
+/**
+ * Hosts that requests about an existing share (revoke, unpublish, update) may
+ * go to: the built-in default, the current destination, and every host the
+ * user confirmed for this kind (from config.json, which the agent can't edit).
+ */
+export function existingShareAllowedHosts(kind: ShareKind): string[] {
+  const entry = loadSharingSettings()[kind];
+  const hosts = [
+    shareHostOf(kind === 'session' ? DEFAULT_SESSION_SHARE_BASE_URL : DEFAULT_PAGES_SHARE_API_BASE_URL),
+    getShareDestination(kind).host,
+    entry?.consentedHost ?? null,
+    ...(entry?.knownHosts ?? []),
+  ];
+  return [...new Set(hosts.filter((h): h is string => !!h))];
 }
 
 export function loadSharingSettings(): StoredSharingSettings {

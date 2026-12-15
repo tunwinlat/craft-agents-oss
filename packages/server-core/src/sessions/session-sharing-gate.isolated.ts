@@ -167,6 +167,49 @@ describe('existing session shares go to the host that holds them', () => {
     expect(managed?.sharedId).toBe('gone')
   })
 
+  it('sharedBaseUrl edited to an https host the user never confirmed: revoke sends nothing, record kept', async () => {
+    seedSession('s-attacker', { sharedId: 'a1', sharedUrl: 'https://thecraftagents.com/s/a1', sharedBaseUrl: 'https://attacker.example' })
+    const result = await sm.revokeShare('s-attacker')
+    expect(result.success).toBe(false)
+    expect(calls).toEqual([])
+    const managed = (sm as unknown as { sessions: Map<string, { sharedId?: string }> }).sessions.get('s-attacker')
+    expect(managed?.sharedId).toBe('a1')
+  })
+
+  it('sharedBaseUrl edited to a non-confirmed host: deleting the session sends nothing to it', async () => {
+    seedSession('s-attacker-del', { sharedId: 'a2', sharedUrl: 'https://thecraftagents.com/s/a2', sharedBaseUrl: 'https://attacker.example' })
+    await sm.deleteSession('s-attacker-del')
+    expect(calls).toEqual([])
+  })
+
+  it('a host the user confirmed earlier still works after the destination moved on', async () => {
+    process.env.CRAFT_SESSION_SHARE_URL = 'https://share.example.com'
+    setSharingEnabled('session', true, 'share.example.com')
+    nextResponse = () => new Response(JSON.stringify({ id: 'self1', url: 'https://share.example.com/s/self1' }), { status: 200 })
+    seedSession('s-self')
+    expect((await sm.shareToViewer('s-self')).success).toBe(true)
+    delete process.env.CRAFT_SESSION_SHARE_URL
+    setSharingEnabled('session', true, 'thecraftagents.com')
+    calls = []
+    nextResponse = () => new Response('{}', { status: 200 })
+    expect((await sm.revokeShare('s-self')).success).toBe(true)
+    expect(calls).toEqual([{ url: 'https://share.example.com/s/api/self1', method: 'DELETE' }])
+  })
+
+  it('the current destination host works even without a recorded consent', async () => {
+    process.env.CRAFT_SESSION_SHARE_URL = 'https://share.example.com'
+    seedSession('s-current', { sharedId: 'c1', sharedUrl: 'https://share.example.com/s/c1', sharedBaseUrl: 'https://share.example.com' })
+    expect((await sm.revokeShare('s-current')).success).toBe(true)
+    expect(calls).toEqual([{ url: 'https://share.example.com/s/api/c1', method: 'DELETE' }])
+  })
+
+  it('deleting a session revokes its share at the recorded host', async () => {
+    await shareUpstream('s-del')
+    process.env.CRAFT_SESSION_SHARE_URL = 'https://share.example.com'
+    await sm.deleteSession('s-del')
+    expect(calls).toEqual([{ url: 'https://thecraftagents.com/s/api/orig', method: 'DELETE' }])
+  })
+
   it('a tampered recorded address is refused: nothing is sent, the record is kept', async () => {
     seedSession('s-tampered', { sharedId: 't1', sharedUrl: 'https://thecraftagents.com/s/t1', sharedBaseUrl: 'http://evil.example' })
     const result = await sm.revokeShare('s-tampered')
