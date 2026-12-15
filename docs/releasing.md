@@ -129,7 +129,10 @@ patched line, lacks the over-reading line and matches the reviewed patched file 
 is the only enforcement: bun 1.3.10 records no patch hash in `bun.lock`, so `bun install
 --frozen-lockfile` still succeeds (exit 0) with an edited patch file or without the
 `patchedDependencies` entry, and then simply doesn't apply it. Changing the patch means updating
-`MULTIUSER_NSH_SHA256` in `release.yml` in the same change. **Drop the patch, its
+`MULTIUSER_NSH_SHA256` in `release.yml` in the same change. `.gitattributes` marks
+`patches/*.patch` as `-text`: with `core.autocrlf` (the Windows default) git would otherwise check
+the patch out with CRLF and bun would write CRLF on the added lines, so the Windows template would
+differ from the reviewed one. **Drop the patch, its
 `patchedDependencies` entry and the build step when electron-builder is upgraded to 26.12.0 or
 later** (the patch is keyed to `app-builder-lib@26.4.0`, so after an upgrade it no longer applies and
 the step fails until it is removed).
