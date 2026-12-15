@@ -206,9 +206,22 @@ describe('getAutoCheckToggleView (Settings → About → Check for updates autom
     })
   })
 
-  it('env kill switch wins: shown off and disabled even with the preference on', () => {
+  it('env kill switch wins: shown off and disabled even with the preference on, naming the env var', () => {
+    const killed = info({ updatesSupported: false, unsupportedReason: 'disabled', autoCheckEnabled: true, disabledByEnv: 'CRAFT_DISABLE_UPDATES' })
+    expect(getAutoCheckToggleView(killed)).toEqual({
+      visible: true, checked: false, disabled: true, lockedByEnv: true, envName: 'CRAFT_DISABLE_UPDATES',
+    })
+    // An older main process doesn't send the name: fall back to the documented one.
+    const unnamed = info({ updatesSupported: false, unsupportedReason: 'disabled' })
+    expect(getAutoCheckToggleView(unnamed).envName).toBe('MUSKEG_DISABLE_UPDATES')
+  })
+
+  it('env kill switch hides Check Now; the switch being off does not', () => {
     const killed = info({ updatesSupported: false, unsupportedReason: 'disabled', autoCheckEnabled: true })
-    expect(getAutoCheckToggleView(killed)).toEqual({ visible: true, checked: false, disabled: true, lockedByEnv: true })
+    expect(view(getUpdateStatus(killed)).action).toBeNull()
+    expect(view(getUpdateStatus(killed)).messageKey).toBe('settings.about.unsupported.disabled')
+    const off = info({ updatesSupported: true, autoCheckEnabled: false })
+    expect(view(getUpdateStatus(off)).action).toBe('check')
   })
 
   it('is hidden while loading and on builds that never check', () => {
@@ -223,6 +236,6 @@ describe('getAutoCheckToggleView (Settings → About → Check for updates autom
     const messages = en as Record<string, string>
     expect(messages['settings.about.autoCheck']).toBe('Check for updates automatically')
     expect(messages['settings.about.autoCheckDesc']).toBeTruthy()
-    expect(messages['settings.about.autoCheckLockedByEnv']).toContain('{{name}}')
+    expect(messages['settings.about.autoCheckEnvNote']).toBe('Turned off for this install by {{name}}. Remove it to use this switch.')
   })
 })

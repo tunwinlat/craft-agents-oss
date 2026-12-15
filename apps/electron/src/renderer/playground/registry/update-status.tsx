@@ -24,7 +24,7 @@ const STATES: Array<{ label: string; info: UpdateInfo }> = [
   { label: 'Unsupported: dev', info: mockUpdateInfo({ updatesSupported: false, unsupportedReason: 'dev' }) },
   { label: 'Unsupported: not-appimage', info: mockUpdateInfo({ updatesSupported: false, unsupportedReason: 'not-appimage' }) },
   { label: 'Unsupported: platform', info: mockUpdateInfo({ updatesSupported: false, unsupportedReason: 'platform' }) },
-  { label: 'Unsupported: disabled', info: mockUpdateInfo({ updatesSupported: false, unsupportedReason: 'disabled' }) },
+  { label: 'Unsupported: disabled', info: mockUpdateInfo({ updatesSupported: false, unsupportedReason: 'disabled', disabledByEnv: 'MUSKEG_DISABLE_UPDATES' }) },
   { label: 'Unsupported: web', info: mockUpdateInfo({ updatesSupported: false, unsupportedReason: 'web' }) },
 ]
 

@@ -38,9 +38,10 @@
  * ── Automatic checks preference ───────────────────────────────────────────────
  * Settings → About → "Check for updates automatically" (config.json `autoUpdateChecks`, default on).
  * When off, the launch and periodic checks are skipped; the timers keep running and re-read the
- * preference each time they fire, so the change applies without a restart (turning it back on
- * resumes at the next periodic tick). A manual check (Check Now, app menu) always runs. The env
- * kill switch above wins over everything: with it set, nothing checks and the toggle shows off.
+ * preference each time they fire, so the change applies without a restart; turning it back on
+ * also checks right away. A manual check (Check Now, app menu) runs whatever the switch says.
+ * The env kill switch above wins over everything: with it set, electron-updater is never loaded,
+ * nothing checks (Check Now is hidden too) and the switch shows off and disabled.
  *
  * ── Flow ──────────────────────────────────────────────────────────────────────
  * index.ts calls scheduleUpdateChecks(): first check ~10 s after launch, then every 6 h. Manual
@@ -77,7 +78,7 @@ export type UnsupportedReason = NonNullable<UpdateInfo['unsupportedReason']>
 
 export type UpdateSupport =
   | { supported: true; feedPath: string }
-  | { supported: false; reason: UnsupportedReason; detail: string }
+  | { supported: false; reason: UnsupportedReason; detail: string; /** The kill-switch env var that is set (reason 'disabled'). */ envName?: string }
 
 export interface UpdateSupportInput {
   isPackaged: boolean
@@ -107,7 +108,7 @@ function isTruthyEnv(value: string | undefined): boolean {
 export function evaluateUpdateSupport(input: UpdateSupportInput): UpdateSupport {
   const killSwitch = KILL_SWITCH_ENV.find(name => isTruthyEnv(input.env[name]))
   if (killSwitch) {
-    return { supported: false, reason: 'disabled', detail: `${killSwitch} is set` }
+    return { supported: false, reason: 'disabled', detail: `${killSwitch} is set`, envName: killSwitch }
   }
   if (!input.isPackaged) {
     return { supported: false, reason: 'dev', detail: 'app is not packaged' }
@@ -218,14 +219,22 @@ export function shouldRunAutomaticCheck(support: UpdateSupport, autoCheckEnabled
 
 /**
  * Persist the preference and apply it at once: the next launch/periodic tick honours it.
- * An automatic check already in flight is allowed to finish. Returns the updated UpdateInfo
- * (also broadcast to every window).
+ * Turning it off lets an automatic check already in flight finish, and keeps an update that is
+ * already downloaded (it still installs on quit). Turning it back on starts an automatic check
+ * right away (never on an unsupported build, so never with the env kill switch set).
+ * Returns the updated UpdateInfo (also broadcast to every window).
  */
 export function setAutoCheckEnabled(enabled: boolean): UpdateInfo {
+  const wasEnabled = isAutoCheckEnabled()
   setAutoUpdateChecksEnabled(enabled)
   autoCheckPreference = enabled
   autoUpdateLog.info(`Automatic update checks turned ${enabled ? 'on' : 'off'}`)
   broadcastUpdateInfo()
+  if (enabled && !wasEnabled && shouldRunAutomaticCheck(getUpdateSupport(), enabled)) {
+    checkForUpdates({ autoDownload: true, trigger: 'periodic' }).catch(err =>
+      mainLog.error('[auto-update] Check after turning automatic checks on failed:', err),
+    )
+  }
   return getUpdateInfo()
 }
 
@@ -324,6 +333,7 @@ export function getUpdateInfo(): UpdateInfo {
       updatesSupported: false,
       unsupportedReason: support.reason,
       autoCheckEnabled,
+      ...(support.reason === 'disabled' && support.envName ? { disabledByEnv: support.envName } : {}),
     }
   }
   return { ...updateInfo, updatesSupported: true, autoCheckEnabled }

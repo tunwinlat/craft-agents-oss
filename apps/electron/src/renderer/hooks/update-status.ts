@@ -162,7 +162,7 @@ export function isConfirmedUpToDate(info: UpdateInfo): boolean {
     && info.downloadState !== 'error'
 }
 
-/** Env vars that switch in-app updates off (named in the toggle note; never translated). */
+/** Kill-switch name shown when an older main process doesn't say which env var is set. */
 export const UPDATE_KILL_SWITCH_ENV = 'MUSKEG_DISABLE_UPDATES'
 
 /** The "Check for updates automatically" switch in Settings → About. */
@@ -173,6 +173,8 @@ export interface AutoCheckToggleView {
   disabled: boolean
   /** The env kill switch is set: shown off and locked, with a note saying why. */
   lockedByEnv: boolean
+  /** Name of the env var for the note (never translated). Set only when lockedByEnv. */
+  envName?: string
 }
 
 const HIDDEN_TOGGLE: AutoCheckToggleView = { visible: false, checked: false, disabled: true, lockedByEnv: false }
@@ -181,7 +183,7 @@ export function getAutoCheckToggleView(info: UpdateInfo | null, opts: GetUpdateS
   if (!info || opts.isWeb) return HIDDEN_TOGGLE
   // The env var always wins: off and locked, whatever the stored preference says.
   if (info.updatesSupported === false && info.unsupportedReason === 'disabled') {
-    return { visible: true, checked: false, disabled: true, lockedByEnv: true }
+    return { visible: true, checked: false, disabled: true, lockedByEnv: true, envName: info.disabledByEnv || UPDATE_KILL_SWITCH_ENV }
   }
   if (info.updatesSupported === false) return HIDDEN_TOGGLE
   return { visible: true, checked: info.autoCheckEnabled ?? true, disabled: false, lockedByEnv: false }

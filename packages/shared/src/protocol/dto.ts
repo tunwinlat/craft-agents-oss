@@ -904,6 +904,8 @@ export interface UpdateInfo {
    * no check of any kind runs, whatever this says.
    */
   autoCheckEnabled?: boolean
+  /** The kill-switch env var that is set (e.g. MUSKEG_DISABLE_UPDATES), when unsupportedReason is 'disabled'. */
+  disabledByEnv?: string
 }
 
 // ---------------------------------------------------------------------------

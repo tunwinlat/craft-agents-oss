@@ -78,7 +78,7 @@ bun run electron:dev     # development mode with hot reload
 
 To build an installer, run `bun run electron:dist:mac`, `electron:dist:win` or `electron:dist:linux`. The output lands under `apps/electron/`.
 
-> **Updates.** The Windows installer and the Linux AppImage check this fork's GitHub Releases shortly after launch and every 6 hours, download a newer version in the background, and ask you to restart. macOS, other Linux packages, unpacked or dev builds, and the Web UI don't update themselves. To stop the automatic checks, turn off **Settings → App → About → Check for updates automatically**. **Check Now** still works. Set `MUSKEG_DISABLE_UPDATES=1` to turn off all update checks, including Check Now. The variable overrides the setting. Release process: [docs/releasing.md](docs/releasing.md).
+> **Updates.** The Windows installer and the Linux AppImage check this fork's GitHub Releases shortly after launch and every 6 hours, download a newer version in the background, and ask you to restart. macOS, other Linux packages, unpacked or dev builds, and the Web UI don't update themselves. To stop the automatic checks, turn off **Settings → App → About → Check for updates automatically**; **Check Now** still works. Set `MUSKEG_DISABLE_UPDATES=1` to turn off all update checks, including Check Now. The variable overrides the switch. Release process: [docs/releasing.md](docs/releasing.md).
 
 On first launch:
 

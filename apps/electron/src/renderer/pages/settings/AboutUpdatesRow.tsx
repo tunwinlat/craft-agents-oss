@@ -18,7 +18,6 @@ import type { useUpdateChecker } from '@/hooks/useUpdateChecker'
 import {
   getAutoCheckToggleView,
   getUpdateStatusView,
-  UPDATE_KILL_SWITCH_ENV,
   type UpdateStatus,
 } from '@/hooks/update-status'
 
@@ -145,7 +144,8 @@ export function AboutUpdatesRow({ updateChecker }: AboutUpdatesRowProps) {
 /**
  * "Check for updates automatically" (Settings → App → About). On by default. Off skips the
  * launch and periodic checks; Check Now still works. The MUSKEG_DISABLE_UPDATES env var wins:
- * the switch is then shown off and disabled, with a note naming the variable.
+ * the switch is then shown off and disabled with a note naming the variable, and the Updates
+ * row above shows no Check Now (the updater never loads).
  */
 export function AboutAutoCheckToggle({ updateChecker }: AboutUpdatesRowProps) {
   const { t } = useTranslation()
@@ -157,7 +157,7 @@ export function AboutAutoCheckToggle({ updateChecker }: AboutUpdatesRowProps) {
       label={t('settings.about.autoCheck')}
       description={
         view.lockedByEnv
-          ? t('settings.about.autoCheckLockedByEnv', { name: UPDATE_KILL_SWITCH_ENV })
+          ? t('settings.about.autoCheckEnvNote', { name: view.envName })
           : t('settings.about.autoCheckDesc')
       }
       checked={view.checked}
