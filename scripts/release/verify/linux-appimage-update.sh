@@ -164,21 +164,34 @@ rc=$?; record "6 old process exited" "$(ok $rc)" "pid $old_pid"
 more_checks() { [ "$(log_count "$UPD_LOG" 'Checking for updates on launch')" -gt "$launch_checks" ]; }
 wait_until 90 more_checks
 rc=$?; record "6 relaunched app ran its launch check" "$(ok $rc)" "new 'Checking for updates on launch' in auto-update.log"
-# The AppImage runtime unmounts when every process using the mount is gone; list any that linger.
-mount_holders() {  # processes whose exe or cwd is in mount $1
-  local d p
+# The AppImage runtime unmounts when the process it started exits and nothing uses the mount any more.
+mount_holders() {  # processes with exe, cwd, an open fd or a mapping in mount $1, plus AppImage runtimes
+  local d p hit
   for d in /proc/[0-9]*; do
-    p=${d#/proc/}
-    case "$(readlink "$d/exe" 2>/dev/null)|$(readlink "$d/cwd" 2>/dev/null)" in
-      *"$1"*) printf '%s(%s) ' "$p" "$(tr '\0' ' ' < "$d/cmdline" 2>/dev/null | cut -c1-80)" ;;
-    esac
+    p=${d#/proc/}; hit=""
+    case "$(readlink "$d/exe" 2>/dev/null)" in *"$1"*) hit+="exe," ;; esac
+    case "$(readlink "$d/cwd" 2>/dev/null)" in *"$1"*) hit+="cwd," ;; esac
+    ls -l "$d/fd" 2>/dev/null | grep -qF "$1" && hit+="fd,"
+    grep -qF "$1" "$d/maps" 2>/dev/null && hit+="maps,"
+    case "$(readlink "$d/exe" 2>/dev/null)" in *.AppImage*) hit+="appimage-runtime," ;; esac
+    [ -n "$hit" ] && printf '%s[%s](%s) ' "$p" "${hit%,}" "$(tr '\0' ' ' < "$d/cmdline" 2>/dev/null | cut -c1-60)"
   done
 }
 unmounted() { ! grep -qF " $old_mnt " /proc/mounts; }
 wait_until 30 unmounted
-rc=$?; record "6 old mount released" "$(ok $rc)" "$old_mnt$(unmounted || printf '; still used by: %s' "$(mount_holders "$old_mnt")")"
+if unmounted; then
+  row "6 old mount released" PASS "$old_mnt"
+else
+  info "6 old mount still mounted while the new version runs" "$old_mnt; holders: $(mount_holders "$old_mnt")"
+  ps -eo pid,ppid,stat,args > "$EV/ps-after-relaunch.txt"
+fi
 stop_app
-rc=$?; record "6 relaunched app quits cleanly" "$(ok $rc)" "SIGTERM -> exit within 60s; fuse mounts left: $(grep -c '/tmp/.mount_' /proc/mounts || true)"
+rc=$?; record "6 relaunched app quits cleanly" "$(ok $rc)" "SIGTERM -> exit within 60s"
+# Once no app process is left, no AppImage mount may be left either (a stale mount keeps the replaced
+# old AppImage's disk space and its runtime process alive).
+no_mounts() { ! grep -q ' /tmp/\.mount_' /proc/mounts; }
+wait_until 30 no_mounts
+rc=$?; record "6 no stale AppImage mounts after quit" "$(ok $rc)" "$(grep ' /tmp/.mount_' /proc/mounts | cut -d' ' -f2 | tr '\n' ' ')$(no_mounts || printf '; holders: %s' "$(mount_holders /tmp/.mount_)")"
 
 # ---- 7. start the new version by hand: version, data, What's New, up to date
 up_pat="auto-update\] Already up to date \(latest: ${TO_VERSION//./\\.}\)"
