@@ -6,6 +6,7 @@ import {
   type CallbackPayload,
   type CallbackServer,
 } from '../callback-server'
+import { CALLBACK_PAGE_HEADERS } from '../callback-page'
 
 const STATE = 'state-sent-to-provider-0123456789abcdef'
 
@@ -22,13 +23,13 @@ async function settled(promise: Promise<CallbackPayload>, ms = 50): Promise<Call
 }
 
 // node:http rather than fetch: other test files in this directory replace globalThis.fetch
-function hit(path: string): Promise<{ status: number; body: string }> {
+function hit(path: string): Promise<{ status: number; body: string; headers: import('node:http').IncomingHttpHeaders }> {
   return new Promise((resolve, reject) => {
     const req = request(`${server!.url}${path}`, { agent: false }, (res) => {
       let body = ''
       res.setEncoding('utf8')
       res.on('data', (chunk) => { body += chunk })
-      res.on('end', () => resolve({ status: res.statusCode ?? 0, body }))
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, body, headers: res.headers }))
     })
     req.on('error', reject)
     req.end()
@@ -90,6 +91,12 @@ describe('createCallbackServer with requireState', () => {
     expect(forged.body).toContain('Sign-in Response Rejected')
     expect(forged.body).toContain('match the sign-in in progress')
     expect(forged.body).not.toContain('Authorization successful')
+    // The refusal page is served like every callback page: strict CSP, nosniff, no-store, no-referrer
+    expect(forged.headers['content-security-policy']).toBe(CALLBACK_PAGE_HEADERS['Content-Security-Policy'])
+    expect(forged.headers['content-security-policy']).toContain("default-src 'none'")
+    expect(forged.headers['x-content-type-options']).toBe('nosniff')
+    expect(forged.headers['cache-control']).toBe('no-store')
+    expect(forged.headers['referrer-policy']).toBe('no-referrer')
     expect(await settled(server.promise)).toBe('pending')
 
     // The provider's real redirect still completes the sign-in, with the real code
