@@ -319,6 +319,8 @@ const EXPECTED_CHANNELS: string[] = [
   'settings:setSubagentModel',
   'settings:setupLlmConnection',
   'settings:testLlmConnectionSetup',
+  'sharing:getStatus',
+  'sharing:setEnabled',
   'shell:openFile',
   'shell:openInternalDeepLink',
   'shell:openUrl',

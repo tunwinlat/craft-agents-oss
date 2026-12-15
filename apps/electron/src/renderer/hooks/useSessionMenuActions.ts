@@ -32,6 +32,14 @@ import { navigate, routes } from '@/lib/navigate'
 import { isPrivateLockedError } from '@/atoms/private-sessions'
 import { markSessionPrivateLockedAtom } from '@/atoms/sessions'
 import { extractLabelId, toggleLabelInList } from '@craft-agent/shared/labels'
+import {
+  describeSharingRefusal,
+  ensureSharingConsent,
+  getSharingStatusSnapshot,
+  openSharingSettings,
+  refreshSharingStatus,
+  useSharingStatus,
+} from '@/hooks/useSharingStatus'
 import type { SessionMeta } from '@/atoms/sessions'
 
 export interface UseSessionMenuActionsOptions {
@@ -55,8 +63,16 @@ export interface SessionMenuActions {
   copySharedLink: () => Promise<void>
   /** Re-publish the share to bump the snapshot. */
   updateShare: () => Promise<void>
-  /** Revoke the share. */
+  /** Revoke the share. Always offered, even while sharing is off (#71). */
   revokeShare: () => Promise<void>
+  /**
+   * Session sharing is off (#71), so "Update Share" waits for opt-in: show it
+   * disabled with the `sessionMenu.updateShareOff` hint. (Share itself stays
+   * enabled and asks for consent first; open, copy and stop always work.)
+   */
+  updateShareBlocked: boolean
+  /** Session sharing can't be used at all on this server (bad destination URL) */
+  shareUnavailable: boolean
 }
 
 // SOH (U+0001) — non-printable so it can't collide with label IDs (which
@@ -133,9 +149,24 @@ export function useSessionMenuActions({
   // The server refuses to share a private session while Private is locked for this connection
   // (#14): lock it here too, so the locked view / PIN prompt shows, and report the failure
   const markPrivateLocked = useSetAtom(markSessionPrivateLockedAtom)
+  const { status: sharingStatus } = useSharingStatus()
+  const sessionSharing = sharingStatus?.session
+  const updateShareBlocked = !!sessionSharing && (sessionSharing.reason === 'disabled' || sessionSharing.reason === 'unavailable')
+  const shareUnavailable = sessionSharing?.reason === 'unavailable'
+
+  // The server refused the upload (sharing off, or its host changed since the UI
+  // last looked): say so in words, never with the raw code, with a way to Settings
+  const toastShareRefused = React.useCallback((title: string, code?: string) => {
+    void refreshSharingStatus()
+    toast.error(title, {
+      description: describeSharingRefusal(t, code, getSharingStatusSnapshot()?.session.host),
+      action: { label: t('sharing.openSettings'), onClick: openSharingSettings },
+    })
+  }, [t])
+
   const sendShareCommand = React.useCallback(async (type: 'shareToViewer' | 'updateShare') => {
     try {
-      return await window.electronAPI.sessionCommand(sessionId, { type }) as { success: boolean; url?: string; error?: string } | undefined
+      return await window.electronAPI.sessionCommand(sessionId, { type }) as { success: boolean; url?: string; error?: string; code?: string } | undefined
     } catch (error) {
       if (isPrivateLockedError(error)) markPrivateLocked(sessionId)
       return { success: false, error: error instanceof Error ? error.message : String(error) }
@@ -143,7 +174,13 @@ export function useSessionMenuActions({
   }, [sessionId, markPrivateLocked])
 
   const share = React.useCallback(async () => {
+    // Sharing is opt-in (#71): ask first (names the host and what is uploaded)
+    if (!(await ensureSharingConsent('session', 'share'))) return
     const result = await sendShareCommand('shareToViewer')
+    if (result?.code) {
+      toastShareRefused(t('toast.failedToShare'), result.code)
+      return
+    }
     if (result?.success && result.url) {
       await navigator.clipboard.writeText(result.url)
       toast.success(t('toast.linkCopied'), {
@@ -156,7 +193,7 @@ export function useSessionMenuActions({
     } else {
       toast.error(t('toast.failedToShare'), { description: result?.error || t('toast.unknownError') })
     }
-  }, [sendShareCommand, t])
+  }, [sendShareCommand, toastShareRefused, t])
 
   const showInFinder = React.useCallback(() => {
     window.electronAPI.sessionCommand(sessionId, { type: 'showInFinder' })
@@ -197,14 +234,18 @@ export function useSessionMenuActions({
   }, [sharedUrl, t])
 
   const updateShare = React.useCallback(async () => {
+    // Updating uploads again; a changed host asks again first (#71)
+    if (!(await ensureSharingConsent('session', 'share'))) return
     const result = await sendShareCommand('updateShare')
-    if (result && 'success' in result && result.success) {
+    if (result?.code) {
+      toastShareRefused(t('chat.failedToUpdateShare'), result.code)
+    } else if (result && 'success' in result && result.success) {
       toast.success(t('chat.shareUpdated'))
     } else {
       const errorMsg = result && 'error' in result ? result.error : undefined
       toast.error(t('chat.failedToUpdateShare'), { description: errorMsg })
     }
-  }, [sendShareCommand, t])
+  }, [sendShareCommand, toastShareRefused, t])
 
   const revokeShare = React.useCallback(async () => {
     const result = await window.electronAPI.sessionCommand(sessionId, { type: 'revokeShare' })
@@ -228,5 +269,7 @@ export function useSessionMenuActions({
     copySharedLink,
     updateShare,
     revokeShare,
+    updateShareBlocked,
+    shareUnavailable,
   }
 }

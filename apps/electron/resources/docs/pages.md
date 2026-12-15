@@ -225,7 +225,7 @@ CREATE TABLE IF NOT EXISTS timeseries (series TEXT NOT NULL, t INTEGER NOT NULL,
 
 ## Sharing
 
-Users publish pages from the page's **Share** button (feature-flagged): password-protectable public URL, opt-in data snapshot, instant revocation. With a Claude account connected, the desktop app's **Publish as Claude artifact** puts the page on claude.ai (with its current data snapshot, view-only). You don't publish pages yourself — but remember: published copies block all network egress and disable source actions, which is why inline-everything authoring matters. `delete_page` unpublishes first (best effort) and reports `publicCopyMayRemain` if that could not be confirmed.
+Users publish pages from the page's **Share** button: password-protectable public URL, opt-in data snapshot, instant revocation. Publishing is **off until the user turns it on** (the first Publish, or Settings → App → Sharing, asks them to confirm). By default it uploads to thecraftagents.com, a service run by the upstream Craft Agents project, not Muskeg Hub; the dialog names the destination and what is uploaded. With a Claude account connected, the desktop app's **Publish as Claude artifact** puts the page on claude.ai (with its current data snapshot, view-only). You don't publish or share pages or sessions yourself, and you can't turn sharing on: publishing is always the user's action. Remember: published copies block all network egress and disable source actions, which is why inline-everything authoring matters. `delete_page` unpublishes first (best effort) and reports `publicCopyMayRemain` if that could not be confirmed.
 
 ## Starter template
 
@@ -281,5 +281,5 @@ Users publish pages from the page's **Share** button (feature-flagged): password
 
 - **"Make me a dashboard of X that updates every N minutes"** → `create_page` (kind `live`, content + `refresh` spec) → write the refresh script into the workspace → seed initial data with `write_page_data` so it isn't empty before the first tick.
 - **"Track this number over time"** → page with a series chart; append points with `write_page_data` whenever you learn a new value (idempotent by timestamp).
-- **"Turn this report into something I can share"** → `create_page` (kind `static`, fully inline HTML) → tell the user to use the Share button for a password-protected link.
+- **"Turn this report into something I can share"** → `create_page` (kind `static`, fully inline HTML) → tell the user they can use the Share button for a password-protected link (it uploads the page to a third-party service and asks them first).
 - **Iterating on a page** → `update_page` with new `content`; warn the user that existing grants go stale on content changes.

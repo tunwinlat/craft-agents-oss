@@ -5,6 +5,7 @@ import App from './App'
 import { ThemeProvider } from '@/context/ThemeContext'
 import { windowWorkspaceIdAtom } from '@/atoms/sessions'
 import { Toaster } from '@/components/ui/sonner'
+import { SharingConsentHost } from '@/components/sharing/SharingConsentDialog'
 import { setupI18n } from '@craft-agent/shared/i18n'
 import { initReactI18next } from 'react-i18next'
 import { useTranslation } from 'react-i18next'
@@ -46,6 +47,8 @@ function Root() {
     <ThemeProvider activeWorkspaceId={workspaceId}>
       <App />
       <Toaster />
+      {/* Sharing opt-in confirmation (#71), opened by share/publish actions and Settings */}
+      <SharingConsentHost />
     </ThemeProvider>
   )
 }

@@ -21,28 +21,34 @@
  *   - If the vault write fails right after a create, the remote publication
  *     is deleted immediately so no unmanageable public copy is left behind.
  *
- * Feature gating: publish/republish/password check `isPagesSharingEnabled()`;
- * unpublish deliberately does not, so disabling the flag never strands a
+ * Gating: publish/republish/password call `assertSharingAllowed('pages')`
+ * with the API base they are about to use, so they are refused unless the
+ * user turned Pages publishing on in Settings and confirmed that destination
+ * host (and the operator has not set CRAFT_FEATURE_PAGES_SHARING=0).
+ * Unpublish deliberately is not gated, so turning sharing off never strands a
  * published page (design §12).
  */
 
 import type { PageConfig, PageShareInfo } from '@craft-agent/core';
-import { isPagesSharingEnabled } from '../feature-flags.ts';
+import {
+  assertSharingAllowed,
+  DEFAULT_PAGES_SHARE_API_BASE_URL,
+  resolvePagesShareBaseUrl,
+  SharingError,
+} from '../sharing/index.ts';
 import { deletePage, loadPageConfig, setPageShareState } from './storage.ts';
 import { buildPageShareBundle, PageShareError } from './share-bundle.ts';
 
-/** Default publication API base (the agents-router forwards /p/* to the Worker) */
-export const DEFAULT_PAGES_SHARE_API_BASE_URL = 'https://thecraftagents.com/p/api';
+/** Default publication API base (upstream; the agents-router forwards /p/* to the Worker) */
+export { DEFAULT_PAGES_SHARE_API_BASE_URL };
 
 /**
  * Resolve the publication API base URL. `CRAFT_PAGES_SHARE_API_URL` overrides
- * for local Worker development (e.g. http://localhost:8787/p/api).
+ * it (a self-hosted endpoint, or a local Worker such as
+ * http://localhost:8787/p/api).
  */
 export function resolvePagesShareApiBaseUrl(): string {
-  const override =
-    typeof process !== 'undefined' ? process.env?.CRAFT_PAGES_SHARE_API_URL : undefined;
-  const base = override?.trim() || DEFAULT_PAGES_SHARE_API_BASE_URL;
-  return base.replace(/\/+$/, '');
+  return resolvePagesShareBaseUrl();
 }
 
 /** Minimal vault seam so tests can run without the real CredentialManager */
@@ -83,6 +89,11 @@ export interface PagePublisherOptions {
   /** Publication API base, e.g. https://thecraftagents.com/p/api */
   apiBaseUrl?: string;
   log?: (message: string) => void;
+  /**
+   * Throws unless uploads to `apiBaseUrl` are allowed. Defaults to the
+   * Settings opt-in (`assertSharingAllowed('pages', apiBaseUrl)`).
+   */
+  sharingGate?: (apiBaseUrl: string) => void;
 }
 
 export interface PublishPageOptions {
@@ -120,12 +131,14 @@ export class PagePublisher {
   private readonly fetchFn: typeof fetch;
   private readonly apiBaseUrl: string;
   private readonly log: (message: string) => void;
+  private readonly sharingGate: (apiBaseUrl: string) => void;
 
   constructor(options: PagePublisherOptions) {
     this.tokenStore = options.tokenStore;
     this.fetchFn = options.fetchFn ?? fetch;
     this.apiBaseUrl = (options.apiBaseUrl ?? resolvePagesShareApiBaseUrl()).replace(/\/+$/, '');
     this.log = options.log ?? (() => {});
+    this.sharingGate = options.sharingGate ?? ((apiBaseUrl) => assertSharingAllowed('pages', apiBaseUrl));
   }
 
   /**
@@ -328,11 +341,14 @@ export class PagePublisher {
   }
 
   private assertSharingEnabled(): void {
-    if (!isPagesSharingEnabled()) {
-      throw new PageShareError(
-        'PAGE_SHARING_DISABLED',
-        'Pages sharing is disabled (set CRAFT_FEATURE_PAGES_SHARING=1 to enable)',
-      );
+    try {
+      this.sharingGate(this.apiBaseUrl);
+    } catch (error) {
+      // Keep the inner SHARING_* code: the renderer maps it to localized text
+      const message = error instanceof SharingError
+        ? error.message
+        : `SHARING_DISABLED: ${error instanceof Error ? error.message : String(error)}`;
+      throw new PageShareError('PAGE_SHARING_DISABLED', message);
     }
   }
 

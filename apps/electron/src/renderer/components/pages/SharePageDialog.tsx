@@ -2,6 +2,7 @@ import * as React from 'react'
 import { AlertTriangle, Check, Copy, Globe2, Lock, ShieldAlert } from 'lucide-react'
 import { toast } from 'sonner'
 import { useTranslation } from 'react-i18next'
+import type { TFunction } from 'i18next'
 import {
   Dialog,
   DialogContent,
@@ -18,14 +19,23 @@ import { Info_Alert } from '@/components/info'
 import type { LoadedPage, PageActionGrant } from '@craft-agent/shared/pages/types'
 import { isPageGrantUsable } from '@craft-agent/shared/pages/types'
 import { describeGrantAction, useGrantRemoval } from './grant-visuals'
+import {
+  describeSharingRefusal,
+  ensureSharingConsent,
+  getSharingStatusSnapshot,
+  isSharingRefusalText,
+  useSharingStatus,
+} from '@/hooks/useSharingStatus'
+import type { SharingBlockReason } from '@craft-agent/shared/sharing/policy'
 
 /**
  * Share dialog: publish / republish / password management / unpublish.
  *
- * Server-side gating is authoritative (the publish RPCs re-check the
- * CRAFT_FEATURE_PAGES_SHARING flag); `sharingEnabled` only controls what the
- * dialog offers. Unpublish is always offered for a published page so a
- * disabled flag can never strand a public copy (design §12).
+ * Server-side gating is authoritative (PagePublisher refuses publish and
+ * password changes unless the user turned Pages publishing on in Settings and
+ * confirmed the destination host, #71); `sharingEnabled` only controls what
+ * the dialog offers. Unpublish is always offered for a published page so
+ * turning sharing off can never strand a public copy (design §12).
  */
 
 /**
@@ -41,33 +51,71 @@ const PAGE_PASSWORD_MIN_LENGTH = 8
  * the code survives the RPC transport. Only the prose after the prefix is
  * meant for people — strip the code before showing the message in the UI.
  */
-function displayShareError(err: unknown): string {
+function displayShareError(err: unknown, t?: TFunction): string {
   const raw = err instanceof Error ? err.message : String(err)
+  // Sharing refusals from the server (#71) carry a SHARING_* code: show localized text
+  if (t && isSharingRefusalText(raw)) {
+    return describeSharingRefusal(t, raw, getSharingStatusSnapshot()?.pages.host)
+  }
   return raw.replace(/^PAGE_[A-Z0-9_]+:\s*/, '')
 }
 
-// Module-level cache: the flag is server-evaluated and process-stable.
-let capabilitiesPromise: Promise<{ sharingEnabled: boolean }> | null = null
+export interface PageShareCapabilities {
+  /** Publishing is turned on in Settings and the destination is confirmed */
+  sharingEnabled: boolean
+  /** Publishing can be turned on at all (not removed by the operator, valid destination) */
+  available: boolean
+  host: string | null
+  isUpstream: boolean
+  reason?: SharingBlockReason
+  loaded: boolean
+}
 
-export function usePageShareCapabilities(): { sharingEnabled: boolean; loaded: boolean } {
-  const [state, setState] = React.useState<{ sharingEnabled: boolean; loaded: boolean }>({
-    sharingEnabled: false,
-    loaded: false,
-  })
-  React.useEffect(() => {
-    let stale = false
-    if (!capabilitiesPromise) {
-      capabilitiesPromise = window.electronAPI.getPageShareCapabilities().catch(() => {
-        capabilitiesPromise = null
-        return { sharingEnabled: false }
-      })
-    }
-    void capabilitiesPromise.then(caps => {
-      if (!stale) setState({ sharingEnabled: caps.sharingEnabled, loaded: true })
-    })
-    return () => { stale = true }
-  }, [])
-  return state
+/** Pages publishing opt-in, from the shared sharing-status snapshot (#71) */
+export function usePageShareCapabilities(): PageShareCapabilities {
+  const { status } = useSharingStatus()
+  const pages = status?.pages
+  return {
+    sharingEnabled: pages?.enabled === true,
+    available: pages?.available === true,
+    host: pages?.host ?? null,
+    isUpstream: pages?.isUpstream === true,
+    reason: pages?.reason,
+    loaded: !!status,
+  }
+}
+
+/**
+ * Why publishing can't upload right now (#71). Nothing while it is on.
+ * Off: say so; a published page also gets a Turn On button (an unpublished
+ * page's Publish button asks for consent itself). Unpublish always works.
+ */
+function PageSharingNote({ capabilities, published, onTurnOn }: {
+  capabilities: PageShareCapabilities
+  published: boolean
+  onTurnOn?: () => void
+}) {
+  const { t } = useTranslation()
+  if (!capabilities.loaded || capabilities.sharingEnabled) return null
+  if (capabilities.reason === 'unavailable') {
+    return <span className="text-label-sm text-tertiary">{t('pages.share.disabledNote')}</span>
+  }
+  const host = capabilities.host ?? ''
+  const text = capabilities.reason === 'consent-required'
+    ? t('sharing.error.consentRequired', { host })
+    : published
+      ? t('pages.share.offNotePublished')
+      : t('pages.share.offNote', { host })
+  return (
+    <div className="flex flex-col items-start gap-2 rounded-lg border border-subtle p-3">
+      <span className="text-label-sm text-secondary">{text}</span>
+      {onTurnOn && (
+        <Button variant="secondary" size="sm" onClick={onTurnOn}>
+          {t('sharing.consent.turnOn')}
+        </Button>
+      )}
+    </div>
+  )
 }
 
 interface SharePageDialogProps {
@@ -104,6 +152,7 @@ export function SharePageDialog({
     g => g.action.kind !== 'script' && isPageGrantUsable(g, config.contentDigest, Date.now()),
   )
   const { busyGrantId, removeGrant } = useGrantRemoval(workspaceId, config.slug)
+  const capabilities = usePageShareCapabilities()
 
   const [busy, setBusy] = React.useState<BusyAction>(null)
   const [includeData, setIncludeData] = React.useState(false)
@@ -145,6 +194,8 @@ export function SharePageDialog({
     secretCandidates.slice(0, 3).join(', ') + (secretCandidates.length > 3 ? ` +${secretCandidates.length - 3}` : '')
 
   const runPublish = React.useCallback(async () => {
+    // Publishing is opt-in (#71): ask first (names the host and what is uploaded)
+    if (!(await ensureSharingConsent('pages', 'publish'))) return
     setBusy('publish')
     try {
       await window.electronAPI.publishPage(workspaceId, config.slug, {
@@ -157,7 +208,7 @@ export function SharePageDialog({
       setPassword('')
     } catch (err) {
       toast.error(t('toast.pagePublishFailed'), {
-        description: displayShareError(err),
+        description: displayShareError(err, t),
       })
     } finally {
       setBusy(null)
@@ -172,7 +223,7 @@ export function SharePageDialog({
       setPassword('')
     } catch (err) {
       toast.error(t('toast.pagePasswordUpdateFailed'), {
-        description: displayShareError(err),
+        description: displayShareError(err, t),
       })
     } finally {
       setBusy(null)
@@ -227,6 +278,7 @@ export function SharePageDialog({
           // Not published yet
           // ------------------------------------------------------------
           <div className="flex flex-col gap-4">
+            <PageSharingNote capabilities={capabilities} published={false} />
             {hasSnapshot && (
               <div className="flex flex-col gap-1.5">
                 <label className="flex items-start justify-between gap-3">
@@ -302,7 +354,7 @@ export function SharePageDialog({
             {share.lastPublishError && (
               <Info_Alert variant="error" inline icon={<AlertTriangle className="h-4 w-4" />}>
                 <Info_Alert.Title>{t('pages.share.lastError')}</Info_Alert.Title>
-                <Info_Alert.Description className="break-all">{displayShareError(share.lastPublishError)}</Info_Alert.Description>
+                <Info_Alert.Description className="break-all">{displayShareError(share.lastPublishError, t)}</Info_Alert.Description>
               </Info_Alert>
             )}
 
@@ -379,7 +431,11 @@ export function SharePageDialog({
                 </div>
               </>
             ) : (
-              <span className="text-label-sm text-tertiary">{t('pages.share.disabledNote')}</span>
+              <PageSharingNote
+                capabilities={capabilities}
+                published
+                onTurnOn={() => void ensureSharingConsent('pages', 'settings')}
+              />
             )}
           </div>
         )}
@@ -407,7 +463,7 @@ export function SharePageDialog({
               <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={busy !== null}>
                 {t('common.cancel')}
               </Button>
-              <Button variant="primary" onClick={runPublish} disabled={busy !== null || publishBlocked || passwordTooShort || !sharingEnabled}>
+              <Button variant="primary" onClick={runPublish} disabled={busy !== null || publishBlocked || passwordTooShort || !capabilities.available}>
                 {busy === 'publish' && <Spinner className="text-label-sm" />}
                 {t('pages.share.publish')}
               </Button>

@@ -841,6 +841,8 @@ export interface ShareResult {
   success: boolean
   url?: string
   error?: string
+  /** Set when the server refused the upload because sharing is off (Settings → App → Sharing) */
+  code?: 'SHARING_DISABLED' | 'SHARING_UNAVAILABLE' | 'SHARING_CONSENT_REQUIRED'
 }
 
 export interface RefreshTitleResult {

@@ -128,7 +128,7 @@ requires a fork to:
 
 - **Attribution and legal text.** This covers `LICENSE`, `NOTICE`, `TRADEMARK.md`, "fork of Craft Agents" lines and copyright notes. These are factual statements, and the license requires them.
 - **Official Craft services.** Craft docs MCP and source integrations, Craft OAuth and `craft.do` APIs keep their names, because they name the real Craft product.
-- **Publishing and sharing.** Pages publishing, share links, `apps/viewer` and their endpoints are unchanged for now.
+- **Publishing and sharing.** Pages publishing, share links, `apps/viewer` and their endpoints still default to upstream's service. Both are off until the user opts in, and the consent dialog names the upstream host (#71). Self-hosters override the endpoints with `CRAFT_SESSION_SHARE_URL` / `CRAFT_PAGES_SHARE_API_URL`.
 - **Upstream services the fork still uses.** For example, the OAuth relay at `thecraftagents.com/auth/...`.
 - **Internal names.** These include the `@craft-agent/*` package scopes, file and component names, identifiers and `CRAFT_*` in code. Also kept are the `~/.craft-agent` data folder, keychain and credential service names, log paths and test fixtures. For example, `CraftAgentsLogo.tsx` keeps its name but renders the Muskeg Hub mark. Renaming internal names would break existing user data and cause conflicts on every upstream merge, and users never see them.
 - **History.** Past release notes and changelogs stay as written.

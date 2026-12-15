@@ -6109,6 +6109,27 @@ export class SessionManager implements ISessionManager {
   // ============================================
 
   /**
+   * Refuse session uploads unless the user turned session sharing on in
+   * Settings and confirmed the destination host (#71). Returns the viewer base
+   * URL to upload to, or the refusal. Revoking a share is never gated.
+   */
+  private async checkSessionShareAllowed(): Promise<
+    { ok: true; baseUrl: string } | { ok: false; result: import('@craft-agent/shared/protocol').ShareResult }
+  > {
+    const { assertSharingAllowed, resolveSessionShareBaseUrl, SharingError } = await import('@craft-agent/shared/sharing')
+    const baseUrl = resolveSessionShareBaseUrl()
+    try {
+      assertSharingAllowed('session', baseUrl)
+      return { ok: true, baseUrl }
+    } catch (error) {
+      const code = error instanceof SharingError && error.code !== 'SHARING_CONSENT_MISMATCH' ? error.code : 'SHARING_DISABLED'
+      const message = error instanceof Error ? error.message.replace(/^SHARING_[A-Z_]+:\s*/, '') : String(error)
+      sessionLog.info(`Session share refused: ${message}`)
+      return { ok: false, result: { success: false, error: message, code } }
+    }
+  }
+
+  /**
    * Share session to the web viewer
    * Uploads session data and returns shareable URL
    */
@@ -6117,6 +6138,8 @@ export class SessionManager implements ISessionManager {
     if (!managed) {
       return { success: false, error: 'Session not found' }
     }
+    const allowed = await this.checkSessionShareAllowed()
+    if (!allowed.ok) return allowed.result
 
     // Signal async operation start for shimmer effect
     managed.isAsyncOperationOngoing = true
@@ -6129,8 +6152,7 @@ export class SessionManager implements ISessionManager {
         return { success: false, error: 'Session file not found' }
       }
 
-      const { VIEWER_URL } = await import('@craft-agent/shared/branding')
-      const response = await fetch(`${VIEWER_URL}/s/api`, {
+      const response = await fetch(`${allowed.baseUrl}/s/api`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(storedSession)
@@ -6181,6 +6203,8 @@ export class SessionManager implements ISessionManager {
     if (!managed.sharedId) {
       return { success: false, error: 'Session not shared' }
     }
+    const allowed = await this.checkSessionShareAllowed()
+    if (!allowed.ok) return allowed.result
 
     // Signal async operation start for shimmer effect
     managed.isAsyncOperationOngoing = true
@@ -6193,8 +6217,7 @@ export class SessionManager implements ISessionManager {
         return { success: false, error: 'Session file not found' }
       }
 
-      const { VIEWER_URL } = await import('@craft-agent/shared/branding')
-      const response = await fetch(`${VIEWER_URL}/s/api/${managed.sharedId}`, {
+      const response = await fetch(`${allowed.baseUrl}/s/api/${managed.sharedId}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(storedSession)
@@ -6238,9 +6261,10 @@ export class SessionManager implements ISessionManager {
     this.sendEvent({ type: 'async_operation', sessionId, isOngoing: true }, managed.workspace.id)
 
     try {
-      const { VIEWER_URL } = await import('@craft-agent/shared/branding')
+      // Never gated: turning sharing off must not strand a public copy
+      const { resolveSessionShareBaseUrl } = await import('@craft-agent/shared/sharing')
       const response = await fetch(
-        `${VIEWER_URL}/s/api/${managed.sharedId}`,
+        `${resolveSessionShareBaseUrl()}/s/api/${managed.sharedId}`,
         { method: 'DELETE' }
       )
 
@@ -6941,9 +6965,9 @@ export class SessionManager implements ISessionManager {
     // Revoke share if session was shared (prevent orphaned viewer copies)
     if (managed.sharedId) {
       try {
-        const { VIEWER_URL } = await import('@craft-agent/shared/branding')
+        const { resolveSessionShareBaseUrl } = await import('@craft-agent/shared/sharing')
         const response = await fetch(
-          `${VIEWER_URL}/s/api/${managed.sharedId}`,
+          `${resolveSessionShareBaseUrl()}/s/api/${managed.sharedId}`,
           { method: 'DELETE', signal: AbortSignal.timeout(5000) }
         )
         if (!response.ok) {

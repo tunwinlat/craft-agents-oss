@@ -15,6 +15,11 @@ export interface ShareMenuItemsProps {
   onUpdateShare: () => void | Promise<void>
   /** Revoke the share. */
   onRevokeShare: () => void | Promise<void>
+  /**
+   * Session sharing is off (#71): "Update Share" is disabled with a hint.
+   * Open, copy and stop sharing always work.
+   */
+  updateShareBlocked?: boolean
   menu: Pick<MenuComponents, 'MenuItem' | 'Separator'>
 }
 
@@ -29,6 +34,7 @@ export function ShareMenuItems({
   onCopyLink,
   onUpdateShare,
   onRevokeShare,
+  updateShareBlocked = false,
   menu,
 }: ShareMenuItemsProps) {
   const { t } = useTranslation()
@@ -44,16 +50,27 @@ export function ShareMenuItems({
         <Copy className="h-3.5 w-3.5" />
         <span className="flex-1">{t("sessionMenu.copyLink")}</span>
       </MenuItem>
-      <MenuItem onClick={onUpdateShare}>
+      <MenuItem onClick={onUpdateShare} disabled={updateShareBlocked}>
         <RefreshCw className="h-3.5 w-3.5" />
         <span className="flex-1">{t("sessionMenu.updateShare")}</span>
       </MenuItem>
+      {updateShareBlocked && <UpdateShareOffHint />}
       <Separator />
       <MenuItem onClick={onRevokeShare} variant="destructive">
         <Link2Off className="h-3.5 w-3.5" />
         <span className="flex-1">{t("sessionMenu.stopSharing")}</span>
       </MenuItem>
     </>
+  )
+}
+
+/** Hint under the disabled "Update Share" item while session sharing is off (#71) */
+export function UpdateShareOffHint() {
+  const { t } = useTranslation()
+  return (
+    <div className="max-w-64 px-2 pb-1 text-label-sm text-tertiary" role="note">
+      {t("sessionMenu.updateShareOff")}
+    </div>
   )
 }
 
