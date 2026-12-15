@@ -68,7 +68,7 @@ export function ShareMenuItems({
 export function UpdateShareOffHint() {
   const { t } = useTranslation()
   return (
-    <div className="max-w-64 px-2 pb-1 text-label-sm text-tertiary" role="note">
+    <div className="max-w-64 whitespace-normal break-words px-2 pb-1 text-label-sm text-tertiary" role="note">
       {t("sessionMenu.updateShareOff")}
     </div>
   )

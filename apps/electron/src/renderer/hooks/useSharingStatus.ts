@@ -82,6 +82,26 @@ export interface SharingConsentRequest {
   status: ShareKindStatus & { host: string }
   intent: SharingConsentIntent
   resolve: (confirmed: boolean) => void
+  /** Where focus goes when the dialog closes (the dialog has no DialogTrigger) */
+  returnFocus?: HTMLElement | null
+}
+
+type FocusDoc = Pick<Document, 'activeElement' | 'body' | 'getElementById'>
+
+/**
+ * The element to give focus back to when the consent dialog closes. When the
+ * request came from a dropdown item, that item unmounts with the menu, so use
+ * the menu's trigger button instead (Radix labels menu content with the
+ * trigger's id). Returns null when there is nothing sensible (body, no
+ * trigger, e.g. a context menu).
+ */
+export function resolveFocusReturnTarget(doc: FocusDoc | undefined = typeof document !== 'undefined' ? document : undefined): HTMLElement | null {
+  const active = doc?.activeElement as HTMLElement | null | undefined
+  if (!doc || !active || active === doc.body) return null
+  const menu = active.closest?.('[role="menu"]')
+  if (!menu) return active
+  const triggerId = menu.getAttribute('aria-labelledby')
+  return triggerId ? (doc.getElementById(triggerId) as HTMLElement | null) : null
 }
 
 let consentRequest: SharingConsentRequest | null = null
@@ -138,7 +158,7 @@ export async function ensureSharingConsent(kind: ShareKind, intent: SharingConse
   // A newer request replaces an older one that is still open
   if (consentRequest) cancelSharingConsent(consentRequest)
   return new Promise<boolean>(resolve => {
-    setConsentRequest({ status: { ...status, host: status.host! }, intent, resolve })
+    setConsentRequest({ status: { ...status, host: status.host! }, intent, resolve, returnFocus: resolveFocusReturnTarget() })
   })
 }
 

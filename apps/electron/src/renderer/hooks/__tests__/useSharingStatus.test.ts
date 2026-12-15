@@ -13,6 +13,7 @@ import {
   describeSharingRefusal,
   ensureSharingConsent,
   getPendingSharingConsent,
+  resolveFocusReturnTarget,
   getSharingStatusSnapshot,
   resetSharingStatusForTests,
   type SharingConsentRequest,
@@ -141,5 +142,34 @@ describe('consent dialog copy and refusal text', () => {
     expect(describeSharingRefusal(t, 'PAGE_SHARING_DISABLED: SHARING_CONSENT_REQUIRED: moved', 'share.example.com'))
       .toBe('The sharing address changed to share.example.com. Turn sharing on again in Settings → App → Sharing.')
     expect(describeSharingRefusal(t, 'SHARING_UNAVAILABLE', null)).toBe('Sharing is turned off for this install.')
+  })
+})
+
+describe('resolveFocusReturnTarget (focus after the consent dialog closes)', () => {
+  type Fake = { id?: string; closest: (sel: string) => Fake | null; getAttribute: (n: string) => string | null }
+  const body = { closest: () => null, getAttribute: () => null } as Fake
+  const trigger = { id: 'menu-trigger', closest: () => null, getAttribute: () => null } as Fake
+  const doc = (active: Fake | null) => ({
+    activeElement: active, body, getElementById: (id: string) => (id === 'menu-trigger' ? trigger : null),
+  }) as never
+
+  it('returns the focused control when it is not inside a menu (Settings switch, Publish button)', () => {
+    const button = { closest: () => null, getAttribute: () => null } as Fake
+    expect(resolveFocusReturnTarget(doc(button))).toBe(button as never)
+  })
+
+  it('returns the menu trigger instead of a menu item that will unmount', () => {
+    const menu = { closest: () => null, getAttribute: (n: string) => (n === 'aria-labelledby' ? 'menu-trigger' : null) } as Fake
+    const item = { closest: (sel: string) => (sel === '[role="menu"]' ? menu : null), getAttribute: () => null } as Fake
+    expect(resolveFocusReturnTarget(doc(item))).toBe(trigger as never)
+  })
+
+  it('returns null for body, nothing focused, or a menu without a trigger (context menu)', () => {
+    expect(resolveFocusReturnTarget(doc(body))).toBeNull()
+    expect(resolveFocusReturnTarget(doc(null))).toBeNull()
+    const ctxMenu = { closest: () => null, getAttribute: () => null } as Fake
+    const item = { closest: () => ctxMenu, getAttribute: () => null } as Fake
+    expect(resolveFocusReturnTarget(doc(item))).toBeNull()
+    expect(resolveFocusReturnTarget(undefined)).toBeNull()
   })
 })

@@ -47,6 +47,8 @@ export interface SharingConsentDialogProps {
   error?: string | null
   onConfirm: () => void
   onCancel: () => void
+  /** Element to focus after the dialog closes (it has no DialogTrigger for Radix to restore to) */
+  returnFocus?: HTMLElement | null
 }
 
 export function SharingConsentDialog({
@@ -60,6 +62,7 @@ export function SharingConsentDialog({
   error,
   onConfirm,
   onCancel,
+  returnFocus,
 }: SharingConsentDialogProps) {
   const { t } = useTranslation()
   const cancelRef = React.useRef<HTMLButtonElement>(null)
@@ -73,6 +76,10 @@ export function SharingConsentDialog({
         onOpenAutoFocus={event => {
           event.preventDefault()
           cancelRef.current?.focus()
+        }}
+        onCloseAutoFocus={event => {
+          event.preventDefault()
+          if (returnFocus?.isConnected) returnFocus.focus()
         }}
       >
         <DialogHeader>
@@ -122,6 +129,18 @@ export function SharingConsentHost() {
     setError(null)
   }, [request])
 
+  // The host unmounts the dialog when the request settles, which may skip
+  // Radix's close handling: give focus back here too if nothing holds it
+  const lastRequest = React.useRef<typeof request>(null)
+  React.useEffect(() => {
+    const previous = lastRequest.current
+    lastRequest.current = request
+    if (!request && previous?.returnFocus?.isConnected) {
+      const active = document.activeElement
+      if (!active || active === document.body) previous.returnFocus.focus()
+    }
+  }, [request])
+
   if (!request) return null
   const { status, intent } = request
 
@@ -135,6 +154,7 @@ export function SharingConsentHost() {
       open
       busy={busy}
       error={error}
+      returnFocus={request.returnFocus}
       onCancel={() => cancelSharingConsent(request)}
       onConfirm={async () => {
         setBusy(true)
