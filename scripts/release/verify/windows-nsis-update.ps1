@@ -9,14 +9,14 @@
 # user's profile as the test profile and installs into %LOCALAPPDATA%\Programs\muskeg-hub.
 #
 #   pwsh -File windows-nsis-update.ps1 -FromVersion 1.0.1 -ToVersion 1.0.2 -FeedRepo owner/repo `
-#        -Dl <dir> -Ev <dir> [-InstallMode silent|gui]
-# <dir> (Dl) holds Muskeg-Hub-x64.exe + SHA256SUMS (old) and latest.yml + release-notes.md (new).
+#        -DownloadDir <dir> -EvidenceDir <dir> [-InstallMode silent|gui]
+# DownloadDir holds Muskeg-Hub-x64.exe + SHA256SUMS (old) and latest.yml + release-notes.md (new).
 param(
   [Parameter(Mandatory)] [ValidatePattern('^\d+\.\d+\.\d+$')] [string]$FromVersion,
   [Parameter(Mandatory)] [ValidatePattern('^\d+\.\d+\.\d+$')] [string]$ToVersion,
   [Parameter(Mandatory)] [ValidatePattern('^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$')] [string]$FeedRepo,
-  [Parameter(Mandatory)] [string]$Dl,
-  [Parameter(Mandatory)] [string]$Ev,
+  [Parameter(Mandatory)] [string]$DownloadDir,
+  [Parameter(Mandatory)] [string]$EvidenceDir,
   [ValidateSet('silent', 'gui')] [string]$InstallMode = 'silent'
 )
 $ErrorActionPreference = 'Stop'
@@ -30,7 +30,7 @@ $exe        = Join-Path $installDir 'Muskeg Hub.exe'
 $pending    = Join-Path $env:LOCALAPPDATA 'muskeg-hub-updater\pending'
 $mainLog    = Join-Path $env:APPDATA 'Muskeg Hub\logs\main.log'
 $updLog     = Join-Path $env:USERPROFILE '.craft-agent\logs\auto-update.log'
-New-Item -ItemType Directory -Force $Ev | Out-Null
+New-Item -ItemType Directory -Force $EvidenceDir | Out-Null
 $results = [System.Collections.Generic.List[object]]::new()
 
 function Add-Row($id, $result, $detail) {
@@ -69,10 +69,11 @@ function Stop-App {     # graceful close first (WM_CLOSE -> window-all-closed ->
 function Start-App([string]$logName) {
   $env:CRAFT_IS_PACKAGED = 'false'   # updater debug logging to %APPDATA%\Muskeg Hub\logs\main.log
   $null = Start-Process -FilePath $exe -ArgumentList "--remote-debugging-port=$cdpPort" -PassThru `
-    -RedirectStandardOutput (Join-Path $Ev "$logName.out.log") -RedirectStandardError (Join-Path $Ev "$logName.err.log")
+    -RedirectStandardOutput (Join-Path $EvidenceDir "$logName.out.log") -RedirectStandardError (Join-Path $EvidenceDir "$logName.err.log")
 }
-function Cdp([string[]]$cdpArgs, [string]$outName) {   # run cdp.mjs; returns $true on exit 0, output in $Ev\$outName
-  $out = Join-Path $Ev $outName
+function Cdp([string[]]$cdpArgs, [string]$outName) {   # run cdp.mjs; returns $true on exit 0, output in $EvidenceDir\$outName
+  $out = Join-Path $EvidenceDir $outName
+  # cdp.mjs has its own watchdog; the job timeout is the backstop.
   & node $cdpJs $cdpPort @cdpArgs *> $out
   $code = $LASTEXITCODE
   Get-Content $out | Write-Host
@@ -87,9 +88,9 @@ function Uninstall-Entries {
 
 try {
   # ---- 1. verify the old installer
-  $line = (Get-Content (Join-Path $Dl 'SHA256SUMS') | Where-Object { $_ -match 'Muskeg-Hub-x64\.exe$' }) | Select-Object -First 1
+  $line = (Get-Content (Join-Path $DownloadDir 'SHA256SUMS') | Where-Object { $_ -match 'Muskeg-Hub-x64\.exe$' }) | Select-Object -First 1
   $want = ($line -split '\s+')[0].ToLower()
-  $oldSetup = Join-Path $Dl 'Muskeg-Hub-x64.exe'
+  $oldSetup = Join-Path $DownloadDir 'Muskeg-Hub-x64.exe'
   $have = (Get-FileHash -Algorithm SHA256 $oldSetup).Hash.ToLower()
   Record '1 sha256' ($want -and $want -eq $have) "Muskeg-Hub-x64.exe $FromVersion sha256=$have (SHA256SUMS: $want)"
 
@@ -123,13 +124,13 @@ try {
   Record '3 old version, updates supported' ($i.current -eq $FromVersion -and $i.supported) ($i | ConvertTo-Json -Compress)
 
   # ---- 4. seed user data and What's New state
-  Record '4 seed settings, workspace, session' (Cdp @('seed', (Join-Path $Ev 'seed.json'), $env:USERPROFILE) 'seed.txt') 'seed.json'
-  Record "4 What's New on old version (marks it seen)" (Cdp @('whats-new', $FromVersion, (Join-Path $Ev 'whats-new-1-old.png'), 'any') 'whats-new-1-old.txt') 'whats-new-1-old.png'
+  Record '4 seed settings, workspace, session' (Cdp @('seed', (Join-Path $EvidenceDir 'seed.json'), $env:USERPROFILE) 'seed.txt') 'seed.json'
+  Record "4 What's New on old version (marks it seen)" (Cdp @('whats-new', $FromVersion, (Join-Path $EvidenceDir 'whats-new-1-old.png'), 'any') 'whats-new-1-old.txt') 'whats-new-1-old.png'
 
   # ---- 5. the app finds and downloads the update by itself
   Record '5 found+downloaded' (Cdp @('wait-update-ready', $ToVersion, '420') 'update-ready.txt') "auto-update.log: $((Select-String -Path $updLog -Pattern 'Update available|Update downloaded' -ErrorAction SilentlyContinue | ForEach-Object { $_.Line }) -join ' | ')"
   $pend = @(Get-ChildItem $pending -Filter *.exe -ErrorAction SilentlyContinue)
-  $manifest = Get-Content (Join-Path $Dl 'latest.yml') -Raw
+  $manifest = Get-Content (Join-Path $DownloadDir 'latest.yml') -Raw
   $m512 = [regex]::Match($manifest, '(?m)^sha512:\s*(\S+)').Groups[1].Value
   Record '5 pending sha512 == latest.yml' ($pend.Count -ge 1 -and (B64-Sha512 $pend[0].FullName) -eq $m512) "$pending -> $($pend.Name -join ', ')"
   Record '5 still old before restart' ((Exe-Version) -like "$FromVersion*") "ProductVersion=$(Exe-Version)"
@@ -150,8 +151,8 @@ try {
   Record '7 new version starts' (Cdp @('wait-ready', '180') 'ready-2.txt') 'window ready'
   $i = Update-Info
   Record '7 runs the new version' ($i.current -eq $ToVersion -and -not $i.available) ($i | ConvertTo-Json -Compress)
-  Record '7 settings, workspaces, sessions intact' (Cdp @('assert-seed', (Join-Path $Ev 'seed.json')) 'assert-seed.txt') 'assert-seed.txt'
-  Record "7 What's New shows the new version's note" (Cdp @('whats-new', $ToVersion, (Join-Path $Ev 'whats-new-2-new.png'), 'expect', (Join-Path $Dl 'release-notes.md')) 'whats-new-2-new.txt') 'whats-new-2-new.png'
+  Record '7 settings, workspaces, sessions intact' (Cdp @('assert-seed', (Join-Path $EvidenceDir 'seed.json')) 'assert-seed.txt') 'assert-seed.txt'
+  Record "7 What's New shows the new version's note" (Cdp @('whats-new', $ToVersion, (Join-Path $EvidenceDir 'whats-new-2-new.png'), 'expect', (Join-Path $DownloadDir 'release-notes.md')) 'whats-new-2-new.txt') 'whats-new-2-new.png'
   Record '7 up to date' (Wait-Until { (Log-Count $mainLog $upPat) -gt $upBefore } 120) "main.log: [auto-update] Already up to date (latest: $ToVersion)"
   [void](Stop-App)
 
@@ -170,16 +171,16 @@ catch {
 }
 finally {
   Get-Process -Name 'Muskeg Hub' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-  foreach ($f in @($mainLog, $updLog)) { if (Test-Path $f) { Copy-Item $f $Ev -Force } }
+  foreach ($f in @($mainLog, $updLog)) { if (Test-Path $f) { Copy-Item $f $EvidenceDir -Force } }
   try {
     $faults = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Id = 1000, 1001; StartTime = $jobStart.AddSeconds(-5) } -ErrorAction Stop)
-    $faults | Select-Object TimeCreated, Id, ProviderName, Message | Format-List | Out-String | Out-File (Join-Path $Ev 'event-log-1000-1001.txt')
+    $faults | Select-Object TimeCreated, Id, ProviderName, Message | Format-List | Out-String | Out-File (Join-Path $EvidenceDir 'event-log-1000-1001.txt')
     Add-Row 'Application Error/WER events during the run' 'INFO' "$($faults.Count)"
   } catch { Add-Row 'Application Error/WER events during the run' 'INFO' '0' }
-  Get-ChildItem $pending -ErrorAction SilentlyContinue | Select-Object Name, Length | Out-File (Join-Path $Ev 'pending-listing.txt')
+  Get-ChildItem $pending -ErrorAction SilentlyContinue | Select-Object Name, Length | Out-File (Join-Path $EvidenceDir 'pending-listing.txt')
   $md = "### Windows NSIS ($InstallMode install): $FromVersion -> $ToVersion on $($env:ImageOS) $($env:ImageVersion)`n`n| Step | Result | Detail |`n|---|---|---|`n"
   foreach ($r in $results) { $md += "| $($r.Step) | $($r.Result) | $((([string]$r.Detail) -replace '\|','/') -replace "`r?`n",' ') |`n" }
   if ($env:GITHUB_STEP_SUMMARY) { $md | Out-File $env:GITHUB_STEP_SUMMARY -Append }
-  $md | Out-File (Join-Path $Ev 'summary.md')
+  $md | Out-File (Join-Path $EvidenceDir 'summary.md')
 }
 if (@($results | Where-Object { $_.Result -eq 'FAIL' }).Count -gt 0) { exit 1 }

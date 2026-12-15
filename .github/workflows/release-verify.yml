@@ -139,7 +139,7 @@ jobs:
           INSTALL_MODE: ${{ matrix.install }}
         run: |
           & scripts/release/verify/windows-nsis-update.ps1 -FromVersion $env:FROM_TAG.TrimStart('v') -ToVersion $env:TO_VERSION `
-            -FeedRepo $env:REPO -Dl (Join-Path $env:RUNNER_TEMP 'dl') -Ev (Join-Path $env:RUNNER_TEMP 'evidence') -InstallMode $env:INSTALL_MODE
+            -FeedRepo $env:REPO -DownloadDir (Join-Path $env:RUNNER_TEMP 'dl') -EvidenceDir (Join-Path $env:RUNNER_TEMP 'evidence') -InstallMode $env:INSTALL_MODE
           exit $LASTEXITCODE
 
       - name: Upload evidence

@@ -24,7 +24,7 @@ set -uo pipefail
 if [ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]; then echo "a GitHub token is in the test environment; refusing"; exit 2; fi
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CDP=(node "$HERE/cdp.mjs" 9337)
+CDP=(timeout --kill-after=10 900 node "$HERE/cdp.mjs" 9337)   # cdp.mjs has its own watchdog; this is the backstop
 mkdir -p "$EV"
 APPS="$HOME/Applications"
 APPIMG="$APPS/Muskeg-Hub-x86_64.AppImage"
@@ -155,9 +155,12 @@ wait_until 180 new_sha
 rc=$?; record "6 AppImage replaced in place" "$(ok $rc)" "$(ls -la "$APPIMG" 2>&1)"
 record "6 replaced file == latest-linux.yml" "$([ "$(b64sha512 "$APPIMG")" = "$(manifest_sha512 "$DL/latest-linux.yml")" ] && [ -x "$APPIMG" ] && echo 1 || echo 0)" "sha512 matches the manifest; executable: $([ -x "$APPIMG" ] && echo yes || echo no)"
 record "6 no second AppImage left behind" "$([ "$(find "$APPS" -maxdepth 1 -iname '*.AppImage' | wc -l)" = 1 ] && echo 1 || echo 0)" "$(ls "$APPS" | tr '\n' ' ')"
-relaunched() { local p; p=$(main_pids | head -n1); [ -n "$p" ] && [ "$(mount_of "$p")" != "$old_mnt" ]; }
+old_pid=$pid
+relaunched() { local p; for p in $(main_pids); do [ "$p" != "$old_pid" ] && [ "$(mount_of "$p")" != "$old_mnt" ] && return 0; done; return 1; }
 wait_until 180 relaunched
-rc=$?; record "6 relaunched from a new FUSE mount" "$(ok $rc)" "pid $(main_pids | head -n1) exe in $(mount_of "$(main_pids | head -n1)" 2>/dev/null)"
+rc=$?; record "6 relaunched from a new FUSE mount" "$(ok $rc)" "$(for p in $(main_pids); do printf 'pid %s exe in %s; ' "$p" "$(mount_of "$p")"; done)"
+wait_until 60 bash -c "! kill -0 $old_pid 2>/dev/null"
+rc=$?; record "6 old process exited" "$(ok $rc)" "pid $old_pid"
 more_checks() { [ "$(log_count "$UPD_LOG" 'Checking for updates on launch')" -gt "$launch_checks" ]; }
 wait_until 90 more_checks
 rc=$?; record "6 relaunched app ran its launch check" "$(ok $rc)" "new 'Checking for updates on launch' in auto-update.log"

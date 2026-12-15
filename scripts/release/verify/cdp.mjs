@@ -34,6 +34,14 @@ if (!Number.isInteger(port) || port < 1024 || port > 65535 || !cmd) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
+// Hard ceiling per invocation: a socket to an app that is quitting can stay half-open, and the caller
+// must never hang on this helper. Long waits (wait-ready, wait-update-ready) get their own budget.
+const budgetSec = Math.max(60, ['wait-ready', 'wait-update-ready'].includes(cmd) ? (Number(args.at(-1)) || 120) + 60 : 0, cmd === 'whats-new' ? 120 : 0)
+setTimeout(() => {
+  console.error(`error: cdp.mjs ${cmd} exceeded ${budgetSec}s; giving up`)
+  process.exit(2)
+}, budgetSec * 1000).unref()
+
 const results = []
 function check(id, ok, detail) {
   results.push({ id, ok: !!ok, detail })
@@ -41,7 +49,7 @@ function check(id, ok, detail) {
 }
 
 async function pageTarget() {
-  const res = await fetch(`http://127.0.0.1:${port}/json/list`)
+  const res = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(5000) })
   const targets = await res.json()
   // The main window loads the bundled renderer (file://.../renderer/index.html). Skip devtools and
   // browser-pane pages (http/https), which have no electronAPI.
@@ -71,8 +79,9 @@ class Cdp {
     if (!t) throw new Error('no page target')
     const ws = new WebSocket(t.webSocketDebuggerUrl)
     await new Promise((resolve, reject) => {
-      ws.addEventListener('open', resolve, { once: true })
-      ws.addEventListener('error', () => reject(new Error('websocket error')), { once: true })
+      const timer = setTimeout(() => { try { ws.close() } catch { /* ignore */ } reject(new Error('websocket open timeout')) }, 5000)
+      ws.addEventListener('open', () => { clearTimeout(timer); resolve() }, { once: true })
+      ws.addEventListener('error', () => { clearTimeout(timer); reject(new Error('websocket error')) }, { once: true })
     })
     return new Cdp(ws)
   }
@@ -297,7 +306,11 @@ async function main() {
   if (results.some((r) => !r.ok)) process.exitCode = 1
 }
 
-main().catch((e) => {
-  console.error(`error: ${e.message}`)
-  process.exit(2)
-})
+// Exit explicitly: a WebSocket whose peer is quitting (install-update) can keep the event loop alive.
+main().then(
+  () => process.exit(process.exitCode ?? 0),
+  (e) => {
+    console.error(`error: ${e.message}`)
+    process.exit(2)
+  },
+)
