@@ -8,6 +8,6 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 
 ## Bug Fixes
 
-- **Security:** Local MCP servers, sandboxed scripts and agent subprocesses no longer inherit OAuth client IDs or secrets, build or signing secrets, or the Native Codex profile location from the app's environment. Local MCP servers and sandboxed scripts also no longer inherit Azure identity (`AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, ...), `APPLE_*`, or generic `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `*_API_KEY` and `*_PRIVATE_KEY` variables: set any value a local MCP server needs in that source's own `env`. Agent shells keep these, so `gh`, `az` and Terraform work as before. (#72)
+- **Security:** Local MCP servers, sandboxed scripts and agent subprocesses no longer inherit OAuth client IDs or secrets, build or signing secrets, or the Native Codex profile location from the app's environment. Local MCP servers and sandboxed scripts also no longer inherit Azure identity variables (`AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_CLIENT_CERTIFICATE_PATH`, `AZURE_CLIENT_CERTIFICATE_PASSWORD`, `AZURE_USERNAME`, `AZURE_PASSWORD`), `APPLE_*`, or generic `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `*_API_KEY` and `*_PRIVATE_KEY` variables: set any value a local MCP server needs in that source's own `env`. Agent shells keep these, so `gh`, `az` and Terraform work as before. (#72)
 
 ## Breaking Changes
