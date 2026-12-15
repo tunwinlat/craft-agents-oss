@@ -457,7 +457,9 @@ From an installed app (first done with 1.0.1 → 1.0.2):
    `~/.cache/muskeg-hub-updater/pending/` (Linux).
 5. Restart to update. Expected: the app restarts as X.Y.Z (Settings → About), same install directory
    (`%LOCALAPPDATA%\Programs\muskeg-hub\` on Windows; same AppImage path on Linux), settings,
-   workspaces and sessions intact, What's New shows the X.Y.Z notes.
+   workspaces and sessions intact, What's New shows the X.Y.Z notes. Only "Restart to update"
+   relaunches the app: a plain quit installs the downloaded update silently without relaunching,
+   and the next manual start runs X.Y.Z.
 6. A machine already on X.Y.Z reports "up to date". A machine with `MUSKEG_DISABLE_UPDATES=1`, a
    macOS build, a deb/tar run or a dev build makes no update requests at all.
 
