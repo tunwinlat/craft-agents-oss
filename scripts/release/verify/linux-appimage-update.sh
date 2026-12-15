@@ -105,9 +105,12 @@ if [ "$userns" = 1 ]; then
   # Probe with a scratch HOME so the real test profile starts clean.
   probe_home=$(mktemp -d)
   env -u APPIMAGE_EXTRACT_AND_RUN HOME="$probe_home" DISPLAY="$DISPLAY" setsid "$APPIMG" --remote-debugging-port=9338 > "$EV/probe-default-apparmor.log" 2>&1 < /dev/null &
-  if wait_until 60 node "$HERE/cdp.mjs" 9338 wait-ready 5 >/dev/null 2>&1; then probe=launches; else probe="does NOT launch"; fi
+  # "Launches" = the window is ready AND the app is still running 15 s later (Electron 45 answers on the
+  # DevTools port briefly, then exits with "GPU process isn't usable" when its sandboxed helpers fail).
+  if wait_until 60 node "$HERE/cdp.mjs" 9338 wait-ready 5 >/dev/null 2>&1 && sleep 15 && pgrep -x muskeg-hub >/dev/null \
+    && node "$HERE/cdp.mjs" 9338 wait-ready 5 >/dev/null 2>&1; then probe=launches; else probe="does NOT launch"; fi
   pkill -TERM -x muskeg-hub; sleep 5; pkill -KILL -x muskeg-hub 2>/dev/null; rm -rf "$probe_home"
-  info "2 default AppArmor userns restriction" "plain launch $probe (kernel.apparmor_restrict_unprivileged_userns=1); log: probe-default-apparmor.log: $(grep -m1 -iE 'sandbox|FATAL' "$EV/probe-default-apparmor.log" | cut -c1-200)"
+  info "2 default AppArmor userns restriction" "plain launch $probe (kernel.apparmor_restrict_unprivileged_userns=1); log: probe-default-apparmor.log: $(grep -m1 -E 'FATAL' "$EV/probe-default-apparmor.log" | cut -c1-200)"
   if [ "$probe" != launches ]; then
     sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 >/dev/null
     info "2 relaxed for the rest of the run" "kernel.apparmor_restrict_unprivileged_userns=0 (as on distributions without the restriction)"
