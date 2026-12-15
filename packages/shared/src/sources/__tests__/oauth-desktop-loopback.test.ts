@@ -2,10 +2,10 @@
  * Desktop source sign-in uses the local loopback callback directly as the
  * provider-facing redirect_uri (#66): no third-party relay, no relay state envelope.
  */
-import { beforeEach, describe, expect, it, mock } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
 
 import { OAUTH_RELAY_CALLBACK_URL, isOAuthRelayState } from '../../auth/oauth-relay.ts';
-import { isLoopbackCallbackUrl } from '../../auth/oauth-redirect.ts';
+import { isLoopbackCallbackUrl, loopbackRedirectUri } from '../../auth/oauth-redirect.ts';
 import { SourceCredentialManager } from '../credential-manager.ts';
 import type { LoadedSource, FolderSourceConfig } from '../types.ts';
 
@@ -69,6 +69,11 @@ const SOURCES: Record<string, LoadedSource> = {
 };
 
 let registrations: Array<{ redirect_uris: string[] }>;
+const realFetch = globalThis.fetch;
+
+afterEach(() => {
+  globalThis.fetch = realFetch;
+});
 
 beforeEach(() => {
   registrations = [];
@@ -92,14 +97,25 @@ beforeEach(() => {
 describe('desktop OAuth redirect selection (loopback, no relay)', () => {
   const credManager = new SourceCredentialManager();
 
-  for (const callbackUrl of [LOOPBACK, 'http://127.0.0.1:6478/callback']) {
+  // Literal 127.0.0.1 where any loopback URI is accepted; `localhost` where users register exactly that
+  const EXPECTED_HOST: Record<string, string> = {
+    google: '127.0.0.1',
+    microsoft: 'localhost',
+    'generic (static config)': 'localhost',
+    'generic (discovery)': '127.0.0.1',
+    mcp: '127.0.0.1',
+  };
+
+  for (const callbackUrl of [LOOPBACK, 'http://127.0.0.1:6478/callback', 'http://[::1]:6479/callback']) {
     for (const [name, src] of Object.entries(SOURCES)) {
-      it(`${name}: uses ${callbackUrl} as the redirect_uri`, async () => {
+      const port = new URL(callbackUrl).port;
+      const expected = `http://${EXPECTED_HOST[name]}:${port}/callback`;
+      it(`${name}: ${callbackUrl} becomes the redirect_uri ${expected}`, async () => {
         const result = await credManager.prepareOAuth(src, { callbackUrl });
 
-        expect(result.redirectUri).toBe(callbackUrl);
+        expect(result.redirectUri).toBe(expected);
         const authUrl = new URL(result.authUrl);
-        expect(authUrl.searchParams.get('redirect_uri')).toBe(callbackUrl);
+        expect(authUrl.searchParams.get('redirect_uri')).toBe(expected);
         // The provider gets our own state, not a relay envelope carrying a return target
         expect(authUrl.searchParams.get('state')).toBe(result.state);
         expect(isOAuthRelayState(authUrl.searchParams.get('state')!)).toBe(false);
@@ -112,7 +128,7 @@ describe('desktop OAuth redirect selection (loopback, no relay)', () => {
 
   it('MCP dynamic client registration registers the loopback redirect, not the relay', async () => {
     await credManager.prepareOAuth(SOURCES.mcp!, { callbackUrl: LOOPBACK });
-    expect(registrations).toEqual([expect.objectContaining({ redirect_uris: [LOOPBACK] })]);
+    expect(registrations).toEqual([expect.objectContaining({ redirect_uris: ['http://127.0.0.1:6477/callback'] })]);
   });
 
   it('never chooses the relay for a desktop flow, whatever the provider', async () => {
@@ -138,7 +154,6 @@ describe('isLoopbackCallbackUrl', () => {
     expect(isLoopbackCallbackUrl('http://localhost:6477/callback')).toBe(true);
     expect(isLoopbackCallbackUrl('http://127.0.0.1:6477/callback')).toBe(true);
     expect(isLoopbackCallbackUrl('http://[::1]:6477/callback')).toBe(true);
-    expect(isLoopbackCallbackUrl('http://localhost:6477/oauth/callback')).toBe(true);
   });
 
   it('refuses non-loopback and look-alike URLs', () => {
@@ -156,10 +171,21 @@ describe('isLoopbackCallbackUrl', () => {
       'http://0.0.0.0:6477/callback',
       'http://localhost:6477/callback?next=https://example.com',
       'http://localhost:6477/callback#frag',
+      'http://localhost:6477/other',
+      'http://localhost:6477/oauth/callback',
+      'http://127.0.0.1.evil.example:80/callback',
+      'https://evil.example/cb',
       'javascript://localhost:6477/callback',
       OAUTH_RELAY_CALLBACK_URL,
     ]) {
       expect(isLoopbackCallbackUrl(value)).toBe(false);
     }
+  });
+});
+
+describe('loopbackRedirectUri', () => {
+  it('keeps the port and path and swaps only the host', () => {
+    expect(loopbackRedirectUri('http://localhost:6481/callback', '127.0.0.1')).toBe('http://127.0.0.1:6481/callback');
+    expect(loopbackRedirectUri('http://[::1]:6481/callback', 'localhost')).toBe('http://localhost:6481/callback');
   });
 });

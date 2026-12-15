@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, mock } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
 
 import { OAUTH_RELAY_CALLBACK_URL, decodeOAuthRelayState, isOAuthRelayState } from '../../auth/oauth-relay.ts';
 import { SourceCredentialManager } from '../credential-manager.ts';
@@ -52,6 +52,11 @@ function createMcpSource(overrides: Partial<FolderSourceConfig> = {}): LoadedSou
 
 describe('SourceCredentialManager.prepareOAuth relay wrapping', () => {
   const credManager = new SourceCredentialManager();
+  const realFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+  });
 
   beforeEach(() => {
     globalThis.fetch = mock((input: string | URL | Request) => {
@@ -95,10 +100,10 @@ describe('SourceCredentialManager.prepareOAuth relay wrapping', () => {
       callbackUrl: 'http://localhost:6477/callback',
     });
 
-    expect(result.redirectUri).toBe('http://localhost:6477/callback');
+    expect(result.redirectUri).toBe('http://127.0.0.1:6477/callback');
 
     const authUrl = new URL(result.authUrl);
-    expect(authUrl.searchParams.get('redirect_uri')).toBe('http://localhost:6477/callback');
+    expect(authUrl.searchParams.get('redirect_uri')).toBe('http://127.0.0.1:6477/callback');
     expect(authUrl.searchParams.get('state')).toBe(result.state);
     expect(isOAuthRelayState(result.state)).toBe(false);
   });
@@ -129,10 +134,10 @@ describe('SourceCredentialManager.prepareOAuth relay wrapping', () => {
       { callbackUrl: 'http://localhost:6477/callback' },
     );
 
-    expect(result.redirectUri).toBe('http://localhost:6477/callback');
+    expect(result.redirectUri).toBe('http://127.0.0.1:6477/callback');
 
     const authUrl = new URL(result.authUrl);
-    expect(authUrl.searchParams.get('redirect_uri')).toBe('http://localhost:6477/callback');
+    expect(authUrl.searchParams.get('redirect_uri')).toBe('http://127.0.0.1:6477/callback');
     expect(authUrl.searchParams.get('state')).toBe(result.state);
   });
 

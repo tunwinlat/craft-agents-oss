@@ -31,7 +31,7 @@ import { getCredentialManager } from '../credentials/index.ts';
 import { CraftOAuth, getMcpBaseUrl, prepareMcpOAuth, exchangeMcpOAuth, type OAuthCallbacks, type OAuthTokens } from '../auth/oauth.ts';
 import { type OAuthSessionContext } from '../auth/types.ts';
 import { OAUTH_RELAY_CALLBACK_URL, wrapPreparedOAuthFlowForRelay } from '../auth/oauth-relay.ts';
-import { isLoopbackCallbackUrl } from '../auth/oauth-redirect.ts';
+import { isLoopbackCallbackUrl, loopbackRedirectUri } from '../auth/oauth-redirect.ts';
 import type { PreparedOAuthFlow, OAuthExchangeParams, OAuthExchangeResult, OAuthProvider } from '../auth/oauth-flow-types.ts';
 import {
   startGoogleOAuth,
@@ -425,8 +425,13 @@ export class SourceCredentialManager {
     // "Mobile and desktop applications" registrations and MCP dynamic client
     // registration accept loopback redirects, so no third-party relay sees the
     // code, state or return target (#66). Slack keeps its own path below.
+    // The literal 127.0.0.1 where the provider takes any loopback URI (Google, MCP and
+    // OAuth discovery, which registers it dynamically); `localhost` where users register
+    // exactly that (Microsoft Entra, static api.oauth configs).
     const loopbackCallbackUrl = provider !== 'slack' && isLoopbackCallbackUrl(options.callbackUrl)
-      ? options.callbackUrl
+      ? (provider === 'microsoft' || source.config.api?.oauth
+        ? loopbackRedirectUri(options.callbackUrl, 'localhost')
+        : loopbackRedirectUri(options.callbackUrl, '127.0.0.1'))
       : undefined;
     // MCP servers that only accept loopback redirect URIs can opt out of the
     // relay (`mcp.oauthRelay: false`); the callback URL is then used directly.

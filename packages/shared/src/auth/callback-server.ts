@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from 'crypto';
-import { createServer as createHttpServer, type Server } from 'http';
+import { createServer as createHttpServer, type RequestListener, type Server } from 'http';
 import { URL } from 'url';
 import { CALLBACK_PAGE_HEADERS, generateCallbackPage, type AppType } from './callback-page.ts';
 
@@ -75,16 +75,47 @@ const STATE_REJECTION_DETAIL: Record<Exclude<CallbackStateCheck, 'ok'>, string> 
  * Attempt to bind an HTTP server to the given port.
  * Resolves on success, rejects on error (e.g. EADDRINUSE).
  */
-function tryBind(server: Server, port: number): Promise<void> {
+function tryBind(server: Server, port: number, host: string): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     server.once('error', reject);
-    // Use 'localhost' consistently for both the bind address and the URL
-    // that callers construct (avoids subtle mismatches between 127.0.0.1 and localhost).
-    server.listen(port, 'localhost', () => {
+    server.listen(port, host, () => {
       server.removeListener('error', reject);
       resolve();
     });
   });
+}
+
+function errorCode(err: unknown): string | undefined {
+  return err instanceof Error && 'code' in err ? (err as NodeJS.ErrnoException).code : undefined;
+}
+
+/** ::1 cannot be bound on this host (IPv6 disabled or no loopback address). */
+const IPV6_UNAVAILABLE = new Set(['EADDRNOTAVAIL', 'EAFNOSUPPORT']);
+
+/**
+ * Bind the loopback port on both address families: 127.0.0.1 always, ::1 too when the host
+ * has IPv6. `localhost` resolves to either, so holding only one would let another local
+ * process take the other on the same port and receive the redirect (code and state).
+ * Rejects with EADDRINUSE when either family's port is taken; nothing stays bound then.
+ */
+async function bindLoopback(port: number, requestHandler: RequestListener): Promise<Server[]> {
+  const ipv4 = createHttpServer(requestHandler);
+  try {
+    await tryBind(ipv4, port, '127.0.0.1');
+  } catch (err) {
+    ipv4.close();
+    throw err;
+  }
+  const ipv6 = createHttpServer(requestHandler);
+  try {
+    await tryBind(ipv6, port, '::1');
+  } catch (err) {
+    ipv6.close();
+    if (IPV6_UNAVAILABLE.has(errorCode(err) ?? '')) return [ipv4];
+    ipv4.close();
+    throw err;
+  }
+  return [ipv4, ipv6];
 }
 
 export interface CreateCallbackServerOptions {
@@ -119,7 +150,8 @@ export async function createCallbackServer(options?: CreateCallbackServerOptions
   const requireState = options?.requireState !== false;
   const stateVerifier = createCallbackStateVerifier();
 
-  let server: Server | null = null;
+  // Both loopback listeners, closed together
+  let server: { close: () => void } | null = null;
   let boundPort: number | null = null;
   let resolveCallback: ((payload: CallbackPayload) => void) | null = null;
   let rejectCallback: ((error: Error) => void) | null = null;
@@ -222,24 +254,22 @@ export async function createCallbackServer(options?: CreateCallbackServerOptions
 
   for (let i = 0; i < portAttempts; i++) {
     const port = portStart + i;
-    const candidate = createHttpServer(requestHandler);
 
     try {
-      await tryBind(candidate, port);
+      const listeners = await bindLoopback(port, requestHandler);
       // Bind succeeded — wire up the error handler for runtime errors
       // and propagate them to the callback promise.
-      server = candidate;
+      server = { close: () => { for (const listener of listeners) listener.close(); } };
       boundPort = port;
-      server.on('error', (err) => {
-        rejectCallback?.(err instanceof Error ? err : new Error(String(err)));
-      });
+      for (const listener of listeners) {
+        listener.on('error', (err) => {
+          rejectCallback?.(err instanceof Error ? err : new Error(String(err)));
+        });
+      }
       break;
     } catch (err: unknown) {
-      // Port in use — close the candidate and try the next one
-      candidate.close();
-      const isAddressInUse =
-        err instanceof Error && 'code' in err && (err as NodeJS.ErrnoException).code === 'EADDRINUSE';
-      if (!isAddressInUse) {
+      // Port in use (on either address family) — try the next one
+      if (errorCode(err) !== 'EADDRINUSE') {
         // Unexpected error (e.g. permission denied) — propagate immediately
         throw err instanceof Error ? err : new Error(String(err));
       }

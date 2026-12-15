@@ -5,6 +5,7 @@ import { loadSource, loadWorkspaceSources, getSourceCredentialManager, type Load
 import { createPendingFlow, type OAuthFlowWaiter, type PreparedOAuthFlow } from '@craft-agent/shared/auth'
 import { pushTyped, type RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
+import { resolveOAuthCallbackUrl } from './oauth-callback-url'
 import type { IOAuthFlowStore } from '../oauth-flow-store-interface'
 import type { ISessionManager } from '../session-manager-interface'
 
@@ -140,6 +141,8 @@ export function createOAuthFlowStarter(deps: {
     restart?: boolean
   }): Promise<OAuthStartResponse> {
     const { workspaceId, clientId, source, sourceSlug, sessionId, authRequestId, restart } = request
+    // Refuse a callback URL the server would not send a provider to, before anything else
+    const callbackUrl = resolveOAuthCallbackUrl(request.callbackUrl)
 
     const key = `${workspaceId}\u0000${sourceSlug}`
     if (request.joinLive && !restart) {
@@ -156,7 +159,7 @@ export function createOAuthFlowStarter(deps: {
     }
 
     const preparation = (async () => {
-      const prepared = await prepare(source, { callbackPort: request.callbackPort, callbackUrl: request.callbackUrl })
+      const prepared = await prepare(source, { callbackPort: request.callbackPort, callbackUrl })
 
       // Starting over ends the live flow; its cards carry over so they complete with the new one
       let waiters: OAuthFlowWaiter[] = []
