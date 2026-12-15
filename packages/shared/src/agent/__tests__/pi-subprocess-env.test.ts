@@ -3,11 +3,26 @@
  * SDK would authenticate with them, and its agent runs shell commands with that environment.
  */
 import { afterEach, describe, expect, it } from 'bun:test'
+import { FORBIDDEN_BUILD_ENV } from '@craft-agent/session-tools-core/secret-env'
 import { buildPiSubprocessEnv } from '../pi-agent.ts'
+
+/** OAuth client credentials and every release build secret (issue #72), as concrete names. */
+const INHERITED_SECRETS = [
+  'GOOGLE_OAUTH_CLIENT_ID',
+  'GOOGLE_OAUTH_CLIENT_SECRET',
+  'SLACK_OAUTH_CLIENT_ID',
+  'SLACK_OAUTH_CLIENT_SECRET',
+  'MICROSOFT_OAUTH_CLIENT_ID',
+  'MICROSOFT_OAUTH_CLIENT_SECRET',
+  'APPLE_ID',
+  'CODEX_HOME',
+  ...FORBIDDEN_BUILD_ENV.filter((r) => r.secret).map((r) => r.name.replace(/^\*/, 'ACME').replace(/\*$/, 'ACME')),
+]
 
 const KEYS = [
   'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'AWS_ACCESS_KEY_ID', 'OPENAI_API_KEY',
-  'CRAFT_SERVER_TOKEN', 'CRAFT_WEBUI_PASSWORD', 'CRAFT_WEBUI_SESSION_SECRET',
+  'CRAFT_SERVER_TOKEN', 'CRAFT_WEBUI_PASSWORD', 'CRAFT_WEBUI_SESSION_SECRET', 'ANTHROPIC_OAUTH_TOKEN',
+  ...INHERITED_SECRETS,
 ]
 // What the app started with (the test runner's environment, read when the modules loaded).
 const startup = Object.fromEntries(KEYS.map((key) => [key, process.env[key]]))
@@ -63,5 +78,17 @@ describe('buildPiSubprocessEnv', () => {
     expect(env.CRAFT_WEBUI_PASSWORD).toBeUndefined()
     expect(env.CRAFT_WEBUI_SESSION_SECRET).toBeUndefined()
     expect(env.CRAFT_WORKSPACE_PATH).toBe('/ws')
+  })
+
+  it('never passes on OAuth client credentials or release build secrets; keeps the Pi SDK token', () => {
+    for (const key of INHERITED_SECRETS) process.env[key] = `value-of-${key}`
+    process.env.ANTHROPIC_OAUTH_TOKEN = 'users-own-pi-token'
+
+    const env = buildPiSubprocessEnv({ envOverrides: { SLACK_OAUTH_CLIENT_SECRET: 'from-an-override' }, awsEnv: {} })
+
+    for (const key of INHERITED_SECRETS) expect(env[key]).toBeUndefined()
+    expect(env.ANTHROPIC_OAUTH_TOKEN).toBe('users-own-pi-token')
+    expect(env.PATH).toBe(process.env.PATH)
+    expect(env.HOME).toBe(process.env.HOME)
   })
 })

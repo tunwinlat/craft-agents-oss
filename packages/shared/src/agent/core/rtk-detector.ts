@@ -18,6 +18,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
+import { toolSubprocessEnv } from '../../config/child-env.ts';
 
 const REQUIRED_MIN_VERSION = { major: 0, minor: 23, patch: 0 } as const;
 const SAFE_MIN_VERSION = { major: 0, minor: 44, patch: 0 } as const;
@@ -103,7 +104,8 @@ export function getRtkGain(): RtkGainStats | null {
     const out = execFileSync(rtkPath, ['gain', '--format', 'json'], {
       encoding: 'utf-8',
       timeout: 2000,
-      env: { ...process.env, RTK_TELEMETRY_DISABLED: '1' },
+      // A third-party binary: no inherited credentials (#72).
+      env: { ...toolSubprocessEnv(process.env), RTK_TELEMETRY_DISABLED: '1' },
     });
     const parsed = JSON.parse(out) as { summary?: Partial<Record<keyof RtkGainStats | 'total_commands' | 'total_input' | 'total_output' | 'total_saved' | 'avg_savings_pct' | 'total_time_ms' | 'avg_time_ms', number>> };
     const s = parsed.summary;
