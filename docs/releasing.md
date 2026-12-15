@@ -496,11 +496,16 @@ changed either. Rolling back means stopping the spread, then fixing forward.
    previous good release as Latest (`gh release edit vPREV --latest`, or "Set as the latest release"
    in the UI). Apps then see vPREV as latest: nobody new updates to the bad version, and apps already
    on it see nothing newer. Optionally also mark the bad release as a prerelease
-   (`gh release edit vBAD --prerelease`) so it can't become Latest again by accident.
-   *Rehearse this once in a scratch repo with immutable releases on:* GitHub documents that only the
-   title and notes of an immutable release stay editable, so confirm that the Latest/prerelease
-   flags can still change. If they can't, the remaining lever is step 3 (fix forward fast);
-   deleting the bad release is a last resort (its tag name can never be reused).
+   (`gh release edit vBAD --prerelease --latest=false`) so it can't become Latest again by accident.
+   *Verified in a scratch repository with immutable releases on (December 2026):* on published,
+   immutable releases the **Latest flag and the prerelease flag can still be changed**, and so can
+   the title. Uploading or deleting assets is refused (HTTP 422, "Cannot upload assets to an
+   immutable release" / "Cannot delete asset from an immutable release"), and the assets and
+   `immutable` state are unchanged by flag edits. `/releases/latest` followed a Latest change within
+   seconds once and after about 2 minutes another time: check the redirect
+   (`curl -sI https://github.com/tunwinlat/muskeg-hub/releases/latest`) before relying on it. When
+   editing any release other than the one that should be Latest, pass `--latest=false` so the edit
+   can't move Latest. Deleting the bad release stays a last resort (its tag name can never be reused).
 2. Never leave a release marked Latest without its `latest.yml`/`latest-linux.yml`: every app would
    show an update error ("Cannot find latest.yml"). (Immutable releases already prevent deleting
    assets from a published release.)
