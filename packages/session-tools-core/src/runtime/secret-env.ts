@@ -24,6 +24,12 @@ export interface BuildEnvRule extends EnvNameRule {
    * processes (`CHILD_ENV_DENY_RULES`). False for build switches (no secret, nothing to strip).
    */
   secret: boolean
+  /**
+   * A standard user credential (Azure identity, Apple ID) that people keep in their own environment
+   * for `az`, Terraform and similar CLIs. Still forbidden in release builds and stripped from tool
+   * processes, but an agent's shell keeps it, as it keeps GH_TOKEN.
+   */
+  userCredential?: true
 }
 
 /** Case-insensitive match of an env name against an exact, `PREFIX*`, `*SUFFIX` or `*INFIX*` rule. */
@@ -62,14 +68,14 @@ export const FORBIDDEN_BUILD_ENV: readonly BuildEnvRule[] = [
   { name: 'WIN_CSC_LINK', secret: true, why: `electron-builder Windows signing certificate; ${SIGNING}` },
   { name: 'WIN_CSC_KEY_PASSWORD', secret: true, why: `electron-builder Windows signing certificate password; ${SIGNING}` },
   { name: 'CSC_NAME', secret: false, why: `electron-builder signing identity (build-dmg.sh); ${SIGNING}` },
-  { name: 'AZURE_TENANT_ID', secret: true, why: `Azure Trusted Signing credential; ${SIGNING}` },
-  { name: 'AZURE_CLIENT_ID', secret: true, why: `Azure Trusted Signing credential; ${SIGNING}` },
-  { name: 'AZURE_CLIENT_SECRET', secret: true, why: `Azure Trusted Signing credential; ${SIGNING}` },
-  { name: 'AZURE_CLIENT_CERTIFICATE_PATH', secret: true, why: `Azure Trusted Signing credential; ${SIGNING}` },
-  { name: 'AZURE_CLIENT_CERTIFICATE_PASSWORD', secret: true, why: `Azure Trusted Signing credential; ${SIGNING}` },
-  { name: 'AZURE_USERNAME', secret: true, why: `Azure Trusted Signing credential; ${SIGNING}` },
-  { name: 'AZURE_PASSWORD', secret: true, why: `Azure Trusted Signing credential; ${SIGNING}` },
-  { name: 'APPLE_*', secret: true, why: `macOS signing/notarization (APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID, APPLE_SIGNING_IDENTITY, APPLE_API_KEY*: build-dmg.sh, electron-builder); ${SIGNING}` },
+  { name: 'AZURE_TENANT_ID', secret: true, userCredential: true, why: `Azure Trusted Signing credential; ${SIGNING}` },
+  { name: 'AZURE_CLIENT_ID', secret: true, userCredential: true, why: `Azure Trusted Signing credential; ${SIGNING}` },
+  { name: 'AZURE_CLIENT_SECRET', secret: true, userCredential: true, why: `Azure Trusted Signing credential; ${SIGNING}` },
+  { name: 'AZURE_CLIENT_CERTIFICATE_PATH', secret: true, userCredential: true, why: `Azure Trusted Signing credential; ${SIGNING}` },
+  { name: 'AZURE_CLIENT_CERTIFICATE_PASSWORD', secret: true, userCredential: true, why: `Azure Trusted Signing credential; ${SIGNING}` },
+  { name: 'AZURE_USERNAME', secret: true, userCredential: true, why: `Azure Trusted Signing credential; ${SIGNING}` },
+  { name: 'AZURE_PASSWORD', secret: true, userCredential: true, why: `Azure Trusted Signing credential; ${SIGNING}` },
+  { name: 'APPLE_*', secret: true, userCredential: true, why: `macOS signing/notarization (APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID, APPLE_SIGNING_IDENTITY, APPLE_API_KEY*: build-dmg.sh, electron-builder); ${SIGNING}` },
   { name: 'NOTARIZE', secret: false, why: `turns on macOS notarization (build-dmg.sh, scripts/build/darwin.ts); ${SIGNING}` },
   { name: 'S3_VERSIONS_BUCKET_*', secret: true, why: 'upstream S3 upload credentials (scripts/build/common.ts uploadToS3, build-*.sh --upload); releases go to GitHub only' },
 ]
@@ -83,15 +89,21 @@ export const GITHUB_TOKEN_VARS: readonly EnvNameRule[] = [
 /** Any OAuth client ID or secret for an integration (GOOGLE_, SLACK_, MICROSOFT_OAUTH_CLIENT_*, ...). */
 export const OAUTH_ENV_RULE = '*_OAUTH_*'
 
+/** Release-build secrets that are standard user credentials (`userCredential`): tool processes only. */
+export const USER_CREDENTIAL_ENV_RULES: readonly string[] = FORBIDDEN_BUILD_ENV
+  .filter((rule) => rule.secret && rule.userCredential)
+  .map((rule) => rule.name)
+
 /**
  * Rules stripped from every child process Craft starts, agent subprocesses included: OAuth client
- * IDs and secrets, every secret the release guard checks for, the Native Codex profile location
- * (its `auth.json` holds the ChatGPT sign-in) and the Codex bridge's per-session MCP secret. A
- * process that needs one of these (the Codex app-server, the bridge) gets it set explicitly.
+ * IDs and secrets, every build/signing secret the release guard checks for except the standard user
+ * credentials (USER_CREDENTIAL_ENV_RULES), the Native Codex profile location (its `auth.json` holds
+ * the ChatGPT sign-in) and the Codex bridge's per-session MCP secret. A process that needs one of
+ * these (the Codex app-server, the bridge) gets it set explicitly.
  */
 export const CHILD_ENV_DENY_RULES: readonly string[] = [
   OAUTH_ENV_RULE,
-  ...FORBIDDEN_BUILD_ENV.filter((rule) => rule.secret).map((rule) => rule.name),
+  ...FORBIDDEN_BUILD_ENV.filter((rule) => rule.secret && !rule.userCredential).map((rule) => rule.name),
   'CODEX_HOME',
   'CRAFT_MCP_SECRET',
   'MUSKEG_MCP_SECRET',
@@ -125,12 +137,13 @@ export const SERVER_SECRET_ENV_NAMES: readonly string[] = [
 
 /**
  * Rules stripped from tool processes (MCP servers, sandboxed scripts) on top of
- * {@link CHILD_ENV_DENY_RULES}: anything with a generic secret suffix, the LLM and cloud
+ * {@link CHILD_ENV_DENY_RULES}: the standard user credentials, anything with a generic secret suffix, the LLM and cloud
  * credentials the agent itself may run with, common API tokens, and the Craft server secrets. A
  * tool that needs one gets it through its own config (an MCP source's `env`), never by inheritance.
  */
 export const TOOL_ENV_DENY_RULES: readonly string[] = [
   ...CHILD_ENV_DENY_RULES,
+  ...USER_CREDENTIAL_ENV_RULES,
   ...GENERIC_SECRET_SUFFIX_RULES,
   // Craft agent auth
   'ANTHROPIC_API_KEY',

@@ -12,9 +12,8 @@ const INHERITED_SECRETS = [
   'SLACK_OAUTH_CLIENT_SECRET',
   'MICROSOFT_OAUTH_CLIENT_ID',
   'MICROSOFT_OAUTH_CLIENT_SECRET',
-  'APPLE_ID',
   'CODEX_HOME',
-  ...FORBIDDEN_BUILD_ENV.filter((r) => r.secret).map((r) => r.name.replace(/^\*/, 'ACME').replace(/\*$/, 'ACME')),
+  ...FORBIDDEN_BUILD_ENV.filter((r) => r.secret && !r.userCredential).map((r) => r.name.replace(/^\*/, 'ACME').replace(/\*$/, 'ACME')),
 ];
 
 const original = {

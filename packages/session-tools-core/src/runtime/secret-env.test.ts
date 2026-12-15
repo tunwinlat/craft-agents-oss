@@ -26,10 +26,16 @@ const OAUTH_NAMES = [
   'ACME_OAUTH_REFRESH_TOKEN',
 ];
 
-const SECRET_BUILD_NAMES = FORBIDDEN_BUILD_ENV.filter((r) => r.secret).map((r) => concrete(r.name));
+const SECRET_BUILD_NAMES = FORBIDDEN_BUILD_ENV.filter((r) => r.secret && !r.userCredential).map((r) => concrete(r.name));
+
+/** Standard user credentials: forbidden in release builds, stripped from tools, kept for agent shells. */
+const USER_CREDENTIAL_NAMES = [
+  'AZURE_TENANT_ID', 'AZURE_CLIENT_ID', 'AZURE_CLIENT_SECRET', 'AZURE_CLIENT_CERTIFICATE_PATH',
+  'AZURE_CLIENT_CERTIFICATE_PASSWORD', 'AZURE_USERNAME', 'AZURE_PASSWORD', 'APPLE_ID', 'APPLE_APP_SPECIFIC_PASSWORD',
+];
 
 /** Stripped from every child: Codex profile location and the Codex bridge secret. */
-const OTHER_CHILD_SECRETS = ['CODEX_HOME', 'CRAFT_MCP_SECRET', 'MUSKEG_MCP_SECRET', 'APPLE_ID'];
+const OTHER_CHILD_SECRETS = ['CODEX_HOME', 'CRAFT_MCP_SECRET', 'MUSKEG_MCP_SECRET'];
 
 /** Generic secret suffixes: stripped from tools, kept for agents. */
 const GENERIC_NAMES = ['GITLAB_TOKEN', 'DB_PASSWORD', 'WEBHOOK_SECRET', 'ACME_API_KEY', 'DEPLOY_PRIVATE_KEY'];
@@ -58,11 +64,23 @@ describe('matchesEnvName', () => {
 });
 
 describe('CHILD_ENV_DENY_RULES', () => {
-  it('covers *_OAUTH_* and every secret the release guard checks', () => {
+  it('covers *_OAUTH_* and every build/signing secret the release guard checks, except user credentials', () => {
     expect(CHILD_ENV_DENY_RULES).toContain('*_OAUTH_*');
     for (const rule of FORBIDDEN_BUILD_ENV.filter((r) => r.secret)) {
-      expect(CHILD_ENV_DENY_RULES).toContain(rule.name);
+      expect(CHILD_ENV_DENY_RULES.includes(rule.name)).toBe(!rule.userCredential);
+      expect(TOOL_ENV_DENY_RULES).toContain(rule.name);
     }
+  });
+
+  it('keeps standard user credentials (Azure identity, Apple ID) for agent shells; tools never get them', () => {
+    expect(withoutDeniedEnv(envWith(USER_CREDENTIAL_NAMES), CHILD_ENV_DENY_RULES)).toEqual(envWith(USER_CREDENTIAL_NAMES));
+    expect(withoutToolSecrets(envWith(USER_CREDENTIAL_NAMES))).toEqual(UNRELATED);
+  });
+
+  it('the release guard still forbids the user credentials (the two lists stay separate)', () => {
+    const forbidden = (name: string) => FORBIDDEN_BUILD_ENV.some((r) => matchesEnvName(r.name, name));
+    for (const name of USER_CREDENTIAL_NAMES) expect(forbidden(name)).toBe(true);
+    expect(FORBIDDEN_BUILD_ENV.some((r) => r.name === '*_OAUTH_*')).toBe(false);
   });
 
   it('leaves build switches that hold no secret alone', () => {
@@ -100,6 +118,7 @@ describe('withoutToolSecrets', () => {
       ...OAUTH_NAMES,
       ...SECRET_BUILD_NAMES,
       ...OTHER_CHILD_SECRETS,
+      ...USER_CREDENTIAL_NAMES,
       ...GENERIC_NAMES,
       'Github_Token',
       ...GITHUB_TOKEN_VARS.map((r) => r.name),

@@ -18,7 +18,7 @@
 
 import { spawn, type ChildProcess } from 'node:child_process'
 import { Buffer } from 'node:buffer'
-import { agentSubprocessEnv } from '@craft-agent/shared/config/child-env'
+import { toolSubprocessEnv } from '@craft-agent/shared/config/child-env'
 import {
   encodeMessage,
   parseFrames,
@@ -162,9 +162,9 @@ export class WhatsAppAdapter implements PlatformAdapter {
 
     this.proc = spawn(nodeBin, [cfg.workerEntry], {
       stdio: ['pipe', 'pipe', 'pipe'],
-      // Our own worker, but it runs a third-party protocol library: no OAuth client credentials,
-      // release build secrets or Craft server secrets (#72).
-      env: { ...agentSubprocessEnv(process.env), ELECTRON_RUN_AS_NODE: '1' },
+      // Our own worker, but it runs a third-party protocol library and needs no credential from
+      // the app's environment: the strict tool profile (#72).
+      env: { ...toolSubprocessEnv(process.env), ELECTRON_RUN_AS_NODE: '1' },
     })
 
     this.proc.stdout?.setEncoding('utf8')

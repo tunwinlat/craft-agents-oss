@@ -14,12 +14,17 @@ const SECRETS = [
   'SLACK_OAUTH_CLIENT_SECRET',
   'MICROSOFT_OAUTH_CLIENT_ID',
   'MICROSOFT_OAUTH_CLIENT_SECRET',
-  ...FORBIDDEN_BUILD_ENV.filter((r) => r.secret).map((r) => r.name.replace(/^\*/, 'ACME').replace(/\*$/, 'ACME')),
-  'APPLE_ID',
+  ...FORBIDDEN_BUILD_ENV.filter((r) => r.secret && !r.userCredential).map((r) => r.name.replace(/^\*/, 'ACME').replace(/\*$/, 'ACME')),
   'CODEX_HOME',
   'CRAFT_MCP_SECRET',
   'CRAFT_SERVER_TOKEN',
   'MUSKEG_SERVER_TOKEN_FILE',
+]
+
+/** Standard user credentials (az, Terraform, Apple tooling): stripped from tools, kept for agent shells. */
+const USER_CREDENTIALS = [
+  'AZURE_TENANT_ID', 'AZURE_CLIENT_ID', 'AZURE_CLIENT_SECRET', 'AZURE_CLIENT_CERTIFICATE_PATH',
+  'AZURE_CLIENT_CERTIFICATE_PASSWORD', 'AZURE_USERNAME', 'AZURE_PASSWORD', 'APPLE_ID', 'APPLE_TEAM_ID',
 ]
 
 const BASE = { PATH: '/usr/bin:/bin', HOME: '/home/user', SHELL: '/bin/bash' }
@@ -30,7 +35,7 @@ function envWith(names: string[]): NodeJS.ProcessEnv {
 
 describe('toolSubprocessEnv', () => {
   it('strips every secret; PATH, HOME and SHELL pass', () => {
-    expect(toolSubprocessEnv(envWith([...SECRETS, 'ANTHROPIC_API_KEY', 'GH_TOKEN', 'GITLAB_TOKEN', 'DB_PASSWORD']))).toEqual(BASE)
+    expect(toolSubprocessEnv(envWith([...SECRETS, ...USER_CREDENTIALS, 'ANTHROPIC_API_KEY', 'GH_TOKEN', 'GITLAB_TOKEN', 'DB_PASSWORD']))).toEqual(BASE)
   })
 })
 
@@ -51,6 +56,10 @@ describe('agentSubprocessEnv', () => {
       GITLAB_TOKEN: 'value-of-GITLAB_TOKEN',
       AWS_ACCESS_KEY_ID: 'value-of-AWS_ACCESS_KEY_ID',
     })
+  })
+
+  it('keeps standard user credentials (Azure identity, Apple ID) for the agent shell', () => {
+    expect(agentSubprocessEnv(envWith([...SECRETS, ...USER_CREDENTIALS]))).toEqual(envWith(USER_CREDENTIALS))
   })
 
   it('never lets an allow-list name re-admit a server secret', () => {
