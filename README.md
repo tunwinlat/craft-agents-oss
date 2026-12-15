@@ -52,9 +52,9 @@ Each item below is a pull request merged into this fork's `main`. To list every 
 
 ## Getting started
 
-This fork has no prebuilt installers. You build it from source.
+From 1.0.1, this fork publishes a Windows installer (`Muskeg-Hub-x64.exe`) and a Linux AppImage on [GitHub Releases](https://github.com/tunwinlat/muskeg-hub/releases). macOS has no prebuilt installer; build it from source. The Windows installer is unsigned, so SmartScreen may warn the first time you run it.
 
-> **Upstream installers install upstream, not this fork.** The one-line installers hosted on `thecraftagents.com` and the official downloads install the upstream Craft Agents app. This repo's own `scripts/install-app.sh` and `scripts/install-app.ps1` download from this fork's GitHub Releases, which has no releases yet, so they stop with a "build from source" message.
+> **Upstream installers install upstream, not this fork.** The one-line installers hosted on `thecraftagents.com` and the official downloads install the upstream Craft Agents app. This repo's own `scripts/install-app.sh` and `scripts/install-app.ps1` download from this fork's GitHub Releases. Until a release is published there, they stop with a "build from source" message.
 
 ### Prerequisites
 
@@ -78,7 +78,7 @@ bun run electron:dev     # development mode with hot reload
 
 To build an installer, run `bun run electron:dist:mac`, `electron:dist:win` or `electron:dist:linux`. The output lands under `apps/electron/`.
 
-> **Auto-update is off.** Packaged builds of this fork never check for or download updates, because the fork publishes no releases yet. To update, pull and rebuild.
+> **Updates.** The Windows installer and the Linux AppImage check this fork's GitHub Releases shortly after launch and every 6 hours, download a newer version in the background, and ask you to restart. macOS, other Linux packages, unpacked or dev builds, and the Web UI don't update themselves. Set `MUSKEG_DISABLE_UPDATES=1` to turn update checks off. Release process: [docs/releasing.md](docs/releasing.md).
 
 On first launch:
 
@@ -520,7 +520,7 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 ### Privacy
 
 - **OAuth relay.** OAuth sign-in for some providers, such as Slack, Microsoft and Google sources, goes through upstream's relay at `https://thecraftagents.com/auth/callback`. The relay sees your Web UI callback URL, and the authorization code passes through it.
-- **No update checks.** Auto-update is off, so packaged builds make no update requests.
+- **Update checks.** The Windows installer and the Linux AppImage contact `github.com` and GitHub's release-asset CDN to check for and download updates. GitHub sees your IP address. No account, token or app data is sent. Set `MUSKEG_DISABLE_UPDATES=1` to stop update checks.
 
 ## License
 
