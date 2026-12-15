@@ -31,6 +31,7 @@ import { getCredentialManager } from '../credentials/index.ts';
 import { CraftOAuth, getMcpBaseUrl, prepareMcpOAuth, exchangeMcpOAuth, type OAuthCallbacks, type OAuthTokens } from '../auth/oauth.ts';
 import { type OAuthSessionContext } from '../auth/types.ts';
 import { OAUTH_RELAY_CALLBACK_URL, wrapPreparedOAuthFlowForRelay } from '../auth/oauth-relay.ts';
+import { isLoopbackCallbackUrl } from '../auth/oauth-redirect.ts';
 import type { PreparedOAuthFlow, OAuthExchangeParams, OAuthExchangeResult, OAuthProvider } from '../auth/oauth-flow-types.ts';
 import {
   startGoogleOAuth,
@@ -418,17 +419,26 @@ export class SourceCredentialManager {
     options: { callbackPort?: number; callbackUrl?: string },
   ): Promise<PreparedOAuthFlow> {
     const { callbackPort } = options;
+    const provider = this.detectProvider(source);
+    // Desktop hands us its local callback server (http://localhost:{port}/callback).
+    // Use it directly as the redirect_uri: Google desktop clients, Microsoft
+    // "Mobile and desktop applications" registrations and MCP dynamic client
+    // registration accept loopback redirects, so no third-party relay sees the
+    // code, state or return target (#66). Slack keeps its own path below.
+    const loopbackCallbackUrl = provider !== 'slack' && isLoopbackCallbackUrl(options.callbackUrl)
+      ? options.callbackUrl
+      : undefined;
     // MCP servers that only accept loopback redirect URIs can opt out of the
     // relay (`mcp.oauthRelay: false`); the callback URL is then used directly.
-    const directCallbackUrl = source.config.mcp?.oauthRelay === false ? options.callbackUrl : undefined;
+    const directCallbackUrl = loopbackCallbackUrl
+      ?? (source.config.mcp?.oauthRelay === false ? options.callbackUrl : undefined);
     const relayReturnTo = directCallbackUrl ? undefined : options.callbackUrl;
-    // When callbackUrl is provided (WebUI), keep the provider-facing redirect_uri
-    // stable so providers like Google only need a single registered callback.
-    // The relay unwraps the real server callback target from the outer state.
+    // WebUI (HTTPS callbackUrl) still goes through the relay: it keeps the
+    // provider-facing redirect_uri stable and unwraps the real server callback
+    // target from the outer state.
     const providerCallbackUrl = relayReturnTo
       ? OAUTH_RELAY_CALLBACK_URL
-      : undefined;
-    const provider = this.detectProvider(source);
+      : directCallbackUrl;
 
     let prepared: PreparedOAuthFlow;
 
@@ -528,7 +538,7 @@ export class SourceCredentialManager {
         if (!source.config.mcp?.url) {
           throw new Error('MCP URL not configured');
         }
-        prepared = await prepareMcpOAuth(source.config.mcp.url, { callbackPort, callbackUrl: providerCallbackUrl ?? directCallbackUrl, scopes: source.config.mcp.scopes });
+        prepared = await prepareMcpOAuth(source.config.mcp.url, { callbackPort, callbackUrl: providerCallbackUrl, scopes: source.config.mcp.scopes });
         break;
       }
     }
