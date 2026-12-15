@@ -4,6 +4,8 @@ import {
   CALLBACK_PAGE_HEADERS,
   CALLBACK_PAGE_SCRIPT,
   CALLBACK_PAGE_SCRIPT_HASH,
+  CALLBACK_PAGE_STYLE_HASHES,
+  callbackPageStyle,
   escapeHtml,
   generateCallbackPage,
 } from '../callback-page'
@@ -96,6 +98,21 @@ describe('callback page headers', () => {
     expect(csp).toContain(`script-src '${hash}'`)
     expect(csp).toContain("default-src 'none'")
     expect(csp).not.toMatch(/script-src[^;]*unsafe-inline/)
+  })
+
+  it('pins both stylesheet variants by hash and allows no unsafe-inline at all', () => {
+    const sha = (text: string) => `sha256-${createHash('sha256').update(text, 'utf8').digest('base64')}`
+    expect([...CALLBACK_PAGE_STYLE_HASHES]).toEqual([sha(callbackPageStyle(true)), sha(callbackPageStyle(false))])
+    const csp = CALLBACK_PAGE_HEADERS['Content-Security-Policy']!
+    for (const hash of CALLBACK_PAGE_STYLE_HASHES) expect(csp).toContain(`'${hash}'`)
+    expect(csp).not.toContain('unsafe-inline')
+    // The rendered pages carry exactly those stylesheets, and no inline style attributes
+    for (const isSuccess of [true, false]) {
+      const html = generateCallbackPage({ title: 't', isSuccess, errorDetail: 'x' })
+      const styles = [...html.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((m) => m[1])
+      expect(styles).toEqual([callbackPageStyle(isSuccess)])
+      expect(html).not.toMatch(/\sstyle=/)
+    }
   })
 
   it('sets nosniff, no-store and no-referrer', () => {

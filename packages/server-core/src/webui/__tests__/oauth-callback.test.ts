@@ -190,4 +190,33 @@ describe('WebUI /api/oauth/callback', () => {
       flowStore.dispose();
     }
   });
+
+  it('logs a provider error on one line (CR/LF stripped)', async () => {
+    const warnings: string[] = [];
+    const flowStore = new OAuthFlowStore();
+    const handler = createWebuiHandler({
+      webuiDir: createTestWebuiDir(),
+      secret: 'test-secret',
+      password: 'test-password',
+      wsProtocol: 'wss',
+      wsPort: 9100,
+      getHealthCheck: () => ({ status: 'ok' }),
+      logger: { ...logger, warn: (msg: string) => warnings.push(msg) },
+    });
+    handler.setOAuthCallbackDeps({
+      flowStore,
+      credManager: { exchangeAndStore: async () => ({ success: true }) },
+      sessionManager: { completeAuthRequest: async () => {}, completeAuthRequestsForSource: () => [] },
+      pushSourcesChanged: () => {},
+    });
+    try {
+      const forged = encodeURIComponent('denied\r\n[webui] forged line');
+      await handler.fetch(new Request(`http://127.0.0.1/api/oauth/callback?error=access_denied&error_description=${forged}`));
+      const line = warnings.find((w) => w.includes('OAuth callback error'));
+      expect(line).toBe('[webui] OAuth callback error: denied [webui] forged line');
+    } finally {
+      handler.dispose();
+      flowStore.dispose();
+    }
+  });
 });

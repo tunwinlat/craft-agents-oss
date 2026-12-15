@@ -333,7 +333,8 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
         const errorMsg = errorDescription || error
         // Ending the flow with the provider's reason releases clients that joined it
         if (state) options.oauthCallbackDeps.flowStore.remove(state, { success: false, error: errorMsg })
-        logger.warn(`[webui] OAuth callback error: ${errorMsg}`)
+        // Provider text is attacker-controllable: keep it on one log line
+        logger.warn(`[webui] OAuth callback error: ${errorMsg.replace(/[\r\n]+/g, ' ')}`)
         return new Response(generateCallbackPage({ title: 'Authorization Failed', isSuccess: false, errorDetail: errorMsg }), {
           status: 200,
           headers: CALLBACK_PAGE_HEADERS,

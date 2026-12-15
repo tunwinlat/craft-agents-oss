@@ -18,76 +18,33 @@ export const CALLBACK_PAGE_SCRIPT =
   "var d=b.getAttribute('data-deeplink');" +
   "setTimeout(function(){if(d)window.location.href=d;window.close();},1500);})();";
 
+/** CSP hashes of callbackPageStyle(true) and callbackPageStyle(false) (a test keeps them in sync). */
+export const CALLBACK_PAGE_STYLE_HASHES: readonly string[] = [
+  'sha256-eezCcVljYrYhG9yH620AGw9GgGn2Ea9RHzP0HHihJuk=',
+  'sha256-CNAdJppivqSV0V9/t6dw1Sef6v+pz8I937SJCtAWt7M=',
+];
+
 /** CSP hash of CALLBACK_PAGE_SCRIPT (a test keeps it in sync). */
 export const CALLBACK_PAGE_SCRIPT_HASH = 'sha256-JMDBBJzWHtlOlrQTKw3FV20XOJxYGbNqspnZmg9I5MQ=';
 
 /**
  * Headers for every response that serves the callback page. The page loads nothing
- * external; inline styles are allowed, scripts only by hash.
+ * external; its one stylesheet and one script are allowed only by hash.
  */
 export const CALLBACK_PAGE_HEADERS: Readonly<Record<string, string>> = Object.freeze({
   'Content-Type': 'text/html; charset=utf-8',
   'Content-Security-Policy':
-    `default-src 'none'; style-src 'unsafe-inline'; script-src '${CALLBACK_PAGE_SCRIPT_HASH}'; ` +
+    `default-src 'none'; style-src ${CALLBACK_PAGE_STYLE_HASHES.map((h) => `'${h}'`).join(' ')}; ` +
+    `script-src '${CALLBACK_PAGE_SCRIPT_HASH}'; ` +
     "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   'X-Content-Type-Options': 'nosniff',
   'Cache-Control': 'no-store',
   'Referrer-Policy': 'no-referrer',
 });
 
-/** Escape text for HTML content and quoted attributes. */
-export function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-/** The deep link if it uses one of the app's own schemes, otherwise undefined. */
-function safeDeeplink(url: string | undefined): string | undefined {
-  if (!url) return undefined;
-  try {
-    return isAppDeepLinkProtocol(new URL(url).protocol) ? url : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * Generate a minimal, clean callback page matching the app's design system.
- * Logo at top, status message in a card below.
- */
-export function generateCallbackPage(options: {
-  title: string;
-  isSuccess: boolean;
-  errorDetail?: string;
-  appType?: AppType;
-  deeplinkUrl?: string;
-}): string {
-  const { isSuccess } = options;
-  // Everything interpolated below is escaped: the error detail and title can come from
-  // the callback URL's query, which anyone can craft.
-  const title = escapeHtml(options.title);
-  const errorDetail = options.errorDetail ? escapeHtml(options.errorDetail) : undefined;
-  const deeplinkUrl = isSuccess ? safeDeeplink(options.deeplinkUrl) : undefined;
-  const deeplinkAttr = deeplinkUrl ? escapeHtml(deeplinkUrl) : undefined;
-
-  // Status message based on success/error
-  const statusMessage = isSuccess
-    ? 'Authorization successful'
-    : errorDetail
-      ? `Authorization failed: ${errorDetail}`
-      : 'Authorization failed';
-
-  return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>${PRODUCT_NAME} - ${title}</title>
-  <style>
+/** The page's stylesheet; one variant each for success and failure, pinned by hash in the CSP. */
+export function callbackPageStyle(isSuccess: boolean): string {
+  return `
     * { box-sizing: border-box; margin: 0; padding: 0; }
 
     body {
@@ -209,7 +166,62 @@ export function generateCallbackPage(options: {
         color: rgba(255, 255, 255, 0.4);
       }
     }
-  </style>
+  `;
+}
+
+/** Escape text for HTML content and quoted attributes. */
+export function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/** The deep link if it uses one of the app's own schemes, otherwise undefined. */
+function safeDeeplink(url: string | undefined): string | undefined {
+  if (!url) return undefined;
+  try {
+    return isAppDeepLinkProtocol(new URL(url).protocol) ? url : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Generate a minimal, clean callback page matching the app's design system.
+ * Logo at top, status message in a card below.
+ */
+export function generateCallbackPage(options: {
+  title: string;
+  isSuccess: boolean;
+  errorDetail?: string;
+  appType?: AppType;
+  deeplinkUrl?: string;
+}): string {
+  const { isSuccess } = options;
+  // Everything interpolated below is escaped: the error detail and title can come from
+  // the callback URL's query, which anyone can craft.
+  const title = escapeHtml(options.title);
+  const errorDetail = options.errorDetail ? escapeHtml(options.errorDetail) : undefined;
+  const deeplinkUrl = isSuccess ? safeDeeplink(options.deeplinkUrl) : undefined;
+  const deeplinkAttr = deeplinkUrl ? escapeHtml(deeplinkUrl) : undefined;
+
+  // Status message based on success/error
+  const statusMessage = isSuccess
+    ? 'Authorization successful'
+    : errorDetail
+      ? `Authorization failed: ${errorDetail}`
+      : 'Authorization failed';
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>${PRODUCT_NAME} - ${title}</title>
+  <style>${callbackPageStyle(isSuccess)}</style>
 </head>
 <body data-success="${isSuccess ? '1' : '0'}"${deeplinkAttr ? ` data-deeplink="${deeplinkAttr}"` : ''}>
   <div class="content">
