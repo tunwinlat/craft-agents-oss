@@ -8,8 +8,6 @@ export { generateCallbackPage, type AppType } from './callback-page.ts';
 
 const START_PORT = 6477;
 const MAX_PORT_ATTEMPTS = 100;
-/** With `requireState`, give up after this many refused callbacks (stray or forged requests). */
-export const MAX_REJECTED_CALLBACKS = 20;
 
 export interface CallbackPayload {
   // For now just the query params. In the future we may extend this with other request properties.
@@ -22,9 +20,9 @@ export interface CallbackServer {
   /** Close the callback server. Call this on component unmount to clean up. */
   close: () => void | Promise<void>;
   /**
-   * Set the OAuth `state` this sign-in sent to the provider. Only meaningful with
-   * `requireState: true`: call it before opening the browser. Callbacks whose `state` is
-   * missing, different or already used are refused and the server keeps waiting.
+   * Set the OAuth `state` this sign-in sent to the provider. Call it before opening the
+   * browser: until then every callback is refused. Callbacks whose `state` is missing,
+   * different or already used are refused and the server keeps waiting.
    */
   expectState: (state: string) => void;
 }
@@ -98,10 +96,10 @@ export interface CreateCallbackServerOptions {
   /** URL paths to accept as callbacks. Default: ['/callback', '/oauth/callback']. */
   callbackPaths?: string[];
   /**
-   * Accept only callbacks carrying the `state` passed to `expectState()`, once. Refused
-   * callbacks get an error page and don't end the wait, so a forged request can neither
-   * inject a code nor cancel the real sign-in. Without this, the first callback wins
-   * and the caller must check `state` itself.
+   * Accept only callbacks carrying the `state` passed to `expectState()`, once (default).
+   * Refused callbacks get an error page and don't end the wait, so a forged request can
+   * neither inject a code nor cancel the real sign-in; the caller's deadline bounds the
+   * wait. Pass `false` only for a flow that has no state: the first callback then wins.
    */
   requireState?: boolean;
 }
@@ -118,9 +116,8 @@ export async function createCallbackServer(options?: CreateCallbackServerOptions
   const appType = options?.appType ?? 'terminal';
   const deeplinkUrl = options?.deeplinkUrl;
   const allowedPaths = new Set(options?.callbackPaths ?? ['/callback', '/oauth/callback']);
-  const requireState = options?.requireState === true;
+  const requireState = options?.requireState !== false;
   const stateVerifier = createCallbackStateVerifier();
-  let rejectedCallbacks = 0;
 
   let server: Server | null = null;
   let boundPort: number | null = null;
@@ -164,12 +161,6 @@ export async function createCallbackServer(options?: CreateCallbackServerOptions
             errorDetail: `${STATE_REJECTION_DETAIL[check]} Close this tab and start the sign-in again from the app if it doesn't complete.`,
             appType,
           }));
-          rejectedCallbacks++;
-          if (rejectedCallbacks >= MAX_REJECTED_CALLBACKS) {
-            // Bounded: stop listening and fail the sign-in rather than wait on a flood
-            refused = false;
-            rejectCallback?.(new Error('Too many invalid sign-in responses. Try signing in again.'));
-          }
           return;
         }
       }

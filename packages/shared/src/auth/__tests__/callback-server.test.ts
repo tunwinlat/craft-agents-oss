@@ -3,7 +3,6 @@ import { request } from 'node:http'
 import {
   createCallbackServer,
   createCallbackStateVerifier,
-  MAX_REJECTED_CALLBACKS,
   type CallbackPayload,
   type CallbackServer,
 } from '../callback-server'
@@ -157,18 +156,22 @@ describe('createCallbackServer with requireState', () => {
     expect(((await settled(server.promise)) as CallbackPayload).query.code).toBe('good-code')
   })
 
-  it(`gives up after ${MAX_REJECTED_CALLBACKS} refused callbacks and stops listening`, async () => {
+  it('keeps ignoring forged callbacks however many arrive (only the deadline ends the wait)', async () => {
     server = await createCallbackServer({ appType: 'electron', requireState: true })
     server.expectState(STATE)
-    const outcome = server.promise.then(() => 'resolved', (err: Error) => err.message)
-    for (let i = 0; i < MAX_REJECTED_CALLBACKS - 1; i++) {
+    for (let i = 0; i < 50; i++) {
       expect((await hit(`/callback?code=x&state=wrong-${i}`)).status).toBe(400)
     }
-    expect(await Promise.race([outcome, new Promise((r) => setTimeout(() => r('pending'), 20))])).toBe('pending')
-    expect((await hit('/callback?code=x&state=wrong-last')).status).toBe(400)
-    expect(await outcome).toContain('Too many invalid sign-in responses')
-    // The listener is closed: even the real callback no longer gets through
-    await expect(hit(`/callback?code=good-code&state=${STATE}`)).rejects.toThrow()
+    expect(await settled(server.promise)).toBe('pending')
+    expect((await hit(`/callback?code=good-code&state=${STATE}`)).status).toBe(200)
+    expect(((await settled(server.promise)) as CallbackPayload).query.code).toBe('good-code')
+  })
+
+  it('requires the state by default', async () => {
+    server = await createCallbackServer({ appType: 'electron' })
+    server.expectState(STATE)
+    expect((await hit('/callback?code=attacker-code&state=attacker-state')).status).toBe(400)
+    expect(await settled(server.promise)).toBe('pending')
   })
 
   it('only listens on loopback', async () => {
@@ -177,9 +180,9 @@ describe('createCallbackServer with requireState', () => {
   })
 })
 
-describe('createCallbackServer without requireState (callers that check state themselves)', () => {
+describe('createCallbackServer with requireState: false (flows without state)', () => {
   it('resolves with the first callback, whatever its state', async () => {
-    server = await createCallbackServer({ appType: 'terminal' })
+    server = await createCallbackServer({ appType: 'terminal', requireState: false })
     const res = await hit('/callback?code=c&state=anything')
     expect(res.status).toBe(200)
     const payload = (await settled(server.promise)) as CallbackPayload
