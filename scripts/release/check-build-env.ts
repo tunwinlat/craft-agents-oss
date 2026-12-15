@@ -267,6 +267,25 @@ export const SECRET_PATTERNS: readonly SecretPattern[] = [
     showPrefix: 5,
   },
   {
+    // GitHub tokens: classic PAT (ghp_), OAuth (gho_), user-to-server (ghu_), server-to-server
+    // (ghs_, e.g. a workflow's GITHUB_TOKEN) and refresh (ghr_): prefix + 36+ base62 characters.
+    id: 'github-token',
+    label: 'GitHub token (gh[pousr]_…)',
+    anchor: 'gh',
+    before: 0,
+    re: /(?<![A-Za-z0-9_])gh[pousr]_[A-Za-z0-9]{36,251}(?![A-Za-z0-9])/g,
+    showPrefix: 4,
+  },
+  {
+    // Fine-grained personal access tokens: github_pat_ + 82 characters ([A-Za-z0-9_]).
+    id: 'github-fine-grained-pat',
+    label: 'GitHub fine-grained token (github_pat_…)',
+    anchor: 'github_pat_',
+    before: 0,
+    re: /(?<![A-Za-z0-9_])github_pat_[A-Za-z0-9_]{80,245}(?![A-Za-z0-9_])/g,
+    showPrefix: 11,
+  },
+  {
     // https://<32 hex public key>@o<org>.ingest[.us|.de].sentry.io/<project>
     id: 'sentry-dsn',
     label: 'Sentry DSN (https://<key>@…ingest…sentry.io/…)',

@@ -26,6 +26,8 @@ const FAKE = {
   'slack-token': j('xo', 'xb-', '1234567890', '-', '9876543210', '-', 'FakeTokenValue0123456789'),
   'slack-rotating-token': j('xo', 'xe.xo', 'xp-1-', 'FakeRotatingTokenValue0123456789'),
   'slack-app-token': j('xa', 'pp-1-', 'A0FAKE01', '-', '1234567890', '-', 'abcdef0123456789abcdef0123456789'),
+  'github-token': j('gh', 'p_', 'Fake0123456789abcdefABCDEF0123456789zz'),
+  'github-fine-grained-pat': j('github', '_pat_', '11FAKE0123456789abcdef_', 'Fake0123456789abcdefABCDEF0123456789abcdefABCDEF0123456789xyz'),
   'sentry-dsn': j('https://', '0123456789abcdef0123456789abcdef', '@o12345.ingest.us.', 'sentry.io/6789'),
   'sentry-ingest-host': j('https://o12345.', 'ingest.', 'sentry.io/api/1/envelope/'),
 } as const
@@ -202,6 +204,8 @@ describe('scan patterns', () => {
       'slack client secret looks like 0123456789abcdef0123456789abcdef',
       'tilde Q~ in prose, aa8Q~short',
       'xoxe-1-short',
+      'env GH_TOKEN=ghp_your_token_here, ghs_short, github_pat_short',
+      'a highway_and_thoroughfare_go_github_pages',
     ].join('\n')
     write('docs.js', text)
     const result = scanPaths([root])
