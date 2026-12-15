@@ -14,7 +14,7 @@ import { dirname, join } from 'node:path'
 const configDir = mkdtempSync(join(tmpdir(), 'session-share-config-'))
 process.env.CRAFT_CONFIG_DIR = configDir
 
-const { getSessionFilePath, writeSessionJsonl } = await import('@craft-agent/shared/sessions')
+const { getSessionFilePath, writeSessionJsonl, loadSession } = await import('@craft-agent/shared/sessions')
 const { setSharingEnabled } = await import('@craft-agent/shared/sharing')
 const { SessionManager, createManagedSession } = await import('./SessionManager.ts')
 
@@ -26,7 +26,7 @@ let nextResponse: () => Response = () => new Response('{}', { status: 200 })
 let tmpRoot: string
 let sm: InstanceType<typeof SessionManager>
 
-function seedSession(sessionId: string, shared?: { sharedId: string; sharedUrl: string }) {
+function seedSession(sessionId: string, shared?: { sharedId: string; sharedUrl: string; sharedBaseUrl?: string }) {
   const workspace = { id: 'ws_test', name: 'Test Workspace', rootPath: tmpRoot, createdAt: Date.now() } as never
   const filePath = getSessionFilePath(tmpRoot, sessionId)
   mkdirSync(dirname(filePath), { recursive: true })
@@ -111,5 +111,68 @@ describe('session sharing gate', () => {
     const shared = await sm.shareToViewer('s-moved')
     expect(shared.success).toBe(true)
     expect(calls).toEqual([{ url: 'https://share.example.com/s/api', method: 'POST' }])
+  })
+})
+
+describe('existing session shares go to the host that holds them', () => {
+  async function shareUpstream(sessionId: string) {
+    setSharingEnabled('session', true, 'thecraftagents.com')
+    nextResponse = () => new Response(JSON.stringify({ id: 'orig', url: 'https://thecraftagents.com/s/orig' }), { status: 200 })
+    seedSession(sessionId)
+    expect((await sm.shareToViewer(sessionId)).success).toBe(true)
+    const managed = (sm as unknown as { sessions: Map<string, { sharedBaseUrl?: string }> }).sessions.get(sessionId)
+    expect(managed?.sharedBaseUrl).toBe('https://thecraftagents.com')
+    // Persisted, so revoke still finds the original host after a restart
+    expect(loadSession(tmpRoot, sessionId)?.sharedBaseUrl).toBe('https://thecraftagents.com')
+    calls = []
+    nextResponse = () => new Response('{}', { status: 200 })
+  }
+
+  it('override changed after sharing: revoke still goes to the original host', async () => {
+    await shareUpstream('s-moved-revoke')
+    process.env.CRAFT_SESSION_SHARE_URL = 'https://share.example.com'
+    expect((await sm.revokeShare('s-moved-revoke')).success).toBe(true)
+    expect(calls).toEqual([{ url: 'https://thecraftagents.com/s/api/orig', method: 'DELETE' }])
+  })
+
+  it('override changed after sharing: update is refused without any request, even after confirming the new host', async () => {
+    await shareUpstream('s-moved-update')
+    process.env.CRAFT_SESSION_SHARE_URL = 'https://share.example.com'
+    setSharingEnabled('session', true, 'share.example.com')
+    const result = await sm.updateShare('s-moved-update')
+    expect(result.success).toBe(false)
+    expect(result.error).toContain('was shared to thecraftagents.com')
+    expect(calls).toEqual([])
+  })
+
+  it('invalid override: revoke still works against the recorded host', async () => {
+    await shareUpstream('s-bad-override')
+    process.env.CRAFT_SESSION_SHARE_URL = 'http://share.example.com'
+    expect((await sm.revokeShare('s-bad-override')).success).toBe(true)
+    expect(calls).toEqual([{ url: 'https://thecraftagents.com/s/api/orig', method: 'DELETE' }])
+  })
+
+  it('legacy share (1.0.1, no recorded URL): revoke uses the built-in default, not the current override', async () => {
+    seedSession('s-legacy', { sharedId: 'old1', sharedUrl: 'https://thecraftagents.com/s/old1' })
+    process.env.CRAFT_SESSION_SHARE_URL = 'https://share.example.com'
+    expect((await sm.revokeShare('s-legacy')).success).toBe(true)
+    expect(calls).toEqual([{ url: 'https://thecraftagents.com/s/api/old1', method: 'DELETE' }])
+  })
+
+  it('a failed revoke keeps the local share record', async () => {
+    seedSession('s-404', { sharedId: 'gone', sharedUrl: 'https://thecraftagents.com/s/gone' })
+    nextResponse = () => new Response('{}', { status: 404 })
+    expect((await sm.revokeShare('s-404')).success).toBe(false)
+    const managed = (sm as unknown as { sessions: Map<string, { sharedId?: string }> }).sessions.get('s-404')
+    expect(managed?.sharedId).toBe('gone')
+  })
+
+  it('a tampered recorded address is refused: nothing is sent, the record is kept', async () => {
+    seedSession('s-tampered', { sharedId: 't1', sharedUrl: 'https://thecraftagents.com/s/t1', sharedBaseUrl: 'http://evil.example' })
+    const result = await sm.revokeShare('s-tampered')
+    expect(result.success).toBe(false)
+    expect(calls).toEqual([])
+    const managed = (sm as unknown as { sessions: Map<string, { sharedId?: string }> }).sessions.get('s-tampered')
+    expect(managed?.sharedId).toBe('t1')
   })
 })

@@ -837,6 +837,8 @@ interface ManagedSession {
   sharedUrl?: string
   // Shared session ID in viewer (for revoke)
   sharedId?: string
+  // Viewer base URL the share was uploaded to (revoke/update go there; absent for pre-1.0.2 shares)
+  sharedBaseUrl?: string
   // Model to use for this session (overrides global config if set)
   model?: string
   // LLM connection slug for this session (locked after first message)
@@ -2972,6 +2974,7 @@ export class SessionManager implements ISessionManager {
       if (managed.hasUnread === undefined) managed.hasUnread = stored.hasUnread
       if (managed.sharedUrl === undefined) managed.sharedUrl = stored.sharedUrl
       if (managed.sharedId === undefined) managed.sharedId = stored.sharedId
+      if (managed.sharedBaseUrl === undefined) managed.sharedBaseUrl = stored.sharedBaseUrl
       if (managed.transferredSessionSummary === undefined) managed.transferredSessionSummary = stored.transferredSessionSummary
       if (managed.transferredSessionSummaryApplied === undefined) managed.transferredSessionSummaryApplied = stored.transferredSessionSummaryApplied
 
@@ -3500,6 +3503,7 @@ export class SessionManager implements ISessionManager {
       managed.enabledSourceSlugs = storedSession.enabledSourceSlugs
       managed.sharedUrl = storedSession.sharedUrl
       managed.sharedId = storedSession.sharedId
+      managed.sharedBaseUrl = storedSession.sharedBaseUrl
       // Sync name from disk - ensures title persistence across lazy loading
       managed.name = storedSession.name
       // Restore LLM connection state - ensures correct provider on resume
@@ -6130,6 +6134,24 @@ export class SessionManager implements ISessionManager {
   }
 
   /**
+   * Where requests about this session's existing share go: the viewer base it
+   * was uploaded to, or the built-in default for shares made before 1.0.2.
+   * Never the currently configured destination: the share id must not be sent
+   * to a host that never had it (#71).
+   */
+  private async existingShareTarget(managed: ManagedSession): Promise<
+    { ok: true; baseUrl: string } | { ok: false; error: string }
+  > {
+    const { resolveExistingShareTarget, DEFAULT_SESSION_SHARE_BASE_URL } = await import('@craft-agent/shared/sharing')
+    const target = resolveExistingShareTarget(managed.sharedBaseUrl, DEFAULT_SESSION_SHARE_BASE_URL, managed.sharedUrl)
+    if (!target.ok) {
+      sessionLog.warn(`Session ${managed.id} has an invalid recorded share address; not contacting it`)
+      return { ok: false, error: 'The address this session was shared to is not valid, so the share could not be reached.' }
+    }
+    return { ok: true, baseUrl: target.baseUrl }
+  }
+
+  /**
    * Share session to the web viewer
    * Uploads session data and returns shareable URL
    */
@@ -6168,13 +6190,16 @@ export class SessionManager implements ISessionManager {
 
       const data = await response.json() as { id: string; url: string }
 
-      // Store shared info in session
+      // Store shared info in session, with the validated base it went to:
+      // update and revoke go there even if the configured destination changes
       managed.sharedUrl = data.url
       managed.sharedId = data.id
+      managed.sharedBaseUrl = allowed.baseUrl
       const workspaceRootPath = managed.workspace.rootPath
       await updateSessionMetadata(workspaceRootPath, sessionId, {
         sharedUrl: data.url,
         sharedId: data.id,
+        sharedBaseUrl: allowed.baseUrl,
       })
 
       sessionLog.info(`Session ${sessionId} shared at ${data.url}`)
@@ -6205,6 +6230,17 @@ export class SessionManager implements ISessionManager {
     }
     const allowed = await this.checkSessionShareAllowed()
     if (!allowed.ok) return allowed.result
+    // Updates go to the host that holds the share, and only while that is
+    // still the destination the user agreed to
+    const target = await this.existingShareTarget(managed)
+    if (!target.ok) return { success: false, error: target.error }
+    if (target.baseUrl !== allowed.baseUrl) {
+      const host = (url: string) => { try { return new URL(url).host } catch { return url } }
+      return {
+        success: false,
+        error: `This session was shared to ${host(target.baseUrl)}. Stop sharing it, then share it again to use ${host(allowed.baseUrl)}.`,
+      }
+    }
 
     // Signal async operation start for shimmer effect
     managed.isAsyncOperationOngoing = true
@@ -6217,7 +6253,7 @@ export class SessionManager implements ISessionManager {
         return { success: false, error: 'Session file not found' }
       }
 
-      const response = await fetch(`${allowed.baseUrl}/s/api/${managed.sharedId}`, {
+      const response = await fetch(`${target.baseUrl}/s/api/${managed.sharedId}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(storedSession)
@@ -6255,16 +6291,18 @@ export class SessionManager implements ISessionManager {
     if (!managed.sharedId) {
       return { success: false, error: 'Session not shared' }
     }
+    // Never gated: turning sharing off must not strand a public copy. Sent to
+    // the host that holds the share; on failure the local record is kept.
+    const target = await this.existingShareTarget(managed)
+    if (!target.ok) return { success: false, error: target.error }
 
     // Signal async operation start for shimmer effect
     managed.isAsyncOperationOngoing = true
     this.sendEvent({ type: 'async_operation', sessionId, isOngoing: true }, managed.workspace.id)
 
     try {
-      // Never gated: turning sharing off must not strand a public copy
-      const { resolveSessionShareBaseUrl } = await import('@craft-agent/shared/sharing')
       const response = await fetch(
-        `${resolveSessionShareBaseUrl()}/s/api/${managed.sharedId}`,
+        `${target.baseUrl}/s/api/${managed.sharedId}`,
         { method: 'DELETE' }
       )
 
@@ -6276,10 +6314,12 @@ export class SessionManager implements ISessionManager {
       // Clear shared info
       delete managed.sharedUrl
       delete managed.sharedId
+      delete managed.sharedBaseUrl
       const workspaceRootPath = managed.workspace.rootPath
       await updateSessionMetadata(workspaceRootPath, sessionId, {
         sharedUrl: undefined,
         sharedId: undefined,
+        sharedBaseUrl: undefined,
       })
 
       sessionLog.info(`Session ${sessionId} share revoked`)
@@ -6965,9 +7005,11 @@ export class SessionManager implements ISessionManager {
     // Revoke share if session was shared (prevent orphaned viewer copies)
     if (managed.sharedId) {
       try {
-        const { resolveSessionShareBaseUrl } = await import('@craft-agent/shared/sharing')
+        // The host that holds the share, never the current destination
+        const target = await this.existingShareTarget(managed)
+        if (!target.ok) throw new Error(target.error)
         const response = await fetch(
-          `${resolveSessionShareBaseUrl()}/s/api/${managed.sharedId}`,
+          `${target.baseUrl}/s/api/${managed.sharedId}`,
           { method: 'DELETE', signal: AbortSignal.timeout(5000) }
         )
         if (!response.ok) {
@@ -11868,6 +11910,7 @@ export class SessionManager implements ISessionManager {
     if (mode === 'fork') {
       storedSession.sharedUrl = undefined
       storedSession.sharedId = undefined
+      storedSession.sharedBaseUrl = undefined
 
       // Resume-first: try to find a compatible LLM connection on the target workspace.
       // If found and the session has an sdkSessionId, preserve it for API-level resume.

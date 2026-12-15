@@ -255,6 +255,12 @@ export interface PageShareInfo {
   passwordProtected: boolean;
   /** Truncated error of the most recent failed publish attempt, if any */
   lastPublishError?: string;
+  /**
+   * Publication API base the page was uploaded to. Republish, password and
+   * unpublish go there, never to a later-configured destination. Absent for
+   * pages published before 1.0.2 (the built-in default is used).
+   */
+  apiBaseUrl?: string;
 }
 
 // ============================================================================

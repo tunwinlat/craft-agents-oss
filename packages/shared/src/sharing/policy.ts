@@ -84,8 +84,9 @@ function isLoopbackHost(hostname: string): boolean {
 
 /**
  * Validate a destination base URL: https anywhere, plain http only on
- * loopback (local Worker development). Returns the URL without trailing
- * slashes, or null when it is not acceptable.
+ * loopback (local Worker development); no credentials, query or fragment
+ * (paths are appended to it). Returns the URL without trailing slashes, or
+ * null when it is not acceptable.
  */
 export function normalizeShareBaseUrl(raw: string | undefined | null): string | null {
   const value = raw?.trim();
@@ -97,6 +98,7 @@ export function normalizeShareBaseUrl(raw: string | undefined | null): string | 
     return null;
   }
   if (parsed.username || parsed.password) return null;
+  if (parsed.search || parsed.hash || /[?#]/.test(value)) return null;
   if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopbackHost(parsed.hostname))) {
     return null;
   }
@@ -115,6 +117,44 @@ export function shareHostOf(baseUrl: string | null): string | null {
 export function buildShareDestination(kind: ShareKind, rawBaseUrl: string | undefined | null): ShareDestination {
   const baseUrl = normalizeShareBaseUrl(rawBaseUrl);
   return { kind, baseUrl, host: shareHostOf(baseUrl) };
+}
+
+export type ExistingShareTarget =
+  | {
+      ok: true;
+      /** Base URL to send revoke / unpublish / update requests to */
+      baseUrl: string;
+      /** Shared before upload URLs were recorded (1.0.1): the built-in default is used */
+      legacy: boolean;
+      /**
+       * For legacy records: the public link's host matches the default
+       * service, so a 404 from it really means "already gone". Always true
+       * when the upload URL was recorded.
+       */
+      trusted: boolean;
+    }
+  | { ok: false };
+
+/**
+ * Where requests about an existing share go: the base URL recorded when it
+ * was uploaded, never the currently configured destination (an operator may
+ * have changed or broken it since, and the share id or management token must
+ * not be sent elsewhere). Records from before URLs were recorded use the
+ * built-in default. A recorded URL that no longer validates is refused.
+ */
+export function resolveExistingShareTarget(
+  recordedBaseUrl: string | undefined,
+  defaultBaseUrl: string,
+  publicLinkUrl?: string,
+): ExistingShareTarget {
+  if (recordedBaseUrl !== undefined && recordedBaseUrl !== '') {
+    const baseUrl = normalizeShareBaseUrl(recordedBaseUrl);
+    return baseUrl ? { ok: true, baseUrl, legacy: false, trusted: true } : { ok: false };
+  }
+  const baseUrl = normalizeShareBaseUrl(defaultBaseUrl);
+  if (!baseUrl) return { ok: false };
+  const linkHost = publicLinkUrl ? shareHostOf(publicLinkUrl) : null;
+  return { ok: true, baseUrl, legacy: true, trusted: !publicLinkUrl || linkHost === shareHostOf(baseUrl) };
 }
 
 /** Drop anything that is not a well-formed per-kind entry */

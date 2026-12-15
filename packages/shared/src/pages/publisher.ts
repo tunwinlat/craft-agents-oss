@@ -33,7 +33,10 @@ import type { PageConfig, PageShareInfo } from '@craft-agent/core';
 import {
   assertSharingAllowed,
   DEFAULT_PAGES_SHARE_API_BASE_URL,
+  normalizeShareBaseUrl,
+  resolveExistingShareTarget,
   resolvePagesShareBaseUrl,
+  shareHostOf,
   SharingError,
 } from '../sharing/index.ts';
 import { deletePage, loadPageConfig, setPageShareState } from './storage.ts';
@@ -168,7 +171,8 @@ export class PagePublisher {
           'The key for managing this page\'s public copy is missing from secure storage. Unpublish the page, then publish it again.',
         );
       }
-      return this.uploadRevision(workspaceRootPath, pageSlug, config, existingShare, token, bundle);
+      const target = this.existingTarget(existingShare, { forUpload: true });
+      return this.uploadRevision(workspaceRootPath, pageSlug, config, existingShare, token, bundle, target.baseUrl);
     }
 
     // Create a fresh publication
@@ -207,6 +211,8 @@ export class PagePublisher {
 
     const now = Date.now();
     const share: PageShareInfo = {
+      // Where later republish/password/unpublish requests go (#71)
+      apiBaseUrl: normalizeShareBaseUrl(this.apiBaseUrl) ?? this.apiBaseUrl,
       publicationId: dto.id,
       url: dto.url,
       publishedRevision: dto.revision,
@@ -232,6 +238,7 @@ export class PagePublisher {
 
     const config = this.requirePage(workspaceRootPath, pageSlug);
     const share = this.requireShare(config);
+    const target = this.existingTarget(share, { forUpload: true });
     const token = await this.requireToken(workspaceId, config.id);
 
     const form = new FormData();
@@ -241,6 +248,7 @@ export class PagePublisher {
     const response = await this.request('PUT', `/publications/${encodeURIComponent(share.publicationId)}`, {
       body: form,
       adminToken: token,
+      baseUrl: target.baseUrl,
     });
     const dto = await this.parsePublication(response, 200);
 
@@ -266,6 +274,9 @@ export class PagePublisher {
   ): Promise<UnpublishResult> {
     const config = this.requirePage(workspaceRootPath, pageSlug);
     const share = this.requireShare(config);
+    // The host that holds the publication; throws (record kept) when the
+    // recorded address is no longer valid
+    const target = this.existingTarget(share, { forUpload: false });
 
     const token = await this.tokenStore.get(workspaceId, config.id);
     if (!token) {
@@ -278,8 +289,16 @@ export class PagePublisher {
     const response = await this.request(
       'DELETE',
       `/publications/${encodeURIComponent(share.publicationId)}`,
-      { adminToken: token },
+      { adminToken: token, baseUrl: target.baseUrl },
     );
+    // A 404 means "already gone" only from a host known to hold the page. A
+    // pre-1.0.2 record whose link points elsewhere keeps its record and token.
+    if (response.status === 404 && !target.trusted) {
+      throw new PageShareError(
+        'PAGE_SHARE_REMOTE_ERROR',
+        `${shareHostOf(target.baseUrl)} doesn't know this page, but its link points to ${shareHostOf(share.url) ?? share.url}. The local record was kept so the public copy can still be removed.`,
+      );
+    }
     if (!response.ok && response.status !== 404) {
       throw new PageShareError(
         'PAGE_SHARE_REMOTE_ERROR',
@@ -304,6 +323,7 @@ export class PagePublisher {
     share: PageShareInfo,
     token: string,
     bundle: ReturnType<typeof buildPageShareBundle>,
+    baseUrl: string,
   ): Promise<PageConfig> {
     const form = new FormData();
     form.set('manifest', JSON.stringify(bundle.manifest));
@@ -317,7 +337,7 @@ export class PagePublisher {
       const response = await this.request(
         'PUT',
         `/publications/${encodeURIComponent(share.publicationId)}`,
-        { body: form, adminToken: token },
+        { body: form, adminToken: token, baseUrl },
       );
       dto = await this.parsePublication(response, 200);
     } catch (err) {
@@ -352,6 +372,31 @@ export class PagePublisher {
     }
   }
 
+  /**
+   * Where requests about an existing publication go: the API base recorded at
+   * publish time, or the built-in default for pages published before 1.0.2.
+   * Never the currently configured destination, so the management token is
+   * not sent to a host that never had the page (#71). Uploads (republish,
+   * password) additionally require that host to still be the destination.
+   */
+  private existingTarget(share: PageShareInfo, { forUpload }: { forUpload: boolean }) {
+    const target = resolveExistingShareTarget(share.apiBaseUrl, DEFAULT_PAGES_SHARE_API_BASE_URL, share.url);
+    if (!target.ok) {
+      throw new PageShareError(
+        'PAGE_SHARE_DESTINATION_INVALID',
+        'The address this page was published to is not valid, so the public copy could not be reached. The local record was kept.',
+      );
+    }
+    const current = normalizeShareBaseUrl(this.apiBaseUrl);
+    if (forUpload && target.baseUrl !== current) {
+      throw new PageShareError(
+        'PAGE_SHARE_DESTINATION_CHANGED',
+        `This page was published to ${shareHostOf(target.baseUrl)}. Unpublish it, then publish it again to use ${shareHostOf(current) ?? this.apiBaseUrl}.`,
+      );
+    }
+    return target;
+  }
+
   private requirePage(workspaceRootPath: string, pageSlug: string): PageConfig {
     const config = loadPageConfig(workspaceRootPath, pageSlug);
     if (!config) throw new PageShareError('PAGE_NOT_FOUND', `Page not found: ${pageSlug}`);
@@ -379,12 +424,12 @@ export class PagePublisher {
   private async request(
     method: 'POST' | 'PUT' | 'DELETE',
     path: string,
-    options: { body?: FormData; adminToken?: string } = {},
+    options: { body?: FormData; adminToken?: string; baseUrl?: string } = {},
   ): Promise<Response> {
     const headers: Record<string, string> = {};
     if (options.adminToken) headers['Authorization'] = `Bearer ${options.adminToken}`;
     try {
-      return await this.fetchFn(`${this.apiBaseUrl}${path}`, {
+      return await this.fetchFn(`${options.baseUrl ?? this.apiBaseUrl}${path}`, {
         method,
         headers,
         body: options.body,

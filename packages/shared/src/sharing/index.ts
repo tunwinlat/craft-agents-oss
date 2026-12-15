@@ -37,7 +37,10 @@ export * from './policy.ts';
 export const SESSION_SHARE_URL_ENV = 'CRAFT_SESSION_SHARE_URL';
 export const PAGES_SHARE_API_URL_ENV = 'CRAFT_PAGES_SHARE_API_URL';
 
-/** Default publication API base (the upstream agents-router forwards /p/* to the Pages Worker) */
+/** Built-in session viewer base (upstream); API at `{base}/s/api` */
+export const DEFAULT_SESSION_SHARE_BASE_URL = VIEWER_URL;
+
+/** Built-in publication API base (the upstream agents-router forwards /p/* to the Pages Worker) */
 export const DEFAULT_PAGES_SHARE_API_BASE_URL = `${VIEWER_URL}/p/api`;
 
 type Env = Record<string, string | undefined>;

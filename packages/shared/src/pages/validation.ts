@@ -187,6 +187,7 @@ export const PageShareInfoSchema = z.object({
   updatedAt: z.number(),
   passwordProtected: z.boolean(),
   lastPublishError: z.string().max(2000).optional(),
+  apiBaseUrl: z.string().url().max(2000).optional(),
 });
 
 export const PageClaudeArtifactInfoSchema = z.object({

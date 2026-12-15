@@ -56,6 +56,8 @@ export type PageShareErrorCode =
   | 'PAGE_SHARE_ALREADY_PUBLISHED'
   | 'PAGE_SHARE_NOT_PUBLISHED'
   | 'PAGE_SHARE_REMOTE_ERROR'
+  | 'PAGE_SHARE_DESTINATION_CHANGED'
+  | 'PAGE_SHARE_DESTINATION_INVALID'
   | 'PAGE_SHARE_VAULT_ERROR';
 
 /** Typed error for the publish pipeline (code survives transport as message prefix) */

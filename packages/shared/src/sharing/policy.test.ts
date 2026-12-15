@@ -8,6 +8,7 @@ import {
   isSharingRefusal,
   normalizeShareBaseUrl,
   normalizeSharingSettings,
+  resolveExistingShareTarget,
   sharingRefusalCode,
 } from './policy.ts'
 
@@ -75,6 +76,12 @@ describe('normalizeShareBaseUrl', () => {
     expect(normalizeShareBaseUrl('http://127.0.0.1:8787')).toBe('http://127.0.0.1:8787')
     expect(normalizeShareBaseUrl('http://share.example.com')).toBeNull()
     expect(normalizeShareBaseUrl('http://192.168.1.1')).toBeNull()
+  })
+
+  it('refuses a query or fragment (paths are appended to the base)', () => {
+    for (const bad of ['https://share.example.com/?x=1', 'https://share.example.com/p/api#frag', 'https://share.example.com/?', 'https://share.example.com/#']) {
+      expect(normalizeShareBaseUrl(bad)).toBeNull()
+    }
   })
 
   it('refuses other schemes, embedded credentials and garbage', () => {
@@ -148,5 +155,29 @@ describe('refusal codes', () => {
     expect(isSharingRefusal(new Error('PAGE_SHARING_DISABLED: SHARING_DISABLED: off'))).toBe(true)
     expect(isSharingRefusal('SHARING_CONSENT_REQUIRED: moved')).toBe(true)
     expect(isSharingRefusal(new Error('PAGE_NOT_FOUND: nope'))).toBe(false)
+  })
+})
+
+describe('resolveExistingShareTarget', () => {
+  const DEFAULT = 'https://thecraftagents.com'
+
+  it('uses the URL recorded at upload time, not the default or any current override', () => {
+    expect(resolveExistingShareTarget('https://share.example.com/', DEFAULT, 'https://share.example.com/s/abc'))
+      .toEqual({ ok: true, baseUrl: 'https://share.example.com', legacy: false, trusted: true })
+  })
+
+  it('uses the built-in default for records from before URLs were recorded', () => {
+    expect(resolveExistingShareTarget(undefined, DEFAULT, 'https://thecraftagents.com/s/abc'))
+      .toEqual({ ok: true, baseUrl: DEFAULT, legacy: true, trusted: true })
+  })
+
+  it('marks a legacy record whose link points elsewhere as untrusted (a 404 there proves nothing)', () => {
+    expect(resolveExistingShareTarget(undefined, DEFAULT, 'http://localhost:8787/p/abc'))
+      .toMatchObject({ ok: true, baseUrl: DEFAULT, legacy: true, trusted: false })
+  })
+
+  it('refuses a recorded URL that no longer validates instead of sending anything', () => {
+    expect(resolveExistingShareTarget('http://evil.example', DEFAULT)).toEqual({ ok: false })
+    expect(resolveExistingShareTarget('https://share.example.com/?next=evil', DEFAULT)).toEqual({ ok: false })
   })
 })

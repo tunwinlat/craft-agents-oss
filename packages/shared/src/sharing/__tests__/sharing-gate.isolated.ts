@@ -179,3 +179,92 @@ describe('PagePublisher (server-side refusal)', () => {
     expect(loadPageConfig(workspaceDir, page.slug)?.share).toBeUndefined()
   })
 })
+
+describe('existing publications go to the host that holds them', () => {
+  const DIGEST = 'a'.repeat(64)
+  const created = () => new Response(JSON.stringify({
+    id: 'pub-orig', url: 'https://thecraftagents.com/p/pub-orig', revision: 'r1', adminToken: 'tok', passwordProtected: false, status: 'published', updatedAt: 1,
+  }), { status: 201 })
+
+  async function publishUpstream(name: string) {
+    sharing.setSharingEnabled('pages', true, 'thecraftagents.com')
+    const tokens = memoryTokenStore()
+    const { fn } = recordingFetch(created)
+    const page = createPage(workspaceDir, { name, content: '<p>hi</p>' })
+    const updated = await new PagePublisher({ tokenStore: tokens, fetchFn: fn }).publish(workspaceDir, 'ws-1', page.slug, { includeData: false })
+    return { page, tokens, updated }
+  }
+
+  function legacyShare(slug: string, url: string) {
+    setPageShareState(workspaceDir, slug, {
+      publicationId: 'pub-legacy', url, publishedRevision: 'r1', publishedContentDigest: DIGEST,
+      includesData: false, publishedAt: 1, updatedAt: 1, passwordProtected: false,
+    })
+  }
+
+  it('records the validated API base at publish time', async () => {
+    const { updated } = await publishUpstream('Recorded')
+    expect(updated.share?.apiBaseUrl).toBe('https://thecraftagents.com/p/api')
+  })
+
+  it('override changed after publishing: unpublish still goes to the original host', async () => {
+    const { page, tokens } = await publishUpstream('Moved Later')
+    process.env.CRAFT_PAGES_SHARE_API_URL = 'https://pages.example.com/p/api'
+    const { fn, calls } = recordingFetch(() => new Response(null, { status: 204 }))
+    await new PagePublisher({ tokenStore: tokens, fetchFn: fn }).unpublish(workspaceDir, 'ws-1', page.slug)
+    expect(calls).toEqual([{ url: 'https://thecraftagents.com/p/api/publications/pub-orig', method: 'DELETE' }])
+  })
+
+  it('override changed after publishing: republish and password are refused without any request', async () => {
+    const { page, tokens } = await publishUpstream('No Silent Move')
+    process.env.CRAFT_PAGES_SHARE_API_URL = 'https://pages.example.com/p/api'
+    sharing.setSharingEnabled('pages', true, 'pages.example.com')
+    const { fn, calls } = recordingFetch()
+    const publisher = new PagePublisher({ tokenStore: tokens, fetchFn: fn })
+    await expect(publisher.publish(workspaceDir, 'ws-1', page.slug, { includeData: false })).rejects.toThrow(/^PAGE_SHARE_DESTINATION_CHANGED: /)
+    await expect(publisher.setPassword(workspaceDir, 'ws-1', page.slug, 'correct horse')).rejects.toThrow(/PAGE_SHARE_DESTINATION_CHANGED/)
+    expect(calls).toEqual([])
+  })
+
+  it('invalid override: unpublish still works against the recorded host', async () => {
+    const { page, tokens } = await publishUpstream('Broken Override')
+    process.env.CRAFT_PAGES_SHARE_API_URL = 'http://pages.example.com/p/api'
+    const { fn, calls } = recordingFetch(() => new Response(null, { status: 204 }))
+    await new PagePublisher({ tokenStore: tokens, fetchFn: fn }).unpublish(workspaceDir, 'ws-1', page.slug)
+    expect(calls).toEqual([{ url: 'https://thecraftagents.com/p/api/publications/pub-orig', method: 'DELETE' }])
+  })
+
+  it('legacy record (published under 1.0.1): unpublish uses the built-in default, not the current override', async () => {
+    const page = createPage(workspaceDir, { name: 'Legacy', content: '<p>hi</p>' })
+    legacyShare(page.slug, 'https://thecraftagents.com/p/pub-legacy')
+    process.env.CRAFT_PAGES_SHARE_API_URL = 'https://pages.example.com/p/api'
+    const { fn, calls } = recordingFetch(() => new Response(null, { status: 204 }))
+    await new PagePublisher({ tokenStore: memoryTokenStore({ [page.id]: 'tok' }), fetchFn: fn }).unpublish(workspaceDir, 'ws-1', page.slug)
+    expect(calls).toEqual([{ url: 'https://thecraftagents.com/p/api/publications/pub-legacy', method: 'DELETE' }])
+  })
+
+  it('a 404 from a host that may not hold the page keeps the local record and token', async () => {
+    const page = createPage(workspaceDir, { name: 'Elsewhere Legacy', content: '<p>hi</p>' })
+    legacyShare(page.slug, 'https://pages.example.com/p/pub-legacy')
+    const tokens = memoryTokenStore({ [page.id]: 'tok' })
+    const { fn, calls } = recordingFetch(() => new Response('{}', { status: 404 }))
+    await expect(new PagePublisher({ tokenStore: tokens, fetchFn: fn }).unpublish(workspaceDir, 'ws-1', page.slug))
+      .rejects.toThrow(/PAGE_SHARE_REMOTE_ERROR.*record was kept/)
+    expect(calls).toHaveLength(1)
+    expect(loadPageConfig(workspaceDir, page.slug)?.share?.publicationId).toBe('pub-legacy')
+    expect(await tokens.get('ws-1', page.id)).toBe('tok')
+  })
+
+  it('a tampered recorded address is refused: nothing is sent, the record is kept', async () => {
+    const page = createPage(workspaceDir, { name: 'Tampered', content: '<p>hi</p>' })
+    setPageShareState(workspaceDir, page.slug, {
+      publicationId: 'pub-t', url: 'https://thecraftagents.com/p/pub-t', publishedRevision: 'r1', publishedContentDigest: DIGEST,
+      includesData: false, publishedAt: 1, updatedAt: 1, passwordProtected: false, apiBaseUrl: 'http://evil.example/p/api',
+    })
+    const { fn, calls } = recordingFetch(() => new Response(null, { status: 204 }))
+    await expect(new PagePublisher({ tokenStore: memoryTokenStore({ [page.id]: 'tok' }), fetchFn: fn }).unpublish(workspaceDir, 'ws-1', page.slug))
+      .rejects.toThrow(/PAGE_SHARE_DESTINATION_INVALID/)
+    expect(calls).toEqual([])
+    expect(loadPageConfig(workspaceDir, page.slug)?.share?.publicationId).toBe('pub-t')
+  })
+})
