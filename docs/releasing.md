@@ -548,6 +548,48 @@ Do once (repository/account setup), and re-check before each release:
 - [ ] **Signing:** unsigned in 1.0.x, so no `publisherName`; never `verifyUpdateCodeSignature: false`;
       follow section 8 before the first signed release.
 
+### Dependency security updates
+
+Dependabot **alerts** are on; Dependabot **security updates** (automatic PRs) are off, and
+`.github/dependabot.yml` only opens version-update PRs for GitHub Actions. Dependabot edits
+`package.json` but can't regenerate `bun.lock`, so its npm PRs fail `bun install --frozen-lockfile`
+in CI (see #78). Vulnerable npm dependencies are fixed by hand in a normal PR that regenerates the
+lockfile:
+
+1. List the open alerts with their vulnerable and patched ranges:
+   `gh api repos/tunwinlat/muskeg-hub/dependabot/alerts --paginate -q '.[] | select(.state=="open") | [.number,.dependency.package.name,.dependency.manifest_path,.security_vulnerability.vulnerable_version_range,.security_vulnerability.first_patched_version.identifier] | @tsv'`
+2. Raise the declared range in **every** `package.json` that declares the package (root,
+   `packages/*`, `apps/*`, including `peerDependencies` and `optionalDependencies` such as the
+   `@img/sharp-*` platform packages). GitHub's dependency graph reads the declared ranges, not
+   `bun.lock`, so a range that still admits a vulnerable version keeps the alert open. Remove a
+   dependency that nothing imports instead of bumping it.
+3. Regenerate `bun.lock` with the Bun version CI pins (`.github/workflows/validate.yml`): run
+   `bun install`, never edit the lockfile by hand. Then look for vulnerable **transitive** copies,
+   which raise no alert but still ship:
+   `grep -nE '^    "([^"]*/)?<package>": \[' bun.lock`.
+   If a parent's range blocks the fixed version, add a root `overrides` entry only when the fixed
+   version is API-compatible with what the parent uses, and say why in the PR. Build-only copies
+   (electron-builder, node-gyp, eslint) that can't be overridden safely are listed in the PR instead.
+4. For major-version bumps, read the changelog, fix the code that uses the package and add tests.
+   For packages with native binaries (sharp), the Release dry run below checks that the Windows x64
+   and Linux x64 builds still package and start.
+5. Check: `bun install --frozen-lockfile` in a clean checkout, `bun run typecheck:all`,
+   `bun run lint`, `bun run test`, and a Release workflow dry run on the branch
+   (`gh workflow run release.yml -R tunwinlat/muskeg-hub --ref <branch>`).
+6. Add a Bug Fixes bullet to `next.md`. After the merge to `main` the alerts close by themselves;
+   dismiss any that remain with a reason (for example, a build-time-only copy).
+
+Electron upgrades are a separate PR: they also touch native modules, electron-builder and the
+updater, so they need install and update checks on both platforms (section 9) on top of the dry run.
+
+Current root `overrides` (remove an entry once its parents accept the patched version):
+
+| Override | Why |
+|---|---|
+| `katex` | `rehype-katex` 7 declares `katex ^0.16.0`; KaTeX's prototype-pollution fix is in 0.18.2. |
+| `sharp` | `@whiskeysockets/baileys` has an optional peer `sharp ^0.32.6` and uses it for WhatsApp media thumbnails; the libvips/libheif/librsvg fixes are in 0.35.x. |
+| `zod` | Deduplicates the copies under `@modelcontextprotocol/sdk`, `@github/copilot-sdk` and `eslint-plugin-react-hooks` (all accept zod 4) onto the patched 4.6.x. |
+
 ## 12. Install identity (never change)
 
 These values let version N update to N+1 in place. Changing any of them makes an update install as a
