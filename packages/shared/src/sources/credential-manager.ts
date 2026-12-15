@@ -30,7 +30,6 @@ import type { CredentialId, StoredCredential } from '../credentials/types.ts';
 import { getCredentialManager } from '../credentials/index.ts';
 import { CraftOAuth, getMcpBaseUrl, prepareMcpOAuth, exchangeMcpOAuth, type OAuthCallbacks, type OAuthTokens } from '../auth/oauth.ts';
 import { type OAuthSessionContext } from '../auth/types.ts';
-import { OAUTH_RELAY_CALLBACK_URL, wrapPreparedOAuthFlowForRelay } from '../auth/oauth-relay.ts';
 import { isLoopbackCallbackUrl, loopbackRedirectUri } from '../auth/oauth-redirect.ts';
 import type { PreparedOAuthFlow, OAuthExchangeParams, OAuthExchangeResult, OAuthProvider } from '../auth/oauth-flow-types.ts';
 import {
@@ -433,16 +432,16 @@ export class SourceCredentialManager {
     const { callbackPort } = options;
     const provider = this.detectProvider(source);
     // The provider-facing redirect_uri. No third-party relay sees the code, state or
-    // return target; every provider below uses PKCE. Slack keeps its relay path until #70.
+    // return target. Every provider below uses PKCE except Slack (#70: a confidential
+    // client whose secret stays on the server; its redirect is chosen in slackRedirectUri).
     // - Desktop (#66): its loopback callback server. The literal 127.0.0.1 where the
     //   provider takes any loopback URI (Google, MCP and OAuth discovery, which registers
     //   it dynamically); `localhost` where users register exactly that (Microsoft Entra,
     //   static api.oauth configs). The listener holds both families, so either reaches it.
     // - Web UI (#68): the server's own callback on its configured public origin, chosen
     //   server-side by oauth:start; used as-is.
-    const relayReturnTo = provider === 'slack' ? options.callbackUrl : undefined;
     let directCallbackUrl: string | undefined;
-    if (!relayReturnTo && options.callbackUrl !== undefined) {
+    if (options.callbackUrl !== undefined) {
       if (isLoopbackCallbackUrl(options.callbackUrl)) {
         directCallbackUrl = provider === 'microsoft' || source.config.api?.oauth
           ? loopbackRedirectUri(options.callbackUrl, 'localhost')
@@ -453,9 +452,7 @@ export class SourceCredentialManager {
         throw new Error('OAuth callback URL must be https:// (or http:// on localhost) or the desktop loopback callback');
       }
     }
-    const providerCallbackUrl = relayReturnTo
-      ? OAUTH_RELAY_CALLBACK_URL
-      : directCallbackUrl;
+    const providerCallbackUrl = directCallbackUrl;
 
     let prepared: PreparedOAuthFlow;
 
@@ -503,10 +500,10 @@ export class SourceCredentialManager {
           service = inferSlackServiceFromUrl(api?.baseUrl) || 'full';
         }
 
-        // Slack never goes through the generic relay. Without a Slack app (release
-        // builds) this refuses; otherwise slackRedirectUri() uses an HTTPS callback
-        // (web UI) directly, and a desktop callback only via SLACK_OAUTH_RELAY_URL.
-        return prepareSlackOAuth({ service, userScopes, callbackPort, callbackUrl: options.callbackUrl });
+        // Without a Slack app (release builds) this refuses. Otherwise slackRedirectUri()
+        // uses the Web UI's configured HTTPS callback directly, and a desktop loopback
+        // callback only via the developer's own SLACK_OAUTH_RELAY_URL.
+        return prepareSlackOAuth({ service, userScopes, callbackPort, callbackUrl: directCallbackUrl });
       }
 
       case 'microsoft': {
@@ -552,9 +549,7 @@ export class SourceCredentialManager {
       }
     }
 
-    return relayReturnTo
-      ? wrapPreparedOAuthFlowForRelay(prepared, relayReturnTo)
-      : prepared;
+    return prepared;
   }
 
   /**

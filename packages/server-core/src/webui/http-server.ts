@@ -23,7 +23,7 @@ import {
 import { parseTrustedProxies, resolveClientKey } from './client-ip'
 import { BodyTooLargeError, WEBUI_MAX_BODY_BYTES, readBodyTextWithLimit } from './body-limit'
 import { getForwardedParam } from '../transport/forwarded'
-import { CALLBACK_PAGE_HEADERS, OAUTH_RELAY_CALLBACK_URL, generateCallbackPage } from '@craft-agent/shared/auth'
+import { CALLBACK_PAGE_HEADERS, generateCallbackPage } from '@craft-agent/shared/auth'
 import { WEB_OAUTH_CALLBACK_PATH } from './oauth-redirect'
 import type { PlatformServices } from '../runtime/platform'
 import type { IOAuthFlowStore } from '../handlers/oauth-flow-store-interface'
@@ -345,13 +345,9 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
       const errorDescription = url.searchParams.get('error_description')
       const flowStore = options.oauthCallbackDeps.flowStore
 
-      // Only flows started for this route: this server's configured callback, or (until #70)
-      // a Slack flow through the legacy relay, which forwards here with the inner state.
+      // Only flows started for this route: this server's configured callback (Slack included, #70)
       const flow = state ? flowStore.getByState(state) : null
-      const boundHere = !!flow && (
-        (!!options.oauthCallbackUrl && flow.redirectUri === options.oauthCallbackUrl) ||
-        (flow.provider === 'slack' && flow.redirectUri === OAUTH_RELAY_CALLBACK_URL)
-      )
+      const boundHere = !!flow && !!options.oauthCallbackUrl && flow.redirectUri === options.oauthCallbackUrl
 
       if (error) {
         const errorMsg = errorDescription || error

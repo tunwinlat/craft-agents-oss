@@ -201,9 +201,21 @@ describe('WebUI /api/oauth/callback (direct provider redirect)', () => {
     }
   });
 
-  it('still completes Slack flows forwarded by the legacy relay (until #70)', async () => {
+  it('refuses Slack flows through the legacy relay (#70): nothing is exchanged and the flow is left alone', async () => {
     const { flowStore, handler, exchanges, get } = setup();
-    flowStore.store(createFlow('state-slack', { redirectUri: OAUTH_RELAY_CALLBACK_URL, provider: 'slack' }));
+    flowStore.store(createFlow('state-slack-relay', { redirectUri: OAUTH_RELAY_CALLBACK_URL, provider: 'slack' }));
+    try {
+      expect((await get('code=c&state=state-slack-relay')).status).toBe(400);
+      expect(exchanges).toHaveLength(0);
+      expect(flowStore.getByState('state-slack-relay')).not.toBeNull();
+    } finally {
+      handler.dispose();
+    }
+  });
+
+  it('completes Slack flows started for this callback (#70)', async () => {
+    const { flowStore, handler, exchanges, get } = setup();
+    flowStore.store(createFlow('state-slack', { provider: 'slack' }));
     try {
       expect((await get('code=c&state=state-slack')).status).toBe(200);
       expect(exchanges).toHaveLength(1);
