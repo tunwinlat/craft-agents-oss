@@ -32,6 +32,7 @@ import {
 } from '@/components/settings'
 import { useUpdateChecker } from '@/hooks/useUpdateChecker'
 import { CraftySettingsSection } from './CraftySettingsSection'
+import { AboutUpdatesRow } from './AboutUpdatesRow'
 
 export const meta: DetailsPageMeta = {
   navigator: 'settings',
@@ -110,19 +111,9 @@ export default function AppSettingsPage() {
   const [proxyError, setProxyError] = useState<string | undefined>()
   const [isSavingProxy, setIsSavingProxy] = useState(false)
 
-  // Auto-update state (Check Now / Update Ready only shown in Electron, not WebUI)
-  const isElectron = window.electronAPI.getRuntimeEnvironment() === 'electron'
+  // Auto-update state. The About section renders every updater state, including
+  // "unsupported" (dev builds, macOS, non-AppImage Linux, Web UI) with a neutral note.
   const updateChecker = useUpdateChecker()
-  const [isCheckingForUpdates, setIsCheckingForUpdates] = useState(false)
-
-  const handleCheckForUpdates = useCallback(async () => {
-    setIsCheckingForUpdates(true)
-    try {
-      await updateChecker.checkForUpdates()
-    } finally {
-      setIsCheckingForUpdates(false)
-    }
-  }, [updateChecker])
 
   // Load settings on mount
   const loadSettings = useCallback(async () => {
@@ -306,44 +297,9 @@ export default function AppSettingsPage() {
               <span className="text-label text-secondary tabular-nums">
                 {updateChecker.updateInfo?.currentVersion ?? t("common.loading")}
               </span>
-              {isElectron && updateChecker.isDownloading && updateChecker.updateInfo?.latestVersion && (
-                <div className="flex items-center gap-2 text-label-sm text-tertiary">
-                  <Spinner />
-                  <span>{t("settings.about.downloading", { version: updateChecker.updateInfo.latestVersion, percent: updateChecker.downloadProgress })}</span>
-                </div>
-              )}
             </div>
           </SettingsRow>
-          {isElectron && (
-            <SettingsRow label={t("settings.about.checkForUpdates")}>
-              <Button
-                variant="secondary"
-                size="md"
-                onClick={handleCheckForUpdates}
-                disabled={isCheckingForUpdates}
-              >
-                {isCheckingForUpdates ? (
-                  <>
-                    <Spinner />
-                    {t("common.checking")}
-                  </>
-                ) : (
-                  t("settings.about.checkNow")
-                )}
-              </Button>
-            </SettingsRow>
-          )}
-          {isElectron && updateChecker.isReadyToInstall && updateChecker.updateInfo?.latestVersion && (
-            <SettingsRow label={t("settings.about.updateReady")}>
-              <Button
-                variant="primary"
-                size="md"
-                onClick={updateChecker.installUpdate}
-              >
-                {t("settings.about.restartToUpdate", { version: updateChecker.updateInfo.latestVersion })}
-              </Button>
-            </SettingsRow>
-          )}
+          <AboutUpdatesRow updateChecker={updateChecker} />
         </SettingsCard>
       </SettingsSection>
     </SettingsPage>

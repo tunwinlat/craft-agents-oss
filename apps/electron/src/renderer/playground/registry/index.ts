@@ -34,12 +34,14 @@ import { primitivesComponents } from './primitives'
 import { chatStartersComponents } from './chat-starters'
 import { fileLinkOpenMenuComponents } from './file-link-open-menu'
 import { craftyComponents } from './crafty'
+import { updateStatusComponents } from './update-status'
 
 export * from './types'
 
 export const componentRegistry: ComponentEntry[] = [
   ...primitivesComponents,
   ...chatStartersComponents,
+  ...updateStatusComponents,
   ...mobileWebUIComponents,
   ...apiKeyInputComponents,
   ...onboardingComponents,

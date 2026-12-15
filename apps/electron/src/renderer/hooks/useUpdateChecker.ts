@@ -2,30 +2,39 @@
  * Update Checker Hook
  *
  * Manages auto-update state for the Electron app.
- * - Listens for update availability broadcasts from main process
+ * - Listens for UpdateInfo broadcasts from the main process (pushed on every transition)
  * - Tracks download progress
  * - Provides methods to check for updates and install
- * - Shows toast notification when update is ready
- * - Persistent dismissal across app restarts (per version)
+ * - Shows a toast when an update is ready (once per version per renderer session)
+ * - Persistent dismissal ("skip this version") across app restarts, per version
+ *
+ * The state → UI mapping lives in ./update-status.ts so it can be unit-tested.
  */
 
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import type { UpdateInfo } from '../../shared/types'
+import { getUpdateStatus, isConfirmedUpToDate, type UpdateStatus } from './update-status'
 
 interface UseUpdateCheckerResult {
   /** Current update info */
   updateInfo: UpdateInfo | null
+  /** Normalized status for rendering (see update-status.ts) */
+  status: UpdateStatus
+  /** Whether the running build can update itself (false in dev, web, macOS, non-AppImage Linux…) */
+  updatesSupported: boolean
   /** Whether an update is available */
   updateAvailable: boolean
+  /** Whether a check is running (manual or scheduled) */
+  isChecking: boolean
   /** Whether update is currently downloading */
   isDownloading: boolean
   /** Whether update is ready to install */
   isReadyToInstall: boolean
   /** Download progress (0-100) */
   downloadProgress: number
-  /** Check for updates manually */
+  /** Check for updates manually. Concurrent calls share one request. */
   checkForUpdates: () => Promise<void>
   /** Install the downloaded update and restart */
   installUpdate: () => Promise<void>
@@ -34,37 +43,24 @@ interface UseUpdateCheckerResult {
 // Toast ID for update notification (allows dismiss/update)
 const UPDATE_TOAST_ID = 'update-available'
 
+// Shared across hook instances (App shell + Settings page) so the "ready" toast is
+// shown once per version per renderer session, not once per mounted consumer.
+let shownToastVersion: string | null = null
+
 export function useUpdateChecker(): UseUpdateCheckerResult {
   const { t } = useTranslation()
+  const isWeb = window.electronAPI.getRuntimeEnvironment() === 'web'
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null)
-  // Track if we've shown the toast for this version to avoid duplicates
-  const shownToastVersionRef = useRef<string | null>(null)
-
-  // Show toast notification when update is ready
-  const showUpdateToast = useCallback((version: string, onInstall: () => void) => {
-    // Don't show if already shown for this version in this session
-    if (shownToastVersionRef.current === version) {
-      return
-    }
-    shownToastVersionRef.current = version
-
-    toast.info(t('toast.updateReady', { version }), {
-      id: UPDATE_TOAST_ID,
-      description: t('toast.restartToApply'),
-      duration: 10000, // 10 seconds, then auto-dismiss
-      action: {
-        label: t('toast.restart'),
-        onClick: onInstall,
-      },
-      onDismiss: () => {
-        // Persist dismissal so we don't show again after app restart
-        window.electronAPI.dismissUpdate(version)
-      },
-    })
-  }, [t])
+  const [checkInFlight, setCheckInFlight] = useState(false)
+  // Bumped on every pushed UpdateInfo so a slower request/response can't overwrite newer state.
+  const eventSeqRef = useRef(0)
+  const checkPromiseRef = useRef<Promise<void> | null>(null)
+  const installingRef = useRef(false)
 
   // Install the update
   const installUpdate = useCallback(async () => {
+    if (installingRef.current) return
+    installingRef.current = true
     try {
       // Dismiss the update toast first
       toast.dismiss(UPDATE_TOAST_ID)
@@ -76,79 +72,137 @@ export function useUpdateChecker(): UseUpdateCheckerResult {
     } catch (error) {
       console.error('[useUpdateChecker] Install failed:', error)
       toast.error(t('toast.failedToInstallUpdate'), {
-        description: error instanceof Error ? error.message : 'Unknown error',
+        description: error instanceof Error ? error.message : t('toast.unknownError'),
       })
+    } finally {
+      installingRef.current = false
     }
-  }, [])
+  }, [t])
 
-  // Load initial state and check if update ready
+  // Show toast notification when update is ready
+  const showUpdateToast = useCallback((version: string) => {
+    // Don't show if already shown for this version in this session
+    if (shownToastVersion === version) return
+    shownToastVersion = version
+
+    toast.info(t('toast.updateReady', { version }), {
+      id: UPDATE_TOAST_ID,
+      description: t('toast.restartToApply'),
+      duration: 10000, // 10 seconds, then auto-dismiss
+      action: {
+        label: t('toast.restart'),
+        onClick: () => { void installUpdate() },
+      },
+      onDismiss: () => {
+        // Persist dismissal so we don't show again after app restart
+        void window.electronAPI.dismissUpdate(version)
+      },
+    })
+  }, [t, installUpdate])
+
+  // Load initial state and subscribe to pushes
   useEffect(() => {
-    const checkAndNotify = async (info: UpdateInfo) => {
+    let disposed = false
+
+    const notifyIfReady = async (info: UpdateInfo) => {
+      if (info.updatesSupported === false) return
       if (!info.available || !info.latestVersion) return
       if (info.downloadState !== 'ready') return
 
-      // Check if this version was dismissed
-      const dismissedVersion = await window.electronAPI.getDismissedUpdateVersion()
-      if (dismissedVersion === info.latestVersion) {
-        return
+      try {
+        // Check if this version was dismissed
+        const dismissedVersion = await window.electronAPI.getDismissedUpdateVersion()
+        if (disposed || dismissedVersion === info.latestVersion) return
+      } catch {
+        // Unknown dismissal state: still notify; the toast is not intrusive.
       }
-
-      // Show toast for ready update
-      showUpdateToast(info.latestVersion, installUpdate)
+      showUpdateToast(info.latestVersion)
     }
 
-    // Get initial update info
-    window.electronAPI.getUpdateInfo().then((info) => {
+    const applyPushed = (info: UpdateInfo) => {
+      if (disposed) return
+      eventSeqRef.current += 1
       setUpdateInfo(info)
-      checkAndNotify(info)
+      void notifyIfReady(info)
+    }
+
+    // Get initial update info (ignored if a push already arrived)
+    const seqAtStart = eventSeqRef.current
+    window.electronAPI.getUpdateInfo().then((info) => {
+      if (disposed || eventSeqRef.current !== seqAtStart) return
+      setUpdateInfo(info)
+      void notifyIfReady(info)
+    }).catch((error) => {
+      console.warn('[useUpdateChecker] getUpdateInfo failed:', error)
     })
 
-    // Subscribe to update availability changes
-    const cleanupAvailable = window.electronAPI.onUpdateAvailable((info) => {
-      setUpdateInfo(info)
-      checkAndNotify(info)
-    })
+    // Subscribe to update state changes (full UpdateInfo on every transition)
+    const cleanupAvailable = window.electronAPI.onUpdateAvailable(applyPushed)
 
     // Subscribe to download progress updates
     const cleanupProgress = window.electronAPI.onUpdateDownloadProgress((progress) => {
+      if (disposed) return
       setUpdateInfo((prev) => prev ? { ...prev, downloadProgress: progress } : prev)
     })
 
     return () => {
+      disposed = true
       cleanupAvailable()
       cleanupProgress()
     }
-  }, [showUpdateToast, installUpdate])
+  }, [showUpdateToast])
 
   // Check for updates manually
-  const checkForUpdates = useCallback(async () => {
-    try {
-      const info = await window.electronAPI.checkForUpdates()
-      setUpdateInfo(info)
+  const checkForUpdates = useCallback((): Promise<void> => {
+    if (checkPromiseRef.current) return checkPromiseRef.current
 
-      if (!info.available) {
-        toast.success(t('toast.upToDate'), {
-          description: t('toast.versionIsLatest', { version: info.currentVersion }),
-          duration: 3000,
+    const run = async () => {
+      setCheckInFlight(true)
+      const seqAtStart = eventSeqRef.current
+      try {
+        const info = await window.electronAPI.checkForUpdates()
+        // Pushed events are authoritative; only apply the response if none arrived meanwhile.
+        if (eventSeqRef.current === seqAtStart) setUpdateInfo(info)
+
+        if (info.updatesSupported === false) return
+        if (isConfirmedUpToDate(info)) {
+          toast.success(t('toast.upToDate'), {
+            description: t('toast.versionIsLatest', { version: info.currentVersion }),
+            duration: 3000,
+          })
+        } else if (info.downloadState === 'ready' && info.latestVersion) {
+          // User explicitly checked: show the ready toast again even if seen this session
+          shownToastVersion = null
+          showUpdateToast(info.latestVersion)
+        }
+      } catch (error) {
+        console.error('[useUpdateChecker] Check failed:', error)
+        toast.error(t('toast.failedToCheckUpdates'), {
+          description: error instanceof Error ? error.message : t('toast.unknownError'),
         })
-      } else if (info.downloadState === 'ready' && info.latestVersion) {
-        // If already ready, show toast (clear any previous dismissal since user explicitly checked)
-        shownToastVersionRef.current = null // Reset so toast can show again
-        showUpdateToast(info.latestVersion, installUpdate)
+      } finally {
+        setCheckInFlight(false)
+        checkPromiseRef.current = null
       }
-    } catch (error) {
-      console.error('[useUpdateChecker] Check failed:', error)
-      toast.error(t('toast.failedToCheckUpdates'), {
-        description: error instanceof Error ? error.message : 'Unknown error',
-      })
     }
-  }, [showUpdateToast, installUpdate])
+
+    checkPromiseRef.current = run()
+    return checkPromiseRef.current
+  }, [t, showUpdateToast])
+
+  const status = useMemo(
+    () => getUpdateStatus(updateInfo, { checkInFlight, isWeb }),
+    [updateInfo, checkInFlight, isWeb],
+  )
 
   return {
     updateInfo,
+    status,
+    updatesSupported: status.kind !== 'unsupported',
     updateAvailable: updateInfo?.available ?? false,
-    isDownloading: updateInfo?.downloadState === 'downloading',
-    isReadyToInstall: updateInfo?.downloadState === 'ready',
+    isChecking: status.kind === 'checking',
+    isDownloading: status.kind === 'downloading',
+    isReadyToInstall: status.kind === 'ready',
     downloadProgress: updateInfo?.downloadProgress ?? 0,
     checkForUpdates,
     installUpdate,
