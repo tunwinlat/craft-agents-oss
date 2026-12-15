@@ -23,7 +23,7 @@ import {
 import { parseTrustedProxies, resolveClientKey } from './client-ip'
 import { BodyTooLargeError, WEBUI_MAX_BODY_BYTES, readBodyTextWithLimit } from './body-limit'
 import { getForwardedParam } from '../transport/forwarded'
-import { generateCallbackPage } from '@craft-agent/shared/auth'
+import { CALLBACK_PAGE_HEADERS, generateCallbackPage } from '@craft-agent/shared/auth'
 import type { PlatformServices } from '../runtime/platform'
 import type { IOAuthFlowStore } from '../handlers/oauth-flow-store-interface'
 import type { ISessionManager } from '../handlers/session-manager-interface'
@@ -336,14 +336,14 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
         logger.warn(`[webui] OAuth callback error: ${errorMsg}`)
         return new Response(generateCallbackPage({ title: 'Authorization Failed', isSuccess: false, errorDetail: errorMsg }), {
           status: 200,
-          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+          headers: CALLBACK_PAGE_HEADERS,
         })
       }
 
       if (!code || !state) {
         return new Response(generateCallbackPage({ title: 'Authorization Failed', isSuccess: false, errorDetail: 'Missing code or state parameter' }), {
           status: 400,
-          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+          headers: CALLBACK_PAGE_HEADERS,
         })
       }
 
@@ -363,12 +363,12 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
         if (result.success) {
           return new Response(generateCallbackPage({ title: 'Authorization Successful', isSuccess: true }), {
             status: 200,
-            headers: { 'Content-Type': 'text/html; charset=utf-8' },
+            headers: CALLBACK_PAGE_HEADERS,
           })
         } else {
           return new Response(generateCallbackPage({ title: 'Authorization Failed', isSuccess: false, errorDetail: result.error }), {
             status: 200,
-            headers: { 'Content-Type': 'text/html; charset=utf-8' },
+            headers: CALLBACK_PAGE_HEADERS,
           })
         }
       } catch (err) {
@@ -376,7 +376,7 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
         logger.error(`[webui] OAuth callback failed: ${msg}`)
         return new Response(generateCallbackPage({ title: 'Authorization Failed', isSuccess: false, errorDetail: msg }), {
           status: 200,
-          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+          headers: CALLBACK_PAGE_HEADERS,
         })
       }
     }

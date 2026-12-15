@@ -1,6 +1,6 @@
 import { createServer as createHttpServer, type Server } from 'http';
 import { URL } from 'url';
-import { generateCallbackPage, type AppType } from './callback-page.ts';
+import { CALLBACK_PAGE_HEADERS, generateCallbackPage, type AppType } from './callback-page.ts';
 
 // Re-export for backwards compatibility
 export { generateCallbackPage, type AppType } from './callback-page.ts';
@@ -76,7 +76,7 @@ export async function createCallbackServer(options?: CreateCallbackServerOptions
       const url = new URL(req.url || '/', `http://localhost:${boundPort}`);
 
       if (!allowedPaths.has(url.pathname)) {
-        res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'X-Content-Type-Options': 'nosniff' });
         res.end('Not found');
         return;
       }
@@ -103,7 +103,7 @@ export async function createCallbackServer(options?: CreateCallbackServerOptions
         deeplinkUrl: (hasCode && !hasError) ? deeplinkUrl : undefined,
       });
 
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.writeHead(200, CALLBACK_PAGE_HEADERS);
       res.end(html);
 
       if (server) {
@@ -122,7 +122,7 @@ export async function createCallbackServer(options?: CreateCallbackServerOptions
         appType,
       });
 
-      res.writeHead(500, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.writeHead(500, CALLBACK_PAGE_HEADERS);
       res.end(html);
 
       if (rejectCallback) {

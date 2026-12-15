@@ -8,4 +8,6 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 
 ## Bug Fixes
 
+- The sign-in result page shown in the browser after OAuth now escapes all values and is served with a strict Content Security Policy.
+
 ## Breaking Changes
