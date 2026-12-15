@@ -220,7 +220,8 @@ cd "$ELECTRON_DIR"
 export CSC_IDENTITY_AUTO_DISCOVERY=true
 
 # Build electron-builder arguments
-BUILDER_ARGS="--mac --${ARCH}"
+# --publish never: builds never touch GitHub (docs/releasing.md). macOS updates stay disabled.
+BUILDER_ARGS="--mac --${ARCH} --publish never"
 
 # Add code signing if identity is available
 if [ -n "$APPLE_SIGNING_IDENTITY" ]; then

@@ -1,0 +1,449 @@
+# Releasing Muskeg Hub
+
+This is the release contract: what a Muskeg Hub release consists of, how it is built, and the
+rules the GitHub release workflow must follow so that installed apps can update themselves.
+The in-app updater (electron-updater with the GitHub provider) reads only what this document
+describes, so a release that doesn't follow it either fails to update users or updates them to
+the wrong thing.
+
+Scope for 1.0.x:
+
+| Platform | Installer | In-app updates |
+|---|---|---|
+| Windows x64 | NSIS, per user (`Muskeg-Hub-x64.exe`) | Yes |
+| Linux x64 | AppImage (`Muskeg-Hub-x86_64.AppImage`) | Yes, when run as an AppImage |
+| macOS | Not released | No (unsigned macOS apps can't auto-update; the app never checks) |
+
+Releases live at <https://github.com/tunwinlat/muskeg-hub/releases>.
+
+## 1. Versions and tags
+
+- Version format: `X.Y.Z` (semver, no prerelease suffix for now). The first release is `1.0.1`.
+  Muskeg Hub versions are independent of upstream Craft Agents versions.
+- Tag format: `vX.Y.Z` (for example `v1.0.1`), on the commit that is released. electron-updater
+  expects the `v` prefix (electron-builder's GitHub default, `vPrefixedTagName`).
+- The tag must equal the package version (`release:check` enforces it), and the release's
+  prerelease flag must match the tag: no semver suffix → not a prerelease. Suffix tags are rejected
+  for now (section 7).
+- A version is released once. Never move a tag or reuse a version number: installed apps compare
+  versions only, so a rebuilt `1.0.1` would never reach anyone who already has `1.0.1`. With
+  immutable releases on (section 11), GitHub enforces this.
+
+### Where the version lives
+
+Bump all of these together, in one commit, before tagging:
+
+- `"version"` in every workspace `package.json` that follows the app version: the root
+  `package.json` and every `apps/*/package.json` and `packages/*/package.json`, **except**
+  `packages/session-mcp-server` (versioned independently). For 1.0.1 that is 14 files.
+  `apps/electron/package.json` is what the app reports at runtime (`app.getVersion()`), and
+  `packages/shared/package.json` is what the shared `getAppVersion()` reads.
+- `bun.lock`: run `bun install` after editing the package.json files (it rewrites the 13
+  workspace `version` lines), then check `bun install --frozen-lockfile` passes.
+- Docs that quote the current version: `README.md` ("The current version is …") and the
+  placeholder in `.github/ISSUE_TEMPLATE/bug_report.yml`.
+
+`bun run release:check vX.Y.Z` verifies the package.json part (see section 3).
+
+## 2. Release notes
+
+Single source of truth: `apps/electron/resources/release-notes/X.Y.Z.md`.
+
+- That file is bundled into the app (What's New) **and** is the GitHub Release body. electron-updater
+  reads the release body from GitHub as the update's `releaseNotes`, so the in-app notes and the
+  release page always say the same thing.
+- `apps/electron/resources/release-notes/next.md` is the pending-notes accumulator: feature PRs add
+  bullets there. It is never shown in the app and never used as a release body.
+- Rolling notes into a release, in the version-bump commit:
+  1. Create `X.Y.Z.md` from the bullets in `next.md`. Keep the section headings that have bullets
+     (`## Features`, `## Improvements`, `## Bug Fixes`, `## Breaking Changes`), drop empty ones.
+  2. Reset `next.md` to its empty template (the intro paragraph plus the four empty headings).
+- The release workflow fails if `X.Y.Z.md` is missing or has only headings.
+
+## 3. Release helper: `bun run release:check`
+
+`scripts/release/check-release.ts` (tests: `scripts/release/__tests__/`, run in CI by
+`.github/workflows/validate.yml`).
+
+```bash
+# Gate: tag format, package versions, notes. stdout = the release body.
+bun run --silent release:check v1.0.1 > release-notes.md
+
+# After a build: also check the packaged feed and the update manifest against the installer.
+bun run --silent release:check v1.0.1 \
+  --app-update-yml apps/electron/release/linux-unpacked/resources/app-update.yml \
+  --manifest apps/electron/release/latest-linux.yml
+
+# After uploading: re-download the assets into a directory and verify them there.
+bun run --silent release:check v1.0.1 --manifest dl/latest.yml --manifest dl/latest-linux.yml
+```
+
+| Check | Fails when |
+|---|---|
+| tag (always) | not `vX.Y.Z` (prerelease suffixes included) |
+| versions (with a tag) | any app-versioned package.json differs from the tag |
+| notes (with a tag) | `apps/electron/resources/release-notes/X.Y.Z.md` is missing or only has headings |
+| `--app-update-yml <path>` (repeatable; no tag needed) | the packaged feed has anything other than exactly `provider: github`, `owner: tunwinlat`, `repo: muskeg-hub`, `updaterCacheDirName: muskeg-hub-updater`. A `token`-like key, a `publisherName` (builds are unsigned), `private`, a custom `host` or any other key fails. |
+| `--publisher-name <CN>` (repeatable) | only for signed builds later: then `publisherName` must be present and equal exactly these names |
+| `--manifest <latest*.yml>` (repeatable; needs a tag) | the manifest's `version` isn't `X.Y.Z`; it doesn't name exactly one file; `path` ≠ `files[0].url`; or that installer (next to the manifest, or in `--assets-dir <dir>`) doesn't match the manifest's `sha512` and `size` |
+
+Exit codes: **0** all checks pass (stdout is the notes file, verbatim, when a tag was given);
+**1** a check failed (every problem listed on stderr, stdout empty); **2** usage error.
+Diagnostics go to stderr only, so redirecting stdout is safe.
+
+## 4. Building
+
+Every build passes `--publish never`. electron-builder must never talk to GitHub: on CI with a tag
+it would otherwise try to publish by itself. (If anything did run it with publishing enabled,
+electron-builder's GitHub default is to create a draft, which installed apps never see.) The
+`publish` block in `electron-builder.yml` still matters: it is how electron-builder writes the
+update feed into the app (`resources/app-update.yml`) and generates `latest*.yml`. Keep it to
+`provider`/`owner`/`repo`: every key in it is copied into `app-update.yml`.
+
+| Platform | Runner | Command (from the repo root) |
+|---|---|---|
+| Windows x64 | `windows-latest` | `powershell -ExecutionPolicy Bypass -File apps/electron/scripts/build-win.ps1` |
+| Linux x64 | `ubuntu-latest` (or any x64 Linux with `bun`, `node`, `npx`, `curl`, `unzip`) | `bash apps/electron/scripts/build-linux.sh x64` |
+
+Both scripts install dependencies, download the pinned Bun runtime (checksum-verified), stage the
+Claude Agent SDK binary and ripgrep, build the app, package it with electron-builder, check the
+bundle for a baked-in Sentry DSN, verify the update metadata, and finish by printing the packaged
+`app-update.yml` and the list of files to upload. They fail if any expected file is missing, or if
+`latest*.yml` doesn't reference the installer by name.
+
+### Build environment: everything baked in is public
+
+The main-process bundle **inlines some environment variables as string literals**, so their values
+ship inside every installer and anyone can extract them:
+
+| Build path | Inlined variables |
+|---|---|
+| `scripts/electron-build-main.ts` (used by `build-linux.sh` via `bun run electron:build`) | `SLACK_OAUTH_CLIENT_ID`, `SLACK_OAUTH_CLIENT_SECRET`, `MICROSOFT_OAUTH_CLIENT_ID`, `MICROSOFT_OAUTH_CLIENT_SECRET`, `SENTRY_ELECTRON_INGEST_URL`, `CRAFT_DEV_RUNTIME` |
+| `build-win.ps1` (its own esbuild call) | `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `SLACK_OAUTH_CLIENT_ID`, `SLACK_OAUTH_CLIENT_SECRET`, `MICROSOFT_OAUTH_CLIENT_ID` (only if set) |
+| `apps/electron` `build:main` script | `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `SLACK_*`, `MICROSOFT_OAUTH_CLIENT_ID` |
+
+All three also load a repo-root `.env` if present. Rules for the release environment:
+
+- Set only values that are **safe to publish**: OAuth *client IDs* and "secrets" of public/desktop
+  OAuth clients that the provider treats as non-confidential (e.g. PKCE desktop apps). Never a
+  confidential client secret, API key, token or password. If in doubt, leave it unset: users can
+  configure their own OAuth apps.
+- No `.env` file in the release checkout.
+- `SENTRY_ELECTRON_INGEST_URL` and `CRAFT_DEV_RUNTIME` unset (the build fails on a Sentry DSN unless
+  `MUSKEG_ALLOW_SENTRY=1`).
+- No `GH_TOKEN`/`GITHUB_TOKEN` in the build steps' environment (not needed).
+- No `CSC_LINK`/`WIN_CSC_LINK`/`CSC_KEY_PASSWORD`/Azure signing variables in 1.0.x: signing changes
+  the update contract (section 8).
+
+## 5. Artifacts
+
+Output directory: `apps/electron/release/`. Names are static (no version in the file name) and
+must not change between releases: `latest*.yml`, the install scripts and the docs refer to them.
+
+| File | Platform | What it is | Attach to release |
+|---|---|---|---|
+| `Muskeg-Hub-x64.exe` | Windows | NSIS installer (unsigned in 1.0.x) | **Yes** |
+| `Muskeg-Hub-x64.exe.blockmap` | Windows | Block map for differential downloads | **Yes** |
+| `latest.yml` | Windows | Update manifest: version, file name, sha512, size | **Yes** |
+| `Muskeg-Hub-x86_64.AppImage` | Linux | AppImage (block map embedded in the file) | **Yes** |
+| `latest-linux.yml` | Linux | Update manifest: version, file name, sha512, size, blockMapSize | **Yes** |
+| `SHA256SUMS` | — | `sha256sum` of the five files above, made by the workflow | **Yes** |
+| `win-unpacked/`, `linux-unpacked/`, `builder-*.yml`, `builder-debug.yml` | both | build intermediates | No |
+| `*.dmg`, `*.zip`, `latest-mac.yml` | macOS | not built or released in 1.0.x | No |
+
+So every release has exactly **six** assets:
+
+```
+Muskeg-Hub-x64.exe
+Muskeg-Hub-x64.exe.blockmap
+latest.yml
+Muskeg-Hub-x86_64.AppImage
+latest-linux.yml
+SHA256SUMS
+```
+
+Notes:
+
+- The AppImage name uses electron-builder's Linux arch name (`x86_64`, not `x64`). Don't rename it
+  after the build: `latest-linux.yml` names the file, and the updater downloads exactly that name.
+  (Installed AppImages are replaced in place whatever their local file name, as long as that name
+  has no version number in it.)
+- Both `latest.yml` and `latest-linux.yml` reference their installer by bare file name and carry
+  its sha512. Upload the files exactly as built. Changing an installer after the build (re-signing,
+  re-zipping) breaks its sha512 and every update fails.
+- Each yml must say `version: X.Y.Z` matching the tag (`release:check --manifest` verifies all of this).
+- Keep old releases' assets: Windows differential updates fetch the *installed* version's
+  `.blockmap` from its release (falling back to a full download if it is gone).
+
+The packaged `resources/app-update.yml` (inside the installer, written by electron-builder) is:
+
+```yaml
+owner: tunwinlat
+repo: muskeg-hub
+provider: github
+updaterCacheDirName: muskeg-hub-updater
+```
+
+Nothing else: no token (the repo is public), no `publisherName` (unsigned). The build scripts print
+it; `release:check --app-update-yml` enforces it.
+
+## 6. Release workflow contract
+
+This is the checklist the GitHub Actions release workflow (not written yet) must implement. The
+security requirements behind it are in section 11.
+
+**Trigger:** push of a tag matching `v*.*.*`. Optionally `workflow_dispatch` with a `tag` input for
+re-runs; it must check out that tag, never a branch head.
+
+**Runners and permissions:** GitHub-hosted runners only. Pin every third-party action to a full
+commit SHA. Build jobs get `contents: read` only. The publish job gets `contents: write` (plus
+`id-token: write` and `attestations: write` for provenance) and runs in the protected `release`
+environment. Use `bun install --frozen-lockfile`.
+
+1. **Gate** (ubuntu): `bun run --silent release:check "$GITHUB_REF_NAME" > release-notes.md`.
+   Fail the run on a non-zero exit. Keep `release-notes.md` as an artifact.
+2. **Build** (in parallel, `fail-fast: true`, `contents: read`):
+   - `windows-latest`: `build-win.ps1`, then
+     `release:check "$TAG" --app-update-yml apps/electron/release/win-unpacked/resources/app-update.yml --manifest apps/electron/release/latest.yml`;
+     upload `Muskeg-Hub-x64.exe`, `Muskeg-Hub-x64.exe.blockmap`, `latest.yml` as a workflow artifact.
+   - `ubuntu-latest`: `build-linux.sh x64`, then
+     `release:check "$TAG" --app-update-yml apps/electron/release/linux-unpacked/resources/app-update.yml --manifest apps/electron/release/latest-linux.yml`;
+     upload `Muskeg-Hub-x86_64.AppImage`, `latest-linux.yml`.
+3. **Publish** (ubuntu, `release` environment, `contents: write`), in this order:
+   1. Download both build artifacts into one directory and run
+      `release:check "$TAG" --manifest latest.yml --manifest latest-linux.yml` there.
+   2. `sha256sum Muskeg-Hub-x64.exe Muskeg-Hub-x64.exe.blockmap latest.yml Muskeg-Hub-x86_64.AppImage latest-linux.yml > SHA256SUMS`.
+   3. Provenance: `actions/attest-build-provenance` with `subject-path` covering the five files and
+      `SHA256SUMS`.
+   4. Make sure no release exists for the tag (`gh release view "$TAG"` fails), unless re-running
+      into an existing **draft**.
+   5. Create the release as a **draft**: tag `vX.Y.Z`, title `Muskeg Hub X.Y.Z`, body from
+      `release-notes.md`
+      (`gh release create "$TAG" --draft --verify-tag --title "Muskeg Hub X.Y.Z" --notes-file release-notes.md`).
+   6. Upload the six assets to the draft (`gh release upload "$TAG" <files> --clobber`).
+   7. **Re-download** the draft's assets into a fresh directory (`gh release download "$TAG" -D verify`),
+      then: `sha256sum -c SHA256SUMS` and
+      `release:check "$TAG" --manifest verify/latest.yml --manifest verify/latest-linux.yml`, and check
+      that the draft has exactly the six assets.
+   8. Publish: not draft, not prerelease (the tag has no suffix), marked Latest
+      (`gh release edit "$TAG" --draft=false --prerelease=false --latest`).
+
+   Assets go up before publishing for two reasons: installed apps poll every 6 hours, and a published
+   Latest release without its `latest.yml` makes every check fail with "Cannot find latest.yml"; and
+   with immutable releases on, assets can't be added or changed after publishing.
+4. **Post-release check** (ubuntu): see section 9, steps 1–2.
+
+**Required end state:** release `vX.Y.Z` is published, not a draft, not a prerelease, marked Latest,
+has exactly the six assets with provenance attestations, and its body equals
+`apps/electron/resources/release-notes/X.Y.Z.md` at the tagged commit.
+
+## 7. Channels and prereleases
+
+- One channel, `latest`. No beta channel and no channel picker in 1.0.x.
+- Stable apps (version without a prerelease suffix) run with `allowPrerelease = false`. They read
+  `https://github.com/tunwinlat/muskeg-hub/releases/latest`, the single release GitHub marks
+  **Latest**, and download that release's `latest.yml`/`latest-linux.yml`. Drafts and prereleases are
+  invisible to them, and so is any published release that isn't marked Latest.
+- `allowDowngrade = false`: apps never install a version lower than their own.
+- The prerelease flag must match the tag: a tag without a semver suffix is published with
+  `--prerelease=false`, a suffixed tag (later) with `--prerelease` and never `--latest`.
+- `release:check` rejects prerelease tags (`v1.1.0-beta.1`). To add a beta line later: allow the tag
+  format in `check-release.ts`, publish such tags as prereleases, and decide whether beta builds read
+  `beta.yml` (needs `generateUpdatesFilesForAllChannels` or a channel in the build) or the default
+  `latest.yml`. Apps with a prerelease version set `allowPrerelease = true` and see prereleases too
+  (electron-updater's GitHub provider then walks the releases feed instead of `/releases/latest`).
+
+## 8. Signing
+
+**1.0.x installers are unsigned.**
+
+- Windows: SmartScreen shows "Windows protected your PC" when a browser-downloaded installer runs for
+  the first time (More info → Run anyway). In-app updates install silently: electron-updater
+  downloads them itself, so they carry no mark-of-the-web, and per-user installs need no UAC prompt.
+- Update integrity comes from the sha512 in `latest.yml`/`latest-linux.yml`, fetched over HTTPS from
+  github.com, plus the release controls in section 11. No signature is checked: the packaged
+  `app-update.yml` has no `publisherName`, so electron-updater skips Windows signature verification.
+- While builds are unsigned, `electron-builder.yml` must not set `win.signtoolOptions.publisherName`,
+  `win.azureSignOptions` or `win.verifyUpdateCodeSignature` (enforced by
+  `apps/electron/scripts/__tests__/packaging-identity.test.ts` and
+  `scripts/release/__tests__/install-identity.test.ts`). A `publisherName` in `app-update.yml` would
+  make the app reject every unsigned update.
+- **Never set `verifyUpdateCodeSignature: false`**, now or later. It turns off the only check that
+  binds updates to the publisher once signing exists.
+- Linux: AppImages are not signed; nothing changes for updates.
+- macOS: out of scope (not built, updates disabled at runtime).
+
+### Migrating to signed Windows builds
+
+Signing is a one-way door: after it, every release must be signed by an accepted publisher.
+
+1. Sign inside electron-builder (`win.azureSignOptions`, or a `win.signtoolOptions.sign` hook), so
+   `latest.yml` hashes the signed installer. Never sign the `.exe` after electron-builder has run
+   (upstream's old workflow did; it breaks the sha512 of every update).
+2. Pin the accepted publishers explicitly in `electron-builder.yml`:
+   ```yaml
+   win:
+     signtoolOptions:
+       publisherName:
+         - "<CN of the current certificate>"
+         - "<CN of the next certificate, added before rotating>"
+   ```
+   (Without it, electron-builder writes the current certificate's CN into `app-update.yml` by itself;
+   an explicit list makes rotation planned instead of accidental.)
+3. Update the release checks in the same change: the build steps call `release:check` with one
+   `--publisher-name` per listed CN, and the identity tests expect the list instead of "unset".
+4. From the first signed release on, **never ship an unsigned build**: installed apps with a
+   `publisherName` reject it ("not signed by the application owner") and stay on their version.
+   Apps still on an unsigned version have no `publisherName` and accept the first signed update.
+5. Certificate rotation: release at least one version (signed with the current certificate) whose
+   list already contains the next CN, let it reach users, then switch certificates. Dropping the old
+   CN from the list is safe only after that.
+6. Signing removes the SmartScreen warning once the certificate has reputation.
+
+## 9. Verifying a release
+
+### Network endpoints
+
+Update checks contact only GitHub over HTTPS, without credentials:
+
+| Host | Requests |
+|---|---|
+| `github.com` | `/tunwinlat/muskeg-hub/releases.atom` (release list and notes), `/tunwinlat/muskeg-hub/releases/latest` (which tag is Latest), `/tunwinlat/muskeg-hub/releases/download/vX.Y.Z/<file>` (manifests, blockmaps, installers; answered with a redirect) |
+| `release-assets.githubusercontent.com` (older: `objects.githubusercontent.com`) | GitHub's release-asset CDN: the redirect target for every `releases/download/…` request |
+
+Firewalls or proxies that should allow updates must allow both. `api.github.com` is not used (the
+provider avoids the API rate limit for github.com).
+
+### Checks
+
+From any machine, right after publishing (automate 1–2 in the workflow):
+
+1. Latest points at the new tag:
+   `curl -sI https://github.com/tunwinlat/muskeg-hub/releases/latest | grep -i '^location:'`
+   → `…/releases/tag/vX.Y.Z`.
+2. Assets, hashes and provenance:
+   ```bash
+   mkdir verify && cd verify && gh release download vX.Y.Z -R tunwinlat/muskeg-hub
+   sha256sum -c SHA256SUMS
+   gh attestation verify Muskeg-Hub-x64.exe -R tunwinlat/muskeg-hub
+   gh attestation verify Muskeg-Hub-x86_64.AppImage -R tunwinlat/muskeg-hub
+   cd .. && bun run --silent release:check vX.Y.Z --manifest verify/latest.yml --manifest verify/latest-linux.yml
+   ```
+
+From an installed app (first done with 1.0.1 → 1.0.2):
+
+3. Install the previous version (Windows: run `Muskeg-Hub-x64.exe`; Linux: `chmod +x` the AppImage
+   and run it, or use `scripts/install-app.sh`). To get updater logs, start it with
+   `CRAFT_IS_PACKAGED=false` in the environment (Electron consumes `--debug` itself); logs go to
+   `<userData>/logs/main.log` (`%APPDATA%\Muskeg Hub\logs\` on Windows, `~/.config/Muskeg Hub/logs/`
+   on Linux; installs from before the rebrand may still use the `Craft Agents` folder).
+4. Settings → About → Check for updates (or wait about 10 seconds after launch). Expected: the
+   requests in the endpoint table above, then the new version is found and downloads with progress,
+   into `%LOCALAPPDATA%\muskeg-hub-updater\pending\` (Windows) or
+   `~/.cache/muskeg-hub-updater/pending/` (Linux).
+5. Restart to update. Expected: the app restarts as X.Y.Z (Settings → About), same install directory
+   (`%LOCALAPPDATA%\Programs\muskeg-hub\` on Windows; same AppImage path on Linux), settings,
+   workspaces and sessions intact, What's New shows the X.Y.Z notes.
+6. A machine already on X.Y.Z reports "up to date". A machine with `MUSKEG_DISABLE_UPDATES=1`, a
+   macOS build, a deb/tar run or a dev build makes no update requests at all.
+
+For 1.0.1 itself (nothing older can update to it): steps 1–2, plus a fresh install of each
+installer, and step 6 ("up to date") on the installed 1.0.1.
+
+## 10. Rolling back a bad release
+
+electron-updater never downgrades, so users who already installed a bad version stay on it until a
+newer version ships. With immutable releases (section 11) the bad release's assets and tag can't be
+changed either. Rolling back means stopping the spread, then fixing forward.
+
+1. **Stop the spread** (takes effect at the next check, at most about 6 hours later): mark the
+   previous good release as Latest (`gh release edit vPREV --latest`, or "Set as the latest release"
+   in the UI). Apps then see vPREV as latest: nobody new updates to the bad version, and apps already
+   on it see nothing newer. Optionally also mark the bad release as a prerelease
+   (`gh release edit vBAD --prerelease`) so it can't become Latest again by accident.
+   *Rehearse this once in a scratch repo with immutable releases on:* GitHub documents that only the
+   title and notes of an immutable release stay editable, so confirm that the Latest/prerelease
+   flags can still change. If they can't, the remaining lever is step 3 (fix forward fast);
+   deleting the bad release is a last resort (its tag name can never be reused).
+2. Never leave a release marked Latest without its `latest.yml`/`latest-linux.yml`: every app would
+   show an update error ("Cannot find latest.yml"). (Immutable releases already prevent deleting
+   assets from a published release.)
+3. **Fix forward:** release `X.Y.(Z+1)` with the fix through the normal process. It becomes Latest
+   and updates everyone, including users on the bad version.
+4. An app already stuck on a bad version that can't update: reinstall the good version manually
+   (Windows: run the older installer, which installs over it; Linux: replace the AppImage).
+
+Staged rollout: electron-updater honours `stagingPercentage: N` in `latest.yml`/`latest-linux.yml`
+(offers the update to about N% of installs). With immutable releases it must be set before
+publishing and can't be raised afterwards, so a staged rollout would need a follow-up release to
+reach everyone. Not used for 1.0.x.
+
+## 11. Release security checklist
+
+Do once (repository/account setup), and re-check before each release:
+
+- [ ] **Account:** 2FA with a passkey or security key on the owner account; collaborators with
+      write or admin access kept to the minimum.
+- [ ] **Tag ruleset** on `refs/tags/v*`: only admins (or the release workflow) may create tags;
+      updates, deletions and force pushes are blocked.
+- [ ] **Immutable releases** enabled for the repository (Settings → General → Releases): published
+      releases' assets and tags can't be changed or deleted.
+- [ ] **Runners and actions:** GitHub-hosted runners only; every third-party action pinned to a full
+      commit SHA (Dependabot may bump the SHA in a reviewed PR).
+- [ ] **Least privilege:** build jobs `contents: read`; only the publish job has `contents: write`
+      (plus `id-token: write`, `attestations: write`), and it runs in a protected **`release`**
+      environment (required reviewer: the owner; deployment branches/tags limited to `v*`).
+- [ ] **Release flow:** draft → upload the `.exe`, `.exe.blockmap`, AppImage, `latest.yml`,
+      `latest-linux.yml` and `SHA256SUMS` → re-download and verify `SHA256SUMS` and every manifest's
+      sha512 (`release:check --manifest`) → publish (section 6).
+- [ ] **Provenance:** `actions/attest-build-provenance` on all six assets; verifiable with
+      `gh attestation verify <file> -R tunwinlat/muskeg-hub`.
+- [ ] **Version integrity:** tag == every package version (`release:check`); prerelease flag matches
+      the semver suffix (no suffix → not a prerelease).
+- [ ] **Build inputs:** only publishable values in the build environment, no `.env` (section 4);
+      packaged `app-update.yml` contains only provider/owner/repo/updaterCacheDirName
+      (`release:check --app-update-yml`).
+- [ ] **Signing:** unsigned in 1.0.x, so no `publisherName`; never `verifyUpdateCodeSignature: false`;
+      follow section 8 before the first signed release.
+
+## 12. Install identity (never change)
+
+These values let version N update to N+1 in place. Changing any of them makes an update install as a
+separate app, orphan downloaded updates or break the install scripts.
+`scripts/release/__tests__/install-identity.test.ts` guards them.
+
+| What | Value | Comes from |
+|---|---|---|
+| appId / Windows AppUserModelID | `ca.pocotech.muskeg-hub` | `appId` |
+| Product / exe name | `Muskeg Hub` / `Muskeg Hub.exe` | `productName` |
+| NSIS GUID (uninstall and install-location registry keys) | `634936fb-d71a-5523-a5ac-e81b481947e7` | `nsis.guid` (pinned; equals electron-builder's UUID v5 of the appId) |
+| Windows install dir | `%LOCALAPPDATA%\Programs\muskeg-hub` | `extraMetadata.name` (one-click per-user NSIS uses the package name) |
+| Updater cache dir | `%LOCALAPPDATA%\muskeg-hub-updater`, `~/.cache/muskeg-hub-updater` | `extraMetadata.name` → `updaterCacheDirName` in `app-update.yml` |
+| Linux executable / desktop file | `muskeg-hub` / `muskeg-hub.desktop` | `linux.executableName`, `desktopName` |
+| Artifact names | `Muskeg-Hub-x64.exe`, `Muskeg-Hub-x86_64.AppImage` | `artifactName: Muskeg-Hub-${arch}.${ext}` |
+| Feed | GitHub `tunwinlat/muskeg-hub`, `v` tags | `publish` |
+
+Why the package name is pinned with `extraMetadata.name`: without it electron-builder uses the
+workspace name `@craft-agent/electron`, which becomes `@craft-agentelectron` for both the install
+dir and the cache dir. Those are the same paths an upstream Craft Agents install uses, so the two
+apps would overwrite each other's files.
+
+Uninstall vs update on Windows: `nsis.deleteAppDataOnUninstall: true` removes
+`%APPDATA%\Muskeg Hub` and `%APPDATA%\muskeg-hub` on a real uninstall only. During an update the
+new installer runs the old uninstaller with `--updated`, which skips the deletion. User data in
+`~/.craft-agent` is never touched by the installer or uninstaller.
+
+Installs made before 1.0.1 with the same appId (local builds of the fork) keep their old install
+directory: the installer reuses the `InstallLocation` it recorded under the same GUID.
+
+## 13. Troubleshooting
+
+| Symptom (app log / UI) | Likely cause | Fix |
+|---|---|---|
+| `Cannot find latest.yml in the latest release artifacts` | Release marked Latest has no yml | Mark a complete release Latest; release a fixed version |
+| `sha512 checksum mismatch` | Installer changed after the build (re-signed, uploaded from another build) | Release a fixed version built and uploaded by the workflow |
+| `Unable to find latest version on GitHub` | No published, non-prerelease release is marked Latest | Mark one Latest |
+| `New version X is not signed by the application owner` | A `publisherName` reached `app-update.yml` while builds were unsigned, or an unsigned build after signing started | Release a correctly signed version (or, before signing starts, one without `publisherName`); affected installs may need a manual reinstall |
+| Windows app updates but ends up installed twice | appId, GUID or install-dir name changed | Revert to the values in section 12 |
+| Linux "updates not supported" | App not run as an AppImage (`APPIMAGE` unset), e.g. extracted or deb | Run the AppImage itself |
+| Updates fail behind a firewall/proxy | `github.com` or the release-asset CDN blocked | Allow the hosts in section 9 |

@@ -428,7 +428,9 @@ while (-not $builderSuccess -and $builderRetry -lt $maxBuilderRetries) {
         Start-Sleep -Seconds 1
     }
 
-    npx electron-builder --win --x64 2>&1 | Tee-Object -Variable builderOutput
+    # --publish never: builds never touch GitHub. The release workflow creates the release and
+    # uploads the files printed at the end of this script (docs/releasing.md).
+    npx electron-builder --win --x64 --publish never 2>&1 | Tee-Object -Variable builderOutput
 
     if ($LASTEXITCODE -eq 0) {
         $builderSuccess = $true
@@ -456,15 +458,30 @@ if (-not $builderSuccess) {
     throw "electron-builder failed after $maxBuilderRetries attempts"
 }
 
-# 8. Verify the installer was built
-$InstallerPath = Get-ChildItem -Path "$ElectronDir\release" -Filter "*.exe" | Select-Object -First 1
+# 8. Verify the installer and its update metadata were built.
+# Names are fixed by electron-builder.yml (win.artifactName) and must not change between releases:
+# latest.yml references the installer and blockmap by name.
+$ReleaseDir = "$ElectronDir\release"
+$InstallerName = "Muskeg-Hub-x64.exe"
+$InstallerFile = "$ReleaseDir\$InstallerName"
+$BlockmapFile = "$ReleaseDir\$InstallerName.blockmap"
+$LatestYml = "$ReleaseDir\latest.yml"
+$AppUpdateYml = "$ReleaseDir\win-unpacked\resources\app-update.yml"
 
-if (-not $InstallerPath) {
-    Write-Host "ERROR: Installer not found in $ElectronDir\release" -ForegroundColor Red
-    Write-Host "Contents of release directory:"
-    Get-ChildItem "$ElectronDir\release"
+foreach ($f in @($InstallerFile, $BlockmapFile, $LatestYml, $AppUpdateYml)) {
+    if (-not (Test-Path $f)) {
+        Write-Host "ERROR: Expected build output not found at $f" -ForegroundColor Red
+        Write-Host "Contents of release directory:"
+        Get-ChildItem $ReleaseDir
+        exit 1
+    }
+}
+if (-not (Select-String -Path $LatestYml -Pattern "^path: $([regex]::Escape($InstallerName))$" -Quiet)) {
+    Write-Host "ERROR: latest.yml does not reference $InstallerName" -ForegroundColor Red
+    Get-Content $LatestYml
     exit 1
 }
+$InstallerPath = Get-Item $InstallerFile
 
 # 8a. No Sentry DSN may be baked into the packaged app (a local .env overrides the shell).
 #     Set MUSKEG_ALLOW_SENTRY=1 to allow one on purpose. See scripts/check-bundle-telemetry.ts.
@@ -482,3 +499,11 @@ Write-Host ""
 Write-Host "=== Build Complete ===" -ForegroundColor Green
 Write-Host "Installer: $($InstallerPath.FullName)"
 Write-Host "Size: $([math]::Round($InstallerPath.Length / 1MB, 2)) MB"
+Write-Host ""
+Write-Host "Packaged update feed ($AppUpdateYml):"
+Get-Content $AppUpdateYml | ForEach-Object { Write-Host "  $_" }
+Write-Host ""
+Write-Host "Files to attach to the GitHub release (docs/releasing.md):" -ForegroundColor Cyan
+Write-Host "  $InstallerFile"
+Write-Host "  $BlockmapFile"
+Write-Host "  $LatestYml"

@@ -3,7 +3,7 @@
  */
 
 import { $ } from 'bun';
-import { existsSync, renameSync, statSync } from 'fs';
+import { existsSync, statSync } from 'fs';
 import { join } from 'path';
 import type { Arch, BuildConfig } from './common';
 
@@ -39,7 +39,8 @@ export async function packageLinux(config: BuildConfig): Promise<string> {
   console.log('Packaging app with electron-builder...');
 
   // Run electron-builder
-  await $`cd ${electronDir} && npx electron-builder --linux --${arch}`;
+  // --publish never: builds never touch GitHub (docs/releasing.md).
+  await $`cd ${electronDir} && npx electron-builder --linux --${arch} --publish never`;
 
   // Verify SDK is bundled in the unpacked app before checking artifacts
   const unpackedPath = join(electronDir, 'release', 'linux-unpacked');
@@ -61,14 +62,8 @@ export async function packageLinux(config: BuildConfig): Promise<string> {
     throw new Error(`Expected AppImage not found at ${builtPath}`);
   }
 
-  // Rename to our standard naming convention
-  const finalName = `Muskeg-Hub-${arch}.AppImage`;
-  const finalPath = join(electronDir, 'release', finalName);
-
-  if (builtPath !== finalPath) {
-    renameSync(builtPath, finalPath);
-    console.log(`  Renamed ${builtName} -> ${finalName}`);
-  }
+  // Not renamed: latest-linux.yml references the AppImage by this exact name.
+  const finalPath = builtPath;
 
   // Get file size
   const file = Bun.file(finalPath);

@@ -189,34 +189,40 @@ bun run electron:build
 echo "Packaging app with electron-builder..."
 cd "$ELECTRON_DIR"
 
-# Run electron-builder
+# Run electron-builder. `--publish never`: builds never touch GitHub. The release workflow
+# creates the release and uploads the files printed at the end (docs/releasing.md).
 # Note: electron-builder may build both archs due to config, but we only use the requested one
-npx electron-builder --linux --${ARCH}
+npx electron-builder --linux --${ARCH} --publish never
 
-# 8. Verify the AppImage was built
-# electron-builder uses Linux-style arch names: x86_64 for x64, aarch64 for arm64
+# 8. Verify the AppImage and its update metadata were built
+# electron-builder uses Linux-style arch names for AppImage: x86_64 for x64, aarch64 for arm64.
+# The file is NOT renamed: latest-linux.yml references this exact name.
 if [ "$ARCH" = "x64" ]; then
     LINUX_ARCH="x86_64"
+    UPDATE_YML_NAME="latest-linux.yml"
 else
     LINUX_ARCH="aarch64"
+    UPDATE_YML_NAME="latest-linux-${ARCH}.yml"
 fi
 
-# electron-builder outputs: Muskeg-Hub-x86_64.AppImage or Muskeg-Hub-aarch64.AppImage
-BUILT_APPIMAGE_NAME="Muskeg-Hub-${LINUX_ARCH}.AppImage"
-BUILT_APPIMAGE_PATH="$ELECTRON_DIR/release/$BUILT_APPIMAGE_NAME"
+APPIMAGE_NAME="Muskeg-Hub-${LINUX_ARCH}.AppImage"
+APPIMAGE_PATH="$ELECTRON_DIR/release/$APPIMAGE_NAME"
+UPDATE_YML_PATH="$ELECTRON_DIR/release/$UPDATE_YML_NAME"
+APP_UPDATE_YML="$ELECTRON_DIR/release/linux-unpacked/resources/app-update.yml"
 
-if [ ! -f "$BUILT_APPIMAGE_PATH" ]; then
-    echo "ERROR: Expected AppImage not found at $BUILT_APPIMAGE_PATH"
-    echo "Contents of release directory:"
-    ls -la "$ELECTRON_DIR/release/"
+for f in "$APPIMAGE_PATH" "$UPDATE_YML_PATH" "$APP_UPDATE_YML"; do
+    if [ ! -f "$f" ]; then
+        echo "ERROR: Expected build output not found at $f"
+        echo "Contents of release directory:"
+        ls -la "$ELECTRON_DIR/release/"
+        exit 1
+    fi
+done
+if ! grep -q "^path: ${APPIMAGE_NAME}$" "$UPDATE_YML_PATH"; then
+    echo "ERROR: $UPDATE_YML_NAME does not reference $APPIMAGE_NAME:"
+    cat "$UPDATE_YML_PATH"
     exit 1
 fi
-
-# Rename to our standard naming convention: Muskeg-Hub-x64.AppImage, Muskeg-Hub-arm64.AppImage
-APPIMAGE_NAME="Muskeg-Hub-${ARCH}.AppImage"
-APPIMAGE_PATH="$ELECTRON_DIR/release/$APPIMAGE_NAME"
-mv "$BUILT_APPIMAGE_PATH" "$APPIMAGE_PATH"
-echo "Renamed $BUILT_APPIMAGE_NAME -> $APPIMAGE_NAME"
 
 # 8a. No Sentry DSN may be baked into the packaged app (a local .env overrides the shell).
 #     Set MUSKEG_ALLOW_SENTRY=1 to allow one on purpose. See scripts/check-bundle-telemetry.ts.
@@ -225,8 +231,15 @@ echo "Checking the packaged app for a baked-in Sentry DSN..."
 
 echo ""
 echo "=== Build Complete ==="
-echo "AppImage: $ELECTRON_DIR/release/${APPIMAGE_NAME}"
-echo "Size: $(du -h "$ELECTRON_DIR/release/${APPIMAGE_NAME}" | cut -f1)"
+echo "AppImage: $APPIMAGE_PATH"
+echo "Size: $(du -h "$APPIMAGE_PATH" | cut -f1)"
+echo ""
+echo "Packaged update feed ($APP_UPDATE_YML):"
+cat "$APP_UPDATE_YML"
+echo ""
+echo "Files to attach to the GitHub release (docs/releasing.md):"
+echo "  $APPIMAGE_PATH"
+echo "  $UPDATE_YML_PATH"
 
 # 9. Create manifest.json for upload script
 # Read version from package.json
