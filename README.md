@@ -377,7 +377,7 @@ Muskeg Hub keeps some upstream names so that existing setups keep working and up
 
 - **Data folder.** App state stays in `~/.craft-agent/`, and the desktop app keeps using an existing `Craft Agents` app-data folder if it finds one. Nothing is moved or copied.
 - **Environment variables.** Every `CRAFT_*` variable still works. See [Environment variable names](#environment-variable-names).
-- **CLI and links.** `craft-cli` still works as an alias for `muskeg-cli`. `craftagents://` links inside the app (for example in old sessions) still work, but the app no longer registers `craftagents://` with the OS, so it can be installed next to upstream Craft Agents. Use `muskeghub://` for links from other apps.
+- **CLI and links.** `craft-cli` still works as an alias for `muskeg-cli`. `craftagents://` links inside the app (for example in old sessions) still work, but the app no longer registers `craftagents://` with the OS, so it no longer takes over links meant for upstream Craft Agents. Use `muskeghub://` for links from other apps.
 - **Internal identifiers.** Package scopes (`@craft-agent/*`), log folders, OS keychain entries and source file names are unchanged.
 
 ### Environment variable names
