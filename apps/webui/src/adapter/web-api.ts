@@ -20,7 +20,29 @@ import {
   DEFAULT_OAUTH_FLOW_TTL_MS,
   type OAuthStartResult,
 } from '../../../electron/src/transport/source-oauth'
-import type { ElectronAPI, TransportConnectionState } from '../../../electron/src/shared/types'
+import type { ElectronAPI, TransportConnectionState, UpdateInfo } from '../../../electron/src/shared/types'
+
+/**
+ * The web UI can't update itself (it updates with the server), so every updater
+ * method reports "unsupported" with the server's version. Never throws.
+ */
+export function webUpdateInfo(client: { getServerVersion(): string | null | undefined }): UpdateInfo {
+  let currentVersion = ''
+  try {
+    currentVersion = client.getServerVersion() ?? ''
+  } catch {
+    // Not connected yet: leave the version empty.
+  }
+  return {
+    available: false,
+    currentVersion,
+    latestVersion: null,
+    downloadState: 'idle',
+    downloadProgress: 0,
+    updatesSupported: false,
+    unsupportedReason: 'web',
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Web file picker (replaces native Electron dialog)
@@ -165,9 +187,10 @@ export function createWebApi(options: WebApiOptions): {
       window.open(`${window.location.origin}/?session=${sessionId}`, '_blank')
     },
 
-    // Auto-update — not applicable to web (but expose server version for About page)
-    checkForUpdates: () => Promise.resolve({ available: false, currentVersion: client.getServerVersion() ?? '' } as any),
-    getUpdateInfo: () => Promise.resolve({ available: false, currentVersion: client.getServerVersion() ?? '' } as any),
+    // Auto-update — not applicable to web: safe no-ops that never throw or touch the network.
+    // The server version is exposed for the About page.
+    checkForUpdates: () => Promise.resolve(webUpdateInfo(client)),
+    getUpdateInfo: () => Promise.resolve(webUpdateInfo(client)),
     installUpdate: () => Promise.resolve(),
     dismissUpdate: () => Promise.resolve(),
     getDismissedUpdateVersion: () => Promise.resolve(null),

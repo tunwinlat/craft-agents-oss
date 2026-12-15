@@ -888,6 +888,10 @@ export interface UpdateInfo {
   downloadState: 'idle' | 'downloading' | 'ready' | 'installing' | 'error'
   downloadProgress: number
   error?: string
+  updatesSupported?: boolean
+  unsupportedReason?: 'dev' | 'platform' | 'not-appimage' | 'no-feed' | 'disabled' | 'web'
+  lastCheckedAt?: number
+  checking?: boolean
 }
 
 // ---------------------------------------------------------------------------
