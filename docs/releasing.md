@@ -116,7 +116,7 @@ doesn't reference the installer by name.
 
 **Bun runtime: one copy.** Every platform packages Bun once, in `resources/app/vendor/bun/`
 (`bun.exe` on Windows), through the top-level `files` in `electron-builder.yml`. 1.0.1 shipped a
-second `bun.exe` on Windows in `resources/vendor/bun/` (about 108 MB extra installed, 25 MB in the
+second `bun.exe` on Windows in `resources/vendor/bun/` (108 MiB extra installed, about 15 MB in the
 installer) from a Windows-only `extraResources` entry. Keep `!vendor/bun/**/*` in `win.files`:
 electron-builder turns a platform `files` list that only excludes into a second matcher starting
 from `**/*`, and without the exclusion both matchers copy `bun.exe` to the same file at once (EBUSY
