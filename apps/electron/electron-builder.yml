@@ -98,16 +98,18 @@ protocols:
 # electron-builder writes this into resources/app-update.yml (read by electron-updater at runtime)
 # and generates latest.yml (Windows), latest-linux.yml (Linux) and latest-mac.yml (macOS, not
 # published: the runtime gate in src/main/auto-update.ts disables updates on macOS).
+# Keep this block to provider/owner/repo: every key here is copied into app-update.yml, and
+# `bun run release:check --app-update-yml` requires exactly provider, owner, repo and
+# updaterCacheDirName there (never a token; no publisherName while builds are unsigned).
 # Builds NEVER publish: every build command passes `--publish never`, and the release workflow
 # creates the GitHub release itself and uploads the files listed in docs/releasing.md.
-# `releaseType: draft` is a safety net: if anything ever runs electron-builder with publishing
-# enabled, it can only create or fill a draft release, which electron-updater never sees.
+# Defaults kept on purpose: tags are `v`-prefixed, and if anything ever ran electron-builder with
+# publishing enabled it would only create a draft release (its GitHub default), which installed
+# apps never see.
 publish:
   provider: github
   owner: tunwinlat
   repo: muskeg-hub
-  releaseType: draft
-  vPrefixedTagName: true
 
 # Disable ASAR to avoid decompression overhead and click delays
 asar: false
@@ -211,16 +213,20 @@ win:
   # Use predictable naming: Muskeg-Hub-x64.exe (+ Muskeg-Hub-x64.exe.blockmap). Must stay stable:
   # latest.yml points at this name and install scripts/docs link to it.
   artifactName: "Muskeg-Hub-${arch}.${ext}"
-  # Code signing: OFF for 1.0.1 (installers are unsigned; SmartScreen warns on first install).
-  # Do NOT set `publisherName` or `verifyUpdateCodeSignature: true` while builds are unsigned:
-  # electron-updater would then reject every unsigned update. Integrity comes from the sha512 in
-  # latest.yml, fetched over HTTPS from GitHub. When a certificate exists, sign INSIDE
-  # electron-builder (so latest.yml hashes the signed file) and only then add publisherName:
+  # Code signing: OFF for 1.0.x (installers are unsigned; SmartScreen warns on first install).
+  # While unsigned, set no `signtoolOptions.publisherName` and no signing config: a publisherName
+  # in app-update.yml makes electron-updater reject every unsigned update. Integrity comes from
+  # the sha512 in latest.yml, fetched over HTTPS from GitHub.
+  # NEVER set `verifyUpdateCodeSignature: false` (now or after signing starts).
+  # Once a certificate exists (docs/releasing.md, "Signing"): sign INSIDE electron-builder, so
+  # latest.yml hashes the signed file, and pin the accepted publishers explicitly, current CN plus
+  # the next CN ahead of a certificate rotation. From that release on, never ship unsigned.
   # signtoolOptions:
-  #   publisherName: "<exact CN of the signing certificate>"
-  #   sign: scripts/sign-win.cjs   # e.g. Azure Trusted Signing / Key Vault hook
-  # or `azureSignOptions:` (electron-builder 26). Never sign the .exe after electron-builder runs:
-  # the sha512 in latest.yml would no longer match and every update would fail.
+  #   publisherName:
+  #     - "<CN of the current signing certificate>"
+  #     - "<CN of the next certificate, before rotating>"
+  #   sign: scripts/sign-win.cjs   # or `azureSignOptions:` (Azure Trusted Signing)
+  # Never sign the .exe after electron-builder runs: latest.yml's sha512 would no longer match.
   files:
     # Exclude binaries for other platforms
     - "!**/resources/bin/darwin-*/**"

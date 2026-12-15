@@ -2,8 +2,11 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join, resolve } from 'path'
+import { createHash } from 'crypto'
 import {
+  checkAppUpdateYml,
   checkRelease,
+  checkUpdateManifest,
   hasNotesContent,
   listVersionedPackageJsons,
   parseReleaseTag,
@@ -133,6 +136,127 @@ describe('CLI', () => {
 
   it('usage error without a tag: exit 2', () => {
     expect(runCli([]).code).toBe(2)
+  })
+})
+
+const FEED = 'owner: tunwinlat\nrepo: muskeg-hub\nprovider: github\nupdaterCacheDirName: muskeg-hub-updater\n'
+
+describe('checkAppUpdateYml', () => {
+  const write = (text: string) => {
+    const path = join(root, 'app-update.yml')
+    writeFileSync(path, text)
+    return path
+  }
+
+  it('accepts exactly provider/owner/repo/updaterCacheDirName', () => {
+    expect(checkAppUpdateYml(write(FEED))).toEqual([])
+  })
+
+  it('rejects a token', () => {
+    const errors = checkAppUpdateYml(write(`${FEED}token: ghp_x\n`))
+    expect(errors.join('\n')).toContain('token key "token"')
+  })
+
+  it('rejects publisherName while builds are unsigned', () => {
+    const errors = checkAppUpdateYml(write(`${FEED}publisherName:\n  - Someone\n`))
+    expect(errors.join('\n')).toContain('unsigned')
+  })
+
+  it('rejects any other key and wrong values', () => {
+    const errors = checkAppUpdateYml(write(FEED.replace('muskeg-hub\n', 'craft-agents-oss\n') + 'releaseType: draft\n'))
+    const text = errors.join('\n')
+    expect(text).toContain('unexpected key "releaseType"')
+    expect(text).toContain('repo is "craft-agents-oss"')
+  })
+
+  it('requires the expected publishers once builds are signed', () => {
+    const path = write(`${FEED}publisherName:\n  - Current CN\n  - Next CN\n`)
+    expect(checkAppUpdateYml(path, ['Current CN', 'Next CN'])).toEqual([])
+    expect(checkAppUpdateYml(path, ['Current CN']).join('\n')).toContain('expected ["Current CN"]')
+    expect(checkAppUpdateYml(write(FEED), ['Current CN']).join('\n')).toContain('publisherName is undefined')
+  })
+
+  it('reports a missing file', () => {
+    expect(checkAppUpdateYml(join(root, 'nope.yml'))[0]).toContain('file not found')
+  })
+})
+
+describe('checkUpdateManifest', () => {
+  const INSTALLER = 'Muskeg-Hub-x86_64.AppImage'
+  const content = Buffer.from('not really an AppImage\n')
+  const sha = createHash('sha512').update(content).digest('base64')
+  const manifest = (over: { version?: string; sha512?: string; size?: number; path?: string } = {}) => {
+    writeFileSync(join(root, INSTALLER), content)
+    const m = [
+      `version: ${over.version ?? '1.0.1'}`,
+      'files:',
+      `  - url: ${INSTALLER}`,
+      `    sha512: ${over.sha512 ?? sha}`,
+      `    size: ${over.size ?? content.length}`,
+      `path: ${over.path ?? INSTALLER}`,
+      `sha512: ${over.sha512 ?? sha}`,
+      "releaseDate: '2026-12-15T00:00:00.000Z'",
+    ].join('\n')
+    const path = join(root, 'latest-linux.yml')
+    writeFileSync(path, `${m}\n`)
+    return path
+  }
+
+  it('passes when version, name, size and sha512 match', () => {
+    expect(checkUpdateManifest(manifest(), '1.0.1')).toEqual([])
+  })
+
+  it('fails on a version that does not match the tag', () => {
+    expect(checkUpdateManifest(manifest({ version: '1.0.0' }), '1.0.1')[0]).toContain('version is')
+  })
+
+  it('fails when the installer changed after the build', () => {
+    const other = createHash('sha512').update('something else').digest('base64')
+    const text = checkUpdateManifest(manifest({ sha512: other, size: 3 }), '1.0.1').join('\n')
+    expect(text).toContain('sha512 does not match')
+    expect(text).toContain('size 3')
+  })
+
+  it('fails when path and url disagree or the installer is missing', () => {
+    expect(checkUpdateManifest(manifest({ path: 'Muskeg-Hub-x64.AppImage' }), '1.0.1')[0]).toContain('differs from files[0].url')
+    const path = manifest()
+    rmSync(join(root, INSTALLER))
+    expect(checkUpdateManifest(path, '1.0.1')[0]).toContain('which is not at')
+  })
+})
+
+describe('CLI artifact checks', () => {
+  it('checks only the feed when no tag is given; nothing on stdout', () => {
+    const path = join(root, 'app-update.yml')
+    writeFileSync(path, FEED)
+    const ok = runCli(['--app-update-yml', path])
+    expect(ok.code).toBe(0)
+    expect(ok.stdout).toBe('')
+    writeFileSync(path, `${FEED}token: x\n`)
+    expect(runCli(['--app-update-yml', path]).code).toBe(1)
+  })
+
+  it('tag + feed + manifest: exit 0 and notes on stdout; a bad hash fails the whole run', () => {
+    makeFixture(root, '1.0.1')
+    const feed = join(root, 'app-update.yml')
+    writeFileSync(feed, FEED)
+    const installer = join(root, 'Muskeg-Hub-x64.exe')
+    writeFileSync(installer, 'exe')
+    const sha = createHash('sha512').update('exe').digest('base64')
+    const latest = join(root, 'latest.yml')
+    writeFileSync(latest, `version: 1.0.1\nfiles:\n  - url: Muskeg-Hub-x64.exe\n    sha512: ${sha}\n    size: 3\npath: Muskeg-Hub-x64.exe\nsha512: ${sha}\n`)
+    const pass = runCli(['v1.0.1', '--root', root, '--app-update-yml', feed, '--manifest', latest])
+    expect(pass.code).toBe(0)
+    expect(pass.stdout).toBe(NOTES)
+    writeFileSync(installer, 'tampered')
+    const fail = runCli(['v1.0.1', '--root', root, '--app-update-yml', feed, '--manifest', latest])
+    expect(fail.code).toBe(1)
+    expect(fail.stdout).toBe('')
+    expect(fail.stderr).toContain('sha512 does not match Muskeg-Hub-x64.exe')
+  })
+
+  it('a manifest without a tag is a usage error', () => {
+    expect(runCli(['--manifest', join(root, 'latest.yml')]).code).toBe(2)
   })
 })
 

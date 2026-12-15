@@ -24,14 +24,11 @@ describe('electron-builder install identity', () => {
     expect(config.nsis.perMachine).toBe(false)
   })
 
-  it('uses the GitHub feed and can never publish a visible release by itself', () => {
-    expect(config.publish).toEqual({
-      provider: 'github',
-      owner: 'tunwinlat',
-      repo: 'muskeg-hub',
-      releaseType: 'draft',
-      vPrefixedTagName: true,
-    })
+  it('uses the GitHub feed with nothing else that would land in app-update.yml', () => {
+    // Every publish key is copied into the packaged app-update.yml; release:check
+    // --app-update-yml allows only provider/owner/repo/updaterCacheDirName there. electron-builder's
+    // GitHub defaults (v-prefixed tags, draft if it ever publishes) are relied on, not spelled out.
+    expect(config.publish).toEqual({ provider: 'github', owner: 'tunwinlat', repo: 'muskeg-hub' })
   })
 
   it('keeps artifact names static (no version in the file name)', () => {
@@ -43,6 +40,7 @@ describe('electron-builder install identity', () => {
   it('does not require signed updates while builds are unsigned', () => {
     expect(config.win.publisherName).toBeUndefined()
     expect(config.win.signtoolOptions?.publisherName).toBeUndefined()
+    // Never `false`, not even after signing starts (docs/releasing.md, "Signing").
     expect(config.win.verifyUpdateCodeSignature).toBeUndefined()
     expect(config.win.azureSignOptions).toBeUndefined()
   })
