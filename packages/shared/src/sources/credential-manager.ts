@@ -47,7 +47,7 @@ import {
   exchangeSlackOAuth,
   refreshSlackToken,
   type SlackOAuthResult,
-  type SlackOAuthOptions, slackLegacyRelayPortForReturnTo } from '../auth/slack-oauth.ts';
+  type SlackOAuthOptions } from '../auth/slack-oauth.ts';
 import {
   startMicrosoftOAuth,
   prepareMicrosoftOAuth,
@@ -503,18 +503,10 @@ export class SourceCredentialManager {
           service = inferSlackServiceFromUrl(api?.baseUrl) || 'full';
         }
 
-        // The Slack app only has the legacy relay registered as a redirect URI
-        // (OSS #1068). Desktop flows hand us a localhost return target, which that
-        // relay serves directly (it redirects to http://localhost:<port>/callback),
-        // so use it and skip the generic relay envelope. WebUI (HTTPS) targets
-        // still need the generic relay, which requires
-        // https://thecraftagents.com/auth/callback to be registered in the Slack app.
-        const legacyRelayPort = slackLegacyRelayPortForReturnTo(relayReturnTo);
-        if (legacyRelayPort !== undefined) {
-          return prepareSlackOAuth({ service, userScopes, callbackPort: legacyRelayPort });
-        }
-        prepared = prepareSlackOAuth({ service, userScopes, callbackPort, callbackUrl: providerCallbackUrl });
-        break;
+        // Slack never goes through the generic relay. Without a Slack app (release
+        // builds) this refuses; otherwise slackRedirectUri() uses an HTTPS callback
+        // (web UI) directly, and a desktop callback only via SLACK_OAUTH_RELAY_URL.
+        return prepareSlackOAuth({ service, userScopes, callbackPort, callbackUrl: options.callbackUrl });
       }
 
       case 'microsoft': {

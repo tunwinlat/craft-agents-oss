@@ -4,6 +4,7 @@ import {
   handleGoogleOAuthTrigger,
   handleSlackOAuthTrigger,
   handleMicrosoftOAuthTrigger,
+  SLACK_SIGN_IN_UNAVAILABLE_AGENT_TEXT,
 } from './source-oauth.ts';
 import type { SessionToolContext, CredentialManagerInterface } from '../context.ts';
 import type { AuthRequest, MicrosoftService, SourceConfig } from '../types.ts';
@@ -57,6 +58,11 @@ const SOURCES: Record<string, SourceConfig> = {
       baseUrl: 'https://graph.microsoft.com/v1.0/', authType: 'oauth', microsoftService: UNKNOWN_SERVICE,
       microsoftScopes: ['https://graph.microsoft.com/Calendars.Read'],
     },
+  } as SourceConfig,
+  'slack-mcp': {
+    id: 'slack-mcp', name: 'Slack MCP', slug: 'slack-mcp', enabled: true, provider: 'slack', type: 'mcp',
+    isAuthenticated: false,
+    mcp: { url: 'https://mcp.slack.example', authType: 'oauth' },
   } as SourceConfig,
   linear: {
     id: 'linear', name: 'Linear', slug: 'linear', enabled: true, provider: 'linear', type: 'mcp',
@@ -230,5 +236,64 @@ describe('Microsoft trigger: service or scopes', () => {
     expect(authRequests).toHaveLength(1);
     expect(authRequests[0]).toMatchObject({ type: 'oauth-microsoft', sourceSlug: 'graph-typo-scopes' });
     expect((authRequests[0] as { service?: string }).service).toBeUndefined();
+  });
+});
+
+describe('Slack trigger without a Slack app (#70)', () => {
+  function withSlackApp(ctx: SessionToolContext, available: boolean): void {
+    (ctx as { isSlackOAuthConfigured?: () => boolean }).isSlackOAuthConfigured = () => available;
+  }
+
+  it('refuses with the bearer-token setup and shows no sign-in card', async () => {
+    const { ctx, authRequests } = createCtx({ isAuthenticated: false });
+    withSlackApp(ctx, false);
+
+    const result = await handleSlackOAuthTrigger(ctx, { sourceSlug: 'slack' });
+
+    expect(result.isError).toBe(true);
+    expect(text(result)).toContain(SLACK_SIGN_IN_UNAVAILABLE_AGENT_TEXT);
+    expect(authRequests).toHaveLength(0);
+  });
+
+  it('also refuses when an expired token cannot be refreshed', async () => {
+    const { ctx, authRequests } = createCtx({ token: null, refreshed: null });
+    withSlackApp(ctx, false);
+
+    expect((await handleSlackOAuthTrigger(ctx, { sourceSlug: 'slack' })).isError).toBe(true);
+    expect(authRequests).toHaveLength(0);
+  });
+
+  it('an existing valid token keeps working', async () => {
+    const { ctx, authRequests } = createCtx({ token: 'still-valid' });
+    withSlackApp(ctx, false);
+
+    expect(text(await handleSlackOAuthTrigger(ctx, { sourceSlug: 'slack' }))).toBe("Source 'slack' is already authenticated.");
+    expect(authRequests).toHaveLength(0);
+  });
+
+  it('the agent text names the working token setup and never the Slack env vars', () => {
+    expect(SLACK_SIGN_IN_UNAVAILABLE_AGENT_TEXT).toContain('source_credential_prompt');
+    expect(SLACK_SIGN_IN_UNAVAILABLE_AGENT_TEXT).toContain('"bearer"');
+    expect(SLACK_SIGN_IN_UNAVAILABLE_AGENT_TEXT).toContain('/auth.test');
+    expect(SLACK_SIGN_IN_UNAVAILABLE_AGENT_TEXT).toContain('"slack-token"');
+    expect(SLACK_SIGN_IN_UNAVAILABLE_AGENT_TEXT).not.toContain('SLACK_OAUTH');
+    expect(SLACK_SIGN_IN_UNAVAILABLE_AGENT_TEXT).not.toContain('thecraftagents.com');
+  });
+
+  it("doesn't steer MCP Slack sources to Slack sign-in", async () => {
+    const { ctx } = createCtx({});
+    withSlackApp(ctx, false);
+    const result = await handleSlackOAuthTrigger(ctx, { sourceSlug: 'slack-mcp' });
+    expect(result.isError).toBe(true);
+    expect(text(result)).not.toContain('proper OAuth');
+    expect(text(result)).toContain('bearer token');
+  });
+
+  it('with a Slack app configured, asks the user to sign in as before', async () => {
+    const { ctx, authRequests } = createCtx({ isAuthenticated: false });
+    withSlackApp(ctx, true);
+
+    expect(text(await handleSlackOAuthTrigger(ctx, { sourceSlug: 'slack' }))).toContain('requested');
+    expect(authRequests[0]).toMatchObject({ type: 'oauth-slack', sourceSlug: 'slack' });
   });
 });
