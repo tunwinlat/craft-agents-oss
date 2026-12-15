@@ -3,8 +3,9 @@ import { readFileSync } from 'fs'
 import { join } from 'path'
 
 // Guards the fork's packaging identity (TRADEMARK.md: own name, own bundle ID) and the
-// "no upstream update feed" decision. electron-builder reads these files at package time,
-// so a bad merge from upstream would otherwise only show up in a packaged build.
+// "no upstream update feed" decision (updates come only from tunwinlat/muskeg-hub releases).
+// electron-builder reads these files at package time, so a bad merge from upstream would
+// otherwise only show up in a packaged build.
 const electronDir = join(import.meta.dir, '..', '..')
 const builder = Bun.YAML.parse(readFileSync(join(electronDir, 'electron-builder.yml'), 'utf8')) as Record<string, any>
 const pkg = JSON.parse(readFileSync(join(electronDir, 'package.json'), 'utf8'))
@@ -15,8 +16,9 @@ describe('electron-builder packaging identity', () => {
     expect(builder.productName).toBe('Muskeg Hub')
   })
 
-  it('has no update feed, so packaged builds never contact an update server', () => {
-    expect(builder.publish).toBeNull()
+  it("updates only from this fork's GitHub releases, never an upstream feed", () => {
+    // Full release contract: scripts/release/__tests__/install-identity.test.ts, docs/releasing.md
+    expect(builder.publish).toMatchObject({ provider: 'github', owner: 'tunwinlat', repo: 'muskeg-hub' })
   })
 
   it('registers muskeghub:// and keeps craftagents:// as a legacy alias', () => {
