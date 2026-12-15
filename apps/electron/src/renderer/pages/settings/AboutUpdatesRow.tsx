@@ -13,9 +13,14 @@ import { Button } from '@/components/ui/button'
 import { Spinner } from '@craft-agent/ui'
 import { getDateLocale } from '@craft-agent/shared/i18n'
 import { PROJECT_URL } from '@craft-agent/shared/branding'
-import { SettingsRow } from '@/components/settings'
+import { SettingsRow, SettingsToggle } from '@/components/settings'
 import type { useUpdateChecker } from '@/hooks/useUpdateChecker'
-import { getUpdateStatusView, type UpdateStatus } from '@/hooks/update-status'
+import {
+  getAutoCheckToggleView,
+  getUpdateStatusView,
+  UPDATE_KILL_SWITCH_ENV,
+  type UpdateStatus,
+} from '@/hooks/update-status'
 
 const RELEASES_URL = `${PROJECT_URL}/releases`
 
@@ -134,5 +139,30 @@ export function AboutUpdatesRow({ updateChecker }: AboutUpdatesRowProps) {
         </Button>
       )}
     </SettingsRow>
+  )
+}
+
+/**
+ * "Check for updates automatically" (Settings → App → About). On by default. Off skips the
+ * launch and periodic checks; Check Now still works. The MUSKEG_DISABLE_UPDATES env var wins:
+ * the switch is then shown off and disabled, with a note naming the variable.
+ */
+export function AboutAutoCheckToggle({ updateChecker }: AboutUpdatesRowProps) {
+  const { t } = useTranslation()
+  const isWeb = window.electronAPI.getRuntimeEnvironment() === 'web'
+  const view = getAutoCheckToggleView(updateChecker.updateInfo, { isWeb })
+  if (!view.visible) return null
+  return (
+    <SettingsToggle
+      label={t('settings.about.autoCheck')}
+      description={
+        view.lockedByEnv
+          ? t('settings.about.autoCheckLockedByEnv', { name: UPDATE_KILL_SWITCH_ENV })
+          : t('settings.about.autoCheckDesc')
+      }
+      checked={view.checked}
+      disabled={view.disabled}
+      onCheckedChange={(enabled) => { void updateChecker.setAutoCheck(enabled) }}
+    />
   )
 }

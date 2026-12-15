@@ -8,6 +8,9 @@ import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 
 let appVersion = '1.0.1'
 let dismissedVersion: string | null = null
+/** Stored `autoUpdateChecks` (undefined = never set, which means on). */
+let storedAutoCheck: boolean | undefined = undefined
+let autoCheckReadFails = false
 
 /** Behaviour of the next autoUpdater.checkForUpdates() call. */
 type Scenario =
@@ -81,6 +84,13 @@ mock.module('@craft-agent/shared/config', () => ({
   clearDismissedUpdateVersion: () => {
     dismissedVersion = null
   },
+  getAutoUpdateChecksEnabled: () => {
+    if (autoCheckReadFails) throw new Error('config.json unreadable')
+    return storedAutoCheck !== false
+  },
+  setAutoUpdateChecksEnabled: (enabled: boolean) => {
+    storedAutoCheck = enabled
+  },
 }))
 
 const au = await import('../auto-update')
@@ -104,6 +114,8 @@ beforeEach(() => {
   onSpy.mockClear()
   appVersion = '1.0.1'
   dismissedVersion = null
+  storedAutoCheck = undefined
+  autoCheckReadFails = false
   scenario = { kind: 'not-available', version: '1.0.1' }
   checkGate = null
   events = []
@@ -430,4 +442,93 @@ describe('toUserSafeUpdateError', () => {
       expect(out).not.toMatch(/https?:|\/home\/|token|<feed|\n/)
     })
   }
+})
+
+// ─── Automatic checks preference (Settings → About) ───────────────────────────
+
+describe('automatic update checks preference', () => {
+  const tick = (ms: number) => new Promise(r => setTimeout(r, ms))
+
+  it('shouldRunAutomaticCheck: needs a supported build and the preference on', () => {
+    expect(au.shouldRunAutomaticCheck(SUPPORTED, true)).toBe(true)
+    expect(au.shouldRunAutomaticCheck(SUPPORTED, false)).toBe(false)
+    const killed: Support = { supported: false, reason: 'disabled', detail: 'MUSKEG_DISABLE_UPDATES is set' }
+    expect(au.shouldRunAutomaticCheck(killed, true)).toBe(false)
+    expect(au.shouldRunAutomaticCheck(killed, false)).toBe(false)
+  })
+
+  it('default (never set): on, and the scheduler checks at launch and periodically', async () => {
+    au.__resetForTests(SUPPORTED)
+    expect(au.isAutoCheckEnabled()).toBe(true)
+    expect(au.getUpdateInfo().autoCheckEnabled).toBe(true)
+    const stop = au.scheduleUpdateChecks({ launchDelayMs: 5, intervalMs: 15 })
+    await tick(60)
+    stop()
+    expect(fake.checkForUpdates.mock.calls.length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('off: no launch check and no periodic check', async () => {
+    storedAutoCheck = false
+    au.__resetForTests(SUPPORTED)
+    expect(au.getUpdateInfo()).toMatchObject({ updatesSupported: true, autoCheckEnabled: false })
+    expect(await au.checkForUpdatesOnLaunch()).toEqual({ action: 'skipped', reason: 'auto-check-off' })
+    const stop = au.scheduleUpdateChecks({ launchDelayMs: 5, intervalMs: 10 })
+    await tick(60)
+    stop()
+    expect(fake.checkForUpdates).not.toHaveBeenCalled()
+    expect(fake.downloadUpdate).not.toHaveBeenCalled()
+  })
+
+  it('off: a manual check (Check Now, app menu) still runs and downloads', async () => {
+    storedAutoCheck = false
+    au.__resetForTests(SUPPORTED)
+    scenario = { kind: 'available', version: '1.0.2' }
+    const info = await au.checkForUpdates({ autoDownload: true })
+    await tick(0)
+    expect(fake.checkForUpdates).toHaveBeenCalledTimes(1)
+    expect(fake.downloadUpdate).toHaveBeenCalledTimes(1)
+    expect(info.available).toBe(true)
+  })
+
+  it('env kill switch wins over the preference: no check of any kind, not even manual', async () => {
+    storedAutoCheck = true
+    au.__resetForTests({ supported: false, reason: 'disabled', detail: 'MUSKEG_DISABLE_UPDATES is set' })
+    expect(au.getUpdateInfo()).toMatchObject({ updatesSupported: false, unsupportedReason: 'disabled', autoCheckEnabled: true })
+    expect(await au.checkForUpdatesOnLaunch()).toEqual({ action: 'unsupported', reason: 'disabled' })
+    const stop = au.scheduleUpdateChecks({ launchDelayMs: 1, intervalMs: 1 })
+    await tick(20)
+    stop()
+    await au.checkForUpdates({ autoDownload: true })
+    expect(fake.checkForUpdates).not.toHaveBeenCalled()
+    expect(onSpy).not.toHaveBeenCalled()
+  })
+
+  it('turning it off applies without a restart: the running scheduler stops checking', async () => {
+    au.__resetForTests(SUPPORTED)
+    const stop = au.scheduleUpdateChecks({ launchDelayMs: 1, intervalMs: 10 })
+    await tick(30)
+    const info = au.setAutoCheckEnabled(false)
+    expect(info.autoCheckEnabled).toBe(false)
+    expect(storedAutoCheck).toBe(false)
+    expect(states().at(-1)).toMatchObject({ autoCheckEnabled: false })
+    await tick(5) // let a check already in flight settle
+    const calls = fake.checkForUpdates.mock.calls.length
+    expect(calls).toBeGreaterThanOrEqual(1)
+    await tick(50)
+    expect(fake.checkForUpdates.mock.calls.length).toBe(calls)
+
+    // ...and turning it back on resumes periodic checks.
+    au.setAutoCheckEnabled(true)
+    expect(storedAutoCheck).toBe(true)
+    await tick(50)
+    stop()
+    expect(fake.checkForUpdates.mock.calls.length).toBeGreaterThan(calls)
+  })
+
+  it('a preference read failure falls back to on', () => {
+    autoCheckReadFails = true
+    au.__resetForTests(SUPPORTED)
+    expect(au.isAutoCheckEnabled()).toBe(true)
+    expect(au.getUpdateInfo().autoCheckEnabled).toBe(true)
+  })
 })

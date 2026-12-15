@@ -422,6 +422,8 @@ export interface ElectronAPI {
   installUpdate(): Promise<void>
   dismissUpdate(version: string): Promise<void>
   getDismissedUpdateVersion(): Promise<string | null>
+  /** Turn automatic (launch + periodic) update checks on or off; returns the new state. */
+  setAutoUpdateCheck(enabled: boolean): Promise<UpdateInfo>
   onUpdateAvailable(callback: (info: UpdateInfo) => void): () => void
   onUpdateDownloadProgress(callback: (progress: number) => void): () => void
 

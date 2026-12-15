@@ -75,6 +75,7 @@ export interface StoredConfig {
   colorTheme?: string;  // ID of selected preset theme (e.g., 'dracula', 'nord'). Default: 'default'
   // Auto-update
   dismissedUpdateVersion?: string;  // Version that user dismissed (skip notifications for this version)
+  autoUpdateChecks?: boolean;  // Check for updates at launch and periodically (default: true). Manual checks always run; MUSKEG_DISABLE_UPDATES wins.
   // Input settings
   autoCapitalisation?: boolean;  // Auto-capitalize first letter when typing (default: true)
   sendMessageKey?: 'enter' | 'cmd-enter';  // Key to send messages (default: 'enter')
@@ -1653,6 +1654,26 @@ export function setDismissedUpdateVersion(version: string): void {
   const config = loadStoredConfig();
   if (!config) return;
   config.dismissedUpdateVersion = version;
+  saveConfig(config);
+}
+
+/**
+ * Whether the app checks for updates automatically (at launch and periodically).
+ * Defaults to true when unset. Manual checks ignore it; the MUSKEG_DISABLE_UPDATES
+ * kill switch overrides it (see apps/electron/src/main/auto-update.ts).
+ */
+export function getAutoUpdateChecksEnabled(): boolean {
+  const config = loadStoredConfig();
+  return config?.autoUpdateChecks !== false;
+}
+
+/**
+ * Turn automatic update checks on or off.
+ */
+export function setAutoUpdateChecksEnabled(enabled: boolean): void {
+  const config = loadStoredConfig();
+  if (!config) return;
+  config.autoUpdateChecks = enabled;
   saveConfig(config);
 }
 

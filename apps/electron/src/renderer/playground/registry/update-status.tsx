@@ -1,6 +1,6 @@
 import type { ComponentEntry } from './types'
 import { SettingsCard, SettingsSection } from '@/components/settings'
-import { AboutUpdatesRow } from '@/pages/settings/AboutUpdatesRow'
+import { AboutAutoCheckToggle, AboutUpdatesRow } from '@/pages/settings/AboutUpdatesRow'
 import { getUpdateStatus } from '@/hooks/update-status'
 import type { useUpdateChecker } from '@/hooks/useUpdateChecker'
 import type { UpdateInfo } from '../../../shared/types'
@@ -15,6 +15,7 @@ const STATES: Array<{ label: string; info: UpdateInfo }> = [
   { label: 'Checking', info: mockUpdateInfo({ checking: true }) },
   { label: 'Up to date', info: mockUpdateInfo() },
   { label: 'Not checked yet', info: mockUpdateInfo({ lastCheckedAt: undefined }) },
+  { label: 'Automatic checks off', info: mockUpdateInfo({ lastCheckedAt: undefined, autoCheckEnabled: false }) },
   { label: 'Available', info: mockUpdateInfo({ available: true, latestVersion: '1.0.2' }) },
   { label: 'Downloading', info: mockUpdateInfo({ available: true, latestVersion: '1.0.2', downloadState: 'downloading', downloadProgress: 42 }) },
   { label: 'Ready', info: mockUpdateInfo({ available: true, latestVersion: '1.0.2', downloadState: 'ready', downloadProgress: 100 }) },
@@ -40,6 +41,7 @@ function fakeChecker(info: UpdateInfo): ReturnType<typeof useUpdateChecker> {
     downloadProgress: info.downloadProgress,
     checkForUpdates: async () => { console.log('[Playground] checkForUpdates') },
     installUpdate: async () => { console.log('[Playground] installUpdate') },
+    setAutoCheck: async (enabled) => { console.log('[Playground] setAutoCheck', enabled) },
   }
 }
 
@@ -50,6 +52,7 @@ function UpdateStatusGallery() {
         <SettingsSection key={label} title={label}>
           <SettingsCard>
             <AboutUpdatesRow updateChecker={fakeChecker(info)} />
+            <AboutAutoCheckToggle updateChecker={fakeChecker(info)} />
           </SettingsCard>
         </SettingsSection>
       ))}
@@ -62,7 +65,7 @@ export const updateStatusComponents: ComponentEntry[] = [
     id: 'about-updates-row',
     name: 'About: Updates Row',
     category: 'Settings',
-    description: 'Settings → App → About updater row in every state (mock UpdateInfo fixtures)',
+    description: 'Settings → App → About updater row and automatic-checks switch in every state (mock UpdateInfo fixtures)',
     component: UpdateStatusGallery,
     props: [],
     layout: 'top',

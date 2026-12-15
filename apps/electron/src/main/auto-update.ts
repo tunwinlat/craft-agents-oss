@@ -35,6 +35,13 @@
  * not draft). `allowDowngrade = false`. The update channel is never set explicitly because doing so
  * flips `allowDowngrade` to true inside electron-updater.
  *
+ * ── Automatic checks preference ───────────────────────────────────────────────
+ * Settings → About → "Check for updates automatically" (config.json `autoUpdateChecks`, default on).
+ * When off, the launch and periodic checks are skipped; the timers keep running and re-read the
+ * preference each time they fire, so the change applies without a restart (turning it back on
+ * resumes at the next periodic tick). A manual check (Check Now, app menu) always runs. The env
+ * kill switch above wins over everything: with it set, nothing checks and the toggle shows off.
+ *
  * ── Flow ──────────────────────────────────────────────────────────────────────
  * index.ts calls scheduleUpdateChecks(): first check ~10 s after launch, then every 6 h. Manual
  * checks come from Settings → About and the app menu. Concurrent checks are coalesced into one.
@@ -58,6 +65,8 @@ import { getAppVersion } from '@craft-agent/shared/version'
 import {
   getDismissedUpdateVersion,
   clearDismissedUpdateVersion,
+  getAutoUpdateChecksEnabled,
+  setAutoUpdateChecksEnabled,
 } from '@craft-agent/shared/config'
 import { RPC_CHANNELS, type UpdateInfo } from '../shared/types'
 import type { EventSink } from '@craft-agent/server-core/transport'
@@ -182,9 +191,48 @@ export function getUpdateSupport(): UpdateSupport {
   return cachedSupport
 }
 
+// ─── Automatic checks preference ──────────────────────────────────────────────
+
+let autoCheckPreference: boolean | null = null
+
+/** The user's "Check for updates automatically" preference (default true), read once then cached. */
+export function isAutoCheckEnabled(): boolean {
+  if (autoCheckPreference === null) {
+    try {
+      autoCheckPreference = getAutoUpdateChecksEnabled()
+    } catch (error) {
+      autoUpdateLog.warn('Could not read the automatic update check preference; using the default (on)', error)
+      autoCheckPreference = true
+    }
+  }
+  return autoCheckPreference
+}
+
+/**
+ * Whether an automatic (launch or periodic) check may run now. Pure, for tests and the scheduler.
+ * Manual checks never consult this: they only need `support.supported`.
+ */
+export function shouldRunAutomaticCheck(support: UpdateSupport, autoCheckEnabled: boolean): boolean {
+  return support.supported && autoCheckEnabled
+}
+
+/**
+ * Persist the preference and apply it at once: the next launch/periodic tick honours it.
+ * An automatic check already in flight is allowed to finish. Returns the updated UpdateInfo
+ * (also broadcast to every window).
+ */
+export function setAutoCheckEnabled(enabled: boolean): UpdateInfo {
+  setAutoUpdateChecksEnabled(enabled)
+  autoCheckPreference = enabled
+  autoUpdateLog.info(`Automatic update checks turned ${enabled ? 'on' : 'off'}`)
+  broadcastUpdateInfo()
+  return getUpdateInfo()
+}
+
 /** Test hook: reset all module state; optionally force the gate result. */
-export function __resetForTests(support: UpdateSupport | null = null): void {
+export function __resetForTests(support: UpdateSupport | null = null, autoCheck: boolean | null = null): void {
   cachedSupport = support
+  autoCheckPreference = autoCheck
   updaterPromise = null
   inFlightCheck = null
   activeCheckTrigger = 'manual'
@@ -263,6 +311,7 @@ export function setAutoUpdateEventSink(sink: EventSink): void {
 /** Snapshot of the update state, including the support gate result. */
 export function getUpdateInfo(): UpdateInfo {
   const support = getUpdateSupport()
+  const autoCheckEnabled = isAutoCheckEnabled()
   if (!support.supported) {
     return {
       ...updateInfo,
@@ -274,9 +323,10 @@ export function getUpdateInfo(): UpdateInfo {
       error: undefined,
       updatesSupported: false,
       unsupportedReason: support.reason,
+      autoCheckEnabled,
     }
   }
-  return { ...updateInfo, updatesSupported: true }
+  return { ...updateInfo, updatesSupported: true, autoCheckEnabled }
 }
 
 function setState(patch: Partial<UpdateInfo>): void {
@@ -626,11 +676,16 @@ export interface UpdateOnLaunchResult {
 
 /**
  * The launch check: like a manual check, but a dismissed version is neither downloaded nor announced.
+ * Skipped when automatic checks are turned off in Settings.
  */
 export async function checkForUpdatesOnLaunch(): Promise<UpdateOnLaunchResult> {
   const support = getUpdateSupport()
   if (!support.supported) {
     return { action: 'unsupported', reason: support.reason }
+  }
+  if (!shouldRunAutomaticCheck(support, isAutoCheckEnabled())) {
+    autoUpdateLog.info('Automatic update checks are off; skipping the launch check')
+    return { action: 'skipped', reason: 'auto-check-off' }
   }
   autoUpdateLog.info('Checking for updates on launch...')
   const info = await checkForUpdates({ autoDownload: true, trigger: 'launch' })
@@ -651,7 +706,8 @@ export const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000
 /**
  * Start the launch check (after `launchDelayMs`) and the periodic check (every `intervalMs`).
  * Returns a stop function that clears both timers (call it on quit). On unsupported builds no
- * timer is created and the stop function is a no-op.
+ * timer is created and the stop function is a no-op. Each tick re-reads the automatic-checks
+ * preference, so turning it off or on in Settings applies without a restart.
  */
 export function scheduleUpdateChecks(
   opts: { launchDelayMs?: number; intervalMs?: number } = {},
@@ -669,6 +725,10 @@ export function scheduleUpdateChecks(
     checkForUpdatesOnLaunch().catch(err => mainLog.error('[auto-update] Launch check failed:', err))
   }, launchDelayMs)
   interval = setInterval(() => {
+    if (!shouldRunAutomaticCheck(getUpdateSupport(), isAutoCheckEnabled())) {
+      autoUpdateLog.info('Automatic update checks are off; skipping the periodic check')
+      return
+    }
     checkForUpdates({ autoDownload: true, trigger: 'periodic' }).catch(err =>
       mainLog.error('[auto-update] Periodic check failed:', err),
     )
