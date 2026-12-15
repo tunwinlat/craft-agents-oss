@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { OAUTH_RELAY_CALLBACK_URL, OAuthFlowStore, createPendingFlow } from '@craft-agent/shared/auth';
+import { CALLBACK_PAGE_HEADERS, OAUTH_RELAY_CALLBACK_URL, OAuthFlowStore, createPendingFlow } from '@craft-agent/shared/auth';
 import { createWebuiHandler } from '../http-server';
 
 const TEMP_DIRS: string[] = [];
@@ -70,6 +70,18 @@ function setup(opts: { oauthCallbackUrl?: string | null } = {}) {
   const get = (query: string, headers: Record<string, string> = {}) =>
     handler.fetch(new Request(`http://127.0.0.1/api/oauth/callback?${query}`, { headers }));
   return { flowStore, handler, exchanges, fanOuts, warnings, get };
+}
+
+/** The headers every callback page carries (#86): strict CSP, nosniff, no-store, no-referrer. */
+function expectCallbackPageHeaders(response: Response) {
+  for (const [name, value] of Object.entries(CALLBACK_PAGE_HEADERS)) {
+    expect(response.headers.get(name)).toBe(value);
+  }
+  expect(response.headers.get('content-security-policy')).toContain("default-src 'none'");
+  expect(response.headers.get('content-security-policy')).not.toMatch(/script-src[^;]*unsafe-inline/);
+  expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  expect(response.headers.get('referrer-policy')).toBe('no-referrer');
 }
 
 afterEach(() => {
@@ -233,76 +245,54 @@ describe('WebUI /api/oauth/callback (direct provider redirect)', () => {
   });
 
   it('escapes an attacker-supplied error and serves the page with CSP and nosniff', async () => {
-    const flowStore = new OAuthFlowStore();
-    const handler = createWebuiHandler({
-      webuiDir: createTestWebuiDir(),
-      secret: 'test-secret',
-      password: 'test-password',
-      wsProtocol: 'wss',
-      wsPort: 9100,
-      getHealthCheck: () => ({ status: 'ok' }),
-      logger,
-    });
-    handler.setOAuthCallbackDeps({
-      flowStore,
-      credManager: { exchangeAndStore: async () => ({ success: true }) },
-      sessionManager: { completeAuthRequest: async () => {}, completeAuthRequestsForSource: () => [] },
-      pushSourcesChanged: () => {},
-    });
-
+    const { handler, get } = setup();
     try {
       for (const payload of ['<img src=x onerror=alert(1)>', '</script><script>alert(1)</script>', '"\'><svg onload=alert(1)>']) {
         for (const param of ['error', 'error_description']) {
           const query = param === 'error'
             ? `error=${encodeURIComponent(payload)}`
             : `error=access_denied&error_description=${encodeURIComponent(payload)}`;
-          const response = await handler.fetch(new Request(`http://127.0.0.1/api/oauth/callback?${query}`));
+          const response = await get(query);
           const body = await response.text();
           expect(body).not.toContain(payload);
           expect(body).not.toMatch(/<(img|svg)\b/i);
-          expect(response.headers.get('content-security-policy')).toContain("default-src 'none'");
-          expect(response.headers.get('content-security-policy')).not.toMatch(/script-src[^;]*unsafe-inline/);
-          expect(response.headers.get('x-content-type-options')).toBe('nosniff');
-          expect(response.headers.get('cache-control')).toBe('no-store');
+          expectCallbackPageHeaders(response);
         }
       }
 
       // The missing-code page gets the same headers
-      const missing = await handler.fetch(new Request('http://127.0.0.1/api/oauth/callback'));
+      const missing = await get('');
       expect(missing.status).toBe(400);
-      expect(missing.headers.get('x-content-type-options')).toBe('nosniff');
+      expectCallbackPageHeaders(missing);
     } finally {
       handler.dispose();
-      flowStore.dispose();
     }
   });
 
-  it('logs a provider error on one line (CR/LF stripped)', async () => {
-    const warnings: string[] = [];
-    const flowStore = new OAuthFlowStore();
-    const handler = createWebuiHandler({
-      webuiDir: createTestWebuiDir(),
-      secret: 'test-secret',
-      password: 'test-password',
-      wsProtocol: 'wss',
-      wsPort: 9100,
-      getHealthCheck: () => ({ status: 'ok' }),
-      logger: { ...logger, warn: (msg: string) => warnings.push(msg) },
-    });
-    handler.setOAuthCallbackDeps({
-      flowStore,
-      credManager: { exchangeAndStore: async () => ({ success: true }) },
-      sessionManager: { completeAuthRequest: async () => {}, completeAuthRequestsForSource: () => [] },
-      pushSourcesChanged: () => {},
-    });
+  it('serves the 400 refused page with the callback page security headers', async () => {
+    const { flowStore, handler, get } = setup();
+    flowStore.store(createFlow('state-desktop-h', { redirectUri: 'http://127.0.0.1:6477/callback' }));
     try {
-      const forged = encodeURIComponent('denied\r\n[webui] forged line');
-      await handler.fetch(new Request(`http://127.0.0.1/api/oauth/callback?error=access_denied&error_description=${forged}`));
-      const line = warnings.find((w) => w.includes('OAuth callback error'));
-      expect(line).toBe('[webui] OAuth callback error: denied [webui] forged line');
+      for (const query of ['code=c&state=state-unknown', 'code=c&state=state-desktop-h']) {
+        const refused = await get(query);
+        expect(refused.status).toBe(400);
+        expect(await refused.text()).toContain('unknown or has expired');
+        expectCallbackPageHeaders(refused);
+      }
     } finally {
       handler.dispose();
-      flowStore.dispose();
+    }
+  });
+
+  it('logs a provider error on one line: the sanitized code only, never the description', async () => {
+    const { handler, warnings, get } = setup();
+    try {
+      const forged = encodeURIComponent('denied\r\n[webui] forged line');
+      await get(`error=access_denied&error_description=${forged}`);
+      const line = warnings.find((w) => w.includes('OAuth callback error'));
+      expect(line).toBe('[webui] OAuth callback error: access_denied');
+    } finally {
+      handler.dispose();
     }
   });
 });
