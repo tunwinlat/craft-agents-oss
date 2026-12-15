@@ -30,6 +30,16 @@ function die(msg: string): never {
   process.exit(2)
 }
 
+/** owner/repo as GitHub resolves it: a trailing `.git` (any case, repeated) names the same repository. */
+export function normalizeRepo(repo: string): string {
+  return repo.replace(/(\.git)+$/i, '')
+}
+
+/** GitHub owner and repository names are case-insensitive. */
+export function isRealRepo(repo: string): boolean {
+  return normalizeRepo(repo).toLowerCase() === REAL_REPO
+}
+
 export function retargetBuilderYml(text: string, owner: string, repo: string): string {
   const re = /(^publish:\n(?:[ \t]+.*\n)*?[ \t]+owner:[ \t]*)\S+(\n(?:[ \t]+.*\n)*?[ \t]+repo:[ \t]*)\S+/m
   if (!re.test(text)) throw new Error('publish.owner/repo not found in electron-builder.yml')
@@ -71,10 +81,11 @@ function appVersionedPackageJsons(): string[] {
 }
 
 function main() {
-  const [version, feed, ...rest] = process.argv.slice(2)
+  const [version, feedArg, ...rest] = process.argv.slice(2)
   if (!version || !VERSION_RE.test(version)) die('usage: prepare-candidate.ts <X.Y.Z> <owner/repo> [--ref-label <text>]')
-  if (!feed || !REPO_RE.test(feed)) die(`bad repository "${feed ?? ''}" (want owner/repo)`)
-  if (feed.toLowerCase() === REAL_REPO) die(`refusing to prepare a candidate for ${REAL_REPO}: candidates go to a throwaway repository`)
+  if (!feedArg || !REPO_RE.test(feedArg)) die(`bad repository "${feedArg ?? ''}" (want owner/repo)`)
+  const feed = normalizeRepo(feedArg)
+  if (isRealRepo(feed)) die(`refusing to prepare a candidate for ${REAL_REPO}: candidates go to a throwaway repository`)
   const labelIdx = rest.indexOf('--ref-label')
   const label = labelIdx >= 0 ? (rest[labelIdx + 1] ?? die('--ref-label needs a value')) : 'local build'
   const [owner, repo] = feed.split('/')

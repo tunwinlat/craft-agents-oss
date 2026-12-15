@@ -8,6 +8,8 @@ import { join } from 'node:path'
 import {
   bumpLockfile,
   candidateNotes,
+  isRealRepo,
+  normalizeRepo,
   retargetBuilderYml,
   retargetCheckRelease,
 } from '../verify/prepare-candidate.ts'
@@ -80,11 +82,24 @@ describe('prepare-candidate', () => {
     expect(candidateNotes('# P\n\n## Features\n', '1.0.3', 'x')).toMatch(/^- /m)
   })
 
+  it('treats owner/repo.git and any case as the real repository', () => {
+    for (const r of ['tunwinlat/muskeg-hub', 'tunwinlat/muskeg-hub.git', 'TunWinLat/Muskeg-Hub.GIT', 'tunwinlat/muskeg-hub.git.git']) {
+      expect(isRealRepo(r)).toBe(true)
+    }
+    for (const r of ['tunwinlat/muskeg-hub-verify-102', 'tunwinlat/muskeg-hub-verify-102.git', 'someone/muskeg-hub', 'tunwinlat/muskeg-hubgit']) {
+      expect(isRealRepo(r)).toBe(false)
+    }
+    expect(normalizeRepo('someone/throwaway.git')).toBe('someone/throwaway')
+    expect(normalizeRepo('someone/throwaway')).toBe('someone/throwaway')
+  })
+
   it('refuses to target the real repository and bad inputs, without touching files', () => {
     const before = readFileSync(join(ROOT, 'apps/electron/electron-builder.yml'), 'utf8')
     for (const args of [
       ['1.0.2', 'tunwinlat/muskeg-hub'],
       ['1.0.2', 'TunWinLat/Muskeg-Hub'],
+      ['1.0.2', 'tunwinlat/muskeg-hub.git'],
+      ['1.0.2', 'TunWinLat/Muskeg-Hub.GIT'],
       ['v1.0.2', 'someone/throwaway'],
       ['1.0.2-rc.1', 'someone/throwaway'],
       ['1.0.2', 'not a repo'],
@@ -95,6 +110,7 @@ describe('prepare-candidate', () => {
       expect(r.stderr).toContain('prepare-candidate:')
     }
     expect(run('1.0.2', 'tunwinlat/muskeg-hub').stderr).toContain('refusing')
+    expect(run('1.0.2', 'tunwinlat/muskeg-hub.git').stderr).toContain('refusing')
     expect(readFileSync(join(ROOT, 'apps/electron/electron-builder.yml'), 'utf8')).toBe(before)
   })
 })
