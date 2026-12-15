@@ -5,6 +5,7 @@ import type {
   MessagingPlatformRuntimeInfo,
   TaskGetResult,
   TaskRunSnapshotDto,
+  UpdateInfo,
   WhatsAppUiEvent,
 } from '../../shared/types'
 import type { MessagingBinding } from '../atoms/messaging'
@@ -204,6 +205,21 @@ export const playgroundAllowListHandle: PlaygroundAllowListHandle = {
 // Mock electronAPI
 // ============================================================================
 
+/** UpdateInfo fixture for playground demos; override fields to preview other updater states. */
+export function mockUpdateInfo(overrides: Partial<UpdateInfo> = {}): UpdateInfo {
+  return {
+    available: false,
+    currentVersion: '1.0.1',
+    latestVersion: null,
+    downloadState: 'idle',
+    downloadProgress: 0,
+    updatesSupported: true,
+    lastCheckedAt: Date.now() - 5 * 60_000,
+    checking: false,
+    ...overrides,
+  }
+}
+
 export const mockElectronAPI = {
   isDebugMode: async () => true,
 
@@ -370,6 +386,21 @@ export const mockElectronAPI = {
   },
   installUpdate: () => {
     console.log('[Playground] installUpdate called')
+  },
+
+  // Settings → About reads updater state; the playground reports an up-to-date, supported build.
+  getUpdateInfo: async (): Promise<UpdateInfo> => mockUpdateInfo(),
+  getDismissedUpdateVersion: async (): Promise<string | null> => null,
+  dismissUpdate: async (_version: string) => {
+    void _version
+  },
+  onUpdateAvailable: (_callback: (info: UpdateInfo) => void) => {
+    void _callback
+    return () => {}
+  },
+  onUpdateDownloadProgress: (_callback: (progress: number) => void) => {
+    void _callback
+    return () => {}
   },
 
   // ChatDisplay required mocks

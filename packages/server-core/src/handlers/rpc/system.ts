@@ -9,6 +9,8 @@ import { LEGACY_DEEPLINK_SCHEMES, getPrimaryDeepLinkScheme, isAppDeepLinkProtoco
 import { isUsableGitBashPath, validateGitBashPath } from '@craft-agent/server-core/services'
 import { validateFilePath, getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
 import type { RpcServer } from '@craft-agent/server-core/transport'
+import type { UpdateInfo } from '@craft-agent/shared/protocol'
+import { getAppVersion } from '@craft-agent/shared/version'
 import type { HandlerDeps } from '../handler-deps'
 import { assertPathReadable, isPrivateLockedError, privateUnlocks as defaultPrivateUnlocks } from '../../sessions/private-access'
 import { runGit } from '../../services/git'
@@ -35,6 +37,48 @@ export const CORE_HANDLED_CHANNELS = [
   RPC_CHANNELS.gitbash.BROWSE,
   RPC_CHANNELS.gitbash.SET_PATH,
 ] as const
+
+/**
+ * Update channels answered by a server that has no desktop updater: the standalone server
+ * (`packages/server`) and headless Electron. NOT part of registerCoreRpcHandlers, because the
+ * desktop app registers the real handlers (apps/electron/src/main/handlers/system.ts) on the
+ * same RpcServer and duplicate registration throws.
+ */
+export const UNSUPPORTED_UPDATE_HANDLED_CHANNELS = [
+  RPC_CHANNELS.update.CHECK,
+  RPC_CHANNELS.update.GET_INFO,
+  RPC_CHANNELS.update.INSTALL,
+  RPC_CHANNELS.update.DISMISS,
+  RPC_CHANNELS.update.GET_DISMISSED,
+] as const
+
+/** UpdateInfo for web UI / server-only mode: never supported, never checks. */
+export function getWebUpdateInfo(): UpdateInfo {
+  return {
+    available: false,
+    currentVersion: getAppVersion(),
+    latestVersion: null,
+    downloadState: 'idle',
+    downloadProgress: 0,
+    checking: false,
+    updatesSupported: false,
+    unsupportedReason: 'web',
+  }
+}
+
+/**
+ * Register update handlers that report `updatesSupported: false, unsupportedReason: 'web'`.
+ * They never load electron-updater and make no network request.
+ */
+export function registerUnsupportedUpdateHandlers(server: RpcServer): void {
+  server.handle(RPC_CHANNELS.update.CHECK, async () => getWebUpdateInfo())
+  server.handle(RPC_CHANNELS.update.GET_INFO, async () => getWebUpdateInfo())
+  server.handle(RPC_CHANNELS.update.INSTALL, async () => {
+    throw new Error('Updates are not supported in web mode')
+  })
+  server.handle(RPC_CHANNELS.update.DISMISS, async () => {})
+  server.handle(RPC_CHANNELS.update.GET_DISMISSED, async () => null)
+}
 
 interface ParsedInternalDeepLink {
   navigation?: {

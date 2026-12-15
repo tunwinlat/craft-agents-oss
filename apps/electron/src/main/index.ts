@@ -101,7 +101,7 @@ import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { SessionManager, setSessionPlatform, setSessionRuntimeHooks } from '@craft-agent/server-core/sessions'
 import { PageThumbnailer } from './page-thumbnailer'
 import { registerAllRpcHandlers } from './handlers/index'
-import { registerCoreRpcHandlers, cleanupRpcClientResources } from '@craft-agent/server-core/handlers/rpc'
+import { registerCoreRpcHandlers, registerUnsupportedUpdateHandlers, cleanupRpcClientResources } from '@craft-agent/server-core/handlers/rpc'
 import type { PlatformServices } from '../runtime/platform'
 import { createElectronPlatform } from './platform'
 import type { HandlerDeps } from './handlers/handler-deps'
@@ -132,7 +132,7 @@ import { setPerfEnabled, enableDebug } from '@craft-agent/shared/utils'
 import { registerPiModelResolver } from '@craft-agent/shared/config'
 import { getPiModelsForAuthProvider, getAllPiModels } from '@craft-agent/shared/config'
 import { initNotificationService, initBadgeIcon, initInstanceBadge, updateBadgeCount } from './notifications'
-import { checkForUpdatesOnLaunch, setAutoUpdateEventSink, isUpdating, setBeforeUpdateQuitHook, setBeforeUpdateInstallHook, setInstallQuitFailedHook } from './auto-update'
+import { scheduleUpdateChecks, setAutoUpdateEventSink, isUpdating, setBeforeUpdateQuitHook, setBeforeUpdateInstallHook, setInstallQuitFailedHook } from './auto-update'
 import type { EventSink } from '@craft-agent/server-core/transport'
 import { validateGitBashPath, checkVCRedistInstalled } from '@craft-agent/server-core/services'
 
@@ -747,7 +747,11 @@ app.whenReady().then(async () => {
         // Headless: register only core handlers (no GUI handlers for browser, settings, etc.)
         // GUI: register all handlers (core + GUI)
         registerAllRpcHandlers: isHeadless
-          ? (server, deps, serverCtx) => registerCoreRpcHandlers(server, deps, serverCtx)
+          ? (server, deps, serverCtx) => {
+              registerCoreRpcHandlers(server, deps, serverCtx)
+              // Headless never self-updates; answer update RPCs as unsupported ('web').
+              registerUnsupportedUpdateHandlers(server)
+            }
           : registerAllRpcHandlers,
         setSessionEventSink: (sm, sink) => sm.setEventSink(sink),
         initializeSessionManager: (sm) => sm.initialize(),
@@ -1180,8 +1184,9 @@ app.whenReady().then(async () => {
       mainLog.warn('Failed to set Sentry context tags:', err)
     }
 
-    // Initialize auto-update (check immediately on launch)
-    // Skip in dev mode to avoid replacing /Applications app and launching it instead
+    // In-app updates. scheduleUpdateChecks() applies the support gate (packaged Windows NSIS or
+    // Linux AppImage with an app-update.yml feed, no kill switch); on any other build it creates
+    // no timers and never touches the network. See auto-update.ts.
     if (moduleSink) setAutoUpdateEventSink(moduleSink)
     // Snapshot multi-window state BEFORE quitAndInstall. electron-updater
     // (Squirrel.Mac) destroys BrowserWindows between quitAndInstall and
@@ -1211,13 +1216,9 @@ app.whenReady().then(async () => {
       app.relaunch()
       app.exit(0)
     })
-    if (app.isPackaged) {
-      checkForUpdatesOnLaunch().catch(err => {
-        mainLog.error('[auto-update] Launch check failed:', err)
-      })
-    } else {
-      mainLog.info('[auto-update] Skipping auto-update in dev mode')
-    }
+    // First check ~10 s after launch, then every 6 h; timers are cleared in performQuitCleanup.
+    // Headless mode has no UI to offer "Restart to update", so it never self-updates.
+    stopUpdateChecks = isHeadless ? null : scheduleUpdateChecks()
 
     // Process pending deep link from cold start
     if (pendingDeepLink) {
@@ -1293,6 +1294,8 @@ function captureAndSaveWindowState(reason: 'before-quit' | 'pre-update'): number
 // path (before-quit) and the update-install handoff (beforeUpdateInstallHook), so
 // the two cleanup sequences can't drift (#891).
 let quitCleanupRan = false
+// Stops the launch/periodic update-check timers (set once the app is ready).
+let stopUpdateChecks: (() => void) | null = null
 async function performQuitCleanup(): Promise<void> {
   // Idempotent: a failed update install may retry, and the update path plus a
   // subsequent quit must not dispose already-disposed services.
@@ -1301,6 +1304,10 @@ async function performQuitCleanup(): Promise<void> {
     return
   }
   quitCleanupRan = true
+
+  // Stop update-check timers so no check starts during shutdown.
+  stopUpdateChecks?.()
+  stopUpdateChecks = null
 
   if (sessionManager) {
     try {

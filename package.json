@@ -1,6 +1,6 @@
 {
   "name": "craft-agent",
-  "version": "0.16.3",
+  "version": "1.0.1",
   "license": "Apache-2.0",
   "description": "Muskeg Hub: desktop, server, Web UI and CLI for AI agents (a fork of Craft Agents)",
   "type": "module",
@@ -22,6 +22,7 @@
   "scripts": {
     "test": "bun test && for f in $(find . -name '*.isolated.ts' -not -path './node_modules/*'); do bun test \"$f\" || exit 1; done",
     "typecheck": "bun run typecheck:shared",
+    "release:check": "bun run scripts/release/check-release.ts",
     "pages-worker:dev": "cd workers/pages && bun run dev",
     "pages-worker:test": "cd workers/pages && bun test",
     "pages-worker:deploy": "cd workers/pages && bun run deploy",

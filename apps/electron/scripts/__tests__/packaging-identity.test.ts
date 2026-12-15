@@ -3,8 +3,9 @@ import { readFileSync } from 'fs'
 import { join } from 'path'
 
 // Guards the fork's packaging identity (TRADEMARK.md: own name, own bundle ID) and the
-// "no upstream update feed" decision. electron-builder reads these files at package time,
-// so a bad merge from upstream would otherwise only show up in a packaged build.
+// "no upstream update feed" decision (updates come only from tunwinlat/muskeg-hub releases).
+// electron-builder reads these files at package time, so a bad merge from upstream would
+// otherwise only show up in a packaged build.
 const electronDir = join(import.meta.dir, '..', '..')
 const builder = Bun.YAML.parse(readFileSync(join(electronDir, 'electron-builder.yml'), 'utf8')) as Record<string, any>
 const pkg = JSON.parse(readFileSync(join(electronDir, 'package.json'), 'utf8'))
@@ -15,8 +16,22 @@ describe('electron-builder packaging identity', () => {
     expect(builder.productName).toBe('Muskeg Hub')
   })
 
-  it('has no update feed, so packaged builds never contact an update server', () => {
-    expect(builder.publish).toBeNull()
+  it("updates only from this fork's public GitHub releases, with no credentials or signer pin", () => {
+    // Full release contract: docs/releasing.md and scripts/release/__tests__/install-identity.test.ts
+    expect(builder.publish).toEqual({ provider: 'github', owner: 'tunwinlat', repo: 'muskeg-hub' })
+    expect(JSON.stringify(builder.publish)).not.toMatch(/token|private/i)
+    // Unsigned builds: a publisherName would make electron-updater reject every update.
+    expect(builder.win.publisherName).toBeUndefined()
+    expect(builder.win.signtoolOptions?.publisherName).toBeUndefined()
+    expect(builder.win.verifyUpdateCodeSignature).toBeUndefined()
+  })
+
+  it('keeps static artifact names that latest*.yml and the install scripts rely on', () => {
+    // No ${version}: the names are the same in every release.
+    expect(builder.win.artifactName).toBe('Muskeg-Hub-${arch}.${ext}') // Muskeg-Hub-x64.exe
+    expect(builder.linux.artifactName).toBe('Muskeg-Hub-${arch}.${ext}') // Muskeg-Hub-x86_64.AppImage
+    expect(builder.mac.artifactName).toBe('Muskeg-Hub-${arch}.${ext}')
+    expect(builder.dmg.artifactName).toBe('Muskeg-Hub-${arch}.dmg')
   })
 
   it('registers muskeghub:// and keeps craftagents:// as a legacy alias', () => {
