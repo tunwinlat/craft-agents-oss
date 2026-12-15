@@ -1669,10 +1669,12 @@ export function getAutoUpdateChecksEnabled(): boolean {
 
 /**
  * Turn automatic update checks on or off.
+ * Throws when there is no config.json to save to (e.g. before onboarding), so the caller
+ * can report it instead of showing a setting that silently reverts after a restart.
  */
 export function setAutoUpdateChecksEnabled(enabled: boolean): void {
   const config = loadStoredConfig();
-  if (!config) return;
+  if (!config) throw new Error('No app configuration to save this setting to yet');
   config.autoUpdateChecks = enabled;
   saveConfig(config);
 }

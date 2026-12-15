@@ -162,6 +162,9 @@ export function AboutAutoCheckToggle({ updateChecker }: AboutUpdatesRowProps) {
       }
       checked={view.checked}
       disabled={view.disabled}
+      // The env note is the only explanation the user gets: keep it at normal contrast instead of
+      // the disabled row's 50% opacity. The switch itself still renders as disabled.
+      className={view.lockedByEnv ? 'opacity-100' : undefined}
       onCheckedChange={(enabled) => { void updateChecker.setAutoCheck(enabled) }}
     />
   )

@@ -39,4 +39,29 @@ describe('automatic update checks preference (config.json autoUpdateChecks)', ()
       rmSync(configDir, { recursive: true, force: true })
     }
   })
+
+  it('refuses to save when there is no config.json yet, and creates no file', () => {
+    const configDir = mkdtempSync(join(tmpdir(), 'craft-agent-config-autoupdate-none-'))
+    try {
+      const run = Bun.spawnSync([
+        process.execPath,
+        '--eval',
+        `import { existsSync } from 'fs'
+         import { getAutoUpdateChecksEnabled, setAutoUpdateChecksEnabled } from '${STORAGE_MODULE_PATH}'
+         let threw = false
+         try { setAutoUpdateChecksEnabled(false) } catch { threw = true }
+         console.log(String(threw), String(existsSync(${JSON.stringify(join(configDir, 'config.json'))})), String(getAutoUpdateChecksEnabled()))`,
+      ], {
+        env: { ...process.env, CRAFT_CONFIG_DIR: configDir },
+        stdout: 'pipe',
+        stderr: 'pipe',
+      })
+      if (run.exitCode !== 0) {
+        throw new Error(`subprocess failed (exit ${run.exitCode})\nstderr:\n${run.stderr.toString()}`)
+      }
+      expect(run.stdout.toString().trim()).toBe('true false true')
+    } finally {
+      rmSync(configDir, { recursive: true, force: true })
+    }
+  })
 })

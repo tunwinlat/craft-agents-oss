@@ -11,6 +11,7 @@ let dismissedVersion: string | null = null
 /** Stored `autoUpdateChecks` (undefined = never set, which means on). */
 let storedAutoCheck: boolean | undefined = undefined
 let autoCheckReadFails = false
+let autoCheckWriteFails = false
 
 /** Behaviour of the next autoUpdater.checkForUpdates() call. */
 type Scenario =
@@ -89,6 +90,7 @@ mock.module('@craft-agent/shared/config', () => ({
     return storedAutoCheck !== false
   },
   setAutoUpdateChecksEnabled: (enabled: boolean) => {
+    if (autoCheckWriteFails) throw new Error('No app configuration to save this setting to yet')
     storedAutoCheck = enabled
   },
 }))
@@ -116,6 +118,7 @@ beforeEach(() => {
   dismissedVersion = null
   storedAutoCheck = undefined
   autoCheckReadFails = false
+  autoCheckWriteFails = false
   scenario = { kind: 'not-available', version: '1.0.1' }
   checkGate = null
   events = []
@@ -558,6 +561,19 @@ describe('automatic update checks preference', () => {
     expect(info).toMatchObject({ updatesSupported: false, unsupportedReason: 'disabled' })
     expect(fake.checkForUpdates).not.toHaveBeenCalled()
     expect(onSpy).not.toHaveBeenCalled() // electron-updater never configured
+  })
+
+  it('a save failure throws and changes nothing: no broadcast, scheduler keeps the old value', async () => {
+    au.__resetForTests(SUPPORTED)
+    autoCheckWriteFails = true
+    expect(() => au.setAutoCheckEnabled(false)).toThrow('No app configuration')
+    expect(au.isAutoCheckEnabled()).toBe(true)
+    expect(au.getUpdateInfo().autoCheckEnabled).toBe(true)
+    expect(states()).toEqual([])
+    const stop = au.scheduleUpdateChecks({ launchDelayMs: 1, intervalMs: 1000 })
+    await tick(20)
+    stop()
+    expect(fake.checkForUpdates).toHaveBeenCalledTimes(1)
   })
 
   it('a preference read failure falls back to on', () => {

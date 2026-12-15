@@ -222,11 +222,12 @@ export function shouldRunAutomaticCheck(support: UpdateSupport, autoCheckEnabled
  * Turning it off lets an automatic check already in flight finish, and keeps an update that is
  * already downloaded (it still installs on quit). Turning it back on starts an automatic check
  * right away (never on an unsupported build, so never with the env kill switch set).
- * Returns the updated UpdateInfo (also broadcast to every window).
+ * Returns the updated UpdateInfo (also broadcast to every window). If the preference can't be
+ * saved, throws and leaves the running state unchanged (the renderer reverts and shows a toast).
  */
 export function setAutoCheckEnabled(enabled: boolean): UpdateInfo {
   const wasEnabled = isAutoCheckEnabled()
-  setAutoUpdateChecksEnabled(enabled)
+  setAutoUpdateChecksEnabled(enabled) // throws before any in-memory change
   autoCheckPreference = enabled
   autoUpdateLog.info(`Automatic update checks turned ${enabled ? 'on' : 'off'}`)
   broadcastUpdateInfo()
