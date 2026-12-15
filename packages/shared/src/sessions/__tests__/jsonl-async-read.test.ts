@@ -73,3 +73,24 @@ describe('isLikelyEvicted()', () => {
     expect(isLikelyEvicted({ size: 0, blocks: 0 })).toBe(false);
   });
 });
+
+describe('session headers longer than one read chunk', () => {
+  // Team delegations store their full task brief in the header, so headers over 8 KiB are normal.
+  const longTask = 'brief line\n'.repeat(3000); // ~33 KB once JSON-escaped
+
+  function writeLongHeaderWithMessage(): string {
+    const file = writeHeader({ id: 's-long', delegation: { kind: 'team', title: 'Long', task: longTask } });
+    writeFileSync(file, `${JSON.stringify({ id: 's-long', workspaceRootPath: '/tmp/ws', createdAt: 1, lastUsedAt: 2, messageCount: 1, tokenUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0, contextTokens: 0, costUsd: 0 }, delegation: { kind: 'team', title: 'Long', task: longTask } })}\n{"type":"user","content":"hi"}\n`, 'utf-8');
+    return file;
+  }
+
+  it('the sync reader parses the whole header line', () => {
+    const header = readSessionHeader(writeLongHeaderWithMessage());
+    expect(header?.id).toBe('s-long');
+  });
+
+  it('the async reader parses the whole header line', async () => {
+    const header = await readSessionHeaderAsync(writeLongHeaderWithMessage());
+    expect(header?.id).toBe('s-long');
+  });
+});

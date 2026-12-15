@@ -28,6 +28,54 @@ import { pickSessionFields } from './utils.ts';
  */
 export const SESSION_HEADER_READ_TIMEOUT_MS = 2000;
 
+/** Bytes read per step while looking for the end of the header line */
+const SESSION_HEADER_CHUNK_BYTES = 8192;
+
+/**
+ * Upper bound for a header line. Headers carry session metadata, and a team delegation
+ * stores its full task brief there, so they can be well over 8 KiB. A file whose first
+ * line is longer than this is treated as unreadable.
+ */
+export const SESSION_HEADER_MAX_BYTES = 1024 * 1024;
+
+/**
+ * The first line of the bytes read so far. The readers below read in chunks until a
+ * newline, EOF, or the size cap.
+ */
+function firstLineFromChunks(chunks: Buffer[], total: number): string {
+  const content = Buffer.concat(chunks, total);
+  const newline = content.indexOf(0x0a);
+  return content.toString('utf-8', 0, newline >= 0 ? newline : content.length);
+}
+
+function readFirstLineSync(fd: number): string {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  while (total < SESSION_HEADER_MAX_BYTES) {
+    const chunk = Buffer.alloc(SESSION_HEADER_CHUNK_BYTES);
+    const bytesRead = readSync(fd, chunk, 0, chunk.length, total);
+    if (bytesRead <= 0) break;
+    chunks.push(chunk.subarray(0, bytesRead));
+    total += bytesRead;
+    if (chunk.subarray(0, bytesRead).includes(0x0a)) break;
+  }
+  return firstLineFromChunks(chunks, total);
+}
+
+async function readFirstLineAsync(handle: FileHandle): Promise<string> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  while (total < SESSION_HEADER_MAX_BYTES) {
+    const chunk = Buffer.alloc(SESSION_HEADER_CHUNK_BYTES);
+    const { bytesRead } = await handle.read(chunk, 0, chunk.length, total);
+    if (bytesRead <= 0) break;
+    chunks.push(chunk.subarray(0, bytesRead));
+    total += bytesRead;
+    if (chunk.subarray(0, bytesRead).includes(0x0a)) break;
+  }
+  return firstLineFromChunks(chunks, total);
+}
+
 /**
  * Heuristic for a cloud-evicted (dataless / File-Provider-offloaded) file on
  * macOS: it reports a logical size but zero allocated blocks, so its content is
@@ -123,14 +171,7 @@ export function readSessionHeader(sessionFile: string): SessionHeader | null {
     }
 
     fd = openSync(sessionFile, 'r');
-    const buffer = Buffer.alloc(8192); // 8KB is plenty for metadata header
-    const bytesRead = readSync(fd, buffer, 0, 8192, 0);
-
-    const content = buffer.toString('utf-8', 0, bytesRead);
-    const firstNewline = content.indexOf('\n');
-    const firstLine = firstNewline > 0 ? content.slice(0, firstNewline) : content;
-
-    return parseHeaderLine(firstLine, sessionFile);
+    return parseHeaderLine(readFirstLineSync(fd), sessionFile);
   } catch (error) {
     debug('[jsonl] Failed to read session header:', sessionFile, error);
     return null;
@@ -430,12 +471,7 @@ export async function readSessionHeaderAsync(
 
       const handle = await open(sessionFile, 'r');
       try {
-        const buffer = Buffer.alloc(8192);
-        const { bytesRead } = await handle.read(buffer, 0, 8192, 0);
-        const content = buffer.toString('utf-8', 0, bytesRead);
-        const firstNewline = content.indexOf('\n');
-        const firstLine = firstNewline > 0 ? content.slice(0, firstNewline) : content;
-        return parseHeaderLine(firstLine, sessionFile);
+        return parseHeaderLine(await readFirstLineAsync(handle), sessionFile);
       } finally {
         await handle.close().catch(() => { /* already closed / gone */ });
       }
