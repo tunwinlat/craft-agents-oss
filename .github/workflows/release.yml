@@ -188,10 +188,17 @@ jobs:
       # patches/app-builder-lib@26.4.0.patch backports electron-builder #9769: the stock NSIS
       # template over-reads a string in setInstallModePerUser and crashes first installs
       # intermittently (System.dll 0xC0000005, electron-builder #10296). Fail if it didn't apply.
+      # This step is the only enforcement: bun 1.3.10 records no patch hash in bun.lock, so an
+      # edited patch or a dropped patchedDependencies entry still installs with exit 0.
       - name: NSIS template patch is applied
+        env:
+          # sha256 of the whole patched template (stock 26.4.0 + the patch). Change it only together
+          # with the patch; drop the step with the patch when electron-builder is >= 26.12.0.
+          MULTIUSER_NSH_SHA256: 8cf173309362e5a61807bf30fd6cfaf48c697791a5f4e63ed7b20d739be6790e
         run: |
           set -euo pipefail
           f=node_modules/app-builder-lib/templates/nsis/multiUser.nsh
+          sha256sum "$f"
           # The patched line must be there (a skipped patch fails here) ...
           if ! grep -nF "System::Call 'KERNEL32::lstrcpynW(w .r0, p r2, i \${NSIS_MAX_STRLEN})p'" "$f"; then
             echo "::error::$f lacks the patched lstrcpynW line; patches/app-builder-lib@26.4.0.patch did not apply"
@@ -200,6 +207,11 @@ jobs:
           # ... and the over-reading line must be gone (comments excluded).
           if grep -v '^[[:space:]]*#' "$f" | grep -n 'NSIS_MAX_STRLEN} .s)'; then
             echo "::error::$f still has the over-read (electron-builder #10296); the bun patch did not apply"
+            exit 1
+          fi
+          # ... and the whole file must be exactly the reviewed patched template.
+          if ! echo "$MULTIUSER_NSH_SHA256  $f" | sha256sum -c -; then
+            echo "::error::$f differs from the reviewed patched template (sha256 $MULTIUSER_NSH_SHA256)"
             exit 1
           fi
 

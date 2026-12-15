@@ -124,10 +124,15 @@ electron-builder PR #9769 (commit `a356198e`, released in 26.12.0) into
 `setInstallModePerUser` and crashes about 1 in 3 first installs on some Windows versions
 (`System.dll`, `0xC0000005`, offset `0x1581`; electron-builder #10296). Update installs are not
 affected: that branch only runs when no `InstallLocation` is registered yet. The release workflow
-fails the build if the patched line is missing or the over-reading line is still there. **Drop the
-patch and its `patchedDependencies` entry when electron-builder is upgraded to 26.12.0 or later**
-(the patch is keyed to `app-builder-lib@26.4.0`, so it stops applying after an upgrade and the build
-step fails until the entry is removed).
+fails the build ("NSIS template patch is applied") unless the installed `multiUser.nsh` has the
+patched line, lacks the over-reading line and matches the reviewed patched file by sha256. That step
+is the only enforcement: bun 1.3.10 records no patch hash in `bun.lock`, so `bun install
+--frozen-lockfile` still succeeds (exit 0) with an edited patch file or without the
+`patchedDependencies` entry, and then simply doesn't apply it. Changing the patch means updating
+`MULTIUSER_NSH_SHA256` in `release.yml` in the same change. **Drop the patch, its
+`patchedDependencies` entry and the build step when electron-builder is upgraded to 26.12.0 or
+later** (the patch is keyed to `app-builder-lib@26.4.0`, so after an upgrade it no longer applies and
+the step fails until it is removed).
 
 ### Build environment: everything baked in is public
 
