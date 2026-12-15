@@ -306,16 +306,57 @@ describe('supported build', () => {
     expect(fake.downloadUpdate).toHaveBeenCalledTimes(1)
   })
 
+  it('a manual check joining a periodic check still downloads a dismissed version', async () => {
+    scenario = { kind: 'available', version: '1.0.2' }
+    dismissedVersion = '1.0.2'
+    let release!: () => void
+    checkGate = new Promise<void>(r => (release = r))
+    const periodic = au.checkForUpdates({ trigger: 'periodic' })
+    const manual = au.checkForUpdates()
+    release()
+    await periodic
+    const info = await manual
+    await new Promise(r => setTimeout(r, 0))
+    expect(fake.checkForUpdates).toHaveBeenCalledTimes(1)
+    expect(fake.downloadUpdate).toHaveBeenCalledTimes(1)
+    expect(['downloading', 'ready']).toContain(info.downloadState)
+    expect(au.getUpdateInfo().downloadState).toBe('ready')
+  })
+
+  it('a manual check after a skipped dismissed version re-checks and downloads', async () => {
+    scenario = { kind: 'available', version: '1.0.2' }
+    dismissedVersion = '1.0.2'
+    await au.checkForUpdates({ trigger: 'periodic' })
+    expect(fake.downloadUpdate).not.toHaveBeenCalled()
+    await au.checkForUpdates()
+    await new Promise(r => setTimeout(r, 0))
+    expect(fake.downloadUpdate).toHaveBeenCalledTimes(1)
+  })
+
+  it('getUpdateInfo reports support before any check has run', () => {
+    expect(au.getUpdateInfo()).toMatchObject({ updatesSupported: true, downloadState: 'idle', available: false })
+    au.__resetForTests({ supported: false, reason: 'platform', detail: 'test' })
+    expect(au.getUpdateInfo()).toMatchObject({ updatesSupported: false, unsupportedReason: 'platform' })
+    expect(fake.checkForUpdates).not.toHaveBeenCalled()
+  })
+
+  it('check resolves with the final state, not checking:true', async () => {
+    const info = await au.checkForUpdates()
+    expect(info.checking).toBe(false)
+    expect(info.lastCheckedAt).toBeNumber()
+  })
+
   it('concurrent checks are coalesced into one request', async () => {
     let release!: () => void
     checkGate = new Promise<void>(r => (release = r))
     const a = au.checkForUpdates()
-    const b = au.checkForUpdates()
-    const c = au.checkForUpdates({ trigger: 'periodic' })
+    const b = au.checkForUpdates({ trigger: 'periodic' })
+    const c = au.checkForUpdates({ trigger: 'launch' })
+    const d = au.checkForUpdates() // manual join: wraps the same request
     expect(a).toBe(b)
     expect(b).toBe(c)
     release()
-    await Promise.all([a, b, c])
+    await Promise.all([a, b, c, d])
     expect(fake.checkForUpdates).toHaveBeenCalledTimes(1)
     // After it settles a new check makes a new request.
     await au.checkForUpdates()

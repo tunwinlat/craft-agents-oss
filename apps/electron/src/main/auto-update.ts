@@ -481,6 +481,19 @@ function onUpdaterError(error: unknown): void {
   })
 }
 
+/**
+ * After a manual check joined a launch/periodic check that skipped a dismissed version:
+ * start that download now. No new feed request (electron-updater still holds the check result).
+ */
+async function startPendingDownload(info: UpdateInfo): Promise<UpdateInfo> {
+  if (!info.available || info.downloadState !== 'idle' || !info.latestVersion) return info
+  const updater = await getUpdater()
+  lastBroadcastPercent = -1
+  setState({ downloadState: 'downloading', downloadProgress: 0, error: undefined })
+  updater.downloadUpdate().catch(error => onUpdaterError(error))
+  return getUpdateInfo()
+}
+
 // ─── Exported API ─────────────────────────────────────────────────────────────
 
 interface CheckOptions {
@@ -503,6 +516,13 @@ export function checkForUpdates(options: CheckOptions = {}): Promise<UpdateInfo>
   }
   if (inFlightCheck) {
     autoUpdateLog.info('Update check already in progress; joining it')
+    if ((options.trigger ?? 'manual') === 'manual' && (options.autoDownload ?? true)) {
+      // A manual check must download even a dismissed version (the UI has no separate Download
+      // button). Upgrade the running check; if it already skipped the download, start it after.
+      activeCheckTrigger = 'manual'
+      activeCheckAutoDownload = true
+      return inFlightCheck.then(info => startPendingDownload(info))
+    }
     return inFlightCheck
   }
   if (updateInfo.downloadState === 'downloading' || updateInfo.downloadState === 'ready' || updateInfo.downloadState === 'installing') {

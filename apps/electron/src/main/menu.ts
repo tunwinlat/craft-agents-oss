@@ -84,7 +84,8 @@ export async function rebuildMenu(): Promise<void> {
       label: 'Muskeg Hub',
       submenu: [
         { role: 'about' as const, label: i18n.t('menu.aboutCraftAgents') },
-        updateMenuItem,
+        // Hidden on builds that can't self-update (always the case on macOS today).
+        ...(updateInfo.updatesSupported === false ? [] : [updateMenuItem]),
         { type: 'separator' as const },
         {
           label: i18n.t("menu.settings"),
