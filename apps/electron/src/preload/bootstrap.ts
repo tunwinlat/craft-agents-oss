@@ -290,8 +290,9 @@ async function runSourceOAuth(args: SourceOAuthArgs, signal: AbortSignal): Promi
   let state: string | undefined
 
   try {
-    // 1. Start local callback server to receive OAuth redirect
-    callbackServer = await createCallbackServer({ appType: 'electron' })
+    // 1. Start local callback server to receive OAuth redirect. It accepts only a callback
+    //    carrying this flow's state, once (set below, before the browser opens).
+    callbackServer = await createCallbackServer({ appType: 'electron', requireState: true })
     const callbackUrl = `${callbackServer.url}/callback`
 
     // 2. Ask server to prepare the flow (PKCE, auth URL, store in flow store), or join the live one
@@ -312,6 +313,7 @@ async function runSourceOAuth(args: SourceOAuthArgs, signal: AbortSignal): Promi
     }
     flowId = startResult.flowId
     state = startResult.state
+    callbackServer.expectState(state)
     // Restarted: end this flow (a no-op if the restart already replaced it) so nothing waits on
     // a flow whose callback server is gone
     const abandon = () => {
@@ -332,7 +334,8 @@ async function runSourceOAuth(args: SourceOAuthArgs, signal: AbortSignal): Promi
       return SIGN_IN_TIMED_OUT
     }
 
-    // 5. Check for errors from the provider (the reason reaches clients that joined the flow)
+    // 5. Check for errors from the provider (the reason reaches clients that joined the flow).
+    //    The callback server has already matched the returned state to this flow's.
     if (callback.query.error) {
       const error = callback.query.error_description || callback.query.error
       await client.invoke('oauth:cancel', { flowId, state, error })
@@ -346,8 +349,9 @@ async function runSourceOAuth(args: SourceOAuthArgs, signal: AbortSignal): Promi
       return { success: false, error }
     }
 
-    // 6. Send code to server for token exchange + credential storage
-    const result = await client.invoke('oauth:complete', { flowId, code, state })
+    // 6. Send code to server for token exchange + credential storage. Pass the state the
+    //    browser returned so the server looks the flow up by it, not by what we remember.
+    const result = await client.invoke('oauth:complete', { flowId, code, state: callback.query.state })
     return { success: result.success, error: result.error, email: result.email }
   } catch (err) {
     const error = err instanceof Error ? err.message : 'OAuth flow failed'
@@ -402,18 +406,25 @@ async function runSourceOAuth(args: SourceOAuthArgs, signal: AbortSignal): Promi
       appType: 'electron',
       port: CHATGPT_OAUTH_CONFIG.CALLBACK_PORT,
       callbackPaths: ['/auth/callback'],
+      requireState: true,
     })
 
     // 2. Ask server to prepare the flow (PKCE, auth URL, store pending flow)
     const startResult = await client.invoke('chatgpt:startOAuth', connectionSlug)
     flowId = startResult.flowId
     state = startResult.state
+    callbackServer.expectState(startResult.state)
 
     // 3. Open browser for user consent
     await shell.openExternal(startResult.authUrl)
 
-    // 4. Wait for OpenAI to redirect to our callback server
-    const callback = await callbackServer.promise
+    // 4. Wait for OpenAI to redirect to our callback server, but not past the flow's lifetime
+    //    (the server forgets it then); the listener on the fixed port closes in `finally`
+    const callback = await raceDeadline(callbackServer.promise, DEFAULT_OAUTH_FLOW_TTL_MS)
+    if (!callback) {
+      await client.invoke('chatgpt:cancelOAuth', { state })
+      return SIGN_IN_TIMED_OUT
+    }
 
     // 5. Check for errors from the provider
     if (callback.query.error) {
@@ -428,8 +439,9 @@ async function runSourceOAuth(args: SourceOAuthArgs, signal: AbortSignal): Promi
       return { success: false, error: 'No authorization code received' }
     }
 
-    // 6. Send code to server for token exchange + credential storage
-    const result = await client.invoke('chatgpt:completeOAuth', { flowId, code, state })
+    // 6. Send code to server for token exchange + credential storage (state checked by the
+    //    callback server; forward the returned value)
+    const result = await client.invoke('chatgpt:completeOAuth', { flowId, code, state: callback.query.state })
     return { success: result.success, error: result.error }
   } catch (err) {
     if (state) {

@@ -827,6 +827,8 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
       pendingChatGptFlows.delete(state)
       throw new Error('ChatGPT OAuth flow expired')
     }
+    // Single use: drop the flow before the async exchange so a replay can't start a second one
+    pendingChatGptFlows.delete(state)
 
     try {
       const { exchangeChatGptTokens } = await import('@craft-agent/shared/auth')

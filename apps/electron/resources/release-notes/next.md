@@ -9,5 +9,6 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 ## Bug Fixes
 
 - The sign-in result page shown in the browser after OAuth now escapes all values and is served with a strict Content Security Policy.
+- Desktop sign-in (sources and ChatGPT) now accepts only the browser callback that matches the sign-in in progress, ignores stray or forged ones, and the ChatGPT sign-in times out instead of waiting forever.
 
 ## Breaking Changes
