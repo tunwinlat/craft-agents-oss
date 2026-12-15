@@ -1,6 +1,6 @@
 {
   "name": "@craft-agent/electron",
-  "version": "0.16.3",
+  "version": "1.0.1",
   "description": "Muskeg Hub desktop app (a fork of Craft Agents)",
   "main": "dist/main.cjs",
   "private": true,
