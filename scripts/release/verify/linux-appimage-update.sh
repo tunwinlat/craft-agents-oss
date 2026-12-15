@@ -52,7 +52,7 @@ wait_until() {  # wait_until <seconds> <command...>
   while [ $SECONDS -lt $end ]; do "$@" && return 0; sleep 2; done
   return 1
 }
-log_count() { [ -f "$1" ] && grep -cE "$2" "$1" || echo 0; }
+log_count() { local n=0; [ -f "$1" ] && n=$(grep -cE "$2" "$1"); echo "${n:-0}"; }   # grep -c prints 0 and exits 1 on no match
 b64sha512() { openssl dgst -sha512 -binary "$1" | base64 -w0; }
 manifest_sha512() { sed -nE 's/^sha512:[[:space:]]*(\S+).*/\1/p' "$1" | head -n1; }
 
