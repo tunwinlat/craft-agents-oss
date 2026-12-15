@@ -265,7 +265,9 @@ try {
 #     sync with BUNDLE_FILES in packages/pi-agent-server/build.ts.
 $PiSource = "$RootDir\packages\pi-agent-server\dist"
 $PiDest = "$ElectronDir\resources\pi-agent-server"
-foreach ($f in @("index.js", "image-resize-worker.js", "photon_rs_bg.wasm")) {
+# Only these three files are copied (the build emits nothing else: no chunks, no sourcemaps).
+$PiFiles = @("index.js", "image-resize-worker.js", "photon_rs_bg.wasm")
+foreach ($f in $PiFiles) {
     if (-not (Test-Path "$PiSource\$f")) {
         throw "Pi agent server bundle file $f not found in $PiSource"
     }
@@ -273,7 +275,9 @@ foreach ($f in @("index.js", "image-resize-worker.js", "photon_rs_bg.wasm")) {
 Write-Host "Staging Pi agent server..."
 if (Test-Path $PiDest) { Remove-Item -Recurse -Force $PiDest }
 New-Item -ItemType Directory -Force -Path $PiDest | Out-Null
-Copy-Item -Recurse -Force "$PiSource\*" $PiDest
+foreach ($f in $PiFiles) {
+    Copy-Item -Force "$PiSource\$f" $PiDest
+}
 
 # 7. Package with electron-builder
 Write-Host "Packaging app with electron-builder..."

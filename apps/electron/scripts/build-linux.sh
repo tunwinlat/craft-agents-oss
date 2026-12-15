@@ -191,13 +191,17 @@ bun run electron:build
 #     sync with BUNDLE_FILES in packages/pi-agent-server/build.ts.
 PI_SOURCE="$ROOT_DIR/packages/pi-agent-server/dist"
 PI_DEST="$ELECTRON_DIR/resources/pi-agent-server"
-for f in index.js image-resize-worker.js photon_rs_bg.wasm; do
+# Only these three files are copied (the build emits nothing else: no chunks, no sourcemaps).
+PI_FILES="index.js image-resize-worker.js photon_rs_bg.wasm"
+for f in $PI_FILES; do
     require_path "$PI_SOURCE/$f" "Pi agent server bundle file $f" "bun run electron:build should have built it."
 done
 echo "Staging Pi agent server..."
 rm -rf "$PI_DEST"
 mkdir -p "$PI_DEST"
-cp -R "$PI_SOURCE/." "$PI_DEST/"
+for f in $PI_FILES; do
+    cp "$PI_SOURCE/$f" "$PI_DEST/"
+done
 
 # 7. Package with electron-builder
 echo "Packaging app with electron-builder..."
