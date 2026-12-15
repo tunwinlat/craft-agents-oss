@@ -20,28 +20,21 @@ import {
   useSharingStatus,
 } from '@/hooks/useSharingStatus'
 import type { ShareKindStatus } from '@craft-agent/shared/sharing/policy'
+import { runSharingToggle } from './sharing-toggle'
 
 export function SharingSettingsSection() {
   const { t } = useTranslation()
   const { status } = useSharingStatus()
   const [busy, setBusy] = useState(false)
 
-  const onToggle = useCallback(async (kindStatus: ShareKindStatus, next: boolean) => {
-    setBusy(true)
-    try {
-      if (next) {
-        await ensureSharingConsent(kindStatus.kind, 'settings')
-      } else {
-        setSharingStatusSnapshot(await window.electronAPI.setSharingEnabled(kindStatus.kind, false))
-      }
-    } catch (error) {
-      toast.error(t('toast.unknownError'), {
-        description: describeSharingRefusal(t, error instanceof Error ? error.message : String(error), kindStatus.host),
-      })
-    } finally {
-      setBusy(false)
-    }
-  }, [t])
+  const onToggle = useCallback((kindStatus: ShareKindStatus, next: boolean) => runSharingToggle(kindStatus, next, {
+    ensureConsent: kind => ensureSharingConsent(kind, 'settings'),
+    turnOff: async kind => setSharingStatusSnapshot(await window.electronAPI.setSharingEnabled(kind, false)),
+    setBusy,
+    onError: error => toast.error(t('toast.unknownError'), {
+      description: describeSharingRefusal(t, error instanceof Error ? error.message : String(error), kindStatus.host),
+    }),
+  }), [t])
 
   const description = (kindStatus: ShareKindStatus): string => {
     const host = kindStatus.host ?? ''

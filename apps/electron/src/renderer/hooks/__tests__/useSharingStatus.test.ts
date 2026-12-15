@@ -19,6 +19,7 @@ import {
   type SharingConsentRequest,
 } from '../useSharingStatus'
 import { sharingConsentCopy } from '@/components/sharing/consent-copy'
+import { runSharingToggle } from '@/pages/settings/sharing-toggle'
 
 function kindStatus(kind: 'session' | 'pages', patch: Partial<ShareKindStatus> = {}): ShareKindStatus {
   return { kind, enabled: false, available: true, host: 'thecraftagents.com', isUpstream: true, reason: 'disabled', ...patch }
@@ -171,5 +172,31 @@ describe('resolveFocusReturnTarget (focus after the consent dialog closes)', () 
     const item = { closest: () => ctxMenu, getAttribute: () => null } as Fake
     expect(resolveFocusReturnTarget(doc(item))).toBeNull()
     expect(resolveFocusReturnTarget(undefined)).toBeNull()
+  })
+})
+
+describe('Settings sharing switch (runSharingToggle)', () => {
+  function deps(log: string[], fail = false) {
+    return {
+      ensureConsent: async () => { log.push('consent'); if (fail) throw new Error('SHARING_CONSENT_MISMATCH: x'); return false },
+      turnOff: async () => { log.push('off') },
+      setBusy: (b: boolean) => { log.push(`busy:${b}`) },
+      onError: () => { log.push('error') },
+    }
+  }
+
+  it('turning on never disables the switch, so focus can return to it after Cancel or Escape', async () => {
+    const log: string[] = []
+    await runSharingToggle(kindStatus('session'), true, deps(log))
+    expect(log).toEqual(['consent'])
+    const failed: string[] = []
+    await runSharingToggle(kindStatus('session'), true, deps(failed, true))
+    expect(failed).toEqual(['consent', 'error'])
+  })
+
+  it('turning off marks the switch busy only while the call runs', async () => {
+    const log: string[] = []
+    await runSharingToggle(kindStatus('pages', { enabled: true, reason: undefined }), false, deps(log))
+    expect(log).toEqual(['busy:true', 'off', 'busy:false'])
   })
 })
