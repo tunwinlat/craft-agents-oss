@@ -23,6 +23,7 @@
     "test": "bun test && for f in $(find . -name '*.isolated.ts' -not -path './node_modules/*'); do bun test \"$f\" || exit 1; done",
     "typecheck": "bun run typecheck:shared",
     "release:check": "bun run scripts/release/check-release.ts",
+    "release:check-env": "bun run scripts/release/check-build-env.ts",
     "pages-worker:dev": "cd workers/pages && bun run dev",
     "pages-worker:test": "cd workers/pages && bun test",
     "pages-worker:deploy": "cd workers/pages && bun run deploy",
@@ -220,6 +221,7 @@
     "@img/sharp-libvips-linux-x64": "1.2.4"
   },
   "patchedDependencies": {
-    "@earendil-works/pi-ai@1.9.0": "patches/@earendil-works%2Fpi-ai@1.9.0.patch"
+    "@earendil-works/pi-ai@1.9.0": "patches/@earendil-works%2Fpi-ai@1.9.0.patch",
+    "app-builder-lib@26.4.0": "patches/app-builder-lib@26.4.0.patch"
   }
 }

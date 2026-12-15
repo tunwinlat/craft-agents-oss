@@ -445,6 +445,7 @@
   ],
   "patchedDependencies": {
     "@earendil-works/pi-ai@1.9.0": "patches/@earendil-works%2Fpi-ai@1.9.0.patch",
+    "app-builder-lib@26.4.0": "patches/app-builder-lib@26.4.0.patch",
   },
   "packages": {
     "7zip-bin": ["7zip-bin@5.2.0", "", {}, "sha512-ukTPVhqG4jNzMro2qA9HSCSSVJN3aN7tlb+hfqYCt3ER0yWroeA2VR38MNrOHLQ/cVj+DaIMad0kFCtWWowh/A=="],

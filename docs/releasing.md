@@ -1,7 +1,7 @@
 # Releasing Muskeg Hub
 
 This is the release contract: what a Muskeg Hub release consists of, how it is built, and the
-rules the GitHub release workflow must follow so that installed apps can update themselves.
+rules the GitHub release workflow (`.github/workflows/release.yml`, section 6) follows so that installed apps can update themselves.
 The in-app updater (electron-updater with the GitHub provider) reads only what this document
 describes, so a release that doesn't follow it either fails to update users or updates them to
 the wrong thing.
@@ -102,14 +102,40 @@ update feed into the app (`resources/app-update.yml`) and generates `latest*.yml
 
 | Platform | Runner | Command (from the repo root) |
 |---|---|---|
-| Windows x64 | `windows-latest` | `powershell -ExecutionPolicy Bypass -File apps/electron/scripts/build-win.ps1` |
+| Windows x64 | `windows-latest` | `pwsh -NoProfile -ExecutionPolicy Bypass -File apps/electron/scripts/build-win.ps1` (Windows PowerShell 5.1 `powershell` works too; CI uses `pwsh`) |
 | Linux x64 | `ubuntu-latest` (or any x64 Linux with `bun`, `node`, `npx`, `curl`, `unzip`) | `bash apps/electron/scripts/build-linux.sh x64` |
 
-Both scripts install dependencies, download the pinned Bun runtime (checksum-verified), stage the
-Claude Agent SDK binary and ripgrep, build the app, package it with electron-builder, check the
-bundle for a baked-in Sentry DSN, verify the update metadata, and finish by printing the packaged
-`app-update.yml` and the list of files to upload. They fail if any expected file is missing, or if
-`latest*.yml` doesn't reference the installer by name.
+Both scripts install dependencies (`bun install --frozen-lockfile`), download the pinned Bun
+runtime (checksum-verified), stage the Claude Agent SDK binary and ripgrep, build the app with
+`bun run electron:build` (main process with the Pi agent server, interceptor, WhatsApp worker and
+Codex MCP bridge; preload; renderer; resources), stage the Pi agent server bundle into
+`resources/pi-agent-server`, package it with electron-builder, check the bundle for a baked-in
+Sentry DSN, verify the update metadata, and finish by printing the packaged `app-update.yml` and
+the list of files to upload. They fail if any expected file is missing, or if `latest*.yml`
+doesn't reference the installer by name.
+
+Not bundled in 1.0.x: the `uv` binary (`resources/bin/<platform>/uv`). The app falls back to a
+`uv` on the user's `PATH` for the document tools.
+
+**Patched dependency: electron-builder's NSIS template.** `patches/app-builder-lib@26.4.0.patch`
+(a `patchedDependencies` entry in the root `package.json`, applied by `bun install`) backports
+electron-builder PR #9769 (commit `a356198e`, released in 26.12.0) into
+`templates/nsis/multiUser.nsh`. Stock 26.4.0 over-reads the per-user Programs path in
+`setInstallModePerUser` and crashes about 1 in 3 first installs on some Windows versions
+(`System.dll`, `0xC0000005`, offset `0x1581`; electron-builder #10296). Update installs are not
+affected: that branch only runs when no `InstallLocation` is registered yet. The release workflow
+fails the build ("NSIS template patch is applied") unless the installed `multiUser.nsh` has the
+patched line, lacks the over-reading line and matches the reviewed patched file by sha256. That step
+is the only enforcement: bun 1.3.10 records no patch hash in `bun.lock`, so `bun install
+--frozen-lockfile` still succeeds (exit 0) with an edited patch file or without the
+`patchedDependencies` entry, and then simply doesn't apply it. Changing the patch means updating
+`MULTIUSER_NSH_SHA256` in `release.yml` in the same change. `.gitattributes` marks
+`patches/*.patch` as `-text`: with `core.autocrlf` (the Windows default) git would otherwise check
+the patch out with CRLF and bun would write CRLF on the added lines, so the Windows template would
+differ from the reviewed one. **Drop the patch, its
+`patchedDependencies` entry and the build step when electron-builder is upgraded to 26.12.0 or
+later** (the patch is keyed to `app-builder-lib@26.4.0`, so after an upgrade it no longer applies and
+the step fails until it is removed).
 
 ### Build environment: everything baked in is public
 
@@ -118,11 +144,10 @@ ship inside every installer and anyone can extract them:
 
 | Build path | Inlined variables |
 |---|---|
-| `scripts/electron-build-main.ts` (used by `build-linux.sh` via `bun run electron:build`) | `SLACK_OAUTH_CLIENT_ID`, `SLACK_OAUTH_CLIENT_SECRET`, `MICROSOFT_OAUTH_CLIENT_ID`, `MICROSOFT_OAUTH_CLIENT_SECRET`, `SENTRY_ELECTRON_INGEST_URL`, `CRAFT_DEV_RUNTIME` |
-| `build-win.ps1` (its own esbuild call) | `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `SLACK_OAUTH_CLIENT_ID`, `SLACK_OAUTH_CLIENT_SECRET`, `MICROSOFT_OAUTH_CLIENT_ID` (only if set) |
-| `apps/electron` `build:main` script | `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `SLACK_*`, `MICROSOFT_OAUTH_CLIENT_ID` |
+| `scripts/electron-build-main.ts` (used by `build-linux.sh` and `build-win.ps1` via `bun run electron:build`) | `SLACK_OAUTH_CLIENT_ID`, `SLACK_OAUTH_CLIENT_SECRET`, `MICROSOFT_OAUTH_CLIENT_ID`, `MICROSOFT_OAUTH_CLIENT_SECRET`, `SENTRY_ELECTRON_INGEST_URL`, `CRAFT_DEV_RUNTIME` (empty string when unset) |
+| `apps/electron` `build:main` script (not used by the release builds) | `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `SLACK_*`, `MICROSOFT_OAUTH_CLIENT_ID` |
 
-All three also load a repo-root `.env` if present. Rules for the release environment:
+Both, and `build-linux.sh` itself, also load a repo-root `.env` if present. Rules for the release environment:
 
 - Set only values that are **safe to publish**: OAuth *client IDs* and "secrets" of public/desktop
   OAuth clients that the provider treats as non-confidential (e.g. PKCE desktop apps). Never a
@@ -134,6 +159,55 @@ All three also load a repo-root `.env` if present. Rules for the release environ
 - No `GH_TOKEN`/`GITHUB_TOKEN` in the build steps' environment (not needed).
 - No `CSC_LINK`/`WIN_CSC_LINK`/`CSC_KEY_PASSWORD`/Azure signing variables in 1.0.x: signing changes
   the update contract (section 8).
+
+### Build-environment guard: `bun run release:check-env`
+
+`scripts/release/check-build-env.ts` (tests: `scripts/release/__tests__/check-build-env.test.ts`)
+enforces these rules. The release workflow runs it twice per platform:
+
+```bash
+# Before the build, in the build job's environment: no forbidden variable set, no token, no .env.
+bun run --silent release:check-env --forbid-github-token
+# After packaging: scan the packaged app for secrets.
+bun run --silent release:check-env --scan apps/electron/release/linux-unpacked/resources   # win-unpacked on Windows
+```
+
+| Check | Fails when |
+|---|---|
+| Environment (always) | any of these is non-empty: `*_OAUTH_CLIENT_SECRET`, `GOOGLE_OAUTH_CLIENT_ID`, `SLACK_OAUTH_CLIENT_ID`, `SENTRY_ELECTRON_INGEST_URL`, `CRAFT_DEV_RUNTIME`, `MUSKEG_ALLOW_SENTRY`/`CRAFT_ALLOW_SENTRY`, Sentry upload settings, signing variables (`CSC_*`, `WIN_CSC_*`, Azure, `APPLE_*`); full list with reasons in `FORBIDDEN_BUILD_ENV`. `MICROSOFT_OAUTH_CLIENT_ID` (public PKCE client) is allowed. |
+| `--forbid-github-token` | `GH_TOKEN` or `GITHUB_TOKEN` is set |
+| dotenv files (always) | the repo-root `.env`, `.env.local` or `.env.production*` exists, or any `.env*` in `apps/electron` or `apps/electron/src/renderer` (Vite root); `.env.example` is allowed |
+| `MICROSOFT_OAUTH_CLIENT_ID` (always) | it is set but not a GUID (it is inlined verbatim) |
+| `--scan <path>` (repeatable) | a packaged file contains a secret pattern (Google OAuth client secret, Microsoft Entra client secret, Slack tokens, GitHub tokens `gh[pousr]_…` and `github_pat_…`, Sentry DSN or ingest host) or the literal value of any forbidden variable that is set |
+
+Exit codes: **0** clean, **1** problems found (each listed on stderr; values are never printed, only the
+variable or file, pattern and offset), **2** usage error.
+
+- **Not scanned:** the vendored binaries (the Claude Agent SDK native binary, ripgrep, Bun). They
+  come from checksummed downloads or npm, not from the build environment, and are reported as
+  skipped.
+- **Allowlist (`ALLOWED_PUBLIC_VALUES`):** known-public third-party values that a pattern flags.
+  Each entry is keyed by the file's path suffix, the pattern and the sha256 of the exact matched
+  value (the value itself is never stored), and is printed as "allowed". The same value in any
+  other file, or any other value in that file, still fails. Current entry: the Google desktop-app
+  OAuth client of `@earendil-works/pi-coding-agent` in `resources/pi-agent-server/index.js`, which
+  upstream documents as public by design (RFC 8252 §8.5). To add one, hash the matched bytes
+  locally and never paste the value into the repo, a log or a PR.
+- **Blind spots:**
+  - A Slack *client secret* is 32 plain hex characters, indistinguishable from any hash, so it has
+    no scan pattern. Only the environment check catches it, or the literal-value scan if the
+    variable is set where the scan runs.
+  - The literal-value scan misses values that were escaped, split, minified or encoded on the way
+    into the bundle, and values shorter than 8 bytes.
+  - A secret that only existed in a `.env` and matches no pattern is caught only by the `.env`
+    check.
+
+### Build inputs in the release workflow
+
+The only build input is the optional repository **variable** (not secret) `MICROSOFT_OAUTH_CLIENT_ID`,
+a public PKCE client ID; it is empty until one exists. The single token any build job sees is its
+read-only `GITHUB_TOKEN`, in the dependency-install step only: `@vscode/ripgrep`'s postinstall
+downloads `rg` through the GitHub API and hits the anonymous rate limit on shared runners without it.
 
 ## 5. Artifacts
 
@@ -187,55 +261,115 @@ updaterCacheDirName: muskeg-hub-updater
 Nothing else: no token (the repo is public), no `publisherName` (unsigned). The build scripts print
 it; `release:check --app-update-yml` enforces it.
 
-## 6. Release workflow contract
+## 6. Release workflow
 
-This is the checklist the GitHub Actions release workflow (not written yet) must implement. The
-security requirements behind it are in section 11.
+`.github/workflows/release.yml` implements this section; the security requirements behind it are in
+section 11.
 
-**Trigger:** push of a tag matching `v*.*.*`. Optionally `workflow_dispatch` with a `tag` input for
-re-runs; it must check out that tag, never a branch head.
+### Triggers
 
-**Runners and permissions:** GitHub-hosted runners only. Pin every third-party action to a full
-commit SHA. Build jobs get `contents: read` only. The publish job gets `contents: write` (plus
-`id-token: write` and `attestations: write` for provenance) and runs in the protected `release`
-environment. Use `bun install --frozen-lockfile`.
+| Trigger | What runs | Release environment, release, attestations |
+|---|---|---|
+| Push of a tag `v*.*.*` (only the owner can create `v*` tags) | gate → build → assemble → **publish** → post-release | Yes: publish waits for the owner's approval |
+| `workflow_dispatch` (Actions → Release → Run workflow), from any branch | gate → build → assemble: a **dry run** for `v` + the root `package.json` version | **Never**: no environment, no release, no attestation |
 
-1. **Gate** (ubuntu): `bun run --silent release:check "$GITHUB_REF_NAME" > release-notes.md`.
-   Fail the run on a non-zero exit. Keep `release-notes.md` as an artifact.
-2. **Build** (in parallel, `fail-fast: true`, `contents: read`):
-   - `windows-latest`: `build-win.ps1`, then
-     `release:check "$TAG" --app-update-yml apps/electron/release/win-unpacked/resources/app-update.yml --manifest apps/electron/release/latest.yml`;
-     upload `Muskeg-Hub-x64.exe`, `Muskeg-Hub-x64.exe.blockmap`, `latest.yml` as a workflow artifact.
-   - `ubuntu-latest`: `build-linux.sh x64`, then
-     `release:check "$TAG" --app-update-yml apps/electron/release/linux-unpacked/resources/app-update.yml --manifest apps/electron/release/latest-linux.yml`;
-     upload `Muskeg-Hub-x86_64.AppImage`, `latest-linux.yml`.
-3. **Publish** (ubuntu, `release` environment, `contents: write`), in this order:
-   1. Download both build artifacts into one directory and run
-      `release:check "$TAG" --manifest latest.yml --manifest latest-linux.yml` there.
-   2. `sha256sum Muskeg-Hub-x64.exe Muskeg-Hub-x64.exe.blockmap latest.yml Muskeg-Hub-x86_64.AppImage latest-linux.yml > SHA256SUMS`.
-   3. Provenance: `actions/attest-build-provenance` with `subject-path` covering the five files and
-      `SHA256SUMS`.
-   4. Make sure no release exists for the tag (`gh release view "$TAG"` fails), unless re-running
-      into an existing **draft**.
-   5. Create the release as a **draft**: tag `vX.Y.Z`, title `Muskeg Hub X.Y.Z`, body from
-      `release-notes.md`
-      (`gh release create "$TAG" --draft --verify-tag --title "Muskeg Hub X.Y.Z" --notes-file release-notes.md`).
-   6. Upload the six assets to the draft (`gh release upload "$TAG" <files> --clobber`).
-   7. **Re-download** the draft's assets into a fresh directory (`gh release download "$TAG" -D verify`),
-      then: `sha256sum -c SHA256SUMS` and
-      `release:check "$TAG" --manifest verify/latest.yml --manifest verify/latest-linux.yml`, and check
-      that the draft has exactly the six assets.
-   8. Publish: not draft, not prerelease (the tag has no suffix), marked Latest
-      (`gh release edit "$TAG" --draft=false --prerelease=false --latest`).
+There is no re-run-from-dispatch mode: to retry a failed tag release, re-run the failed jobs of that
+tag's run (section "Re-running" below). Concurrency is one run per ref, never cancelled.
+
+### Runners, permissions and pinning
+
+- GitHub-hosted runners only (`ubuntu-latest`, `windows-latest`). Every action, including
+  `actions/*`, is pinned to a full commit SHA with a `# vX.Y.Z` comment. No `actions/cache` and no
+  setup-action caches (cache poisoning); every run installs from scratch with
+  `bun install --frozen-lockfile`. Bun `1.3.10` (same as `validate.yml`), Node.js 22.
+- Workflow-level `permissions: {}`. `gate`, `build`, `assemble`: `contents: read`.
+  `publish` only: `contents: write`, `id-token: write`, `attestations: write`, in the `release`
+  environment. `post-release`: `contents: read`, `attestations: read`.
+- Checkouts use `persist-credentials: false`. The build steps' environment has no token and no
+  secret (section 4).
+
+### Jobs
+
+1. **gate** (ubuntu): resolves the tag (the pushed tag, or `v<package.json version>` for a dry run);
+   on a tag push, checks the tagged commit is in the default branch's history; then
+   `bun run --silent release:check "$TAG" > release-notes.md` and uploads `release-notes.md` as
+   the `release-notes` artifact.
+2. **build** (matrix, `fail-fast: true`): `windows-latest` runs `build-win.ps1`, `ubuntu-latest`
+   runs `build-linux.sh x64` (both `--publish never`). Around the build, in order:
+   - `release:check-env --forbid-github-token` (environment guard) before installing anything;
+   - after the build, `release:check "$TAG" --app-update-yml …/{win,linux}-unpacked/resources/app-update.yml --manifest …/latest{,-linux}.yml`;
+   - `release:check-env --scan …/{win,linux}-unpacked/resources`;
+   - a bundle check: `app-update.yml`, `main.cjs`, `interceptor.cjs`, `mcp-bridge.mjs`, the renderer,
+     the Pi agent server bundle, the WhatsApp worker, the Claude Agent SDK core and native binary
+     (> 50 MB), ripgrep and the bundled Bun are all in the unpacked app.
+
+   Uploads `build-windows-x64` (`Muskeg-Hub-x64.exe`, `.exe.blockmap`, `latest.yml`) and
+   `build-linux-x64` (`Muskeg-Hub-x86_64.AppImage`, `latest-linux.yml`).
+3. **assemble** (ubuntu, no environment; runs in dry runs too): downloads `build-windows-x64` and
+   `build-linux-x64` by name into one directory, runs
+   `release:check "$TAG" --manifest latest.yml --manifest latest-linux.yml` there, writes
+   `SHA256SUMS` over the five files, checks the directory holds exactly the six assets of section 5,
+   and uploads them as the `release-assets` artifact. It passes `sha256(SHA256SUMS)` to publish as a
+   job output and writes it, with all hashes, to the run summary. **A dry run ends here**:
+   `release-assets` is exactly what a release would publish.
+4. **publish** (ubuntu, `release` environment, tag pushes only; starts after the owner approves):
+   1. Re-verifies the downloaded assets: `SHA256SUMS` has the digest assemble output, then
+      `sha256sum -c SHA256SUMS`, `release:check --manifest` and exactly six files. Checks that
+      `refs/tags/vX.Y.Z` (dereferenced if annotated) still points at the built commit.
+   2. Provenance: `actions/attest-build-provenance` on all six assets.
+   3. Refuses if a published release already exists for the tag; re-uses an existing **draft**
+      (from an earlier attempt), resetting its title and body and deleting any asset that isn't one
+      of the six.
+   4. Otherwise creates the draft:
+      `gh release create "$TAG" --draft --verify-tag --title "Muskeg Hub X.Y.Z" --notes-file release-notes.md`.
+      `--verify-tag`: the workflow never creates a tag.
+   5. Uploads the six assets (`gh release upload "$TAG" … --clobber`).
+   6. Re-downloads the draft's assets into a fresh directory and checks the `SHA256SUMS` digest
+      again, `sha256sum -c SHA256SUMS`, `release:check --manifest` on both manifests, exactly the
+      six asset names, still a draft, and the body equals `release-notes.md`.
+   7. Publishes: `gh release edit "$TAG" --draft=false --prerelease=false --latest`.
 
    Assets go up before publishing for two reasons: installed apps poll every 6 hours, and a published
    Latest release without its `latest.yml` makes every check fail with "Cannot find latest.yml"; and
    with immutable releases on, assets can't be added or changed after publishing.
-4. **Post-release check** (ubuntu): see section 9, steps 1–2.
+5. **post-release** (ubuntu): section 9 checks 1–2. `github.com/…/releases/latest` redirects to
+   the tag (retried for up to 5 minutes); the API shows the release not draft, not prerelease,
+   Latest, with six assets; the published assets pass `sha256sum -c` and `release:check --manifest`;
+   and `gh attestation verify` passes for all six assets, with the signer workflow
+   `.github/workflows/release.yml`, source ref `refs/tags/vX.Y.Z` and no self-hosted runners.
 
 **Required end state:** release `vX.Y.Z` is published, not a draft, not a prerelease, marked Latest,
 has exactly the six assets with provenance attestations, and its body equals
 `apps/electron/resources/release-notes/X.Y.Z.md` at the tagged commit.
+
+### Owner's release steps
+
+1. Merge the version-bump PR (section 1: all 14 package.json files, `bun.lock`, `X.Y.Z.md`, `next.md`
+   reset, README and issue-template version) into `main`. `validate.yml` must be green.
+2. Optional but recommended: run a dry run on `main` (Actions → Release → Run workflow). Wait for it
+   to go green and check the `release-assets` hashes in the run summary.
+3. Tag the merged commit on `main` and push the tag:
+   ```bash
+   git fetch origin && git checkout origin/main
+   bun run --silent release:check vX.Y.Z > /dev/null    # same gate the workflow runs
+   git tag -a vX.Y.Z -m "Muskeg Hub X.Y.Z"
+   git push origin vX.Y.Z
+   ```
+4. Wait for `gate`, `build` and `assemble` to pass. Then approve the `publish` deployment
+   (the run page → Review deployments → `release` → Approve). Don't approve if anything before it
+   failed or looks wrong; leaving it pending publishes nothing.
+5. Wait for `post-release` to go green, then do the installed-app checks in section 9.
+
+### Re-running
+
+- A failure **before** `publish` (gate, build, assemble): nothing was published. Fix the cause. If
+  the fix needs a code change, the tag can't move (section 1): bump to the next patch version and
+  tag that. If it was transient (runner, network), "Re-run failed jobs".
+- A failure **inside** `publish` before its last step leaves at most a **draft** (invisible to
+  apps). "Re-run failed jobs" re-uses the draft. Attestations from the earlier attempt stay; the
+  new attempt adds its own for the same digests.
+- A failure in `post-release` means the release is published. Investigate with section 9; if it is
+  really broken, see section 10.
 
 ## 7. Channels and prereleases
 
@@ -343,7 +477,9 @@ From an installed app (first done with 1.0.1 → 1.0.2):
    `~/.cache/muskeg-hub-updater/pending/` (Linux).
 5. Restart to update. Expected: the app restarts as X.Y.Z (Settings → About), same install directory
    (`%LOCALAPPDATA%\Programs\muskeg-hub\` on Windows; same AppImage path on Linux), settings,
-   workspaces and sessions intact, What's New shows the X.Y.Z notes.
+   workspaces and sessions intact, What's New shows the X.Y.Z notes. Only "Restart to update"
+   relaunches the app: a plain quit installs the downloaded update silently without relaunching,
+   and the next manual start runs X.Y.Z.
 6. A machine already on X.Y.Z reports "up to date". A machine with `MUSKEG_DISABLE_UPDATES=1`, a
    macOS build, a deb/tar run or a dev build makes no update requests at all.
 
@@ -360,11 +496,16 @@ changed either. Rolling back means stopping the spread, then fixing forward.
    previous good release as Latest (`gh release edit vPREV --latest`, or "Set as the latest release"
    in the UI). Apps then see vPREV as latest: nobody new updates to the bad version, and apps already
    on it see nothing newer. Optionally also mark the bad release as a prerelease
-   (`gh release edit vBAD --prerelease`) so it can't become Latest again by accident.
-   *Rehearse this once in a scratch repo with immutable releases on:* GitHub documents that only the
-   title and notes of an immutable release stay editable, so confirm that the Latest/prerelease
-   flags can still change. If they can't, the remaining lever is step 3 (fix forward fast);
-   deleting the bad release is a last resort (its tag name can never be reused).
+   (`gh release edit vBAD --prerelease --latest=false`) so it can't become Latest again by accident.
+   *Verified in a scratch repository with immutable releases on (December 2026):* on published,
+   immutable releases the **Latest flag and the prerelease flag can still be changed**, and so can
+   the title. Uploading or deleting assets is refused (HTTP 422, "Cannot upload assets to an
+   immutable release" / "Cannot delete asset from an immutable release"), and the assets and
+   `immutable` state are unchanged by flag edits. `/releases/latest` followed a Latest change within
+   seconds once and after about 2 minutes another time: check the redirect
+   (`curl -sI https://github.com/tunwinlat/muskeg-hub/releases/latest`) before relying on it. When
+   editing any release other than the one that should be Latest, pass `--latest=false` so the edit
+   can't move Latest. Deleting the bad release stays a last resort (its tag name can never be reused).
 2. Never leave a release marked Latest without its `latest.yml`/`latest-linux.yml`: every app would
    show an update error ("Cannot find latest.yml"). (Immutable releases already prevent deleting
    assets from a published release.)
@@ -384,8 +525,9 @@ Do once (repository/account setup), and re-check before each release:
 
 - [ ] **Account:** 2FA with a passkey or security key on the owner account; collaborators with
       write or admin access kept to the minimum.
-- [ ] **Tag ruleset** on `refs/tags/v*`: only admins (or the release workflow) may create tags;
-      updates, deletions and force pushes are blocked.
+- [ ] **Tag ruleset** on `refs/tags/v*`: creation, updates, deletions and force pushes are blocked
+      for everyone except the Admin role (bypass). The release workflow never creates tags
+      (`gh release create --verify-tag`); the owner pushes the tag.
 - [ ] **Immutable releases** enabled for the repository (Settings → General → Releases): published
       releases' assets and tags can't be changed or deleted.
 - [ ] **Runners and actions:** GitHub-hosted runners only; every third-party action pinned to a full
@@ -447,3 +589,4 @@ directory: the installer reuses the `InstallLocation` it recorded under the same
 | Windows app updates but ends up installed twice | appId, GUID or install-dir name changed | Revert to the values in section 12 |
 | Linux "updates not supported" | App not run as an AppImage (`APPIMAGE` unset), e.g. extracted or deb | Run the AppImage itself |
 | Updates fail behind a firewall/proxy | `github.com` or the release-asset CDN blocked | Allow the hosts in section 9 |
+| Windows installer crashes on first install, nothing installed (Event 1000: `System.dll` from `%TEMP%\nsy*.tmp`, `0xc0000005`, offset `0x1581`) | Installer built without the NSIS template patch (section 4, electron-builder #10296); a retry usually succeeds | Run the installer again; release a build with the patch (check the "NSIS template patch is applied" build step) |
