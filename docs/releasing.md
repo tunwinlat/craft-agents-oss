@@ -121,8 +121,8 @@ installer) from a Windows-only `extraResources` entry. Keep `!vendor/bun/**/*` i
 electron-builder turns a platform `files` list that only excludes into a second matcher starting
 from `**/*`, and without the exclusion both matchers copy `bun.exe` to the same file at once (EBUSY
 on Windows). The release workflow's "Check bundled components" step fails if
-`resources/vendor/bun` exists. The backend runtime resolver still prefers that folder when it
-exists, so a 1.0.1 layout keeps working.
+`resources/vendor/bun` exists. The backend runtime resolver checks `resources/app/vendor/bun`
+first and only falls back to `resources/vendor/bun`, so a stale 1.0.1 copy is never preferred.
 
 **`uv` is not bundled.** The document tools (`markitdown`, `pdf-tool`, `docx-tool`, `xlsx-tool`,
 `pptx-tool`, `img-tool`, `doc-diff`, `ical-tool`) run Python scripts with `uv run --python 3.12`.

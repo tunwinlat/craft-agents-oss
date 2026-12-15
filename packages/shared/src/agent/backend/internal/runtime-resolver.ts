@@ -60,11 +60,11 @@ function resolveUpwards(base: string, relativePath: string, maxLevels = 4): stri
 
 function resolveBundledRuntimePath(hostRuntime: BackendHostRuntimeContext): string | undefined {
   const bunBinary = process.platform === 'win32' ? 'bun.exe' : 'bun';
-  // Packaged apps ship Bun once, in <resources>/app/vendor/bun (the app root) on every platform.
-  // Windows builds up to 1.0.1 also had a copy in <resources>/vendor/bun; it is still preferred
-  // when present so a dev or older layout keeps working, but the app root is the fallback.
+  // Packaged apps ship Bun once, in <resources>/app/vendor/bun (the app root) on every platform,
+  // and that copy always wins. Windows builds up to 1.0.1 also had one in <resources>/vendor/bun:
+  // it is only a fallback, so a stale 1.0.1 copy left behind by an upgrade is never used.
   const bunBasePaths = process.platform === 'win32'
-    ? [hostRuntime.resourcesPath, hostRuntime.appRootPath]
+    ? [hostRuntime.appRootPath, hostRuntime.resourcesPath]
     : [hostRuntime.appRootPath];
   for (const base of bunBasePaths) {
     if (!base) continue;

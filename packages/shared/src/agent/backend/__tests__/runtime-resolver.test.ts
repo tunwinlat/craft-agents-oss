@@ -266,11 +266,22 @@ describe('bundled Bun runtime (packaged layout)', () => {
     expect(paths.nodeRuntimePath).toBe(bunPath);
   });
 
-  it('Windows: still prefers <resources>/vendor/bun when present (1.0.1 layout)', () => {
+  it('Windows: prefers the shipped copy over a stale <resources>/vendor/bun left by 1.0.1', () => {
+    setPlatform('win32');
+    const resources = join(tmpBase, 'win-stale', 'resources');
+    const appRoot = join(resources, 'app');
+    const shipped = writeBun(appRoot, 'bun.exe');
+    writeBun(resources, 'bun.exe');
+
+    const paths = resolveBackendRuntimePaths({ appRootPath: appRoot, resourcesPath: resources, isPackaged: true });
+    expect(paths.bundledRuntimePath).toBe(shipped);
+  });
+
+  it('Windows: falls back to <resources>/vendor/bun when only that exists (1.0.1 layout)', () => {
     setPlatform('win32');
     const resources = join(tmpBase, 'win-legacy', 'resources');
     const appRoot = join(resources, 'app');
-    writeBun(appRoot, 'bun.exe');
+    mkdirSync(appRoot, { recursive: true });
     const legacy = writeBun(resources, 'bun.exe');
 
     const paths = resolveBackendRuntimePaths({ appRootPath: appRoot, resourcesPath: resources, isPackaged: true });
