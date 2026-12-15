@@ -140,16 +140,54 @@ Both, and `build-linux.sh` itself, also load a repo-root `.env` if present. Rule
 - No `CSC_LINK`/`WIN_CSC_LINK`/`CSC_KEY_PASSWORD`/Azure signing variables in 1.0.x: signing changes
   the update contract (section 8).
 
-`scripts/release/check-build-env.ts` enforces these rules. The release workflow runs it before the
-build (`bun scripts/release/check-build-env.ts`: fails on a non-empty forbidden variable or a
-repo-root `.env`) and after it (`--scan apps/electron/release/<platform>-unpacked/resources`: fails
-on secret-like values in the packaged app). Exit codes: 0 ok, 1 found, 2 usage error.
+### Build-environment guard: `bun run release:check-env`
 
-In the release workflow the only build input is the optional repository **variable** (not secret)
-`MICROSOFT_OAUTH_CLIENT_ID`, a public PKCE client ID; it is empty until one exists. The single
-token any build job sees is its read-only `GITHUB_TOKEN`, in the dependency-install step only:
-`@vscode/ripgrep`'s postinstall downloads `rg` through the GitHub API and hits the anonymous rate
-limit on shared runners without it.
+`scripts/release/check-build-env.ts` (tests: `scripts/release/__tests__/check-build-env.test.ts`)
+enforces these rules. The release workflow runs it twice per platform:
+
+```bash
+# Before the build, in the build job's environment: no forbidden variable set, no token, no .env.
+bun run --silent release:check-env --forbid-github-token
+# After packaging: scan the packaged app for secrets.
+bun run --silent release:check-env --scan apps/electron/release/linux-unpacked/resources   # win-unpacked on Windows
+```
+
+| Check | Fails when |
+|---|---|
+| Environment (always) | any of these is non-empty: `*_OAUTH_CLIENT_SECRET`, `GOOGLE_OAUTH_CLIENT_ID`, `SLACK_OAUTH_CLIENT_ID`, `SENTRY_ELECTRON_INGEST_URL`, `CRAFT_DEV_RUNTIME`, `MUSKEG_ALLOW_SENTRY`/`CRAFT_ALLOW_SENTRY`, Sentry upload settings, signing variables (`CSC_*`, `WIN_CSC_*`, Azure, `APPLE_*`); full list with reasons in `FORBIDDEN_BUILD_ENV`. `MICROSOFT_OAUTH_CLIENT_ID` (public PKCE client) is allowed. |
+| `--forbid-github-token` | `GH_TOKEN` or `GITHUB_TOKEN` is set |
+| dotenv files (always) | the repo-root `.env`, `.env.local` or `.env.production*` exists, or any `.env*` in `apps/electron` or `apps/electron/src/renderer` (Vite root); `.env.example` is allowed |
+| `MICROSOFT_OAUTH_CLIENT_ID` (always) | it is set but not a GUID (it is inlined verbatim) |
+| `--scan <path>` (repeatable) | a packaged file contains a secret pattern (Google OAuth client secret, Microsoft Entra client secret, Slack tokens, Sentry DSN or ingest host) or the literal value of any forbidden variable that is set |
+
+Exit codes: **0** clean, **1** problems found (each listed on stderr; values are never printed, only the
+variable or file, pattern and offset), **2** usage error.
+
+- **Not scanned:** the vendored binaries (the Claude Agent SDK native binary, ripgrep, Bun). They
+  come from checksummed downloads or npm, not from the build environment, and are reported as
+  skipped.
+- **Allowlist (`ALLOWED_PUBLIC_VALUES`):** known-public third-party values that a pattern flags.
+  Each entry is keyed by the file's path suffix, the pattern and the sha256 of the exact matched
+  value (the value itself is never stored), and is printed as "allowed". The same value in any
+  other file, or any other value in that file, still fails. Current entry: the Google desktop-app
+  OAuth client of `@earendil-works/pi-coding-agent` in `resources/pi-agent-server/index.js`, which
+  upstream documents as public by design (RFC 8252 §8.5). To add one, hash the matched bytes
+  locally and never paste the value into the repo, a log or a PR.
+- **Blind spots:**
+  - A Slack *client secret* is 32 plain hex characters, indistinguishable from any hash, so it has
+    no scan pattern. Only the environment check catches it, or the literal-value scan if the
+    variable is set where the scan runs.
+  - The literal-value scan misses values that were escaped, split, minified or encoded on the way
+    into the bundle, and values shorter than 8 bytes.
+  - A secret that only existed in a `.env` and matches no pattern is caught only by the `.env`
+    check.
+
+### Build inputs in the release workflow
+
+The only build input is the optional repository **variable** (not secret) `MICROSOFT_OAUTH_CLIENT_ID`,
+a public PKCE client ID; it is empty until one exists. The single token any build job sees is its
+read-only `GITHUB_TOKEN`, in the dependency-install step only: `@vscode/ripgrep`'s postinstall
+downloads `rg` through the GitHub API and hits the anonymous rate limit on shared runners without it.
 
 ## 5. Artifacts
 
@@ -238,9 +276,9 @@ tag's run (section "Re-running" below). Concurrency is one run per ref, never ca
    the `release-notes` artifact.
 2. **build** (matrix, `fail-fast: true`): `windows-latest` runs `build-win.ps1`, `ubuntu-latest`
    runs `build-linux.sh x64` (both `--publish never`). Around the build, in order:
-   - `check-build-env.ts` (environment guard) before installing anything;
+   - `release:check-env --forbid-github-token` (environment guard) before installing anything;
    - after the build, `release:check "$TAG" --app-update-yml …/{win,linux}-unpacked/resources/app-update.yml --manifest …/latest{,-linux}.yml`;
-   - `check-build-env.ts --scan …/{win,linux}-unpacked/resources`;
+   - `release:check-env --scan …/{win,linux}-unpacked/resources`;
    - a bundle check: `app-update.yml`, `main.cjs`, `interceptor.cjs`, `mcp-bridge.mjs`, the renderer,
      the Pi agent server bundle, the WhatsApp worker, the Claude Agent SDK core and native binary
      (> 50 MB), ripgrep and the bundled Bun are all in the unpacked app.

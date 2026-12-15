@@ -164,8 +164,10 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
 
-      - name: Build environment guard (no secrets, no .env)
-        run: bun scripts/release/check-build-env.ts
+      # Same job/step environment as the build steps below (they set no step-level env), so this
+      # checks what the build will see. No token either: --forbid-github-token.
+      - name: Build environment guard (no secrets, no token, no .env)
+        run: bun run --silent release:check-env --forbid-github-token
 
       - name: Defender exclusions (Windows)
         if: runner.os == 'Windows'
@@ -205,7 +207,7 @@ jobs:
       - name: Scan packaged app for secrets
         env:
           UNPACKED: ${{ matrix.unpacked }}
-        run: bun scripts/release/check-build-env.ts --scan "apps/electron/release/$UNPACKED/resources"
+        run: bun run --silent release:check-env --scan "apps/electron/release/$UNPACKED/resources"
 
       - name: Check bundled components
         env:
