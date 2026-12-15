@@ -203,6 +203,15 @@ describe('oauth:start callback URL check', () => {
     expect(seen).toEqual([])
   })
 
+  it('refuses a loopback callback from a Web UI (session-cookie) connection', async () => {
+    const { start, seen, req } = recording(WEB_CALLBACK)
+    await expect(start(req({ callbackUrl: 'http://127.0.0.1:6477/callback', fromBrowser: true })))
+      .rejects.toThrow('a Web UI sign-in cannot use a loopback callback')
+    // The Web UI's own value is replaced by the configured callback as usual
+    await start(req({ callbackUrl: 'https://webui.example.com/api/oauth/callback', fromBrowser: true }))
+    expect(seen).toEqual([WEB_CALLBACK])
+  })
+
   it('tells the client whether the user registers the redirect URI', async () => {
     const mcp = recording(WEB_CALLBACK, { provider: 'mcp', type: 'mcp' })
     expect(await mcp.start(mcp.req({ callbackUrl: WEB_CALLBACK }))).toMatchObject({ redirectUri: WEB_CALLBACK, registerRedirectUri: false })

@@ -417,7 +417,7 @@ A few places still use the `CRAFT_*` form:
 | `MUSKEG_WEBUI_SECURE_COOKIE` | automatic | `true` or `false` override for the cookie's `Secure` flag |
 | `MUSKEG_WEBUI_WS_URL` | — | Browser-facing `ws://` or `wss://` URL returned by `/api/config` |
 | `MUSKEG_WEBUI_ALLOWED_ORIGINS` | own origin only | Extra origins allowed to open cookie-authenticated WebSockets |
-| `MUSKEG_WEBUI_PUBLIC_URL` | — | The Web UI's public origin, `https://host[:port]` (`http` only on localhost). Source sign-in from the Web UI redirects to `<origin>/api/oauth/callback`; register that URI in each OAuth app. Unset: Web UI source sign-in is refused |
+| `MUSKEG_WEBUI_PUBLIC_URL` | — | The Web UI's public origin, `https://host[:port]` (`http` only on localhost). Source sign-in from the Web UI redirects to `<origin>/api/oauth/callback`; register that URI in each OAuth app. Origin only: a Web UI under a path prefix isn't supported. Unset: Web UI source sign-in is refused |
 | `MUSKEG_WEBUI_TRUSTED_PROXIES` | none | Proxy IPs or CIDRs whose `X-Forwarded-For` identifies the client for rate limiting |
 | `VITE_CRAFT_WEBUI_SAME_ORIGIN` | unset | Build-time. Set to `true` when the page and WebSocket share one origin |
 

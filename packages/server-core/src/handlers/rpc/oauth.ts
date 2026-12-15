@@ -167,11 +167,13 @@ export function createOAuthFlowStarter(deps: {
     joinLive?: boolean
     /** Replace the live flow, e.g. after its sign-in window was lost */
     restart?: boolean
+    /** The caller is a Web UI (session-cookie) connection */
+    fromBrowser?: boolean
   }): Promise<OAuthStartResponse> {
     const { workspaceId, clientId, source, sourceSlug, sessionId, authRequestId, restart } = request
     // Where the provider sends the code: the desktop loopback, or this server's configured
     // Web UI callback. Refused before anything else when neither applies.
-    const callbackUrl = resolveOAuthCallbackUrl(request.callbackUrl, webCallbackUrl)
+    const callbackUrl = resolveOAuthCallbackUrl(request.callbackUrl, webCallbackUrl, { fromBrowser: request.fromBrowser })
 
     const key = `${workspaceId}\u0000${sourceSlug}`
     if (request.joinLive && !restart) {
@@ -269,7 +271,7 @@ export function registerOAuthHandlers(server: RpcServer, deps: HandlerDeps): voi
       throw new Error(`Source not found: ${sourceSlug}`)
     }
 
-    return startOAuthFlow({ ...args, workspaceId: ctx.workspaceId, clientId: ctx.clientId, source })
+    return startOAuthFlow({ ...args, workspaceId: ctx.workspaceId, clientId: ctx.clientId, source, fromBrowser: ctx.authenticatedByCookie === true })
   })
 
   // ── oauth:complete ───────────────────────────────────────────
