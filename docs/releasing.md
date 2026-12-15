@@ -158,7 +158,7 @@ bun run --silent release:check-env --scan apps/electron/release/linux-unpacked/r
 | `--forbid-github-token` | `GH_TOKEN` or `GITHUB_TOKEN` is set |
 | dotenv files (always) | the repo-root `.env`, `.env.local` or `.env.production*` exists, or any `.env*` in `apps/electron` or `apps/electron/src/renderer` (Vite root); `.env.example` is allowed |
 | `MICROSOFT_OAUTH_CLIENT_ID` (always) | it is set but not a GUID (it is inlined verbatim) |
-| `--scan <path>` (repeatable) | a packaged file contains a secret pattern (Google OAuth client secret, Microsoft Entra client secret, Slack tokens, Sentry DSN or ingest host) or the literal value of any forbidden variable that is set |
+| `--scan <path>` (repeatable) | a packaged file contains a secret pattern (Google OAuth client secret, Microsoft Entra client secret, Slack tokens, GitHub tokens `gh[pousr]_…` and `github_pat_…`, Sentry DSN or ingest host) or the literal value of any forbidden variable that is set |
 
 Exit codes: **0** clean, **1** problems found (each listed on stderr; values are never printed, only the
 variable or file, pattern and offset), **2** usage error.
@@ -285,14 +285,17 @@ tag's run (section "Re-running" below). Concurrency is one run per ref, never ca
 
    Uploads `build-windows-x64` (`Muskeg-Hub-x64.exe`, `.exe.blockmap`, `latest.yml`) and
    `build-linux-x64` (`Muskeg-Hub-x86_64.AppImage`, `latest-linux.yml`).
-3. **assemble** (ubuntu, no environment; runs in dry runs too): downloads both build artifacts into
-   one directory, runs `release:check "$TAG" --manifest latest.yml --manifest latest-linux.yml`
-   there, writes `SHA256SUMS` over the five files, checks the directory holds exactly the six
-   assets of section 5, and uploads them as the `release-assets` artifact (hashes in the run
-   summary). **A dry run ends here**: `release-assets` is exactly what a release would publish.
+3. **assemble** (ubuntu, no environment; runs in dry runs too): downloads `build-windows-x64` and
+   `build-linux-x64` by name into one directory, runs
+   `release:check "$TAG" --manifest latest.yml --manifest latest-linux.yml` there, writes
+   `SHA256SUMS` over the five files, checks the directory holds exactly the six assets of section 5,
+   and uploads them as the `release-assets` artifact. It passes `sha256(SHA256SUMS)` to publish as a
+   job output and writes it, with all hashes, to the run summary. **A dry run ends here**:
+   `release-assets` is exactly what a release would publish.
 4. **publish** (ubuntu, `release` environment, tag pushes only; starts after the owner approves):
-   1. Re-verifies the downloaded assets (`sha256sum -c SHA256SUMS`, `release:check --manifest`,
-      exactly six files) and that the tag still resolves to the built commit.
+   1. Re-verifies the downloaded assets: `SHA256SUMS` has the digest assemble output, then
+      `sha256sum -c SHA256SUMS`, `release:check --manifest` and exactly six files. Checks that
+      `refs/tags/vX.Y.Z` (dereferenced if annotated) still points at the built commit.
    2. Provenance: `actions/attest-build-provenance` on all six assets.
    3. Refuses if a published release already exists for the tag; re-uses an existing **draft**
       (from an earlier attempt), resetting its title and body and deleting any asset that isn't one
@@ -301,9 +304,9 @@ tag's run (section "Re-running" below). Concurrency is one run per ref, never ca
       `gh release create "$TAG" --draft --verify-tag --title "Muskeg Hub X.Y.Z" --notes-file release-notes.md`.
       `--verify-tag`: the workflow never creates a tag.
    5. Uploads the six assets (`gh release upload "$TAG" … --clobber`).
-   6. Re-downloads the draft's assets into a fresh directory and checks `sha256sum -c SHA256SUMS`,
-      `release:check --manifest` on both manifests, exactly the six asset names, still a draft, and
-      the body equals `release-notes.md`.
+   6. Re-downloads the draft's assets into a fresh directory and checks the `SHA256SUMS` digest
+      again, `sha256sum -c SHA256SUMS`, `release:check --manifest` on both manifests, exactly the
+      six asset names, still a draft, and the body equals `release-notes.md`.
    7. Publishes: `gh release edit "$TAG" --draft=false --prerelease=false --latest`.
 
    Assets go up before publishing for two reasons: installed apps poll every 6 hours, and a published
@@ -495,8 +498,9 @@ Do once (repository/account setup), and re-check before each release:
 
 - [ ] **Account:** 2FA with a passkey or security key on the owner account; collaborators with
       write or admin access kept to the minimum.
-- [ ] **Tag ruleset** on `refs/tags/v*`: only admins (or the release workflow) may create tags;
-      updates, deletions and force pushes are blocked.
+- [ ] **Tag ruleset** on `refs/tags/v*`: creation, updates, deletions and force pushes are blocked
+      for everyone except the Admin role (bypass). The release workflow never creates tags
+      (`gh release create --verify-tag`); the owner pushes the tag.
 - [ ] **Immutable releases** enabled for the repository (Settings → General → Releases): published
       releases' assets and tags can't be changed or deleted.
 - [ ] **Runners and actions:** GitHub-hosted runners only; every third-party action pinned to a full

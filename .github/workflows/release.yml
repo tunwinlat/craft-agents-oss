@@ -262,6 +262,8 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+    outputs:
+      sums_sha256: ${{ steps.assemble.outputs.sums_sha256 }}
     env:
       TAG: ${{ needs.gate.outputs.tag }}
     steps:
@@ -276,14 +278,20 @@ jobs:
           bun-version: ${{ env.BUN_VERSION }}
           no-cache: true
 
-      - name: Download build artifacts
+      - name: Download the Windows build
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: build-*
+          name: build-windows-x64
           path: assets
-          merge-multiple: true
+
+      - name: Download the Linux build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: build-linux-x64
+          path: assets
 
       - name: Verify manifests, write SHA256SUMS, check the asset set
+        id: assemble
         run: |
           set -euo pipefail
           bun run --silent release:check "$TAG" --manifest assets/latest.yml --manifest assets/latest-linux.yml > /dev/null
@@ -295,8 +303,12 @@ jobs:
             echo "$actual"
             exit 1
           fi
+          sums_sha256=$(sha256sum assets/SHA256SUMS | cut -d' ' -f1)
+          echo "sums_sha256=$sums_sha256" >> "$GITHUB_OUTPUT"
           {
             echo "### Release assets for $TAG"
+            echo
+            echo "sha256(SHA256SUMS) = \`$sums_sha256\` (publish refuses assets with any other SHA256SUMS)"
             echo
             echo '```'
             cat assets/SHA256SUMS
@@ -330,6 +342,7 @@ jobs:
     env:
       TAG: ${{ needs.gate.outputs.tag }}
       VERSION: ${{ needs.gate.outputs.version }}
+      SUMS_SHA256: ${{ needs.assemble.outputs.sums_sha256 }}
       GH_REPO: ${{ github.repository }}
     steps:
       - name: Checkout
@@ -359,6 +372,8 @@ jobs:
       - name: Re-verify the assets
         run: |
           set -euo pipefail
+          # SHA256SUMS must be the one assemble wrote (its digest is a job output, not an artifact).
+          echo "$SUMS_SHA256  assets/SHA256SUMS" | sha256sum -c -
           (cd assets && sha256sum -c SHA256SUMS)
           bun run --silent release:check "$TAG" --manifest assets/latest.yml --manifest assets/latest-linux.yml > /dev/null
           count=$(find assets -mindepth 1 | wc -l)
@@ -370,7 +385,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag_sha=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)
+          # Resolve refs/tags/$TAG exactly (never a branch of the same name); dereference annotated tags.
+          read -r obj_type obj_sha < <(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq '.object.type + " " + .object.sha')
+          while [ "$obj_type" = "tag" ]; do
+            read -r obj_type obj_sha < <(gh api "repos/$GH_REPO/git/tags/$obj_sha" --jq '.object.type + " " + .object.sha')
+          done
+          if [ "$obj_type" != "commit" ]; then
+            echo "::error::$TAG points at a $obj_type, not a commit"
+            exit 1
+          fi
+          tag_sha="$obj_sha"
           if [ "$tag_sha" != "$GITHUB_SHA" ]; then
             echo "::error::$TAG resolves to $tag_sha, but this run built $GITHUB_SHA"
             exit 1
@@ -438,6 +462,7 @@ jobs:
           set -euo pipefail
           rm -rf verify
           gh release download "$TAG" -D verify
+          echo "$SUMS_SHA256  verify/SHA256SUMS" | sha256sum -c -
           (cd verify && sha256sum -c SHA256SUMS)
           cmp verify/SHA256SUMS assets/SHA256SUMS
           bun run --silent release:check "$TAG" --manifest verify/latest.yml --manifest verify/latest-linux.yml > /dev/null
