@@ -646,6 +646,18 @@ unprivileged user namespaces (`kernel.apparmor_restrict_unprivileged_userns=1`) 
 result as INFO. If the app doesn't start, it relaxes the restriction for the rest of the run, as on
 distributions without it. Ubuntu 22.04 has no such restriction.
 
+Known behaviour these runs record as INFO, not failures:
+- **Ubuntu 24.04 default AppArmor**: a plain AppImage launch aborts with Chromium's
+  `The SUID sandbox helper binary was found, but is not configured correctly` (FATAL). An AppImage
+  can't ship a setuid `chrome-sandbox`, and the namespace sandbox is blocked by the restriction.
+  See [#89](https://github.com/tunwinlat/muskeg-hub/issues/89). electron-updater relaunches the
+  updated AppImage **without arguments**, so a `--no-sandbox` passed by a launcher doesn't carry
+  over to the relaunch.
+- **Old AppImage mount after an update**: the relaunched app inherits an open file descriptor into
+  the old version's FUSE mount. The old mount and its runtime process (and the replaced file's disk
+  space) stay until the new version quits. The job requires that no AppImage mount is left once
+  the app has quit.
+
 ### After publishing a release (real repository)
 
 Once `vX.Y.Z` is published and Latest, run it against the previous release:
