@@ -61,7 +61,9 @@ function getBuildDefines(): string[] {
 
   return definedVars.map((varName) => {
     const value = process.env[varName] || "";
-    return `--define:process.env.${varName}="${value}"`;
+    // JSON.stringify yields a valid JS string literal (quotes escaped), so a value can't inject
+    // code into the bundle. An unset/empty value still defines "".
+    return `--define:process.env.${varName}=${JSON.stringify(value)}`;
   });
 }
 
