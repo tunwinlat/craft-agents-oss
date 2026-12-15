@@ -42,7 +42,7 @@ export async function packageDarwin(config: BuildConfig): Promise<string> {
   process.env.CSC_IDENTITY_AUTO_DISCOVERY = 'true';
 
   // Build electron-builder arguments
-  const builderArgs = ['--mac', `--${arch}`];
+  const builderArgs = ['--mac', `--${arch}`, '--publish', 'never'];
 
   // Add code signing if identity is available
   if (process.env.APPLE_SIGNING_IDENTITY) {
