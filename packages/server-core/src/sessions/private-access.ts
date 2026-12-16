@@ -106,6 +106,16 @@ export class PrivateUnlockStore {
     return true
   }
 
+  /** Whether the connection has an unexpired unlock for any workspace. Expired entries are dropped here. */
+  hasLiveUnlock(clientId: string): boolean {
+    const byWorkspace = this.unlocks.get(clientId)
+    if (!byWorkspace) return false
+    for (const workspaceId of [...byWorkspace.keys()]) {
+      if (this.isUnlocked(clientId, workspaceId)) return true
+    }
+    return false
+  }
+
   /** Slide the TTL of a live unlock (no-op when locked or expired: never unlocks). */
   touch(clientId: string, workspaceId: string): void {
     if (!this.isUnlocked(clientId, workspaceId)) return
@@ -346,21 +356,28 @@ function failClosedFolders(): string[] {
 }
 
 /**
- * The workspaces whose private session folders (unlocked by this viewer) contain `canonicalTarget`.
+ * The workspaces whose private session folders (unlocked by this viewer) contain `path`.
  * Only sessions the viewer can see are looked at, so this never widens access: it tells which
- * unlock a file read belongs to, so the read can keep that unlock alive.
+ * unlock a file read belongs to, so the read can keep that unlock alive. The lexical match runs
+ * first (no filesystem call); the realpath of a folder is taken only when it misses, to still
+ * match a path reached through a symlink or a symlinked workspace root.
  */
 function unlockedWorkspacesContaining(
   viewer: PrivateViewer,
+  path: string,
   canonicalTarget: string,
   sessions: ReadonlyArray<Pick<Session, 'isPrivate' | 'workspaceId' | 'sessionFolderPath'>>,
   store: PrivateUnlockStore,
 ): Set<string> {
   const workspaces = new Set<string>()
+  const lexicalTarget = foldPath(path)
   for (const session of sessions) {
     if (session.isPrivate !== true || !session.sessionFolderPath) continue
     if (workspaces.has(session.workspaceId) || !canSeeSession(viewer, session, store)) continue
-    if (isInsideAnyFolder(canonicalTarget, [canonical(session.sessionFolderPath), foldPath(session.sessionFolderPath)])) {
+    if (
+      isInsideAnyFolder(lexicalTarget, [foldPath(session.sessionFolderPath)]) ||
+      isInsideAnyFolder(canonicalTarget, [canonical(session.sessionFolderPath)])
+    ) {
       workspaces.add(session.workspaceId)
     }
   }
@@ -388,8 +405,9 @@ export async function assertPathReadable(
   const folders = loaded ? lockedPrivateSessionFolders(viewer, sessions, store) : failClosedFolders()
   const target = canonical(path)
   if (folders.length > 0 && isInsideAnyFolder(target, folders)) throw privateLockedError()
-  if (!loaded) return
-  for (const workspaceId of unlockedWorkspacesContaining(viewer, target, sessions, store)) {
+  // Nothing to slide unless this connection has a live unlock somewhere
+  if (!loaded || !store.hasLiveUnlock(viewer.clientId)) return
+  for (const workspaceId of unlockedWorkspacesContaining(viewer, path, target, sessions, store)) {
     store.touch(viewer.clientId, workspaceId)
   }
 }

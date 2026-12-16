@@ -4,7 +4,8 @@
  * A preview request decodes the whole source image (a generated 3-4 MB PNG takes ~150 ms of sharp
  * time) and the renderer asks again every time a session is opened or a list re-renders, so an
  * image-heavy session (private or not) paid that cost on every open. Entries are keyed by path,
- * variant, mtime and size, so an edited file is never served stale, and bounded by total bytes
+ * variant and the file's identity (dev, inode, ctime, mtime, size), so an edited, replaced or
+ * re-pointed file is never served stale, and bounded by total bytes
  * (least recently used goes first). Concurrent requests for one entry share a single decode.
  *
  * The cache holds derived pixels only and lives in server memory. It is not an access check: callers
@@ -34,7 +35,9 @@ export class ThumbnailCache {
     let key: string
     try {
       const info = await stat(path)
-      key = `${variant}\0${info.mtimeMs}\0${info.size}\0${path}`
+      // dev/ino follow a symlink to its target and change when a file is replaced by rename; ctime
+      // changes on any metadata/content change and can't be set back like mtime
+      key = `${variant}\0${info.dev}\0${info.ino}\0${info.ctimeMs}\0${info.mtimeMs}\0${info.size}\0${path}`
     } catch {
       return produce() // Not statable: let the producer report the real error
     }
@@ -67,6 +70,11 @@ export class ThumbnailCache {
 
   private store(key: string, value: string): void {
     if (value.length > MAX_ENTRY_BYTES || value.length > this.maxBytes) return
+    const previous = this.entries.get(key)
+    if (previous !== undefined) {
+      this.entries.delete(key)
+      this.bytes -= previous.length
+    }
     this.entries.set(key, value)
     this.bytes += value.length
     for (const [oldest, oldValue] of this.entries) {

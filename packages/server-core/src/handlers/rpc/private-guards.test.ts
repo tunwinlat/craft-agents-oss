@@ -81,7 +81,9 @@ function harness() {
     ],
   }
   const log = { info() {}, warn() {}, error() {}, debug() {} }
-  const deps = { sessionManager, platform: { logger: log }, privateUnlocks: store } as unknown as HandlerDeps
+  const imageCalls: string[] = []
+  const imageProcessor = { async process(input: string) { imageCalls.push(input); return Buffer.from('PIXELS') } }
+  const deps = { sessionManager, platform: { logger: log, imageProcessor }, privateUnlocks: store } as unknown as HandlerDeps
   registerSessionsHandlers(server, deps)
   registerFilesHandlers(server, deps)
   registerSettingsHandlers(server, deps)
@@ -105,7 +107,7 @@ function harness() {
     const err = await promise.then(() => null, (e: unknown) => e as Error & { code?: string })
     expect(err?.code).not.toBe('PRIVATE_LOCKED')
   }
-  return { call, calls, store, locked, notLocked, advance: (ms: number) => { now += ms }, sessions }
+  return { call, calls, imageCalls, store, locked, notLocked, advance: (ms: number) => { now += ms }, sessions }
 }
 
 const UNLOCKED = 'conn-unlocked'
@@ -295,6 +297,21 @@ describe('other session reads', () => {
     expect(await call(UNLOCKED, RPC_CHANNELS.file.READ, jsonl)).toContain('SECRET')
     const pubJsonl = join(sessions.get('pub')!.sessionFolderPath as string, 'session.jsonl')
     expect(await call(LOCKED, RPC_CHANNELS.file.READ, pubJsonl)).toContain('SECRET')
+  })
+
+  it('previews: a locked connection is refused even when an unlocked one just cached the same file (guard before cache)', async () => {
+    const { call, locked, imageCalls, sessions, advance } = unlockedHarness()
+    const pic = join(sessions.get('priv')!.sessionFolderPath as string, 'pic.png')
+    writeFileSync(pic, 'png-bytes')
+    const preview = await call(UNLOCKED, RPC_CHANNELS.file.READ_PREVIEW_DATA_URL, pic, 64)
+    expect(preview).toBe(`data:image/png;base64,${Buffer.from('PIXELS').toString('base64')}`)
+    expect(await call(UNLOCKED, RPC_CHANNELS.file.READ_PREVIEW_DATA_URL, pic, 64)).toBe(preview)
+    expect(imageCalls).toHaveLength(1) // second request served from the cache
+    await locked(call(LOCKED, RPC_CHANNELS.file.READ_PREVIEW_DATA_URL, pic, 64))
+    // The unlock lapsing makes the same, now-cached, request refused too
+    advance(PRIVATE_UNLOCK_TTL_MS)
+    await locked(call(UNLOCKED, RPC_CHANNELS.file.READ_PREVIEW_DATA_URL, pic, 64))
+    expect(imageCalls).toHaveLength(1)
   })
 
   it('fs:search never lists files of a locked private session', async () => {

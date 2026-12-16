@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'bun:test'
-import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ThumbnailCache } from './thumbnail-cache'
@@ -75,5 +75,55 @@ describe('ThumbnailCache', () => {
     const cache = new ThumbnailCache()
     await expect(cache.get('/nonexistent/x.png', 'p', async () => { throw new Error('ENOENT') })).rejects.toThrow('ENOENT')
     expect(cache.size).toBe(0)
+  })
+
+  it('does not serve stale pixels after a symlink is re-pointed to a file with the same mtime and size', async () => {
+    const cache = new ThumbnailCache()
+    const dir = mkdtempSync(join(tmpdir(), 'thumb-cache-'))
+    dirs.push(dir)
+    const secret = join(dir, 'secret.png')
+    const other = join(dir, 'public.png')
+    const link = join(dir, 'link.png')
+    writeFileSync(secret, 'SECRET')
+    writeFileSync(other, 'PUBLIC')
+    const t = new Date(1_700_000_000_000)
+    utimesSync(secret, t, t)
+    utimesSync(other, t, t)
+    symlinkSync(secret, link)
+    const produce = (path: string) => async () => Bun.file(path).text()
+    expect(await cache.get(link, 'v', produce(link))).toBe('SECRET')
+    unlinkSync(link)
+    symlinkSync(other, link)
+    expect(await cache.get(link, 'v', produce(link))).toBe('PUBLIC')
+  })
+
+  it('does not serve stale pixels after a file is replaced by rename with the same mtime and size', async () => {
+    const cache = new ThumbnailCache()
+    const dir = mkdtempSync(join(tmpdir(), 'thumb-cache-'))
+    dirs.push(dir)
+    const file = join(dir, 'img.png')
+    const replacement = join(dir, 'tmp.png')
+    writeFileSync(file, 'AAAAAA')
+    writeFileSync(replacement, 'BBBBBB')
+    const t = new Date(1_700_000_000_000)
+    utimesSync(file, t, t)
+    utimesSync(replacement, t, t)
+    const produce = async () => Bun.file(file).text()
+    expect(await cache.get(file, 'v', produce)).toBe('AAAAAA')
+    renameSync(replacement, file)
+    expect(await cache.get(file, 'v', produce)).toBe('BBBBBB')
+  })
+
+  it('keeps the byte count right when a key is stored twice', async () => {
+    const cache = new ThumbnailCache()
+    const path = file()
+    // Two concurrent generations of one key can't both be in flight, but a second store of the
+    // same key (after the first entry was evicted and regenerated, or via a race) must not double count
+    await cache.get(path, 'p', async () => '1234')
+    ;(cache as unknown as { store(key: string, value: string): void }).store(
+      [...(cache as unknown as { entries: Map<string, string> }).entries.keys()][0]!, '12',
+    )
+    expect(cache.size).toBe(1)
+    expect(cache.totalBytes).toBe(2)
   })
 })

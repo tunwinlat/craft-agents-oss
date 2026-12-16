@@ -263,4 +263,88 @@ describe('assertPathReadable', () => {
     expect(store.isUnlocked('conn-a', 'ws-1')).toBe(true)
     expect(store.isUnlocked('conn-a', 'ws-2')).toBe(false)
   })
+
+  it('does not slide another connection\'s unlock, and never unlocks a connection that has none', async () => {
+    const { priv, source, store, advance } = setup()
+    store.unlock('conn-a', 'ws-1')
+    store.unlock('conn-b', 'ws-1')
+    advance(PRIVATE_UNLOCK_TTL_MS - 1000)
+    await assertPathReadable(A, join(priv, 'a.png'), source, store)
+    advance(PRIVATE_UNLOCK_TTL_MS - 1000)
+    expect(store.isUnlocked('conn-a', 'ws-1')).toBe(true)
+    expect(store.isUnlocked('conn-b', 'ws-1')).toBe(false)
+    await expect(assertPathReadable({ clientId: 'conn-c' }, join(priv, 'a.png'), source, store)).rejects.toMatchObject({ code: 'PRIVATE_LOCKED' })
+    expect(store.isUnlocked('conn-c', 'ws-1')).toBe(false)
+  })
+
+  it('a sibling folder sharing the private folder\'s name as a prefix (abc vs abc2) does not slide', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'private-prefix-'))
+    dirs.push(root)
+    const abc = join(root, 'sessions', 'abc')
+    const abc2 = join(root, 'sessions', 'abc2')
+    mkdirSync(abc, { recursive: true })
+    mkdirSync(abc2, { recursive: true })
+    writeFileSync(join(abc2, 'x.png'), 'x')
+    const sessions = [
+      { isPrivate: true, workspaceId: 'ws-1', sessionFolderPath: abc },
+      { isPrivate: false, workspaceId: 'ws-1', sessionFolderPath: abc2 },
+    ]
+    const source = { async waitForSessionsLoaded() {}, getSessions: () => sessions }
+    const { store, advance } = clockedStore()
+    store.unlock('conn-a', 'ws-1')
+    advance(PRIVATE_UNLOCK_TTL_MS - 1000)
+    await assertPathReadable(A, join(abc2, 'x.png'), source, store)
+    advance(2000)
+    expect(store.isUnlocked('conn-a', 'ws-1')).toBe(false)
+  })
+
+  it('a `..` path that leaves the private folder does not slide; one that stays inside does', async () => {
+    const { priv, other, source, store, advance } = setup()
+    store.unlock('conn-a', 'ws-1')
+    advance(PRIVATE_UNLOCK_TTL_MS - 1000)
+    await assertPathReadable(A, join(priv, '..', 'pub', 'b.png'), source, store)
+    advance(2000)
+    expect(store.isUnlocked('conn-a', 'ws-1')).toBe(false)
+
+    store.unlock('conn-a', 'ws-1')
+    advance(PRIVATE_UNLOCK_TTL_MS - 1000)
+    await assertPathReadable(A, join(priv, 'sub', '..', 'a.png'), source, store)
+    advance(PRIVATE_UNLOCK_TTL_MS - 1000)
+    expect(store.isUnlocked('conn-a', 'ws-1')).toBe(true)
+    expect(other).toContain('pub')
+  })
+
+  it('a path reached through a symlink into an unlocked private folder slides; the same path is refused when locked', async () => {
+    const { priv, source, store, advance } = setup()
+    const link = join(dirs[dirs.length - 1]!, 'link.png')
+    symlinkSync(join(priv, 'a.png'), link)
+    await expect(assertPathReadable(A, link, source, store)).rejects.toMatchObject({ code: 'PRIVATE_LOCKED' })
+    store.unlock('conn-a', 'ws-1')
+    advance(PRIVATE_UNLOCK_TTL_MS - 1000)
+    await assertPathReadable(A, link, source, store)
+    advance(PRIVATE_UNLOCK_TTL_MS - 1000)
+    expect(store.isUnlocked('conn-a', 'ws-1')).toBe(true)
+  })
+
+  it('does not slide when the session map failed to load (and refuses the whole sessions folder)', async () => {
+    const { priv, store, advance } = setup()
+    const failing = { async waitForSessionsLoaded() { throw new Error('load failed') }, getSessions: () => [] }
+    store.unlock('conn-a', 'ws-1')
+    advance(PRIVATE_UNLOCK_TTL_MS - 1000)
+    // No workspaces are configured in this test, so nothing is refused here; what matters is no slide
+    await assertPathReadable(A, join(priv, 'a.png'), failing, store).catch(() => {})
+    advance(2000)
+    expect(store.isUnlocked('conn-a', 'ws-1')).toBe(false)
+  })
+
+  it('hasLiveUnlock: false without an unlock or after expiry, true while any workspace is unlocked', () => {
+    const { store, advance } = clockedStore()
+    expect(store.hasLiveUnlock('conn-a')).toBe(false)
+    store.unlock('conn-a', 'ws-1')
+    expect(store.hasLiveUnlock('conn-a')).toBe(true)
+    expect(store.hasLiveUnlock('conn-b')).toBe(false)
+    advance(PRIVATE_UNLOCK_TTL_MS)
+    expect(store.hasLiveUnlock('conn-a')).toBe(false)
+    expect(store.size()).toBe(0)
+  })
 })
