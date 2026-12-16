@@ -109,10 +109,32 @@ describe('mid-stream queue runtime invariants', () => {
 
   it('allows empty presentation metadata but queues semantic and future options', () => {
     expect(canSteerTextPayload([], [], { skillSlugs: [], badges: [], hidden: false, optimisticMessageId: 'id' })).toBe(true)
+    expect(canSteerTextPayload(undefined, undefined, { publicSessionOnly: true })).toBe(true)
     expect(canSteerTextPayload(undefined, undefined, { skillSlugs: ['skill'] })).toBe(false)
     expect(canSteerTextPayload(undefined, undefined, { hidden: true })).toBe(false)
     expect(canSteerTextPayload(undefined, undefined, { futureOption: false } as any)).toBe(false)
     expect(canSteerTextPayload(undefined, [{ id: 'stored' }] as any)).toBe(false)
+  })
+
+  it('steers public-only text in a public session and refuses it after the session moves into Private', async () => {
+    spyOn(backendFactory, 'resolveSessionConnection').mockReturnValue({ providerType: 'pi', midStreamBehavior: 'steer' } as any)
+    const managed = buildSession('public-steer')
+    managed.isProcessing = true
+    const redirect = mock(() => true)
+    managed.agent = { redirect } as any
+    ;(sm as any).decisionFeatureActive = () => false
+    const authorize = () => {
+      if (managed.isPrivate) throw new Error('Session not available.')
+    }
+    const options = { publicSessionOnly: true, optimisticMessageId: 'synthetic-id' }
+
+    expect(await sm.admitMessage(managed.id, 'public steer', undefined, undefined, options, authorize))
+      .toMatchObject({ outcome: 'steered' })
+    managed.isPrivate = true
+    await expect(sm.admitMessage(managed.id, 'denied steer', undefined, undefined, options, authorize))
+      .rejects.toThrow('Session not available.')
+    expect(redirect).toHaveBeenCalledTimes(1)
+    expect(managed.messages.map(message => message.content)).toEqual(['public steer'])
   })
 
   it('queues attachments and semantic options intact without calling a text-only redirect', async () => {

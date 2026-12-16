@@ -112,7 +112,7 @@ function frameStyle(placement: Placement): CSSProperties {
 /** Screenshots ready for `sendMessage`: stored in the session, as App.tsx sends them. */
 async function attachScreenshots(sessionId: string, screenshots: CraftyScreenshot[]): Promise<{ attachments?: FileAttachment[]; stored?: StoredAttachment[] }> {
   if (screenshots.length === 0) return {}
-  const stored = await Promise.all(screenshots.map(shot => window.electronAPI.storeAttachment(sessionId, shot.attachment)))
+  const stored = await Promise.all(screenshots.map(shot => window.electronAPI.storeAttachment(sessionId, shot.attachment, { publicSessionOnly: true })))
   // The stored path for the agent, the normalized image for the model
   const attachments = screenshots.map((shot, i) => ({
     ...shot.attachment,

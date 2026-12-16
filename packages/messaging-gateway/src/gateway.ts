@@ -17,7 +17,7 @@ import { getMessagingSession } from './session-visibility'
 import { BindingStore } from './binding-store'
 import { Router } from './router'
 import { Commands, type AccessControlDeps, type PairingCodeConsumer } from './commands'
-import { Renderer, type SessionEvent } from './renderer'
+import { Renderer, type RenderAdapter, type SessionEvent } from './renderer'
 import { PendingSendersStore } from './pending-senders'
 import { PlanTokenRegistry } from './plan-tokens'
 import type {
@@ -25,6 +25,7 @@ import type {
   PlatformType,
   IncomingMessage,
   ButtonPress,
+  ChannelBinding,
   MessagingConfig,
   MessagingLogger,
   PlatformOwner,
@@ -124,6 +125,8 @@ interface PendingCompactAccept {
   planPath: string
   createdAt: number
 }
+
+class BindingDeliveryRevoked extends Error {}
 
 const COMPACT_ACCEPT_TTL_MS = 10 * 60 * 1000
 
@@ -240,6 +243,7 @@ export class MessagingGateway {
       // binding and picking the first Telegram binding attributes the
       // message to the wrong chat whenever the session has more than one.
       recordPlanMessage: (binding, token, messageId) => {
+        if (!this.canDeliverToBinding(binding)) return
         this.planMessages.set(token, {
           bindingId: binding.id,
           platform: binding.platform,
@@ -248,6 +252,7 @@ export class MessagingGateway {
         })
       },
       recordPermissionMessage: (binding, requestId, messageId) => {
+        if (!this.canDeliverToBinding(binding)) return
         this.permissionMessages.set(requestId, {
           bindingId: binding.id,
           sessionId: binding.sessionId,
@@ -416,7 +421,8 @@ export class MessagingGateway {
         })
         continue
       }
-      this.renderer.handle(event, binding, adapter).catch((err) => {
+      void this.renderer.handle(event, binding, this.guardRenderAdapter(binding, adapter)).catch((err) => {
+        if (err instanceof BindingDeliveryRevoked) return
         this.log.error('renderer failed to emit event to chat', {
           event: 'renderer_failed',
           sessionId: event.sessionId,
@@ -426,6 +432,28 @@ export class MessagingGateway {
           error: err,
         })
       })
+    }
+  }
+
+  private canDeliverToBinding(binding: ChannelBinding): boolean {
+    const current = this.bindingStore.findByChannel(binding.platform, binding.channelId, binding.threadId)
+    return current?.id === binding.id
+      && !!getMessagingSession(this.sessionManager, this.workspaceId, binding.sessionId)
+  }
+
+  /** Each call may run after earlier writes awaited the platform. Check the live binding again. */
+  private guardRenderAdapter(binding: ChannelBinding, adapter: PlatformAdapter): RenderAdapter {
+    const guard = async <T>(send: () => Promise<T>): Promise<T> => {
+      if (!this.canDeliverToBinding(binding)) throw new BindingDeliveryRevoked()
+      return send()
+    }
+    return {
+      capabilities: adapter.capabilities,
+      sendText: (...args) => guard(() => adapter.sendText(...args)),
+      sendButtons: (...args) => guard(() => adapter.sendButtons(...args)),
+      sendFile: (...args) => guard(() => adapter.sendFile(...args)),
+      sendTyping: (...args) => guard(() => adapter.sendTyping(...args)),
+      editMessage: (...args) => guard(() => adapter.editMessage(...args)),
     }
   }
 
