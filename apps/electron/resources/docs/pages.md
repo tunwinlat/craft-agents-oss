@@ -169,7 +169,7 @@ What you must know about grants:
 
 ### Running a host script (script grants)
 
-A `script` grant lets a **local** page run a workspace-relative script on the host machine — the highest-privilege action a page can take. It reuses the same runner as scheduled refreshes: **argv spawn (never a shell)**, path confined to the workspace (symlink-aware), a `MUSKEG_*`-only environment (no `PATH`, no credentials), and a 60s default timeout (15min max).
+A `script` grant lets a **local** page run a workspace-relative script on the host machine — the highest-privilege action a page can take. It reuses the same runner as scheduled refreshes: **argv spawn (never a shell)**, path confined to the workspace (symlink-aware), a minimal environment of `MUSKEG_*` variables (no `PATH`, no API keys or OAuth tokens), and a 60s default timeout (15min max).
 
 ```js
 // Descriptor requested via grant-request:
@@ -203,7 +203,7 @@ refresh: { cron: "*/15 * * * *", script: "scripts/refresh-build-health.ts" }
 
 The cron expression is validated on write: it must parse, must actually fire, and must not run more often than **every 5 minutes** (`*/5 * * * *` is the fastest accepted schedule) — an invalid spec makes `create_page`/`update_page` fail with the reason.
 
-The script must live **inside the workspace** and runs under **Bun** with a minimal environment: `MUSKEG_WORKSPACE_PATH`, `MUSKEG_PAGE_SLUG`, `MUSKEG_PAGE_DIR`, `MUSKEG_PAGE_DATA_DIR` (plus other `MUSKEG_*` vars). Flow: update the store → export the snapshot → exit 0. The executor stamps `page.json` afterwards, which pushes the new snapshot to open renders.
+The script must live **inside the workspace** and runs under **Bun** with a minimal environment: `MUSKEG_WORKSPACE_PATH`, `MUSKEG_PAGE_SLUG`, `MUSKEG_PAGE_DIR`, `MUSKEG_PAGE_DATA_DIR`. A manual run has no event variables. The only extras are your webhook secrets (`MUSKEG_WH_*`, also passed as `CRAFT_WH_*`) and any `CRAFT_*` variables you export in your shell profile (a `MUSKEG_FOO` you export arrives as `CRAFT_FOO` only). Flow: update the store → export the snapshot → exit 0. The executor stamps `page.json` afterwards, which pushes the new snapshot to open renders.
 
 ```ts
 // scripts/refresh-build-health.ts  (Bun)
