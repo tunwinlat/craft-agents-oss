@@ -1,0 +1,141 @@
+import { describe, expect, it } from 'bun:test'
+import { CLIENT_BROWSER_INVOKE, CLIENT_OPEN_EXTERNAL, LOCAL_CLIENT_CAPABILITIES } from '@craft-agent/server-core/transport'
+import type { WsRpcClient, WsRpcClientOptions } from '../../../transport/client'
+import { AUTHORIZE_REMOTE_BROWSER } from '../../../shared/remote-browser'
+import { createTransport, type CreateTransportDeps } from '../create-transport'
+import type { CapabilityDeps } from '../capabilities'
+import { RENDERER_RPC } from '../../../shared/renderer-transport'
+import { FakeClient, FakeWebContents, eventFrom, isTestAppUrl, silentLog, FakeIpcMain } from './fakes'
+import { RendererTransportManager } from '../manager'
+
+class FakeWs extends FakeClient {
+  connected = 0
+  destroyed = 0
+  constructor(readonly url: string, readonly options: WsRpcClientOptions) { super() }
+  connect() { this.connected++ }
+  destroy() { this.destroyed++ }
+}
+
+function build(overrides: Partial<CreateTransportDeps> & { env?: Record<string, string | undefined> } = {}) {
+  const made: FakeWs[] = []
+  const deps: CreateTransportDeps = {
+    env: {},
+    getLocalServer: () => ({ port: 4321, token: 'local-secret-token' }),
+    getWorkspaceId: () => 'ws-1',
+    getRemoteServer: () => null,
+    capabilities: {} as CapabilityDeps,
+    createWsClient: (url, options) => { const c = new FakeWs(url, options); made.push(c); return c as unknown as WsRpcClient },
+    ...overrides,
+  }
+  return { deps, made }
+}
+
+describe('createTransport: thin client', () => {
+  it('connects one client to CRAFT_SERVER_URL with the token, and registers capabilities', () => {
+    const { deps, made } = build({ env: { CRAFT_SERVER_URL: 'wss://server.example.com', CRAFT_SERVER_TOKEN: 'remote-token', CRAFT_WORKSPACE_ID: 'ws-env' } })
+    const handle = createTransport(5, deps)
+    expect(made.length).toBe(1)
+    expect(made[0].url).toBe('wss://server.example.com')
+    expect(made[0].options).toMatchObject({ token: 'remote-token', workspaceId: 'ws-env', webContentsId: 5, mode: 'remote', autoReconnect: true })
+    expect(made[0].options.clientCapabilities).toEqual([...LOCAL_CLIENT_CAPABILITIES])
+    // A self-signed / private-CA server the user configured keeps working (as with the renderer's old socket)
+    expect(made[0].options.tlsRejectUnauthorized).toBe(false)
+    expect(made[0].connected).toBe(1)
+    expect(made[0].capabilities.has(CLIENT_OPEN_EXTERNAL)).toBe(true)
+    expect(made[0].capabilities.has(CLIENT_BROWSER_INVOKE)).toBe(true)
+    expect(handle.isClientOnly).toBe(true)
+    handle.destroy()
+    expect(made[0].destroyed).toBe(1)
+  })
+
+  it('takes the workspace from the window when CRAFT_WORKSPACE_ID is unset, and allows it to be unset', () => {
+    const first = build({ env: { CRAFT_SERVER_URL: 'wss://server.example.com' } })
+    createTransport(5, first.deps)
+    expect(first.made[0].options.workspaceId).toBe('ws-1')
+    const second = build({ env: { CRAFT_SERVER_URL: 'wss://server.example.com' }, getWorkspaceId: () => '' })
+    createTransport(5, second.deps)
+    expect(second.made[0].options.workspaceId).toBeUndefined()
+  })
+
+  it('refuses unencrypted ws:// to a non-local host and creates no client', () => {
+    for (const url of ['ws://server.example.com', 'ws://10.0.0.5:9100', 'ws://192.168.1.10']) {
+      const { deps, made } = build({ env: { CRAFT_SERVER_URL: url, CRAFT_SERVER_TOKEN: 't' } })
+      expect(() => createTransport(5, deps)).toThrow('Refusing to connect to remote server over unencrypted ws://')
+      expect(made.length).toBe(0)
+    }
+  })
+
+  it('allows ws:// to this machine', () => {
+    for (const url of ['ws://localhost:9100', 'ws://127.0.0.1:9100', 'ws://[::1]:9100']) {
+      const { deps, made } = build({ env: { CRAFT_SERVER_URL: url } })
+      createTransport(5, deps)
+      expect(made.length).toBe(1)
+    }
+  })
+})
+
+describe('createTransport: local server', () => {
+  it('connects to the embedded server with its token, advertising the remote-browser authorizer instead of the browser capability', () => {
+    const { deps, made } = build()
+    const handle = createTransport(5, deps)
+    expect(made.length).toBe(1)
+    expect(made[0].url).toBe('ws://127.0.0.1:4321')
+    expect(made[0].options).toMatchObject({ token: 'local-secret-token', workspaceId: 'ws-1', webContentsId: 5, mode: 'local' })
+    expect(made[0].options.clientCapabilities).toContain(AUTHORIZE_REMOTE_BROWSER)
+    expect(made[0].options.clientCapabilities).not.toContain(CLIENT_BROWSER_INVOKE)
+    expect(made[0].connected).toBe(1)
+    expect(handle.isClientOnly).toBe(false)
+  })
+
+  it('fails clearly when the local server is not up', () => {
+    const { deps } = build({ getLocalServer: () => null })
+    expect(() => createTransport(5, deps)).toThrow('The local server is not running')
+  })
+
+  it('also connects a remote workspace\'s server, and destroy() closes both', () => {
+    const { deps, made } = build({
+      getRemoteServer: () => ({ url: 'wss://remote.example.com', token: 'rt', remoteWorkspaceId: 'rw' }),
+    })
+    const handle = createTransport(5, deps)
+    expect(made.map(c => c.url).sort()).toEqual(['ws://127.0.0.1:4321', 'wss://remote.example.com'])
+    const remote = made.find(c => c.url.startsWith('wss'))!
+    expect(remote.options).toMatchObject({ token: 'rt', workspaceId: 'rw', mode: 'remote', tlsRejectUnauthorized: false })
+    expect(remote.capabilities.has(CLIENT_BROWSER_INVOKE)).toBe(true)
+    handle.destroy()
+    expect(made.every(c => c.destroyed === 1)).toBe(true)
+  })
+
+  it('routes capabilities to the client the server connected to (registered on the routed client)', () => {
+    const { deps, made } = build()
+    createTransport(5, deps)
+    expect(made[0].capabilities.has(CLIENT_OPEN_EXTERNAL)).toBe(true)
+  })
+})
+
+describe('tokens stay in main', () => {
+  it('never appear in what the preload receives at init', () => {
+    const ipcMain = new FakeIpcMain()
+    const { deps } = build({
+      env: {},
+      getLocalServer: () => ({ port: 4321, token: 'local-secret-token' }),
+      getRemoteServer: () => ({ url: 'wss://remote.example.com', token: 'remote-secret-token', remoteWorkspaceId: 'rw' }),
+    })
+    const manager = new RendererTransportManager({
+      ipcMain,
+      isOwnedWebContents: () => true,
+      isAppUrl: isTestAppUrl,
+      createTransport: (wc) => createTransport(wc.id, deps),
+      openExternal: async () => {},
+      vcredist: () => ({ missing: false }),
+      log: silentLog(),
+    })
+    manager.register()
+    const wc = new FakeWebContents(3)
+    const reply = ipcMain.sendSync(RENDERER_RPC.INIT, eventFrom(wc))
+    expect((reply as { ok: boolean }).ok).toBe(true)
+    const json = JSON.stringify(reply)
+    expect(json).not.toContain('local-secret-token')
+    expect(json).not.toContain('remote-secret-token')
+    void manager.dispose()
+  })
+})

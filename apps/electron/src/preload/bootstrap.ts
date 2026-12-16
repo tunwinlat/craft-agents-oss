@@ -1,224 +1,43 @@
 /**
- * WS-mode preload — replaces the full IPC preload (index.ts).
+ * Renderer preload: exposes `window.electronAPI` to a sandboxed, context-isolated renderer.
  *
- * Normal mode (local server):
- *   Creates a RoutedClient that routes LOCAL_ONLY channels to the local
- *   Electron server and REMOTE_ELIGIBLE channels to whichever server owns
- *   the active workspace (local or remote). Workspace switches swap the
- *   workspace client transparently.
+ * The sandbox means this script has no Node: only `electron`'s renderer modules
+ * (`contextBridge`, `ipcRenderer`, `webUtils`) are available. So it does not hold any
+ * connection itself. The WebSocket clients (thin client or local server plus the
+ * optional remote workspace), the capability handlers (shell, dialogs, browser panes)
+ * and the loopback OAuth listener live in the main process, one transport host per
+ * webContents (`main/renderer-transport/`). This file builds an IPC-backed client
+ * that talks to that host and feeds it to the same `buildClientApi` as before, so
+ * `window.electronAPI` keeps its method names, event subscriptions and return shapes.
  *
- * Thin-client mode (CRAFT_SERVER_URL):
- *   Creates a single WsRpcClient connected to the remote server.
- *   All channels go to the remote server.
- *
- * On localhost the WS handshake completes in <1ms. The React app takes >100ms
- * to initialise, so by the time any component calls an API method, the
- * connection is established.
+ * Never import Node built-ins, `ws`, or modules that pull them in. The preload bundle is
+ * checked for this (`src/preload/__tests__/bootstrap-bundle.test.ts`) and built with
+ * esbuild's browser platform so the build fails if it happens.
  */
 
-// Must stay the first import: folds MUSKEG_* env vars into CRAFT_* (e.g. MUSKEG_SERVER_URL).
-import '@craft-agent/shared/config/apply-env-aliases'
 import '@sentry/electron/preload'
-import { contextBridge, ipcRenderer, shell, webUtils } from 'electron'
-import { WsRpcClient, type TransportConnectionState } from '../transport/client'
-import { RoutedClient } from '../transport/routed-client'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
+import type { TransportConnectionState } from '@craft-agent/server-core/transport'
 import { buildClientApi } from '../transport/build-api'
 import { CHANNEL_MAP } from '../transport/channel-map'
-import { createSignInRunner } from '../transport/source-oauth'
-import { runLoopbackChatGptOAuth, runLoopbackSourceOAuth, type LoopbackSignInDeps } from '../transport/loopback-sign-in'
-import { createCallbackServer } from '@craft-agent/shared/auth/callback-server'
-import {
-  CLIENT_OPEN_EXTERNAL,
-  CLIENT_OPEN_PATH,
-  CLIENT_SHOW_IN_FOLDER,
-  CLIENT_CONFIRM_DIALOG,
-  CLIENT_OPEN_FILE_DIALOG,
-  CLIENT_BROWSER_INVOKE,
-  LOCAL_CLIENT_CAPABILITIES,
-} from '@craft-agent/server-core/transport'
-import type { ConfirmDialogSpec, FileDialogSpec, BrowserCapabilityRequest } from '@craft-agent/server-core/transport'
-import type { RpcClient } from '@craft-agent/server-core/transport'
-import type { RemoteServerConfig } from '@craft-agent/core/types'
+import type { SourceOAuthArgs, SourceOAuthResult } from '../transport/source-oauth'
 import type { ElectronAPI } from '../shared/types'
 import type { CraftyApi, CraftyTargetState } from '../shared/crafty'
-import { parseRemoteBrowserOwner, RPC_CHANNELS } from '@craft-agent/shared/protocol'
-import {
-  AUTHORIZE_REMOTE_BROWSER, CONFIRM_REMOTE_BROWSER_AUTHORIZATION, remoteBrowserScope,
-} from '../shared/remote-browser'
+import { RENDERER_RPC, type RendererTransportInit, type RendererTransportInitFailure } from '../shared/renderer-transport'
+import { IpcTransportClient } from './ipc-transport-client'
 
 // ---------------------------------------------------------------------------
-// Client interface — common surface for both RoutedClient and WsRpcClient
+// Connection setup: ask main for this window's transport host
 // ---------------------------------------------------------------------------
 
-interface TransportClient extends RpcClient {
-  isChannelAvailable(channel: string): boolean
-  getConnectionState(): TransportConnectionState
-  onConnectionStateChanged(callback: (state: TransportConnectionState) => void): () => void
-  reconnectNow(): void
+// Synchronous on purpose: the API must be exposed before the page's scripts run.
+const init: RendererTransportInit | RendererTransportInitFailure = ipcRenderer.sendSync(RENDERER_RPC.INIT)
+if (!init || init.ok !== true) {
+  // For example a thin client pointed at a non-local ws:// URL, which main refuses.
+  throw new Error(init?.error ?? 'Could not initialise the renderer transport')
 }
 
-// ---------------------------------------------------------------------------
-// Connection setup
-// ---------------------------------------------------------------------------
-
-const webContentsId: number = ipcRenderer.sendSync('__get-web-contents-id')
-const isClientOnly = !!process.env.CRAFT_SERVER_URL
-
-let client: TransportClient
-
-function registerRemoteBrowserInvoke(wsClient: WsRpcClient, url: string, workspaceId?: string): void {
-  wsClient.handleCapability(CLIENT_BROWSER_INVOKE, (req: BrowserCapabilityRequest) => {
-    if (!req?.workspaceId || (workspaceId && workspaceId !== req.workspaceId)) return
-    return ipcRenderer.invoke('__browser:invoke', req, remoteBrowserScope(url, req.workspaceId))
-  })
-}
-
-if (isClientOnly) {
-  // ── Thin-client mode ───────────────────────────────────────────────────
-  // Single WsRpcClient connected directly to the remote server.
-  // No local server, no routing — all channels go to remote.
-
-  const wsUrl = process.env.CRAFT_SERVER_URL!
-  const wsToken = process.env.CRAFT_SERVER_TOKEN ?? ''
-
-  // Block unencrypted ws:// to non-localhost servers — tokens would be sent in cleartext
-  const parsed = new URL(wsUrl)
-  const isLocalhost = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '::1'
-  if (parsed.protocol === 'ws:' && !isLocalhost) {
-    throw new Error(
-      `Refusing to connect to remote server over unencrypted ws://. ` +
-      `Use wss:// (TLS) for non-localhost connections. ` +
-      `Set CRAFT_RPC_TLS_CERT/KEY on the server to enable TLS.`
-    )
-  }
-
-  // Workspace ID is optional — if missing, renderer shows a workspace picker
-  const workspaceId = process.env.CRAFT_WORKSPACE_ID || ipcRenderer.sendSync('__get-workspace-id') || undefined
-
-  const wsClient = new WsRpcClient(wsUrl, {
-    token: wsToken,
-    workspaceId,
-    webContentsId,
-    autoReconnect: true,
-    mode: 'remote',
-    clientCapabilities: [...LOCAL_CLIENT_CAPABILITIES],
-  })
-  registerRemoteBrowserInvoke(wsClient, wsUrl)
-  wsClient.connect()
-  client = wsClient
-
-} else {
-  // ── Normal mode ────────────────────────────────────────────────────────
-  // RoutedClient routes LOCAL_ONLY to local server, REMOTE_ELIGIBLE to
-  // whichever server owns the workspace (local or remote).
-
-  const wsPort: number = ipcRenderer.sendSync('__get-ws-port')
-  const wsToken: string = ipcRenderer.sendSync('__get-ws-token')
-  const workspaceId: string = ipcRenderer.sendSync('__get-workspace-id')
-
-  const localClient = new WsRpcClient(`ws://127.0.0.1:${wsPort}`, {
-    token: wsToken,
-    workspaceId,
-    webContentsId,
-    autoReconnect: true,
-    mode: 'local',
-    clientCapabilities: [
-      ...LOCAL_CLIENT_CAPABILITIES.filter(capability => capability !== CLIENT_BROWSER_INVOKE),
-      AUTHORIZE_REMOTE_BROWSER,
-    ],
-  })
-
-  // Check if the current workspace is remote (synchronous IPC during preload eval)
-  const remoteConfig: RemoteServerConfig | null = ipcRenderer.sendSync('__get-workspace-remote-config')
-
-  let initialWorkspaceClient: WsRpcClient
-  if (remoteConfig && typeof remoteConfig.url === 'string') {
-    // Workspace is remote — create a direct connection to the remote server
-    initialWorkspaceClient = new WsRpcClient(remoteConfig.url, {
-      token: remoteConfig.token,
-      workspaceId: remoteConfig.remoteWorkspaceId,
-      webContentsId,
-      autoReconnect: true,
-      mode: 'remote',
-      clientCapabilities: [...LOCAL_CLIENT_CAPABILITIES],
-      tlsRejectUnauthorized: false,
-    })
-    registerRemoteBrowserInvoke(initialWorkspaceClient, remoteConfig.url, remoteConfig.remoteWorkspaceId)
-    initialWorkspaceClient.connect()
-  } else {
-    // Workspace is local — workspace client IS the local client
-    initialWorkspaceClient = localClient
-  }
-
-  const routedClient = new RoutedClient(localClient, initialWorkspaceClient)
-
-  // Set workspace ID mapping if initial workspace is remote
-  if (remoteConfig) {
-    routedClient.setWorkspaceMapping(workspaceId, remoteConfig.remoteWorkspaceId)
-  }
-
-  // Factory for creating remote workspace clients on switch
-  routedClient.setClientFactory((remoteServer: RemoteServerConfig) => {
-    const remoteClient = new WsRpcClient(remoteServer.url, {
-      token: remoteServer.token,
-      workspaceId: remoteServer.remoteWorkspaceId,
-      webContentsId,
-      autoReconnect: true,
-      mode: 'remote',
-      clientCapabilities: [...LOCAL_CLIENT_CAPABILITIES],
-      tlsRejectUnauthorized: false,
-    })
-    registerRemoteBrowserInvoke(remoteClient, remoteServer.url, remoteServer.remoteWorkspaceId)
-    return remoteClient
-  })
-
-  localClient.handleCapability(AUTHORIZE_REMOTE_BROWSER, async (nonce: string, ownerIds: string[]) => {
-    const remote = routedClient.getRemoteWorkspaceConnection()
-    if (!remote || remote.client.getConnectionState().status !== 'connected') return
-    const scope = remoteBrowserScope(remote.client.getConnectionState().url, remote.workspaceId)
-    const matching = new Map<string, string>()
-    for (const id of ownerIds) {
-      const owner = parseRemoteBrowserOwner(id)
-      if (owner?.scope === scope) matching.set(owner.sessionId, id)
-    }
-    if (matching.size === 0 || !remote.client.isChannelAvailable(RPC_CHANNELS.sessions.BROWSER_PANE_ACCESS)) return
-
-    const ids = [...matching.keys()]
-    const allowed = await Promise.all(Array.from({ length: Math.ceil(ids.length / 256) }, (_, batch) =>
-      remote.client.invoke(RPC_CHANNELS.sessions.BROWSER_PANE_ACCESS, ids.slice(batch * 256, (batch + 1) * 256)),
-    ))
-    if (routedClient.getRemoteWorkspaceConnection()?.client !== remote.client ||
-        remote.client.getConnectionState().status !== 'connected') return
-    const authorized = allowed.flat().flatMap(id => matching.has(id) ? [matching.get(id)!] : [])
-    await ipcRenderer.invoke(CONFIRM_REMOTE_BROWSER_AUTHORIZATION, nonce, authorized)
-  })
-
-  localClient.connect()
-  client = routedClient
-}
-
-// ---------------------------------------------------------------------------
-// Register client-side capability handlers (server can invoke these)
-// ---------------------------------------------------------------------------
-
-client.handleCapability(CLIENT_OPEN_EXTERNAL, (url: string) => shell.openExternal(url))
-
-client.handleCapability(CLIENT_OPEN_PATH, async (path: string) => {
-  const error = await shell.openPath(path)
-  return { error: error || undefined }
-})
-
-client.handleCapability(CLIENT_SHOW_IN_FOLDER, (path: string) => {
-  shell.showItemInFolder(path)
-})
-
-client.handleCapability(CLIENT_CONFIRM_DIALOG, async (spec: ConfirmDialogSpec) => {
-  return await ipcRenderer.invoke('__dialog:showMessageBox', spec)
-})
-
-client.handleCapability(CLIENT_OPEN_FILE_DIALOG, async (spec: FileDialogSpec) => {
-  return await ipcRenderer.invoke('__dialog:showOpenDialog', spec)
-})
+const client = new IpcTransportClient(ipcRenderer, init)
 
 // ---------------------------------------------------------------------------
 // Build ElectronAPI proxy
@@ -227,65 +46,6 @@ client.handleCapability(CLIENT_OPEN_FILE_DIALOG, async (spec: FileDialogSpec) =>
 const api = buildClientApi(client, CHANNEL_MAP, (ch) => client.isChannelAvailable(ch))
 
 ;(api as any).getRuntimeEnvironment = (): 'electron' | 'web' => 'electron'
-
-// ---------------------------------------------------------------------------
-// Transport connection state logging (for remote connections)
-// ---------------------------------------------------------------------------
-
-function formatTransportReason(state: TransportConnectionState): string {
-  const err = state.lastError
-  if (err) {
-    const codePart = err.code ? ` [${err.code}]` : ''
-    return `${err.kind}${codePart}: ${err.message}`
-  }
-
-  if (state.lastClose?.code != null) {
-    const reason = state.lastClose.reason ? ` (${state.lastClose.reason})` : ''
-    return `close ${state.lastClose.code}${reason}`
-  }
-
-  return 'no additional details'
-}
-
-// Log remote connection state changes to main process (visible in terminal + main.log).
-// Activates whenever the workspace connection is remote (thin client or remote workspace).
-client.onConnectionStateChanged((state) => {
-  if (state.mode !== 'remote') return
-
-  const emitToMain = (level: 'info' | 'warn' | 'error', message: string) => {
-    ipcRenderer.send('__transport:status', {
-      level,
-      message,
-      status: state.status,
-      attempt: state.attempt,
-      nextRetryInMs: state.nextRetryInMs,
-      error: state.lastError,
-      close: state.lastClose,
-      url: state.url,
-    })
-  }
-
-  if (state.status === 'connected') {
-    const message = `[transport] connected to ${state.url}`
-    console.info(message)
-    emitToMain('info', message)
-    return
-  }
-
-  if (state.status === 'reconnecting') {
-    const retry = state.nextRetryInMs != null ? ` retry in ${state.nextRetryInMs}ms` : ''
-    const message = `[transport] reconnecting (attempt ${state.attempt})${retry} — ${formatTransportReason(state)}`
-    console.warn(message)
-    emitToMain('warn', message)
-    return
-  }
-
-  if (state.status === 'failed' || state.status === 'disconnected') {
-    const message = `[transport] ${state.status} — ${formatTransportReason(state)}`
-    console.error(message)
-    emitToMain('error', message)
-  }
-})
 
 // ---------------------------------------------------------------------------
 // Transport state API (exposed to renderer)
@@ -299,30 +59,25 @@ client.onConnectionStateChanged((state) => {
   client.reconnectNow()
 }
 
-// ── performOAuth ─────────────────────────────────────────────────────────
-// Loopback sign-in flows live in ../transport/loopback-sign-in.ts (tested there).
-const loopbackDeps: LoopbackSignInDeps = {
-  invoke: (channel, ...args) => client.invoke(channel, ...args),
-  openExternal: (url) => shell.openExternal(url),
-  createCallbackServer,
+// ── Sign-in flows ────────────────────────────────────────────────────────
+// The loopback callback listener, the browser launch and the orchestration run in main
+// (`main/renderer-transport/oauth.ts`); each flow has its own IPC handler.
+;(api as any).performOAuth = async (args: SourceOAuthArgs): Promise<SourceOAuthResult> => {
+  try {
+    return await client.request<SourceOAuthResult>(RENDERER_RPC.OAUTH_SOURCE, args)
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : 'OAuth flow failed' }
+  }
 }
-;(api as any).performOAuth = createSignInRunner((args, signal) => runLoopbackSourceOAuth(loopbackDeps, args, signal))
 
-// ── startClaudeOAuth ─────────────────────────────────────────────────────
-// Override the channel-map stub: the server now returns authUrl without opening
-// the browser. We open it locally so it works in remote mode.
-// Claude OAuth is two-step: browser opens → user copies code → pastes in UI.
+// Claude OAuth is two-step: main opens the browser → the user copies the code → pastes it in the UI.
 ;(api as any).startClaudeOAuth = async (): Promise<{
   success: boolean
   authUrl?: string
   error?: string
 }> => {
   try {
-    const result = await client.invoke('onboarding:startClaudeOAuth')
-    if (result.success && result.authUrl) {
-      await shell.openExternal(result.authUrl)
-    }
-    return result
+    return await client.request(RENDERER_RPC.OAUTH_CLAUDE)
   } catch (err) {
     return {
       success: false,
@@ -331,10 +86,14 @@ const loopbackDeps: LoopbackSignInDeps = {
   }
 }
 
-// ── performChatGptOAuth ──────────────────────────────────────────────────
 // Overrides the startChatGptOAuth API method so the renderer call is unchanged.
-;(api as any).startChatGptOAuth = (connectionSlug: string): Promise<{ success: boolean; error?: string }> =>
-  runLoopbackChatGptOAuth(loopbackDeps, connectionSlug)
+;(api as any).startChatGptOAuth = async (connectionSlug: string): Promise<{ success: boolean; error?: string }> => {
+  try {
+    return await client.request(RENDERER_RPC.OAUTH_CHATGPT, connectionSlug)
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : 'ChatGPT OAuth flow failed' }
+  }
+}
 
 // App lifecycle — direct IPC (not WS RPC) since it restarts the server itself
 ;(api as ElectronAPI).relaunchApp = () => ipcRenderer.invoke('app:relaunch')
@@ -385,18 +144,19 @@ const crafty: CraftyApi = {
   return () => { ipcRenderer.removeListener('transfer:progress', handler) }
 }
 
-// System warnings — expose env-based flags set during main process startup
-// (preload-only: reads env var directly, no IPC round-trip needed)
+// System warnings: the startup checks main made (Visual C++ runtime on Windows)
 ;(api as ElectronAPI).getSystemWarnings = async () => ({
-  vcredistMissing: process.env.CRAFT_VCREDIST_MISSING === '1',
-  downloadUrl: process.env.CRAFT_VCREDIST_URL,
+  vcredistMissing: client.vcredist.missing,
+  downloadUrl: client.vcredist.downloadUrl,
 })
 
 // Native window material, passed by the main process as a launch argument (window-manager.ts).
 // Read synchronously so the first paint already knows whether the canvas may be translucent.
 const WINDOW_VIBRANCY_ARG = '--craft-window-vibrancy='
 ;(api as ElectronAPI).getWindowVibrancy = () => {
-  const value = process.argv.find(arg => arg.startsWith(WINDOW_VIBRANCY_ARG))?.slice(WINDOW_VIBRANCY_ARG.length)
+  // A sandboxed preload gets `process.argv` (with additionalArguments) but nothing else of Node
+  const argv: string[] = typeof process !== 'undefined' && Array.isArray(process.argv) ? process.argv : []
+  const value = argv.find(arg => arg.startsWith(WINDOW_VIBRANCY_ARG))?.slice(WINDOW_VIBRANCY_ARG.length)
   return value === 'under-window' || value === 'mica' ? value : null
 }
 

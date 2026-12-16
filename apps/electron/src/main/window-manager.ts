@@ -3,10 +3,12 @@ import { i18n } from '@craft-agent/shared/i18n'
 import { windowLog } from './logger'
 import { buildContextMenuTemplate } from './context-menu'
 import { applyDefaultZoom } from './zoom'
-import { join, resolve, sep } from 'path'
+import { buildRendererWebPreferences } from './renderer-web-preferences'
+import { installNavigationGuards } from './navigation-guards'
+import { isRendererAppUrl } from './renderer-url'
+import { join } from 'path'
 import { existsSync } from 'fs'
 import { release } from 'os'
-import { fileURLToPath } from 'url'
 import { getWorkspaceByNameOrId } from '@craft-agent/shared/config'
 import { classifyExternalUrl, formatBlockedUrlError } from '@craft-agent/shared/utils/url-safety'
 import { RPC_CHANNELS, type WindowCloseRequestSource } from '../shared/types'
@@ -104,30 +106,8 @@ export class WindowManager {
     }
   }
 
-  private isRendererAppUrl(url: string): boolean {
-    if (VITE_DEV_SERVER_URL) {
-      try {
-        const parsed = new URL(url)
-        const devServer = new URL(VITE_DEV_SERVER_URL)
-        if (parsed.origin === devServer.origin) return true
-      } catch {
-        // Fall through to file:// handling below.
-      }
-    }
-
-    try {
-      const parsed = new URL(url)
-      if (parsed.protocol !== 'file:') return false
-
-      const filePath = resolve(fileURLToPath(parsed))
-      const rendererRoot = resolve(join(__dirname, 'renderer'))
-      return filePath === join(rendererRoot, 'index.html') || filePath.startsWith(rendererRoot + sep)
-    } catch {
-      return false
-    }
-  }
-
-  private openExternalFromRenderer(url: string, context: string, sourceWindow?: BrowserWindow): void {
+  /** The safe path for a URL a renderer asked to open: blocked schemes are refused, app deep links are routed in-app. */
+  openExternalFromRenderer(url: string, context: string, sourceWindow?: BrowserWindow): void {
     const classification = classifyExternalUrl(url)
 
     if (classification.kind === 'dangerous') {
@@ -262,10 +242,7 @@ export class WindowManager {
         autoHideMenuBar: true,
       }),
       webPreferences: {
-        preload: join(__dirname, 'bootstrap-preload.cjs'),
-        contextIsolation: true,
-        nodeIntegration: false,
-        sandbox: false,
+        ...buildRendererWebPreferences(join(__dirname, 'bootstrap-preload.cjs')),
         webviewTag: false, // Browser integration uses WebContentsView, not <webview>
         // Tell the renderer which native material sits behind the window (ThemeContext data-vibrancy)
         additionalArguments: windowVibrancy ? [`--craft-window-vibrancy=${windowVibrancy}`] : [],
@@ -282,21 +259,12 @@ export class WindowManager {
 
     // Open external links in default browser, but never hand known-dangerous
     // schemes directly to shell.openExternal. Markdown normal-clicks go through
-    // OPEN_URL; middle-clicks/window.open/top-navigation land here.
-    window.webContents.setWindowOpenHandler((details) => {
-      this.openExternalFromRenderer(details.url, 'window-open', window)
-      return { action: 'deny' }
-    })
-
-    // Handle external navigation attempts from renderer WebContents
-    window.webContents.on('will-navigate', (event, url) => {
-      // Allow only the actual app shell (file:// in prod, Vite dev server in dev).
-      // Any other navigation is treated as an external URL and goes through the
-      // same URL-safety classifier used by OPEN_URL.
-      if (this.isRendererAppUrl(url)) return
-
-      event.preventDefault()
-      this.openExternalFromRenderer(url, 'will-navigate', window)
+    // OPEN_URL; middle-clicks/window.open/top-navigation land here. Only the actual
+    // app shell may load in the window; any other navigation is treated as an
+    // external URL and goes through the same URL-safety classifier used by OPEN_URL.
+    installNavigationGuards(window.webContents, {
+      isAppUrl: (url) => isRendererAppUrl(url),
+      openExternal: (url, context) => this.openExternalFromRenderer(url, context, window),
     })
 
     // Right-click menu in every build: spelling, Copy Link, edit actions (+ Inspect in dev)
@@ -319,8 +287,8 @@ export class WindowManager {
       event.preventDefault()
     })
 
-    // Store the window mapping BEFORE loadURL — bootstrap preload uses
-    // __get-workspace-id (via sendSync) which reads this map during eval.
+    // Store the window mapping BEFORE loadURL — the window's transport host (renderer-transport/)
+    // reads this map when the preload initialises during page load.
     const webContentsId = window.webContents.id
     this.windows.set(webContentsId, { window, workspaceId })
 

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import { request } from 'node:http'
 import { createCallbackServer, type CallbackServer } from '@craft-agent/shared/auth/callback-server'
 import { runLoopbackChatGptOAuth, runLoopbackSourceOAuth, type LoopbackSignInDeps } from '../loopback-sign-in'
-import { SIGN_IN_TIMED_OUT } from '../source-oauth'
+import { SIGN_IN_RESTARTED, SIGN_IN_TIMED_OUT } from '../source-oauth'
 
 const STATE = 'flow-state-0123456789abcdef0123456789abcdef'
 
@@ -140,6 +140,15 @@ describe('runLoopbackChatGptOAuth', () => {
     expect(channels(h.calls)).not.toContain('chatgpt:completeOAuth')
     expect(h.calls.find((c) => c.channel === 'chatgpt:cancelOAuth')!.args[0]).toEqual({ state: STATE })
     // Listener closed after the deadline
+    expect(await browserHit(`${h.listenerUrl()}/auth/callback?code=late&state=${STATE}`)).toBe(0)
+  })
+  it('stops waiting, cancels and frees the port when its signal aborts (the window went away)', async () => {
+    const controller = new AbortController()
+    const h = harness({ startResult: chatgptStart, browse: async () => { setTimeout(() => controller.abort(), 20) } })
+    const result = await runLoopbackChatGptOAuth(h.deps, 'chatgpt', { timeoutMs: 60_000, signal: controller.signal })
+    expect(result).toEqual(SIGN_IN_RESTARTED)
+    expect(channels(h.calls)).not.toContain('chatgpt:completeOAuth')
+    expect(h.calls.find((c) => c.channel === 'chatgpt:cancelOAuth')!.args[0]).toEqual({ state: STATE })
     expect(await browserHit(`${h.listenerUrl()}/auth/callback?code=late&state=${STATE}`)).toBe(0)
   })
 })

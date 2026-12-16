@@ -535,7 +535,8 @@ async function main(): Promise<void> {
   const preloadContext = await esbuild.context({
     entryPoints: [join(ROOT_DIR, "apps/electron/src/preload/bootstrap.ts")],
     bundle: true,
-    platform: "node",
+    // Sandboxed renderer: no Node built-ins (the browser platform fails the build on one)
+    platform: "browser",
     format: "cjs",
     outfile: join(ROOT_DIR, "apps/electron/dist/bootstrap-preload.cjs"),
     external: ["electron"],

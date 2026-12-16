@@ -102,6 +102,13 @@ export interface WsRpcClientOptions {
   mode?: TransportMode
   /** Accept self-signed TLS certificates for wss:// connections. Default: false. Only works in Node.js (main process). */
   tlsRejectUnauthorized?: boolean
+  /**
+   * Create the socket yourself. Return undefined to fall back to the default (global
+   * `WebSocket`, or the `ws` library for self-signed wss://). The Electron main process uses
+   * this to open loopback connections with `ws`, which, unlike the global `WebSocket`, is not
+   * sent through the app's global (proxy) dispatcher.
+   */
+  webSocketFactory?: (url: string) => WebSocket | undefined
 }
 
 // ---------------------------------------------------------------------------
@@ -149,6 +156,7 @@ export class WsRpcClient implements RpcClient {
   private readonly connectTimeout: number
   private readonly mode: TransportMode
   private readonly tlsRejectUnauthorized: boolean
+  private readonly webSocketFactory: ((url: string) => WebSocket | undefined) | undefined
 
   constructor(url: string, opts?: WsRpcClientOptions) {
     this.url = url
@@ -162,6 +170,7 @@ export class WsRpcClient implements RpcClient {
     this.connectTimeout = opts?.connectTimeout ?? 10_000
     this.mode = opts?.mode ?? this.inferMode(url)
     this.tlsRejectUnauthorized = opts?.tlsRejectUnauthorized ?? true
+    this.webSocketFactory = opts?.webSocketFactory
 
     this.connectionState = {
       mode: this.mode,
@@ -330,6 +339,9 @@ export class WsRpcClient implements RpcClient {
    * In the renderer (browser), falls back to the global WebSocket.
    */
   private createWebSocket(url: string): WebSocket {
+    const custom = this.webSocketFactory?.(url)
+    if (custom) return custom
+
     const needsTlsOptions = url.startsWith('wss://') && !this.tlsRejectUnauthorized
 
     if (needsTlsOptions && typeof process !== 'undefined' && process.versions?.node) {

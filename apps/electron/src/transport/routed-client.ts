@@ -244,6 +244,28 @@ export class RoutedClient implements RpcClient {
     this.workspaceClient.reconnectNow()
   }
 
+  /**
+   * Tear the whole connection down: drop every listener and capability handler and destroy both
+   * sockets. Used when the window that owns this client goes away.
+   */
+  destroy(): void {
+    this.connectionStateUnsub?.()
+    this.connectionStateUnsub = null
+    this.connectionStateListeners.clear()
+    for (const entries of this.remoteListeners.values()) {
+      for (const entry of entries) entry.unsub()
+    }
+    this.remoteListeners.clear()
+    this.capabilities.clear()
+    this.privateUnlockConnections.clear()
+    this.privateUnlockGrants.clear()
+    if (this.workspaceClient !== this.localClient) {
+      this.retiredWorkspaceClients.add(this.workspaceClient)
+      this.workspaceClient.destroy()
+    }
+    this.localClient.destroy()
+  }
+
   // -------------------------------------------------------------------------
   // Workspace switch
   // -------------------------------------------------------------------------

@@ -30,6 +30,15 @@ const DANGEROUS_SCHEMES: ReadonlyMap<string, string> = new Map([
     'file:',
     'file: URLs are blocked because shell.openExternal can launch local executables on Windows (Electron RCE class). Use an in-app preview block (html-preview, pdf-preview, image-preview, markdown-preview) or open the file from your OS file manager.',
   ],
+  // Windows protocol handlers that have been used for code execution or credential theft
+  // when a link is opened. Nothing in the app needs to open them; other custom schemes
+  // (obsidian:, vscode:, ...) stay allowed.
+  ['ms-msdt:', 'ms-msdt: launches the Windows Support Diagnostic Tool, a known remote-code-execution vector (Follina).'],
+  ['search-ms:', 'search-ms: opens Windows Search against a remote location and has been used to deliver files and malware.'],
+  ['search:', 'search: is the legacy form of search-ms: and is blocked for the same reason.'],
+  ['smb:', 'smb: URLs reach a network share, which can leak the Windows login hash and open remote files.'],
+  ['ms-officecmd:', 'ms-officecmd: passes commands to Microsoft Office and has been used to run programs.'],
+  ['ms-appinstaller:', 'ms-appinstaller: installs an app package from a URL and has been used to deliver malware.'],
 ])
 
 
