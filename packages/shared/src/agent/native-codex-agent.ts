@@ -134,7 +134,7 @@ interface ActiveTurn {
   client?: CodexAppServerClient;
   /** runTurn returned (turn/start was sent, refused, or never needed). */
   runFinished?: boolean;
-  /** Craft MCP tool calls (mcpToolCall items) of this turn not yet matched by a bridge call: item id → tool. */
+  /** Muskeg Hub MCP tool calls (mcpToolCall items) of this turn not yet matched by a bridge call: item id → tool. */
   bridgeCalls?: Map<string, string>;
   /** Resolves once turnId is known or the turn settles (approvals that arrive first wait for it). */
   turnKnown: Promise<void>;
@@ -204,6 +204,19 @@ const BRIDGE_ITEM_WAIT_MS = 2_000;
 const MODE_RANK: Record<PermissionMode, number> = { safe: 0, ask: 1, guarded: 2, 'allow-all': 3 };
 
 /** Codex permission profiles Craft defines on every thread (`config.permissions`). */
+/**
+ * Sent on resumed/forked threads only. Their history comes from before the bridge was renamed, so it
+ * calls Muskeg Hub's session/source tools `mcp__craft__<tool>`. Scoped to those past calls: a Craft docs
+ * *source* with slug `craft` is still `mcp__craft__search_spaces` in Muskeg Hub's names (under Codex:
+ * `mcp__muskeg__craft__search_spaces`), and that name is correct.
+ */
+export const LEGACY_BRIDGE_NOTE = [
+  'Tool calls earlier in this conversation, made before the bridge was renamed, used the old server name:',
+  '`mcp__craft__<tool>` there means the tool you now call as `mcp__muskeg__<tool>`.',
+  'This applies only to such past tool calls. It does not change Muskeg Hub tool names written in instructions or source guides:',
+  'a source whose slug is `craft` is still the Muskeg Hub tool `mcp__craft__<tool>`, i.e. `mcp__muskeg__craft__<tool>` here.',
+].join(' ');
+
 export const CODEX_EXPLORE_PROFILE = 'muskeg-explore';
 export const CODEX_WORKSPACE_PROFILE = 'muskeg-workspace';
 /** Codex's built-in profile for Execute: no sandbox (sudo needs that: bubblewrap sets no_new_privs). */
@@ -631,7 +644,7 @@ export class NativeCodexAgent extends BaseAgent {
     const protectedDirs = [root, CONFIG_DIR, getNativeCodexHost()?.profileDir, homedir()]
       .filter((p): p is string => !!p).map(realPath);
     const temp = realPath(tmpdir());
-    // The Craft MCP socket dirs (#11): never the project, which Codex makes a writable root.
+    // The Muskeg Hub MCP socket dirs (#11): never the project, which Codex makes a writable root.
     const socketDirs = defaultCraftMcpRuntimeDirs().map(realPath);
     for (const dir of [this.workingDirectory, this.config.session?.sdkCwd, this.getSessionStoragePath()]) {
       if (!dir || !existsSync(dir)) continue;
@@ -904,7 +917,8 @@ export class NativeCodexAgent extends BaseAgent {
     }
   }
 
-  private buildDeveloperInstructions(): string {
+  /** `resumed`: the thread already has history from before the bridge was renamed (resume/fork). */
+  private buildDeveloperInstructions(resumed = false): string {
     const systemPrompt = getSystemPrompt(
       formatPreferencesForPrompt(),
       this.config.debugMode,
@@ -921,13 +935,13 @@ export class NativeCodexAgent extends BaseAgent {
       'You are running as the native Codex runtime inside Muskeg Hub. Use your own shell and apply_patch tools for files and commands.',
       'Muskeg Hub tools come from the `muskeg` MCP server. A Muskeg Hub tool named `mcp__<server>__<tool>` is the muskeg MCP tool `<server>__<tool>`',
       '(session tools: session__*, the user\'s sources: <source>__*). When Muskeg Hub instructions mention mcp__x__y, call the muskeg tool x__y.',
-      // Resumed threads: earlier turns (and their stored instructions) name this server `craft`.
-      'Earlier messages in this conversation may call these tools `mcp__craft__<tool>` or say the `craft` MCP server: that server is now `muskeg`, so call `mcp__muskeg__<tool>`.',
+      // Resumed/forked threads only: history from before the rename names the bridge `craft`.
+      ...(resumed ? [LEGACY_BRIDGE_NOTE] : []),
       'The tool list updates when the user enables or disables sources during the conversation.',
       'Muskeg Hub tools accept optional `_displayName` (2-4 words) and `_intent` (one sentence) fields for the UI; include them.',
       'To delegate or parallelize work, use your built-in sub-agents: they run inside this Muskeg Hub session and the user sees their work nested in it.',
-      'Use craft__session__spawn_session only when the user explicitly asks for a separate Muskeg Hub session.',
-      'For images and videos use the craft media tools (session__generate_image, session__edit_image, session__generate_video, session__list_media_models): they use the user\'s chosen provider and show results in the chat.',
+      'Use session__spawn_session only when the user explicitly asks for a separate Muskeg Hub session.',
+      'For images and videos use the Muskeg Hub media tools (session__generate_image, session__edit_image, session__generate_video, session__list_media_models): they use the user\'s chosen provider and show results in the chat.',
       '</codex_runtime>',
     ].join('\n');
     return [systemPrompt, ...this.promptBuilder.buildStableContextParts(), codexNotes].filter(Boolean).join('\n\n');
@@ -985,7 +999,6 @@ export class NativeCodexAgent extends BaseAgent {
     };
     const policy = this.policy();
     const cwd = this.clientCwd ?? this.runCwd();
-    const developerInstructions = this.buildDeveloperInstructions();
     // Never trust the project: a trusted project loads its .codex config (MCP servers), rules (an
     // `allow` rule skips approval and sandbox) and hooks, and Codex persists trust on its own.
     // Nested objects, not dotted keys: paths contain dots. Lookup is exact-key (cwd, then realpath).
@@ -993,8 +1006,10 @@ export class NativeCodexAgent extends BaseAgent {
     // A fresh bridge token per request (a failed resume must not leave its token to thread/start).
     // Every profile is defined on the thread, so a mode change between turns only selects another
     // (turn/start). The protected paths are listed again at every start/resume/fork.
-    const common = async () => ({
-      cwd, approvalPolicy: policy.approvalPolicy, permissions: policy.permissions, developerInstructions,
+    // `resumed`: fork/resume carry history from before the bridge rename, so they get the legacy-name note.
+    const common = async (resumed: boolean) => ({
+      cwd, approvalPolicy: policy.approvalPolicy, permissions: policy.permissions,
+      developerInstructions: this.buildDeveloperInstructions(resumed),
       config: {
         ...NATIVE_CODEX_THREAD_CONFIG, ...await this.craftMcpConfig(client),
         default_permissions: policy.permissions,
@@ -1008,7 +1023,7 @@ export class NativeCodexAgent extends BaseAgent {
     if (!this.threadId && parent) {
       const lastTurnId = this.config.session?.branchFromSdkTurnId;
       const result = object(await client.request('thread/fork', {
-        ...await common(), threadId: parent, ...(lastTurnId && { lastTurnId }), excludeTurns: true,
+        ...await common(true), threadId: parent, ...(lastTurnId && { lastTurnId }), excludeTurns: true,
       }, 60_000));
       current();
       checkActiveProfile(result, policy.permissions);
@@ -1023,7 +1038,7 @@ export class NativeCodexAgent extends BaseAgent {
       const resumeId = this.threadId;
       let resumed: unknown;
       try {
-        resumed = await client.request('thread/resume', { ...await common(), threadId: resumeId, excludeTurns: true }, 60_000);
+        resumed = await client.request('thread/resume', { ...await common(true), threadId: resumeId, excludeTurns: true }, 60_000);
       } catch (error) {
         current();
         // The runtime went away (sign-in change, restart, Stop's hard close) or the turn was stopped:
@@ -1043,7 +1058,7 @@ export class NativeCodexAgent extends BaseAgent {
     }
 
     const result = object(await client.request('thread/start', {
-      ...await common(),
+      ...await common(false),
       ...(this.modelSlug() && { model: this.modelSlug() }),
       ephemeral: false,
     }, 60_000));
@@ -1412,7 +1427,7 @@ export class NativeCodexAgent extends BaseAgent {
     }
   }
 
-  /** Remember this turn's Craft MCP tool calls, for bridge calls that carry no identity (runBridgeTool). */
+  /** Remember this turn's Muskeg Hub MCP tool calls, for bridge calls that carry no identity (runBridgeTool). */
   private trackBridgeCall(active: ActiveTurn, method: string, params: unknown): void {
     if (method !== 'item/started' && method !== 'item/completed') return;
     const p = object(params);

@@ -144,7 +144,7 @@ export function prepareSocketDir(parents: string[] = defaultCraftMcpRuntimeDirs(
       continue;
     }
   }
-  const dir = mkdtempSync(join(tmpdir(), 'craft-mcp-'));
+  const dir = mkdtempSync(join(tmpdir(), 'muskeg-mcp-'));
   console.warn(`[codex] Muskeg Hub MCP socket falls back to ${dir}: the config dir path is too long for a Unix socket.`);
   return { dir, socketPath: join(dir, 's'), fallback: true };
 }

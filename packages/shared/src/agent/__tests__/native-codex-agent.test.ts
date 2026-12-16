@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
@@ -7,7 +7,7 @@ import { CONFIG_DIR } from '../../config/paths.ts';
 import { cleanupModeState, setGuardedModeActiveResolver } from '../mode-manager.ts';
 import type { GuardedModeCall, GuardedModeCheck } from '../core/guarded-mode.ts';
 import { permissionsConfigCache } from '../permissions-config.ts';
-import { codexEffort, codexPermissionProfiles, codexPolicy, codexTurnPermissions, describeAdditionalPermissions, fileChangeChecks, NativeCodexAgent, parseCodexFileChanges, sandboxDenyPaths, serviceSocketDenyPaths, setNativeCodexHost, desktopCredentialDenyPaths, X11_SOCKET_DIR } from '../native-codex-agent.ts';
+import { LEGACY_BRIDGE_NOTE, codexEffort, codexPermissionProfiles, codexPolicy, codexTurnPermissions, describeAdditionalPermissions, fileChangeChecks, NativeCodexAgent, parseCodexFileChanges, sandboxDenyPaths, serviceSocketDenyPaths, setNativeCodexHost, desktopCredentialDenyPaths, X11_SOCKET_DIR } from '../native-codex-agent.ts';
 import { CRAFT_CODEX_RULES } from '../backend/codex/setup.ts';
 import { beginNativeCodexAuthChange, liveNativeCodexClientCount } from '../backend/codex/auth-change.ts';
 import { CodexTurnEventMapper } from '../backend/codex/event-mapper.ts';
@@ -2005,6 +2005,54 @@ test('#20 F2: a completion thread refuses every command approval (untrusted, no 
   } finally {
     agent.destroy();
   }
+});
+
+describe('developer instructions name the bridge `muskeg`, not `craft`', () => {
+  const craftMentions = (text: string) => [...text.matchAll(/.{0,40}craft.{0,40}/gi)].map(m => m[0].replace(/\s+/g, ' '));
+  const resumeAgent = () => agentFor({
+    session: createMockSession({
+      id: SESSION, workspaceRootPath: join(dir, 'workspace'), workingDirectory: join(dir, 'project'), sdkSessionId: `codex:${THREAD}`,
+    }),
+  });
+
+  test('a new thread: no `craft__` and no legacy note; bridge tools are named session__spawn_session', async () => {
+    const agent = agentFor();
+    agent.setPermissionMode('ask');
+    try {
+      await collectEvents(agent.chat('hi'));
+      const start = messages().find(m => m.method === 'thread/start')!.params.developerInstructions as string;
+      const notes = start.slice(start.indexOf('<codex_runtime>'));
+      expect(notes).toContain('Use session__spawn_session only when');
+      expect(notes).toContain('the Muskeg Hub media tools');
+      expect(start).not.toContain('craft__session__');
+      expect(start).not.toContain(LEGACY_BRIDGE_NOTE);
+      // The Codex runtime notes this backend adds never say "craft" at all.
+      expect(craftMentions(notes)).toEqual([]);
+      // The shared system prompt's remaining "craft" are the Craft product/docs, the ~/.craft-agent folder and the
+      // Craft docs source slug example: none names the bridge (its tools, server or media/session tools).
+      expect(start).not.toMatch(/craft__(session|spawn|generate|edit|list)|craft (mcp|media|session|server)|mcp__craft__session|\bcraft_call_tool/i);
+    } finally {
+      agent.destroy();
+    }
+  });
+
+  test('a resumed thread gets the legacy note, scoped to past calls and not to Craft docs source tool names', async () => {
+    const agent = resumeAgent();
+    agent.setPermissionMode('ask');
+    try {
+      await collectEvents(agent.chat('again'));
+      const resumed = messages().find(m => m.method === 'thread/resume')!.params.developerInstructions as string;
+      expect(resumed).toContain(LEGACY_BRIDGE_NOTE);
+      const notes = resumed.slice(resumed.indexOf('<codex_runtime>'));
+      expect(craftMentions(notes.replace(LEGACY_BRIDGE_NOTE, ''))).toEqual([]);
+      expect(LEGACY_BRIDGE_NOTE).toContain('earlier in this conversation');
+      expect(LEGACY_BRIDGE_NOTE).toContain('only to such past tool calls');
+      expect(LEGACY_BRIDGE_NOTE).toContain('does not change Muskeg Hub tool names written in instructions or source guides');
+      expect(LEGACY_BRIDGE_NOTE).toContain('`mcp__muskeg__craft__<tool>`');
+    } finally {
+      agent.destroy();
+    }
+  });
 });
 
 test('a resume that reports the pre-rename profile id (craft-workspace) fails closed: no turn, no new thread, no retry loop', async () => {

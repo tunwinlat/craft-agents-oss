@@ -41,7 +41,7 @@ The production Codex provider uses the bundled app-server runtime and a Craft-ow
 - **Unwrapping** happens only for an absolute shell path in `/bin`, `/usr/bin`, `/usr/local/bin`, or the login shell's directory. A relative `./zsh` stays wrapped.
 - **Not handled here:** the profile's `config.toml` is not rewritten. Craft's shared read-only classifier has known gaps that affect every backend; they are tracked separately.
 
-## Craft MCP socket
+## Muskeg Hub MCP socket
 
 Muskeg Hub's session and source tools reach Codex as the `muskeg` MCP server (tools show as `mcp__muskeg__<tool>`): Codex launches `mcp-bridge.mjs`, which relays stdio to a per-agent Unix socket served by `CraftCodexMcpServer` (`mcp-server.ts`).
 
@@ -58,7 +58,7 @@ Muskeg Hub's session and source tools reach Codex as the `muskeg` MCP server (to
 | What | Now | Before | Compatibility |
 |---|---|---|---|
 | `clientInfo.name` (`initialize`) | `muskeg_hub` (title `Muskeg Hub`) | `craft_agents` | Per connection, nothing stored. Codex uses the name as its `originator` / User-Agent (`muskeg_hub/0.177.1 (...)`) and only requires a valid HTTP header value. |
-| MCP bridge server | `muskeg` (`mcp__muskeg__<tool>`) | `craft` (`mcp__craft__<tool>`) | The server is re-registered on every `thread/start` / `resume` / `fork`, so no stored state names it. Resumed threads pass `excludeTurns: true`, so old `craft` items are never replayed through the event mapper. `developerInstructions` carry a note that `craft` is now `muskeg`, for models that remember the old name from history. |
+| MCP bridge server | `muskeg` (`mcp__muskeg__<tool>`) | `craft` (`mcp__craft__<tool>`) | The server is re-registered on every `thread/start` / `resume` / `fork`, so no stored state names it. Resumed threads pass `excludeTurns: true`, so old `craft` items are never replayed through the event mapper. Resume/fork requests (not new threads) add `LEGACY_BRIDGE_NOTE` to `developerInstructions`: past tool calls named `mcp__craft__<tool>` are now `mcp__muskeg__<tool>`. It is scoped to those past calls and says it does not change tool names in instructions or source guides (a Craft docs source with slug `craft` stays `mcp__craft__<tool>`, i.e. `mcp__muskeg__craft__<tool>` under Codex). |
 | Bridge secret / handshake | `MUSKEG_MCP_SECRET`, `{"muskeg_mcp_auth": ...}` | `CRAFT_MCP_SECRET`, `{"craft_mcp_auth": ...}` | Parent and bridge ship together and the bridge dies with its app-server, so no old/new handshake mix. Both env names are scrubbed from child envs (`session-tools-core/src/runtime/secret-env.ts`). |
 | Permission profiles | `muskeg-explore`, `muskeg-workspace` | `craft-explore`, `craft-workspace` | Codex stores the profile in the thread rollout, but a resume that names a profile (and defines it in `config.permissions`) applies it and rewrites the saved one (checked with 0.177.1 against a thread created as `craft-workspace`). `checkActiveProfile` still requires the reported id to equal the requested one, so a resume that reports `craft-*` fails closed (once, no new thread, no turn). |
 
