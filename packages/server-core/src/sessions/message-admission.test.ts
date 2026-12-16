@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { getSessionFilePath } from '../../../shared/src/sessions/storage.ts'
 import * as backendFactory from '../../../shared/src/agent/backend/factory.ts'
+import { RPC_CHANNELS, type UnreadSummary } from '@craft-agent/shared/protocol'
 import { SessionManager, createManagedSession } from './SessionManager.ts'
 
 // `admitMessage` resolves when a message is admitted (started a turn, queued or steered), never
@@ -241,6 +242,26 @@ describe('message admission', () => {
     })
     publicSession.hasUnread = false
     expect(sm.getUnreadSummary().totalUnreadSessions).toBe(0)
+  })
+
+  it('refreshes global unread totals on privacy metadata changes', () => {
+    const { managed } = idleSession('moving-unread')
+    managed.hasUnread = true
+    const summaries: UnreadSummary[] = []
+    sm.setEventSink((channel, _target, payload) => {
+      if (channel === RPC_CHANNELS.sessions.UNREAD_SUMMARY_CHANGED) summaries.push(payload as UnreadSummary)
+    })
+    const emitMetadataChange = (changes: { isPrivate?: boolean; name?: string }) => {
+      ;(sm as any).sendEvent({ type: 'session_metadata_changed', sessionId: managed.id, changes }, managed.workspace.id)
+    }
+
+    emitMetadataChange({ name: 'Ordinary title change' })
+    expect(summaries).toEqual([])
+    managed.isPrivate = true
+    emitMetadataChange({ isPrivate: true })
+    managed.isPrivate = undefined
+    emitMetadataChange({ isPrivate: false })
+    expect(summaries.map(summary => summary.totalUnreadSessions)).toEqual([0, 1])
   })
 
   it('acceptPlan resolves once the approval is admitted, while the plan runs (#1130)', async () => {

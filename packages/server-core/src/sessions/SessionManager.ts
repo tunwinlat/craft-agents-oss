@@ -9365,7 +9365,6 @@ export class SessionManager implements ISessionManager {
     this.persistSession(managed)
     await this.flushSession(managed.id)
     this.sendEvent({ type: 'session_metadata_changed', sessionId, changes: { isPrivate } }, managed.workspace.id)
-    this.emitUnreadSummaryChanged()
     sessionLog.info(`Session ${sessionId}: ${isPrivate ? 'moved to Private' : 'moved out of Private'}`)
   }
 
@@ -11551,6 +11550,9 @@ export class SessionManager implements ISessionManager {
 
   /** `exclude`: a client id that doesn't get it. */
   private sendEvent(event: SessionEvent, workspaceId?: string, exclude?: string): void {
+    if (event.type === 'session_metadata_changed' && event.changes.isPrivate !== undefined) {
+      this.emitUnreadSummaryChanged()
+    }
     if (event.type === 'complete') {
       for (const listener of this.turnCompleteListeners) {
         try {
