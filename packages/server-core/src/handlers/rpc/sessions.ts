@@ -11,6 +11,7 @@ import { isPermissionMode, PERMISSION_MODE_ORDER } from '@craft-agent/shared/age
 const VALID_THINKING_LEVELS_LIST = THINKING_LEVEL_IDS.map(id => `'${id}'`).join(', ')
 import { pushTyped, type RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
+import { claimPublicUploads } from './public-attachments'
 import { setTransferableHandler } from './transfer'
 import { projectMoveDestination, projectMoveSelection, projectRestoreStates } from '../../sessions/project-move'
 import {
@@ -333,28 +334,46 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
   server.handle(RPC_CHANNELS.sessions.SEND_MESSAGE, async (ctx, sessionId: string, message: string, attachments?: FileAttachment[], storedAttachments?: StoredAttachment[], rawOptions?: SendMessageOptions) => {
     // Only the server itself marks a message hidden or as a team report, never a client (#21)
     const options = sanitizeClientSendOptions(rawOptions)
-    // Refused before anything is persisted or admitted
-    guardSession(ctx, sessionId)
-    // Capture the caller's clientId for error routing
+    // Claim uploaded files before guarding the send so a privacy refusal can roll them back.
     const callerClientId = ctx.clientId
+    const uploads = claimPublicUploads(sessionManager, callerClientId, sessionId, storedAttachments)
+    let privacyDenied = false
+    const authorizeAdmission = options?.publicSessionOnly === true || uploads
+      ? () => {
+          const session = sessionManager.getSessionSnapshot(sessionId)
+          if (!session || session.isPrivate === true) {
+            privacyDenied = true
+            throw new Error('Session not available.')
+          }
+        }
+      : undefined
+    try {
+      authorizeAdmission?.()
+      guardSession(ctx, sessionId)
+    } catch (error) {
+      uploads?.finish(privacyDenied)
+      throw error
+    }
 
     return await new Promise<{ accepted: true; messageId: string }>((resolve, reject) => {
       let acked = false
       const onAck = (messageId: string) => {
         if (!acked) {
           acked = true
+          uploads?.finish(false)
           resolve({ accepted: true, messageId })
         }
       }
 
       sessionManager
-        .sendMessage(sessionId, message, attachments, storedAttachments, options, undefined, undefined, onAck, { callerClientId })
+        .sendMessage(sessionId, message, attachments, storedAttachments, options, undefined, undefined, onAck, { callerClientId, ...(authorizeAdmission && { authorizeAdmission }) })
         .then(() => {
           // sendMessage finished without firing onAck — should not happen in
           // practice (every code path that creates a user message acks).
           // Treat as a defensive failure rather than silently dropping.
           if (!acked) {
             acked = true
+            uploads?.finish(privacyDenied)
             reject(new Error('sendMessage completed without persisting a user message'))
           }
         })
@@ -363,6 +382,7 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
           if (!acked) {
             // Pre-persist error — surface synchronously to the caller.
             acked = true
+            uploads?.finish(privacyDenied)
             reject(err)
             return
           }

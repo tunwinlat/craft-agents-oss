@@ -23,6 +23,7 @@ import { createLogger } from '../utils/debug.ts';
 import { WorkspaceEventBus, type EventPayloadMap } from './event-bus.ts';
 import { PromptHandler, EventLogHandler, WebhookHandler, ScriptHandler, type AutomationsConfigProvider } from './handlers/index.ts';
 import { type AutomationsConfig, type AutomationEvent, type AutomationMatcher, type PendingPrompt, type WebhookActionResult, type ScriptActionResult, type AppEvent, type AgentEvent, type SdkAutomationCallbackMatcher, type SdkAutomationInput, type AutomationLoadIssue, type AutomationsLenientLoadResult } from './types.ts';
+import { isPrivateSession } from '../protocol/session-visibility.ts';
 import { buildPageRefreshMatchers } from '../pages/refresh.ts';
 import { loadAutomationsConfigLenient } from './validation.ts';
 import { matcherMatchesSdk } from './utils.ts';
@@ -49,6 +50,8 @@ export interface AutomationSystemOptions {
   activeSourceSlugs?: string[];
   /** Whether to start the scheduler service (default: false) */
   enableScheduler?: boolean;
+  /** Whether a session may publish metadata to workspace automation handlers. */
+  canEmitSessionEvent?: (sessionId: string) => boolean;
   /** Called when prompts are ready to be executed */
   onPromptsReady?: (prompts: PendingPrompt[]) => void;
   /** Called when webhook results are available */
@@ -84,7 +87,7 @@ export class AutomationSystem implements AutomationsConfigProvider {
 
   constructor(options: AutomationSystemOptions) {
     this.options = options;
-    this.eventBus = new WorkspaceEventBus(options.workspaceId);
+    this.eventBus = new WorkspaceEventBus(options.workspaceId, options.canEmitSessionEvent);
 
     // Load configuration
     this.loadConfig();
@@ -385,6 +388,10 @@ export class AutomationSystem implements AutomationsConfigProvider {
     next: SessionMetadataSnapshot
   ): Promise<AppEvent[]> {
     const prev = this.lastKnownMetadata.get(sessionId) ?? {};
+    // Keep the diff baseline current without replaying edits made in Private.
+    this.lastKnownMetadata.set(sessionId, { ...next });
+    if (isPrivateSession(next) || isPrivateSession(prev)
+      || this.options.canEmitSessionEvent?.(sessionId) === false) return [];
     const emittedEvents: AppEvent[] = [];
     const timestamp = Date.now();
 
@@ -466,9 +473,6 @@ export class AutomationSystem implements AutomationsConfigProvider {
       });
       emittedEvents.push('SessionStatusChange');
     }
-
-    // Update stored metadata
-    this.lastKnownMetadata.set(sessionId, { ...next });
 
     if (emittedEvents.length > 0) {
       log.debug(`[AutomationSystem] Emitted ${emittedEvents.length} events for session ${sessionId}: ${emittedEvents.join(', ')}`);

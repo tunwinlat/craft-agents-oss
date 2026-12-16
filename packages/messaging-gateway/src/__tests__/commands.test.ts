@@ -24,8 +24,8 @@ function makeSession(id: string, name: string, lastMessageAt: number): Session {
 
 function makeSessionManager(sessions: Session[]): ISessionManager {
   return {
-    getSessions: () => sessions,
-    getSession: async (sessionId: string) => sessions.find((session) => session.id === sessionId) ?? null,
+    getSessions: (workspaceId?: string) => sessions.filter(s => !workspaceId || s.workspaceId === workspaceId),
+    getSessionSnapshot: (sessionId: string) => sessions.find((session) => session.id === sessionId) ?? null,
     createSession: async () => { throw new Error('not implemented') },
     sendMessage: async () => {},
     cancelProcessing: async () => {},
@@ -93,6 +93,25 @@ function makeStore(): BindingStore {
 }
 
 describe('Commands', () => {
+  it('lists and binds only public sessions in the workspace', async () => {
+    const privateSession = { ...makeSession('private', 'Synthetic private title', 300), isPrivate: true }
+    const publicSession = makeSession('public', 'Public title', 200)
+    const elsewhere = { ...makeSession('elsewhere', 'Other workspace', 100), workspaceId: 'ws2' }
+    const store = makeStore()
+    const commands = new Commands(makeSessionManager([privateSession, publicSession, elsewhere]), store, 'ws1')
+    const adapter = makeAdapter('whatsapp', false)
+
+    await commands.handleCommand(adapter, makeMessage('/bind'))
+    expect(adapter.sent.at(-1)).toContain('1. Public title')
+    expect(adapter.sent.join(' ')).not.toContain('Synthetic private title')
+    await commands.handleCommand(adapter, makeMessage('/bind private'))
+    await commands.handleCommand(adapter, makeMessage('/bind elsewhere'))
+    expect(store.getAll()).toEqual([])
+
+    await commands.handleCommand(adapter, makeMessage('/bind 1'))
+    expect(store.getAll().map(binding => binding.sessionId)).toEqual(['public'])
+  })
+
   it('binds by numbered recent-session index on non-inline platforms', async () => {
     const sessions = [
       makeSession('sess-1', 'Old', 100),

@@ -47,6 +47,10 @@ function bindingOpts(binding: ChannelBinding): SendOptions {
 }
 import type { PlanTokenRegistry } from './plan-tokens'
 
+export type RenderAdapter = Pick<PlatformAdapter,
+  'capabilities' | 'sendText' | 'sendButtons' | 'sendFile' | 'sendTyping' | 'editMessage'
+>
+
 /** Session event shape (subset of the full SessionEvent from server-core). */
 export interface SessionEvent {
   type: string
@@ -180,7 +184,7 @@ export class Renderer {
   async handle(
     event: SessionEvent,
     binding: ChannelBinding,
-    adapter: PlatformAdapter,
+    adapter: RenderAdapter,
   ): Promise<void> {
     // Permission / error prompts are mode-agnostic — handle first so they
     // can't be swallowed by mode state.
@@ -219,7 +223,7 @@ export class Renderer {
   private async handleStreaming(
     event: SessionEvent,
     binding: ChannelBinding,
-    adapter: PlatformAdapter,
+    adapter: RenderAdapter,
   ): Promise<void> {
     const state = this.getState(binding.id)
 
@@ -384,7 +388,7 @@ export class Renderer {
   private async handleStreamingDelta(
     state: RenderState,
     binding: ChannelBinding,
-    adapter: PlatformAdapter,
+    adapter: RenderAdapter,
   ): Promise<void> {
     if (!state.streamingMessageId && state.textBuffer.length > 0) {
       try {
@@ -408,7 +412,7 @@ export class Renderer {
   private scheduleEdit(
     state: RenderState,
     binding: ChannelBinding,
-    adapter: PlatformAdapter,
+    adapter: RenderAdapter,
   ): void {
     if (state.editTimer) return
 
@@ -437,7 +441,7 @@ export class Renderer {
   private async handleProgress(
     event: SessionEvent,
     binding: ChannelBinding,
-    adapter: PlatformAdapter,
+    adapter: RenderAdapter,
   ): Promise<void> {
     const state = this.getState(binding.id)
 
@@ -519,7 +523,7 @@ export class Renderer {
   private async ensureProgressBubble(
     state: RenderState,
     binding: ChannelBinding,
-    adapter: PlatformAdapter,
+    adapter: RenderAdapter,
     status: string,
   ): Promise<void> {
     if (!state.progressMessageId) {
@@ -545,7 +549,7 @@ export class Renderer {
   private async handleFinalOnly(
     event: SessionEvent,
     binding: ChannelBinding,
-    adapter: PlatformAdapter,
+    adapter: RenderAdapter,
   ): Promise<void> {
     const state = this.getState(binding.id)
 
@@ -588,7 +592,7 @@ export class Renderer {
   private async handlePermissionRequest(
     event: SessionEvent,
     binding: ChannelBinding,
-    adapter: PlatformAdapter,
+    adapter: RenderAdapter,
     state: RenderState,
   ): Promise<void> {
     const request = event.request as PermissionRequest | undefined
@@ -640,7 +644,7 @@ Approve in the desktop app to continue.`,
 
   private async handleCredentialRequest(
     binding: ChannelBinding,
-    adapter: PlatformAdapter,
+    adapter: RenderAdapter,
   ): Promise<void> {
     if (binding.platform !== 'whatsapp') return
     await adapter.sendText(
@@ -653,7 +657,7 @@ Approve in the desktop app to continue.`,
   private async handlePlanSubmitted(
     event: SessionEvent,
     binding: ChannelBinding,
-    adapter: PlatformAdapter,
+    adapter: RenderAdapter,
   ): Promise<void> {
     // WhatsApp: no interactive buttons yet — keep the generic pointer.
     if (binding.platform === 'whatsapp') {
@@ -730,7 +734,7 @@ Approve in the desktop app to continue.`,
   private async handleError(
     event: SessionEvent,
     binding: ChannelBinding,
-    adapter: PlatformAdapter,
+    adapter: RenderAdapter,
     state: RenderState,
   ): Promise<void> {
     const errorMsg = extractErrorMessage(event.error)
@@ -744,7 +748,7 @@ Approve in the desktop app to continue.`,
   // ---------------------------------------------------------------------------
 
   private async tryEditMessage(
-    adapter: PlatformAdapter,
+    adapter: RenderAdapter,
     binding: ChannelBinding,
     messageId: string,
     text: string,
@@ -795,7 +799,7 @@ Approve in the desktop app to continue.`,
 
   /** Send text, splitting if it exceeds platform limits. */
   private async sendText(
-    adapter: PlatformAdapter,
+    adapter: RenderAdapter,
     binding: ChannelBinding,
     text: string,
   ): Promise<SentMessage | undefined> {
@@ -817,7 +821,7 @@ Approve in the desktop app to continue.`,
   removeBinding(bindingId: string): void {
     const state = this.states.get(bindingId)
     if (state) {
-      this.cancelEditTimer(state)
+      this.resetRun(state)
       this.states.delete(bindingId)
     }
   }
@@ -841,7 +845,7 @@ function appendFinal(existing: string, next: string): string {
   return existing.endsWith('\n') ? existing + next : existing + '\n\n' + next
 }
 
-function truncateForAdapter(text: string, adapter: PlatformAdapter): string {
+function truncateForAdapter(text: string, adapter: RenderAdapter): string {
   const maxLen = adapter.capabilities.maxMessageLength
   if (text.length <= maxLen) return text
   return text.slice(0, maxLen - 4) + ' ...'

@@ -2,7 +2,7 @@ import type { RemoteServerConfig, Workspace } from '@craft-agent/core/types'
 import { createLabel } from '@craft-agent/shared/labels/crud'
 import { listLabels } from '@craft-agent/shared/labels/storage'
 import { findLabelById, type CreateLabelInput, type LabelConfig } from '@craft-agent/shared/labels'
-import { RPC_CHANNELS, type Session } from '@craft-agent/shared/protocol'
+import { RPC_CHANNELS, isPrivateSession, type Session } from '@craft-agent/shared/protocol'
 import type { SessionManager } from '@craft-agent/server-core/sessions'
 import { mainLog } from '../logger'
 import type { CraftyCreateSessionResult, CraftySessionModel, CraftySessionSummary } from '../../shared/crafty'
@@ -48,7 +48,7 @@ function ensureCraftyLabel(
  * workspace by its id here: a remote server's sessions carry the server's own workspace id.
  */
 export interface CraftySessions {
-  /** The session, if it can take Crafty's questions; null when it's gone, archived or hidden. */
+  /** The session, if it can take Crafty's questions; null when it's gone, archived, hidden or private. */
   find(sessionId: string): Promise<CraftySessionSummary | null>
   /** The sessions that can take them, most recent first. */
   list(limit: number): Promise<CraftySessionSummary[]>
@@ -58,9 +58,9 @@ export interface CraftySessions {
   complete(prompt: string, model: CraftySessionModel): Promise<string>
 }
 
-/** Archived and hidden sessions (a task's or an automation's internals) can't be targets. */
-export function canTakeCrafty(session: Pick<Session, 'isArchived' | 'hidden'>): boolean {
-  return !session.isArchived && !session.hidden
+/** Only public, visible, unarchived sessions can be targets. */
+export function canTakeCrafty(session: Pick<Session, 'isArchived' | 'hidden' | 'isPrivate'>): boolean {
+  return !session.isArchived && !session.hidden && !isPrivateSession(session)
 }
 
 /** `workspaceId`: the workspace's id here, not the session's (a remote server's own id). */

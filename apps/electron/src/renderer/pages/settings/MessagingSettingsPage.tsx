@@ -244,9 +244,9 @@ function PlatformRow({ platform, workspaceId }: { platform: Platform; workspaceI
   const platformBindings = React.useMemo(
     () =>
       allBindings
-        .filter((b) => b.platform === platform)
+        .filter((b) => b.platform === platform && !sessionMetaMap.get(b.sessionId)?.isPrivate)
         .sort((a, b) => b.createdAt - a.createdAt),
-    [allBindings, platform],
+    [allBindings, platform, sessionMetaMap],
   )
 
   React.useEffect(() => {

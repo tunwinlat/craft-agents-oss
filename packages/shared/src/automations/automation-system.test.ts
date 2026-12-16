@@ -20,6 +20,44 @@ describe('AutomationSystem', () => {
     rmSync(tempDir, { recursive: true, force: true });
   });
 
+  it('drops private session metadata while dispatching public and workspace events', async () => {
+    writeFileSync(join(tempDir, AUTOMATIONS_CONFIG_FILE), JSON.stringify({
+      automations: {
+        LabelAdd: [{ actions: [{ type: 'prompt', prompt: 'Event for ${CRAFT_SESSION_NAME}' }] }],
+      },
+    }));
+    const prompts: string[] = [];
+    const system = new AutomationSystem({
+      workspaceId: 'workspace-test',
+      workspaceRootPath: tempDir,
+      canEmitSessionEvent: id => id !== 'private',
+      onPromptsReady: ready => { prompts.push(...ready.map(item => item.prompt)); },
+    })
+    try {
+      const seen: Array<{ name?: string; label?: string }> = []
+      system.eventBus.on('LabelAdd', payload => { seen.push({ name: payload.sessionName, label: payload.label }) })
+      system.eventBus.on('LabelConfigChange', () => { seen.push({ label: 'workspace' }) })
+      const privateSnapshot = { sessionName: 'Synthetic private title', labels: ['private-label'] }
+
+      expect(await system.updateSessionMetadata('private', privateSnapshot)).toEqual([])
+      await system.emit('LabelAdd', {
+        workspaceId: 'workspace-test', sessionId: 'private', timestamp: 1,
+        sessionName: privateSnapshot.sessionName, label: 'direct-event',
+      })
+      expect(await system.updateSessionMetadata('private-header', { ...privateSnapshot, isPrivate: true })).toEqual([])
+      expect(seen).toEqual([])
+      expect(prompts).toEqual([])
+
+      expect(await system.updateSessionMetadata('public', { sessionName: 'Public title', labels: ['public-label'] }))
+        .toEqual(['LabelAdd'])
+      await system.emitLabelConfigChange()
+      expect(seen).toEqual([{ name: 'Public title', label: 'public-label' }, { label: 'workspace' }])
+      expect(prompts).toEqual(['Event for Public title'])
+    } finally {
+      await system.dispose()
+    }
+  })
+
   describe('constructor', () => {
     it('should create an AutomationSystem without automations.json', async () => {
       const system = new AutomationSystem({

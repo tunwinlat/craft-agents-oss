@@ -521,6 +521,8 @@ export type SessionEvent =
   | { type: 'working_directory_error'; sessionId: string; error: string }
 
 export interface SendMessageOptions {
+  /** Limit this send to public sessions, even if the connection has unlocked Private. */
+  publicSessionOnly?: boolean
   skillSlugs?: string[]
   badges?: ContentBadge[]
   optimisticMessageId?: string

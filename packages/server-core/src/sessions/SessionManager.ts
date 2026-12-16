@@ -1,5 +1,6 @@
 import type { EventSink, RpcServer } from '@craft-agent/server-core/transport'
 import type { PrivateSessionRef } from './private-access'
+import { isPrivateSession } from '@craft-agent/shared/protocol'
 import { CLIENT_BROWSER_INVOKE } from '@craft-agent/server-core/transport'
 import type { ISessionManager, IBrowserPaneManager, ExecutePromptAutomationInput, AdmittedMessage, MessageAdmission } from '@craft-agent/server-core/handlers'
 import { RemoteBrowserPaneManager } from './RemoteBrowserPaneManager'
@@ -1438,7 +1439,7 @@ export function canSteerTextPayload(
 ): boolean {
   if (attachments?.length || storedAttachments?.length) return false
   return !Object.entries(options ?? {}).some(([key, value]) => {
-    if (value === undefined || key === 'optimisticMessageId') return false
+    if (value === undefined || key === 'optimisticMessageId' || key === 'publicSessionOnly') return false
     if ((key === 'skillSlugs' || key === 'badges') && Array.isArray(value) && !value.length) return false
     if (key === 'hidden' && value === false) return false
     // Unknown future options conservatively use the full-payload path.
@@ -2596,6 +2597,7 @@ export class SessionManager implements ISessionManager {
             isFlagged: header.isFlagged,
             sessionStatus: header.sessionStatus,
             sessionName: header.name,
+            isPrivate: header.isPrivate,
           }).catch((error) => {
             sessionLog.error(`[Automations] Failed to update session metadata:`, error)
           })
@@ -2613,6 +2615,10 @@ export class SessionManager implements ISessionManager {
         workspaceRootPath,
         workspaceId,
         enableScheduler: true,
+        canEmitSessionEvent: (sessionId) => {
+          const session = this.sessions.get(sessionId)
+          return !!session && session.workspace.id === workspaceId && !isPrivateSession(session)
+        },
         onPromptsReady: (readyPrompts) => this.runReadyPrompts(workspaceId, workspaceRootPath, readyPrompts),
         onError: (event, error) => {
           sessionLog.error(`Automation failed for ${event}:`, error.message)
@@ -2916,6 +2922,7 @@ export class SessionManager implements ISessionManager {
           isFlagged: meta.isFlagged,
           sessionStatus: meta.sessionStatus,
           sessionName: managed.name,
+          isPrivate: managed.isPrivate,
         })
       }
 
@@ -3375,10 +3382,6 @@ export class SessionManager implements ISessionManager {
       .sort((a, b) => (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0))
   }
 
-  /**
-   * Aggregate unread state across all workspaces.
-   * Excludes hidden and archived sessions from counts/indicators.
-   */
   private readonly providerUsageCache = new Map<string, { at: number; value: ProviderUsage | null }>()
 
   /**
@@ -3415,6 +3418,7 @@ export class SessionManager implements ISessionManager {
     return value
   }
 
+  /** Aggregate unread state across workspaces, excluding hidden, archived and private sessions. */
   getUnreadSummary(): UnreadSummary {
     const byWorkspace: Record<string, number> = {}
     const hasUnreadByWorkspace: Record<string, boolean> = {}
@@ -3425,7 +3429,7 @@ export class SessionManager implements ISessionManager {
     }
 
     for (const session of this.sessions.values()) {
-      if (session.hidden || session.isArchived) continue
+      if (session.hidden || session.isArchived || isPrivateSession(session)) continue
       if (!session.hasUnread) continue
 
       const workspaceId = session.workspace.id
@@ -6133,6 +6137,15 @@ export class SessionManager implements ISessionManager {
     message: string,
     attachments?: Array<{ path: string; name?: string }>,
   ): Promise<{ delivery: MessageAdmission }> {
+    const requireReachableTarget = () => {
+      const target = this.sessions.get(sessionId)
+      if (!target || target.workspace.id !== sender.workspace.id
+        || (isPrivateSession(target) && !isPrivateSession(sender))) {
+        throw new Error(`Session ${sessionId} not found in this workspace.`)
+      }
+    }
+    requireReachableTarget()
+
     // Build FileAttachment[] from paths (same pattern as spawn_session)
     let fileAttachments: FileAttachment[] | undefined
     if (attachments?.length) {
@@ -6158,7 +6171,9 @@ export class SessionManager implements ISessionManager {
     // steered it into the running one), never after the target's turn: the sender's own turn
     // must not wait for it (craft-agents-oss#1132). An unknown session rejects, which
     // propagates to the tool handler's catch.
-    const { outcome } = await this.admitMessage(sessionId, message, fileAttachments)
+    const { outcome } = await this.admitMessage(
+      sessionId, message, fileAttachments, undefined, undefined, requireReachableTarget,
+    )
     return { delivery: outcome }
   }
 
@@ -6169,7 +6184,8 @@ export class SessionManager implements ISessionManager {
    * prompts, then sends the approval message. Resolves once the message is admitted, not after the
    * plan has run (the messaging gateway's button handler awaits this, craft-agents-oss#1130).
    */
-  async acceptPlan(sessionId: string, _planPath?: string): Promise<void> {
+  async acceptPlan(sessionId: string, _planPath?: string, authorizeAdmission?: () => void): Promise<void> {
+    authorizeAdmission?.()
     const managed = this.sessions.get(sessionId)
     if (!managed) {
       sessionLog.warn(`acceptPlan: session ${sessionId} not found`)
@@ -6180,7 +6196,7 @@ export class SessionManager implements ISessionManager {
       this.setSessionPermissionMode(sessionId, planExecutionMode(managed.previousPermissionMode))
     }
 
-    await this.admitMessage(sessionId, PLAN_APPROVAL_MESSAGE)
+    await this.admitMessage(sessionId, PLAN_APPROVAL_MESSAGE, undefined, undefined, undefined, authorizeAdmission)
   }
 
   // ============================================
@@ -7208,7 +7224,7 @@ export class SessionManager implements ISessionManager {
      * that should host this session's browser tools. Pass undefined when calling
      * directly (tests, intra-server flows) to leave the existing pin in place.
      */
-    rpcContext?: { callerClientId?: string },
+    rpcContext?: { callerClientId?: string; authorizeAdmission?: () => void },
   ): Promise<void> {
     await this.sendInSlot(this.reserveAdmission(sessionId), endAdmission =>
       this.sendAdmittedMessage(endAdmission, sessionId, message, attachments, storedAttachments, options, existingMessageId, _isAuthRetry, onAck, rpcContext))
@@ -7225,6 +7241,7 @@ export class SessionManager implements ISessionManager {
     attachments?: FileAttachment[],
     storedAttachments?: StoredAttachment[],
     options?: InternalSendOptions,
+    authorizeAdmission?: () => void,
   ): Promise<AdmittedMessage> {
     return new Promise<AdmittedMessage>((resolve, reject) => {
       let admitted: { outcome: MessageAdmission; generation: number } | undefined
@@ -7233,7 +7250,7 @@ export class SessionManager implements ISessionManager {
         admitted = { outcome, generation: this.sessions.get(sessionId)?.processingGeneration ?? -1 }
         resolve({ messageId, outcome })
       }
-      this.sendMessage(sessionId, message, attachments, storedAttachments, options, undefined, undefined, onAck)
+      this.sendMessage(sessionId, message, attachments, storedAttachments, options, undefined, undefined, onAck, { authorizeAdmission })
         .then(() => {
           // e.g. a duplicate source-activation retry, dropped before it created a message
           if (!admitted) reject(new Error(`Message to session ${sessionId} was not admitted`))
@@ -7370,12 +7387,13 @@ export class SessionManager implements ISessionManager {
     existingMessageId?: string,
     _isAuthRetry?: boolean,
     onAck?: (messageId: string, outcome: MessageAdmission) => void,
-    rpcContext?: { callerClientId?: string },
+    rpcContext?: { callerClientId?: string; authorizeAdmission?: () => void },
   ): Promise<void> {
     const managed = this.sessions.get(sessionId)
     if (!managed) {
       throw new Error(`Session ${sessionId} not found`)
     }
+    rpcContext?.authorizeAdmission?.()
     this.setLastMessageClientId(sessionId, rpcContext?.callerClientId)
 
     // Source-activation auto-retry dedup (craft-agents-oss#804). When the server
@@ -7414,6 +7432,7 @@ export class SessionManager implements ISessionManager {
 
     // Ensure messages are loaded before we try to add new ones
     await this.ensureMessagesLoaded(managed)
+    rpcContext?.authorizeAdmission?.()
 
     // The report producer may have checked privacy before this send waited in the
     // admission slot. Recheck against the source before storing or replaying it.
@@ -11768,6 +11787,9 @@ export class SessionManager implements ISessionManager {
 
   /** `exclude`: a client id that doesn't get it. */
   private sendEvent(event: SessionEvent, workspaceId?: string, exclude?: string): void {
+    if (event.type === 'session_metadata_changed' && event.changes.isPrivate !== undefined) {
+      this.emitUnreadSummaryChanged()
+    }
     if (event.type === 'complete') {
       for (const listener of this.turnCompleteListeners) {
         try {

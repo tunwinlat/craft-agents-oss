@@ -17,6 +17,7 @@ import {
   executeRejection,
   type AccessRejectReason,
 } from './access-control'
+import { getMessagingSession } from './session-visibility'
 import type { BindingStore } from './binding-store'
 import type { Commands } from './commands'
 import type { PendingSendersStore } from './pending-senders'
@@ -77,7 +78,13 @@ export class Router {
         return
       }
 
+      const authorize = () => {
+        if (!getMessagingSession(this.sessionManager, binding.workspaceId, binding.sessionId)) {
+          throw new Error('Session not available.')
+        }
+      }
       try {
+        authorize()
         const fileAttachments = this.resolveAttachments(msg)
         this.log.info('routing inbound chat message to session', {
           event: 'message_routed',
@@ -96,6 +103,9 @@ export class Router {
           binding.sessionId,
           msg.text,
           fileAttachments,
+          undefined,
+          undefined,
+          authorize,
         )
       } catch (err) {
         const errorMsg = err instanceof Error ? err.message : 'Unknown error'

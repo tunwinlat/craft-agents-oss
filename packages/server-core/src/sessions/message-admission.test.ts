@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { getSessionFilePath } from '../../../shared/src/sessions/storage.ts'
 import * as backendFactory from '../../../shared/src/agent/backend/factory.ts'
+import { RPC_CHANNELS, type UnreadSummary } from '@craft-agent/shared/protocol'
 import { SessionManager, createManagedSession } from './SessionManager.ts'
 
 // `admitMessage` resolves when a message is admitted (started a turn, queued or steered), never
@@ -199,6 +200,68 @@ describe('message admission', () => {
     await waitFor(() => turns.length === 2, 'the queued message to replay')
     turns[1]!.release()
     await waitFor(() => events.some(e => e.type === 'complete'), 'complete')
+  })
+
+  it('limits agent delivery to the same workspace and accepts a private target only from Private', async () => {
+    const { managed, turns } = idleSession('private-target')
+    managed.isPrivate = true
+    const sender = { id: 'sender', workspace: { id: 'ws-test' } }
+    const external = { ...sender, isPrivate: true, workspace: { id: 'elsewhere' } }
+
+    await expect((sm as any).deliverAgentMessage(sender, managed.id, 'test')).rejects.toThrow('not found')
+    await expect((sm as any).deliverAgentMessage(external, managed.id, 'test')).rejects.toThrow('not found')
+    expect(managed.messages).toEqual([])
+
+    await expect((sm as any).deliverAgentMessage({ ...sender, isPrivate: true }, managed.id, 'authorized'))
+      .resolves.toEqual({ delivery: 'started' })
+    await waitFor(() => turns.length === 1, 'the authorized turn')
+    expect(turns[0]!.message).toBe('authorized')
+    turns[0]!.release()
+    await waitFor(() => events.some(e => e.type === 'complete'), 'complete')
+  })
+
+  it('rechecks agent delivery after loading the target', async () => {
+    const { managed } = idleSession('moving-target')
+    const sender = { id: 'sender', workspace: { id: 'ws-test' } }
+    ;(sm as any).ensureMessagesLoaded = async () => { managed.isPrivate = true }
+
+    await expect((sm as any).deliverAgentMessage(sender, managed.id, 'test')).rejects.toThrow('not found')
+    expect(managed.messages).toEqual([])
+  })
+
+  it('excludes private unread sessions from workspace totals', () => {
+    const { managed: publicSession } = idleSession('public-unread')
+    const { managed: privateSession } = idleSession('private-unread')
+    publicSession.hasUnread = true
+    privateSession.hasUnread = true
+    privateSession.isPrivate = true
+
+    expect(sm.getUnreadSummary()).toMatchObject({
+      totalUnreadSessions: 1,
+      byWorkspace: { 'ws-test': 1 },
+    })
+    publicSession.hasUnread = false
+    expect(sm.getUnreadSummary().totalUnreadSessions).toBe(0)
+  })
+
+  it('refreshes global unread totals on privacy metadata changes', () => {
+    const { managed } = idleSession('moving-unread')
+    managed.hasUnread = true
+    const summaries: UnreadSummary[] = []
+    sm.setEventSink((channel, _target, payload) => {
+      if (channel === RPC_CHANNELS.sessions.UNREAD_SUMMARY_CHANGED) summaries.push(payload as UnreadSummary)
+    })
+    const emitMetadataChange = (changes: { isPrivate?: boolean; name?: string }) => {
+      ;(sm as any).sendEvent({ type: 'session_metadata_changed', sessionId: managed.id, changes }, managed.workspace.id)
+    }
+
+    emitMetadataChange({ name: 'Ordinary title change' })
+    expect(summaries).toEqual([])
+    managed.isPrivate = true
+    emitMetadataChange({ isPrivate: true })
+    managed.isPrivate = undefined
+    emitMetadataChange({ isPrivate: false })
+    expect(summaries.map(summary => summary.totalUnreadSessions)).toEqual([0, 1])
   })
 
   it('acceptPlan resolves once the approval is admitted, while the plan runs (#1130)', async () => {

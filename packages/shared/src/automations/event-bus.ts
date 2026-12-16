@@ -166,7 +166,10 @@ export class WorkspaceEventBus implements EventBus {
   private readonly rateCounts: Map<AutomationEvent, RateWindow> = new Map();
   private disposed = false;
 
-  constructor(workspaceId: string) {
+  constructor(
+    workspaceId: string,
+    private readonly canEmitSessionEvent?: (sessionId: string) => boolean,
+  ) {
     this.workspaceId = workspaceId;
     log.debug(`[EventBus] Created for workspace: ${workspaceId}`);
   }
@@ -180,6 +183,8 @@ export class WorkspaceEventBus implements EventBus {
       log.warn(`[EventBus] Attempted to emit after disposal: ${event}`);
       return;
     }
+
+    if (payload.sessionId && this.canEmitSessionEvent?.(payload.sessionId) === false) return;
 
     // Rate limiting: prevent runaway event loops (sync and async)
     const now = Date.now();

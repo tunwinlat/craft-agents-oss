@@ -18,6 +18,7 @@ import type {
 } from '@craft-agent/shared/credentials'
 import type { ISessionManager } from '@craft-agent/server-core/handlers'
 
+import { BindingStore } from '../binding-store'
 import { MessagingGatewayRegistry } from '../registry'
 import type { TelegramChatInfo } from '../adapters/telegram/index'
 import type { PlatformAdapter, PlatformType } from '../types'
@@ -35,6 +36,7 @@ afterEach(() => {
 function makeStubSessionManager(): ISessionManager {
   return {
     setAutomationBinder: () => {},
+    getSessionSnapshot: (id: string) => ({ id, workspaceId: 'ws-test', isPrivate: id === 'private-session' }),
   } as unknown as ISessionManager
 }
 
@@ -139,6 +141,29 @@ function injectAdapter(harness: Harness, adapter: PlatformAdapter): void {
 }
 
 describe('MessagingGatewayRegistry.bindAutomationSession', () => {
+  it('omits legacy private bindings from the Settings response', async () => {
+    const h = makeRegistry()
+    const store = new BindingStore(join(dir, 'workspaces', h.workspaceId, 'messaging'))
+    store.bind(h.workspaceId, 'public-session', 'telegram', 'public-chat', 'Public title')
+    store.bind(h.workspaceId, 'private-session', 'telegram', 'private-chat', 'Synthetic private title')
+    await h.registry.initializeWorkspace(h.workspaceId)
+
+    expect(h.registry.getBindings(h.workspaceId).map(binding => binding.sessionId)).toEqual(['public-session'])
+  })
+
+
+  it('refuses a private session before creating a forum topic', async () => {
+    const h = makeRegistry()
+    await pairSupergroup(h)
+    const { adapter, createCalls } = makeFakeTelegramAdapter()
+    injectAdapter(h, adapter)
+
+    expect(await h.registry.bindAutomationSession({
+      workspaceId: h.workspaceId, sessionId: 'private-session', topicName: 'Synthetic private title',
+    })).toEqual({ ok: false, reason: 'session-unavailable' })
+    expect(createCalls).toEqual([])
+  })
+
   it('returns invalid-name for empty / whitespace / overlong topic names', async () => {
     const h = makeRegistry()
     await pairSupergroup(h)

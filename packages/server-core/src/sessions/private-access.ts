@@ -19,12 +19,12 @@
  * survives a transient reconnect inside the reconnect window. The state is in memory only: a
  * server restart locks everything again.
  *
- * Internal callers (agents, automations, messaging) don't go through here; see the related issue.
+ * Internal callers without a PIN context use the persisted visibility flag directly.
  */
 
 import { realpathSync } from 'node:fs'
 import { join, normalize, sep } from 'node:path'
-import { CodedError, type Session } from '@craft-agent/shared/protocol'
+import { CodedError, isPrivateSession, type Session } from '@craft-agent/shared/protocol'
 import { getWorkspaces } from '@craft-agent/shared/config'
 import { isTaskPrivate, listPrivateTaskSlugs, taskDir, tasksRoot } from '@craft-agent/shared/tasks'
 
@@ -158,7 +158,7 @@ export function canSeeSession(
   session: PrivateSessionRef,
   store: PrivateUnlockStore = privateUnlocks,
 ): boolean {
-  if (session.isPrivate !== true) return true
+  if (!isPrivateSession(session)) return true
   return store.isUnlocked(viewer.clientId, session.workspaceId)
 }
 
@@ -185,7 +185,7 @@ export function assertCanSeeSession(
  * - messages ([]), isProcessing, lastMessageAt, createdAt: shape and sort order of the list
  * - hidden, isArchived, archivedAt, parentSessionId: which bucket/tree position (keeps a hidden
  *   mini session or an archived one out of lists the same way as before)
- * - hasUnread: already public through sessions:getUnreadSummary counts
+ * - hasUnread: an indicator for the locked placeholder in the Private list
  */
 const REDACTED_SESSION_KEEP = [
   'id', 'workspaceId', 'workspaceName', 'isProcessing', 'lastMessageAt', 'createdAt',

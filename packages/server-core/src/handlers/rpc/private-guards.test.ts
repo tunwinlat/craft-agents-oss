@@ -2,11 +2,14 @@
  * Server-side Private enforcement on the RPC handlers (#14, #13 server part): each guarded RPC with
  * a locked and an unlocked connection, over a stand-in session manager and an injected unlock store.
  */
-import { afterAll, describe, expect, it } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { afterAll, describe, expect, it, spyOn } from 'bun:test'
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
+import * as config from '@craft-agent/shared/config'
+import { getSessionAttachmentsPath } from '@craft-agent/shared/sessions'
+import type { ServerStatus, StoredAttachment } from '@craft-agent/core/types'
 import type { HandlerFn, RequestContext, RpcServer } from '../../transport/types'
 import type { HandlerDeps } from '../handler-deps'
 import { PRIVATE_UNLOCK_TTL_MS, PrivateUnlockStore } from '../../sessions/private-access'
@@ -27,7 +30,7 @@ function folder(id: string) {
   return path
 }
 
-function harness() {
+function harness(getMetadata = async () => ({ width: 8, height: 8 })) {
   let now = 5_000_000
   const store = new PrivateUnlockStore(() => now)
   const handlers = new Map<string, HandlerFn>()
@@ -52,7 +55,7 @@ function harness() {
     async getSession(id: string) { calls.push({ method: 'getSession', args: [id] }); return sessions.has(id) ? { ...sessions.get(id)!, messages: ['SECRET'] } : null },
     getSessionPath: (id: string) => (sessions.get(id)?.sessionFolderPath as string | undefined) ?? null,
     async sendMessage(...args: unknown[]) {
-      calls.push({ method: 'sendMessage', args: args.slice(0, 2) });
+      calls.push({ method: 'sendMessage', args: [args[0], args[1], args[4]] });
       (args[7] as (id: string) => void)('msg-1')
     },
     setSessionPrivate: record('setSessionPrivate'),
@@ -79,6 +82,8 @@ function harness() {
     getSessionWorkingDirectory: () => undefined,
     getSessionBoundPrs: () => [],
     getSessionPrMonitors: () => ({}),
+    getWorkspacesInfo: () => [{ id: 'ws', name: 'W', slug: 'w' }],
+    getWorkspaceAutomationSummary: () => ({ automationCount: 0, schedulerRunning: false }),
     getActiveSessionsInfo: () => [
       { sessionId: 'priv', workspaceId: 'ws', workspaceName: 'W', title: 'SECRET name', status: 'processing', createdAt: 1 },
       { sessionId: 'pub', workspaceId: 'ws', workspaceName: 'W', title: 'Public', status: 'processing', createdAt: 1 },
@@ -86,7 +91,10 @@ function harness() {
   }
   const log = { info() {}, warn() {}, error() {}, debug() {} }
   const imageCalls: string[] = []
-  const imageProcessor = { async process(input: string) { imageCalls.push(input); return Buffer.from('PIXELS') } }
+  const imageProcessor = {
+    getMetadata,
+    async process(input: string) { imageCalls.push(input); return Buffer.from('PIXELS') },
+  }
   const deps = { sessionManager, platform: { logger: log, imageProcessor }, privateUnlocks: store } as unknown as HandlerDeps
   registerSessionsHandlers(server, deps)
   registerFilesHandlers(server, deps)
@@ -165,6 +173,26 @@ describe('sessions:getMessages', () => {
 })
 
 describe('sessions:sendMessage', () => {
+  it('preserves public-only admission while stripping server-owned options', async () => {
+    const { call, calls } = unlockedHarness()
+    const rawOptions = {
+      publicSessionOnly: true,
+      hidden: true,
+      teamReport: { fromSessionId: 'synthetic-delegate' },
+      optimisticMessageId: 'synthetic-message',
+    }
+    for (const client of [LOCKED, UNLOCKED]) {
+      await expect(call(client, RPC_CHANNELS.sessions.SEND_MESSAGE, 'priv', 'test', undefined, undefined, rawOptions))
+        .rejects.toThrow('Session not available')
+    }
+    expect(calls.filter(c => c.method === 'sendMessage')).toEqual([])
+
+    expect(await call(LOCKED, RPC_CHANNELS.sessions.SEND_MESSAGE, 'pub', 'test', undefined, undefined, rawOptions))
+      .toEqual({ accepted: true, messageId: 'msg-1' })
+    expect(calls.find(c => c.method === 'sendMessage')?.args[2])
+      .toEqual({ publicSessionOnly: true, optimisticMessageId: 'synthetic-message' })
+  })
+
   it('refuses a locked connection before the message is persisted', async () => {
     const { call, calls, locked } = unlockedHarness()
     await locked(call(LOCKED, RPC_CHANNELS.sessions.SEND_MESSAGE, 'priv', 'hi'))
@@ -295,13 +323,96 @@ describe('other session reads', () => {
     expect(await call(LOCKED, RPC_CHANNELS.fs.SEARCH, join(root, 'sessions', 'priv'), 'notes')).toEqual([])
   })
 
-  it('server:getActiveSessions leaves out a private session title for a locked connection', async () => {
+  it('omits private sessions from the active count until this connection unlocks', async () => {
+    const { call } = unlockedHarness()
+    const lockedStatus = await call(LOCKED, RPC_CHANNELS.server.GET_STATUS) as ServerStatus
+    const unlockedStatus = await call(UNLOCKED, RPC_CHANNELS.server.GET_STATUS) as ServerStatus
+    expect(lockedStatus.workspaces[0]?.activeSessions).toBe(1)
+    expect(unlockedStatus.workspaces[0]?.activeSessions).toBe(2)
+  })
+
+  it('server:getActiveSessions omits private sessions for a locked connection', async () => {
     const { call } = unlockedHarness()
     const lockedInfo = await call(LOCKED, RPC_CHANNELS.server.GET_ACTIVE_SESSIONS) as Array<Record<string, unknown>>
-    expect(lockedInfo.find(i => i.sessionId === 'priv')!.title).toBeUndefined()
+    expect(lockedInfo.find(i => i.sessionId === 'priv')).toBeUndefined()
     expect(lockedInfo.find(i => i.sessionId === 'pub')!.title).toBe('Public')
     const unlockedInfo = await call(UNLOCKED, RPC_CHANNELS.server.GET_ACTIVE_SESSIONS) as Array<Record<string, unknown>>
     expect(unlockedInfo.find(i => i.sessionId === 'priv')!.title).toBe('SECRET name')
+  })
+})
+
+describe('public-only attachment storage', () => {
+  it('rolls back a rejected send after upload, using only server-recorded paths', async () => {
+    const { call, sessions } = unlockedHarness()
+    const workspace = spyOn(config, 'getWorkspaceByNameOrId').mockReturnValue({
+      id: 'ws', name: 'W', slug: 'w', rootPath: root, createdAt: 0,
+    })
+    try {
+      const attachment = { type: 'image', mimeType: 'image/png', name: 'test.png', size: 6, base64: Buffer.from('PIXELS').toString('base64') }
+      const options = { publicSessionOnly: true }
+      sessions.set('upload', { id: 'upload', workspaceId: 'ws', sessionFolderPath: folder('upload') })
+      const stored = await call(UNLOCKED, RPC_CHANNELS.file.STORE_ATTACHMENT, 'upload', attachment, options) as StoredAttachment
+
+      // A different connection cannot claim or roll back the first connection's upload.
+      await expect(call(LOCKED, RPC_CHANNELS.sessions.SEND_MESSAGE, 'upload', 'test', [attachment], [stored], options))
+        .rejects.toThrow('Attachment not available.')
+      const unrelated = join(root, 'sessions', 'upload', 'notes.md')
+      const attachmentsDir = getSessionAttachmentsPath(root, 'upload')
+      expect(readdirSync(attachmentsDir)).toContain(basename(stored.storedPath))
+      sessions.get('upload')!.isPrivate = true
+
+      // Even with a PIN unlock and forged paths the rejected send removes only its own upload.
+      const forged = { ...stored, storedPath: unrelated, thumbnailPath: unrelated }
+      await expect(call(UNLOCKED, RPC_CHANNELS.sessions.SEND_MESSAGE, 'upload', 'test', [attachment], [forged], options))
+        .rejects.toThrow('Session not available.')
+      expect(readdirSync(attachmentsDir)).not.toContain(basename(stored.storedPath))
+      expect(readdirSync(attachmentsDir)).not.toContain(basename(stored.thumbnailPath!))
+      expect(readdirSync(join(root, 'sessions', 'upload'))).toContain('notes.md')
+
+      sessions.get('upload')!.isPrivate = false
+      const kept = await call(UNLOCKED, RPC_CHANNELS.file.STORE_ATTACHMENT, 'upload', attachment, options) as StoredAttachment
+      expect(await call(UNLOCKED, RPC_CHANNELS.sessions.SEND_MESSAGE, 'upload', 'accepted', [attachment], [kept], options))
+        .toEqual({ accepted: true, messageId: 'msg-1' })
+      sessions.get('upload')!.isPrivate = true
+      await expect(call(UNLOCKED, RPC_CHANNELS.sessions.SEND_MESSAGE, 'upload', 'denied', [attachment], [kept], options))
+        .rejects.toThrow('Session not available.')
+      expect(readdirSync(attachmentsDir)).toContain(basename(kept.storedPath))
+    } finally {
+      workspace.mockRestore()
+    }
+  })
+
+
+  it('rechecks after asynchronous image inspection before writing to the session', async () => {
+    const inspecting = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const { call, sessions, store } = harness(async () => {
+      inspecting.resolve()
+      await resume.promise
+      return { width: 8, height: 8 }
+    })
+    store.unlock(UNLOCKED, 'ws')
+    const workspace = spyOn(config, 'getWorkspaceByNameOrId').mockReturnValue({
+      id: 'ws', name: 'W', slug: 'w', rootPath: root, createdAt: 0,
+    })
+    try {
+      const attachment = { type: 'image', mimeType: 'image/png', name: 'test.png', size: 6, base64: Buffer.from('PIXELS').toString('base64') }
+      const options = { publicSessionOnly: true }
+      const save = call(UNLOCKED, RPC_CHANNELS.file.STORE_ATTACHMENT, 'pub', attachment, options)
+      await inspecting.promise
+      sessions.get('pub')!.isPrivate = true
+      resume.resolve()
+      await expect(save).rejects.toThrow('Session not available.')
+      const attachmentsDir = getSessionAttachmentsPath(root, 'pub')
+      expect(readdirSync(attachmentsDir)).toEqual([])
+
+      sessions.get('pub')!.isPrivate = false
+      expect(await call(LOCKED, RPC_CHANNELS.file.STORE_ATTACHMENT, 'pub', attachment, options))
+        .toMatchObject({ name: 'test.png', size: 6 })
+      expect(readdirSync(attachmentsDir)).toHaveLength(2)
+    } finally {
+      workspace.mockRestore()
+    }
   })
 })
 

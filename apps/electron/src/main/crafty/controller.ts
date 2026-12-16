@@ -429,7 +429,7 @@ export class CraftyController {
   // ---------------------------------------------------------------------------
 
   /**
-   * The session behind a target, if it can still take Crafty's questions (not archived or hidden);
+   * The session behind a target, if it can still take Crafty's questions (public, visible and unarchived);
    * null when it or its workspace is gone. Throws when a remote workspace's server can't be reached.
    */
   private async findSession(ref: CraftyTargetRef): Promise<CraftySessionSummary | null> {
@@ -469,7 +469,7 @@ export class CraftyController {
       return null
     }
     const summary = await this.findSession(target)
-    if (!summary) throw new Error('Muskie can only send to a session that still exists and isn\'t archived.')
+    if (!summary) throw new Error('This session is unavailable in Muskie.')
     this.storeTarget(target, summary, reason)
     return target
   }
@@ -488,6 +488,7 @@ export class CraftyController {
       return null
     }
     if (workspace.remoteServer) {
+      this.targetSummary = null
       void this.refreshTarget(stored, invocationId)
       return this.knownSummary(stored)
     }

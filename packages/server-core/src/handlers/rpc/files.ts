@@ -1,9 +1,10 @@
+import { writeFileSync } from 'node:fs'
 import { readFile, writeFile, unlink, mkdir, readdir, stat } from 'fs/promises'
 import { isAbsolute, join, resolve, dirname, parse as parsePath } from 'path'
 import { homedir } from 'os'
 import { validatePathFormat } from '../../utils/path-validation'
 import { randomUUID } from 'crypto'
-import { RPC_CHANNELS, type FileAttachment, type DirectoryListingResult } from '@craft-agent/shared/protocol'
+import { RPC_CHANNELS, isPrivateSession, type FileAttachment, type DirectoryListingResult, type SendMessageOptions } from '@craft-agent/shared/protocol'
 import type { StoredAttachment } from '@craft-agent/core/types'
 import { readFileAttachment, validateImageForClaudeAPI, IMAGE_LIMITS } from '@craft-agent/shared/utils'
 import { getSessionAttachmentsPath, validateSessionId } from '@craft-agent/shared/sessions'
@@ -13,6 +14,7 @@ import { sanitizeFilename, validateFilePath, getWorkspaceAllowedDirs } from '@cr
 import { MarkItDown } from 'markitdown-js'
 import type { RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
+import { recordPublicUpload } from './public-attachments'
 import { requestClientOpenFileDialog } from '@craft-agent/server-core/transport'
 import {
   assertCanSeeSession,
@@ -243,7 +245,9 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
 
   // Store an attachment to disk and generate thumbnail/markdown conversion
   // This is the core of the persistent file attachment system
-  server.handle(RPC_CHANNELS.file.STORE_ATTACHMENT, async (ctx, sessionId: string, attachment: FileAttachment): Promise<StoredAttachment> => {
+  server.handle(RPC_CHANNELS.file.STORE_ATTACHMENT, async (
+    ctx, sessionId: string, attachment: FileAttachment, options?: Pick<SendMessageOptions, 'publicSessionOnly'>,
+  ): Promise<StoredAttachment> => {
     // Track files we've written for cleanup on error
     const filesToCleanup: string[] = []
 
@@ -267,8 +271,29 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
       // SECURITY: Validate sessionId to prevent path traversal attacks
       // This must happen before using sessionId in any file path operations
       validateSessionId(sessionId)
-      // Attaching to a private session needs Private unlocked on this connection
-      assertCanSeeSession(ctx, deps.sessionManager.getSessionSnapshot(sessionId), privateUnlocks)
+      // Attaching to a private session needs Private unlocked on this connection.
+      const authorizePublicAttachment = () => {
+        const session = deps.sessionManager.getSessionSnapshot(sessionId)
+        if (!session || session.workspaceId !== workspace.id || isPrivateSession(session)) {
+          throw new Error('Session not available.')
+        }
+      }
+      const publicOnly = options?.publicSessionOnly === true
+      if (publicOnly) authorizePublicAttachment()
+      else assertCanSeeSession(ctx, deps.sessionManager.getSessionSnapshot(sessionId), privateUnlocks)
+
+      const writeAttachmentFile = async (path: string, data: string | Buffer): Promise<void> => {
+        if (publicOnly) {
+          // Keep the visibility check and the disk write in the same turn.
+          // Image inspection, resizing and thumbnail generation can all yield.
+          authorizePublicAttachment()
+          filesToCleanup.push(path)
+          writeFileSync(path, data)
+        } else {
+          await writeFile(path, data)
+          filesToCleanup.push(path)
+        }
+      }
 
       // Create attachments directory if it doesn't exist
       const attachmentsDir = getSessionAttachmentsPath(workspaceRootPath, sessionId)
@@ -407,12 +432,10 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
           }
         }
 
-        await writeFile(storedPath, decoded)
-        filesToCleanup.push(storedPath)
+        await writeAttachmentFile(storedPath, decoded)
       } else if (attachment.text) {
         // Text files - save as UTF-8
-        await writeFile(storedPath, attachment.text, 'utf-8')
-        filesToCleanup.push(storedPath)
+        await writeAttachmentFile(storedPath, attachment.text)
       } else {
         throw new Error('Attachment has no content (neither base64 nor text)')
       }
@@ -427,10 +450,9 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
           resize: { width: 200, height: 200 },
           format: 'png',
         })
-        await writeFile(thumbPath, pngBuffer)
+        await writeAttachmentFile(thumbPath, pngBuffer)
         thumbnailPath = thumbPath
         thumbnailBase64 = pngBuffer.toString('base64')
-        filesToCleanup.push(thumbPath)
       } catch (thumbError) {
         // Thumbnail generation failed (non-image or corrupt) — icon fallback
         deps.platform.logger.info('Thumbnail generation failed (using fallback):', thumbError instanceof Error ? thumbError.message : thumbError)
@@ -448,9 +470,8 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
           if (!result || !result.textContent) {
             throw new Error('Conversion returned empty result')
           }
-          await writeFile(mdPath, result.textContent, 'utf-8')
+          await writeAttachmentFile(mdPath, result.textContent)
           markdownPath = mdPath
-          filesToCleanup.push(mdPath)
           deps.platform.logger.info(`Converted Office file to markdown: ${mdPath}`)
         } catch (convertError) {
           // Conversion failed - throw so user knows the file can't be processed
@@ -459,6 +480,11 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
           deps.platform.logger.error('Office to markdown conversion failed:', errorMsg)
           throw new Error(`Failed to convert "${attachment.name}" to readable format: ${errorMsg}`)
         }
+      }
+
+      if (publicOnly) {
+        authorizePublicAttachment()
+        recordPublicUpload(deps.sessionManager, ctx.clientId, sessionId, id, filesToCleanup, message => deps.platform.logger.warn(message))
       }
 
       // Return StoredAttachment metadata

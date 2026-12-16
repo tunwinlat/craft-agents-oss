@@ -22,6 +22,7 @@ import type {
   IncomingMessage,
   MessagingConfig,
   PlatformAdapter,
+  SentMessage,
 } from '../types'
 
 let storageDir: string
@@ -82,8 +83,9 @@ function makeFakeAdapter(): FakeAdapter {
 
 function makeStubSessionManager(): ISessionManager {
   return {
-    getSession: async (id: string) => ({ id, name: id } as never),
+    getSessionSnapshot: (id: string) => ({ id, name: id, workspaceId: 'ws-test' } as never),
     sendMessage: async () => {},
+    admitMessage: mock(async () => ({ messageId: 'm1', outcome: 'started' })),
     cancelProcessing: async () => {},
     respondToPermission: mock(() => true),
     acceptPlan: mock(async () => {}),
@@ -153,6 +155,90 @@ async function registerPermissionPrompt(
 }
 
 describe('MessagingGateway button-press access gate', () => {
+  it('unbinds a session moved into Private, blocks chat output and refuses stale bind buttons', async () => {
+    const { adapter, gateway, sessionManager } = await makeHarness({
+      workspaceConfig: { enabled: true, platforms: { telegram: { enabled: true, accessMode: 'open' } } },
+    })
+    const press = buildPress()
+    await adapter.fireButton(press)
+    expect(gateway.getBindingStore().getAll().map(binding => binding.sessionId)).toEqual(['sess-A'])
+
+    sessionManager.getSessionSnapshot = (id: string) => ({
+      id, name: 'Synthetic private title', workspaceId: 'ws-test', isPrivate: true,
+    } as never)
+    const target = { to: 'workspace', workspaceId: 'ws-test' } as const
+    gateway.onSessionEvent('session:event', target, {
+      type: 'session_metadata_changed', sessionId: 'sess-A', changes: { isPrivate: true },
+    })
+    expect(gateway.getBindingStore().getAll()).toEqual([])
+
+    gateway.onSessionEvent('session:event', target, {
+      type: 'error', sessionId: 'sess-A', error: 'Synthetic private output',
+    })
+    await adapter.fireButton(press)
+    expect(adapter.sent.at(-1)).toBe('Session not found.')
+    expect(adapter.sent.join(' ')).not.toMatch(/Synthetic private/)
+    expect(gateway.getBindingStore().getAll()).toEqual([])
+  })
+
+
+  it('stops a split response when its binding is removed during the first send', async () => {
+    const { adapter, gateway } = await makeHarness({
+      workspaceConfig: { enabled: true, platforms: { telegram: { enabled: true, accessMode: 'open' } } },
+    })
+    const store = gateway.getBindingStore()
+    const binding = store.bind('ws-test', 'sess-A', 'telegram', 'chat-1', undefined, { responseMode: 'final_only' })
+    adapter.capabilities.maxMessageLength = 12
+    const sending = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<SentMessage>()
+    const sendText = mock(async () => {
+      sending.resolve()
+      return release.promise
+    })
+    adapter.sendText = sendText
+    const target = { to: 'workspace', workspaceId: 'ws-test' } as const
+    gateway.onSessionEvent('session:event', target, {
+      type: 'text_complete', sessionId: 'sess-A', text: 'First line\nSecond line\nThird line',
+    })
+    gateway.onSessionEvent('session:event', target, { type: 'complete', sessionId: 'sess-A' })
+    await sending.promise
+    store.unbindById(binding.id)
+    release.resolve({ platform: 'telegram', channelId: 'chat-1', messageId: 'first' })
+    await new Promise(resolve => setImmediate(resolve))
+    expect(sendText).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops an attached plan and its fallback after Private revokes the binding', async () => {
+    const { adapter, gateway, sessionManager } = await makeHarness({
+      workspaceConfig: { enabled: true, platforms: { telegram: { enabled: true, accessMode: 'open' } } },
+    })
+    const store = gateway.getBindingStore()
+    store.bind('ws-test', 'sess-A', 'telegram', 'chat-1', undefined, { approvalChannel: 'chat' })
+    const sending = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<SentMessage>()
+    adapter.sendButtons = mock(async () => {
+      sending.resolve()
+      return release.promise
+    })
+    const sendFile = mock(async () => ({ platform: 'telegram' as const, channelId: 'chat-1', messageId: 'file' }))
+    adapter.sendFile = sendFile
+    const target = { to: 'workspace', workspaceId: 'ws-test' } as const
+    gateway.onSessionEvent('session:event', target, {
+      type: 'plan_submitted', sessionId: 'sess-A',
+      message: { planPath: '/example/plan.md', content: 'Synthetic plan\n'.repeat(400) },
+    })
+    await sending.promise
+    sessionManager.getSessionSnapshot = id => ({ id, workspaceId: 'ws-test', isPrivate: true } as never)
+    gateway.onSessionEvent('session:event', target, {
+      type: 'session_metadata_changed', sessionId: 'sess-A', changes: { isPrivate: true },
+    })
+    release.resolve({ platform: 'telegram', channelId: 'chat-1', messageId: 'plan-buttons' })
+    await new Promise(resolve => setImmediate(resolve))
+    expect(store.getAll()).toEqual([])
+    expect(sendFile).not.toHaveBeenCalled()
+    expect(adapter.sent).toEqual([])
+  })
+
   it('rejects bind: button press from non-owner on locked-down workspace', async () => {
     const h = await makeHarness({
       workspaceConfig: {

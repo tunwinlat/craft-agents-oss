@@ -24,6 +24,7 @@ import type {
   MessagingConfigInfo,
 } from '@craft-agent/server-core/handlers'
 
+import { getMessagingSession } from './session-visibility'
 import { MessagingGateway } from './gateway'
 import { ConfigStore } from './config-store'
 import { PairingCodeManager } from './pairing'
@@ -306,7 +307,9 @@ export class MessagingGatewayRegistry implements IMessagingGatewayRegistry {
   getBindings(workspaceId: string): MessagingBindingInfo[] {
     const state = this.workspaces.get(workspaceId)
     if (!state) return []
-    return state.gateway.getBindingStore().getAll().map(toBindingInfo)
+    return state.gateway.getBindingStore().getAll()
+      .filter(binding => getMessagingSession(this.opts.sessionManager, workspaceId, binding.sessionId))
+      .map(toBindingInfo)
   }
 
   unbindSession(workspaceId: string, sessionId: string, platform?: string): void {
@@ -341,6 +344,9 @@ export class MessagingGatewayRegistry implements IMessagingGatewayRegistry {
     const state = this.workspaces.get(workspaceId) ?? this.bootstrapWorkspace(workspaceId)
     if (!state.gateway.hasConnectedAdapter(platform)) {
       throw new Error(`${capitalize(platform)} is not connected`)
+    }
+    if (!getMessagingSession(this.opts.sessionManager, workspaceId, sessionId)) {
+      throw new Error('Session not available.')
     }
     const gen = this.pairing.generate(workspaceId, sessionId, platform)
     this.log.info('pairing code generated', {
@@ -506,14 +512,10 @@ export class MessagingGatewayRegistry implements IMessagingGatewayRegistry {
     workspaceId: string
     sessionId: string
     topicName: string
-  }): Promise<
-    | { ok: true; chatId: string; threadId: number; reused: boolean }
-    | {
-        ok: false
-        reason: 'invalid-name' | 'no-supergroup' | 'no-adapter' | 'topic-create-failed'
-        error?: string
-      }
-  > {
+  }): ReturnType<IMessagingGatewayRegistry['bindAutomationSession']> {
+    if (!getMessagingSession(this.opts.sessionManager, args.workspaceId, args.sessionId)) {
+      return { ok: false, reason: 'session-unavailable' }
+    }
     const trimmed = args.topicName?.trim() ?? ''
     if (trimmed.length === 0 || trimmed.length > 128) {
       return { ok: false, reason: 'invalid-name' }
@@ -535,6 +537,9 @@ export class MessagingGatewayRegistry implements IMessagingGatewayRegistry {
         createTopic: (name) => adapter.createForumTopic(supergroup.chatId, name),
       })
 
+      if (!getMessagingSession(this.opts.sessionManager, args.workspaceId, args.sessionId)) {
+        return { ok: false, reason: 'session-unavailable' }
+      }
       state.gateway.getBindingStore().bind(
         args.workspaceId,
         args.sessionId,

@@ -8,7 +8,7 @@ import type { ServerStatus, ServerHealth } from '@craft-agent/core/types'
 import type { RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
 import type { ServerHandlerContext } from '../../bootstrap/headless-start'
-import { canSeeSession, privateUnlocks as defaultPrivateUnlocks } from '../../sessions/private-access'
+import { canSeeSession, privateUnlocks as defaultPrivateUnlocks, type PrivateViewer } from '../../sessions/private-access'
 
 export const HANDLED_CHANNELS = [
   RPC_CHANNELS.server.GET_WORKSPACES,
@@ -25,6 +25,12 @@ export function registerServerHandlers(
   ctx: ServerHandlerContext,
 ): void {
   const { sessionManager } = deps
+  const privateUnlocks = deps.privateUnlocks ?? defaultPrivateUnlocks
+  const visibleActiveSessions = (viewer: PrivateViewer) =>
+    sessionManager.getActiveSessionsInfo().filter(info => {
+      const session = sessionManager.getSessionSnapshot(info.sessionId)
+      return session !== null && canSeeSession(viewer, session, privateUnlocks)
+    })
 
   // -----------------------------------------------------------------------
   // Workspace discovery (moved from workspace.ts — server-level, no workspace context)
@@ -68,7 +74,11 @@ export function registerServerHandlers(
   // Server Status
   // -----------------------------------------------------------------------
 
-  server.handle(RPC_CHANNELS.server.GET_STATUS, async () => {
+  server.handle(RPC_CHANNELS.server.GET_STATUS, async (rpcCtx) => {
+    const activeByWorkspace = new Map<string, number>()
+    for (const { workspaceId } of visibleActiveSessions(rpcCtx)) {
+      activeByWorkspace.set(workspaceId, (activeByWorkspace.get(workspaceId) ?? 0) + 1)
+    }
     const workspaces = sessionManager.getWorkspacesInfo()
     const workspaceStatuses = workspaces.map(ws => {
       const summary = sessionManager.getWorkspaceAutomationSummary(ws.id)
@@ -76,7 +86,7 @@ export function registerServerHandlers(
         id: ws.id,
         name: ws.name,
         slug: ws.slug,
-        activeSessions: sessionManager.getActiveSessionCount(ws.id),
+        activeSessions: activeByWorkspace.get(ws.id) ?? 0,
         automationCount: summary.automationCount,
         schedulerRunning: summary.schedulerRunning,
       }
@@ -111,16 +121,7 @@ export function registerServerHandlers(
   // Active Session Discovery
   // -----------------------------------------------------------------------
 
-  // A private session's title is left out for a connection that hasn't unlocked Private
-  server.handle(RPC_CHANNELS.server.GET_ACTIVE_SESSIONS, async (rpcCtx) => {
-    const privateUnlocks = deps.privateUnlocks ?? defaultPrivateUnlocks
-    return sessionManager.getActiveSessionsInfo().map(info => {
-      const session = sessionManager.getSessionSnapshot(info.sessionId)
-      if (!session || canSeeSession(rpcCtx, session, privateUnlocks)) return info
-      const { title: _title, ...rest } = info
-      return rest
-    })
-  })
+  server.handle(RPC_CHANNELS.server.GET_ACTIVE_SESSIONS, async (rpcCtx) => visibleActiveSessions(rpcCtx))
 
   // -----------------------------------------------------------------------
   // Server Home Directory (REMOTE_ELIGIBLE — returns this server's home)
