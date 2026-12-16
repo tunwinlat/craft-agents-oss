@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from 'crypto';
 import { createServer as createHttpServer, type Server } from 'http';
 import { URL } from 'url';
 import { CALLBACK_PAGE_HEADERS, generateCallbackPage, type AppType } from './callback-page.ts';
@@ -18,7 +19,57 @@ export interface CallbackServer {
   url: string;
   /** Close the callback server. Call this on component unmount to clean up. */
   close: () => void | Promise<void>;
+  /**
+   * Set the OAuth `state` this sign-in sent to the provider. Call it before opening the
+   * browser: until then every callback is refused. Callbacks whose `state` is missing,
+   * different or already used are refused and the server keeps waiting.
+   */
+  expectState: (state: string) => void;
 }
+
+/** Why a callback's `state` was refused, or 'ok'. */
+export type CallbackStateCheck = 'ok' | 'not-ready' | 'missing' | 'mismatch' | 'replayed';
+
+/** Constant-time string comparison (hashing first makes the lengths equal). */
+function statesEqual(a: string, b: string): boolean {
+  const da = createHash('sha256').update(a, 'utf8').digest();
+  const db = createHash('sha256').update(b, 'utf8').digest();
+  return timingSafeEqual(da, db);
+}
+
+/**
+ * Single-use check of the `state` an OAuth provider sends back against the one we sent
+ * (RFC 6749 §10.12). The first matching callback is accepted; anything after it is a replay.
+ */
+export function createCallbackStateVerifier(): {
+  expect: (state: string) => void;
+  check: (received: string | undefined) => CallbackStateCheck;
+} {
+  let expected: string | null = null;
+  let used = false;
+  return {
+    expect: (state: string) => {
+      if (!state) throw new Error('OAuth state must not be empty');
+      expected = state;
+      used = false;
+    },
+    check: (received) => {
+      if (expected === null) return 'not-ready';
+      if (used) return 'replayed';
+      if (!received) return 'missing';
+      if (!statesEqual(received, expected)) return 'mismatch';
+      used = true;
+      return 'ok';
+    },
+  };
+}
+
+const STATE_REJECTION_DETAIL: Record<Exclude<CallbackStateCheck, 'ok'>, string> = {
+  'not-ready': 'no sign-in is waiting for this response.',
+  missing: 'the response has no state parameter, so it can\'t be matched to your sign-in.',
+  mismatch: 'the response doesn\'t match the sign-in in progress.',
+  replayed: 'this response was already used.',
+};
 
 /**
  * Attempt to bind an HTTP server to the given port.
@@ -44,6 +95,13 @@ export interface CreateCallbackServerOptions {
   port?: number;
   /** URL paths to accept as callbacks. Default: ['/callback', '/oauth/callback']. */
   callbackPaths?: string[];
+  /**
+   * Accept only callbacks carrying the `state` passed to `expectState()`, once (default).
+   * Refused callbacks get an error page and don't end the wait, so a forged request can
+   * neither inject a code nor cancel the real sign-in; the caller's deadline bounds the
+   * wait. Pass `false` only for a flow that has no state: the first callback then wins.
+   */
+  requireState?: boolean;
 }
 
 /**
@@ -58,6 +116,8 @@ export async function createCallbackServer(options?: CreateCallbackServerOptions
   const appType = options?.appType ?? 'terminal';
   const deeplinkUrl = options?.deeplinkUrl;
   const allowedPaths = new Set(options?.callbackPaths ?? ['/callback', '/oauth/callback']);
+  const requireState = options?.requireState !== false;
+  const stateVerifier = createCallbackStateVerifier();
 
   let server: Server | null = null;
   let boundPort: number | null = null;
@@ -72,10 +132,13 @@ export async function createCallbackServer(options?: CreateCallbackServerOptions
   // Build the request handler. It closes over `boundPort` which is set before
   // any requests can arrive (the browser isn't opened until after we return).
   const requestHandler = async (req: import('http').IncomingMessage, res: import('http').ServerResponse) => {
+    // Refused requests (unknown path, bad state) leave the server listening for the real callback
+    let refused = false;
     try {
       const url = new URL(req.url || '/', `http://localhost:${boundPort}`);
 
       if (!allowedPaths.has(url.pathname)) {
+        refused = true;
         res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'X-Content-Type-Options': 'nosniff' });
         res.end('Not found');
         return;
@@ -85,6 +148,22 @@ export async function createCallbackServer(options?: CreateCallbackServerOptions
       url.searchParams.forEach((value, key) => {
         query[key] = value;
       });
+
+      if (requireState) {
+        const check = stateVerifier.check(query.state);
+        if (check !== 'ok') {
+          refused = true;
+          // Refuse without ending the wait: the provider's real redirect may still arrive.
+          res.writeHead(400, CALLBACK_PAGE_HEADERS);
+          res.end(generateCallbackPage({
+            title: 'Sign-in Response Rejected',
+            isSuccess: false,
+            errorDetail: `${STATE_REJECTION_DETAIL[check]} Close this tab and start the sign-in again from the app if it doesn't complete.`,
+            appType,
+          }));
+          return;
+        }
+      }
 
       const payload: CallbackPayload = {
         query,
@@ -129,7 +208,7 @@ export async function createCallbackServer(options?: CreateCallbackServerOptions
         rejectCallback(error instanceof Error ? error : new Error(String(error)));
       }
     } finally {
-      if (server) {
+      if (server && !refused) {
         server.close();
         server = null;
       }
@@ -185,5 +264,6 @@ export async function createCallbackServer(options?: CreateCallbackServerOptions
         server = null;
       }
     },
+    expectState: (state: string) => stateVerifier.expect(state),
   };
 }

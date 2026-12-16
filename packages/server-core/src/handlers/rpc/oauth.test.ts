@@ -205,6 +205,27 @@ describe('completeOAuthFlow', () => {
     expect(status.live === false && status.outcome?.error).toBe('network down')
   })
 
+  it('a second completion with the same state is refused while the first exchange runs (no second exchange)', async () => {
+    let exchanges = 0
+    let finish!: (r: { success: boolean }) => void
+    const { start, complete } = completionHarness(() => {
+      exchanges++
+      return new Promise((resolve) => { finish = resolve })
+    })
+    const owner = await start(request({}))
+    const state = 'authUrl' in owner ? owner.state : ''
+
+    const first = complete(state)
+    await expect(complete(state)).rejects.toThrow('already being completed')
+    expect(exchanges).toBe(1)
+
+    finish({ success: true })
+    expect((await first).success).toBe(true)
+    // After completion the state is gone entirely
+    await expect(complete(state)).rejects.toThrow('Unknown or expired OAuth flow')
+    expect(exchanges).toBe(1)
+  })
+
   it('only the owning client can complete over RPC', async () => {
     const { start, complete } = completionHarness(async () => ({ success: true }))
     const owner = await start(request({ clientId: 'someone-else' }))

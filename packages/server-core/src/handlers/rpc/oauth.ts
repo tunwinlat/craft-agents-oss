@@ -52,6 +52,11 @@ export async function completeOAuthFlow(opts: {
     if (flow.workspaceId !== opts.workspaceId) throw new Error('Workspace mismatch')
   }
 
+  // Single use: claim the flow before the async exchange so a second completion with the
+  // same state (a replayed callback) can't start another exchange while this one runs.
+  if (flow.completing) throw new Error('OAuth flow is already being completed')
+  flow.completing = true
+
   let result: { success: boolean; error?: string; email?: string }
   try {
     result = await credManager.exchangeAndStore(flow.source, flow.provider, {
