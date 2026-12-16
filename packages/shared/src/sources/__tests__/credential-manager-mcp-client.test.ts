@@ -2,8 +2,9 @@
  * An MCP OAuth refresh token can be bound to the client_id it was issued to. The credential
  * manager refreshes with the client id stored at authorization time: the registered one for
  * dynamic client registration, `craft-agent` for fallback sign-ins made before the rename, and
- * `muskeg-hub` for fallback sign-ins made since. A credential that stores no id predates id
- * storage and can only come from the legacy fallback.
+ * `muskeg-hub` for fallback sign-ins made since. A credential that stores no id is never
+ * refreshed: the token endpoint is rediscovered on every refresh, so a guessed id would send the
+ * refresh token to whatever endpoint the MCP URL advertises now. The source needs re-auth instead.
  */
 
 import { afterEach, describe, expect, it, mock, spyOn } from 'bun:test';
@@ -103,16 +104,25 @@ describe('MCP OAuth refresh uses the client id the credential was issued to', ()
     expect(tokenRequests[0]!.get('client_id')).toBe('dcr-issued-client');
   });
 
-  it('refreshes a credential that stores no client id with the legacy id, without saving the guess', async () => {
-    const { credManager, saved } = setUp({ value: 'access-1', refreshToken: 'refresh-1', expiresAt: 0 });
+  it('does not refresh a credential that stores no client id: no token request, one needs-reauth', async () => {
+    const { credManager, saved, reauth } = setUp({ value: 'access-1', refreshToken: 'refresh-1', expiresAt: 0 });
 
-    expect(await credManager.refresh(mcpSource())).toBe('access-2');
-    expect(tokenRequests[0]!.get('client_id')).toBe('craft-agent');
-    expect(saved[0]!.clientId).toBeUndefined();
+    expect(await credManager.refresh(mcpSource())).toBeNull();
+    expect(tokenRequests).toHaveLength(0);
+    expect(saved).toHaveLength(0);
+    expect(reauth).toEqual(['Missing clientId for token refresh']);
   });
 
-  it('marks the source signed out when the server rejects the legacy id', async () => {
-    const { credManager, saved, reauth } = setUp({ value: 'access-1', refreshToken: 'refresh-1', expiresAt: 0 }, 401);
+  it('treats an empty client id like a missing one', async () => {
+    const { credManager, reauth } = setUp({ value: 'access-1', refreshToken: 'refresh-1', expiresAt: 0, clientId: '' });
+
+    expect(await credManager.refresh(mcpSource())).toBeNull();
+    expect(tokenRequests).toHaveLength(0);
+    expect(reauth).toHaveLength(1);
+  });
+
+  it('marks the source signed out once when the server rejects the stored id', async () => {
+    const { credManager, saved, reauth } = setUp({ value: 'access-1', refreshToken: 'refresh-1', expiresAt: 0, clientId: 'craft-agent' }, 401);
 
     expect(await credManager.refresh(mcpSource())).toBeNull();
     expect(tokenRequests).toHaveLength(1);

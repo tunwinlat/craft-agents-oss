@@ -28,7 +28,7 @@ import type { ApiCredential } from '@craft-agent/session-tools-core/api-auth';
 import { isMultiHeaderCredential, parseStoredApiCredential } from '@craft-agent/session-tools-core/api-auth';
 import type { CredentialId, StoredCredential } from '../credentials/types.ts';
 import { getCredentialManager } from '../credentials/index.ts';
-import { CraftOAuth, LEGACY_FALLBACK_OAUTH_CLIENT_ID, getMcpBaseUrl, prepareMcpOAuth, exchangeMcpOAuth, type OAuthCallbacks, type OAuthTokens } from '../auth/oauth.ts';
+import { CraftOAuth, getMcpBaseUrl, prepareMcpOAuth, exchangeMcpOAuth, type OAuthCallbacks, type OAuthTokens } from '../auth/oauth.ts';
 import { type OAuthSessionContext } from '../auth/types.ts';
 import { isLoopbackCallbackUrl, loopbackRedirectUri } from '../auth/oauth-redirect.ts';
 import type { PreparedOAuthFlow, OAuthExchangeParams, OAuthExchangeResult, OAuthProvider } from '../auth/oauth-flow-types.ts';
@@ -1236,14 +1236,16 @@ export class SourceCredentialManager {
     source: LoadedSource,
     cred: StoredCredential
   ): Promise<string | null> {
-    // A refresh token can be bound to the client_id it was issued to, so refresh with the
-    // id stored at authorization time: the registered id for dynamic client registration
-    // (DCR), `craft-agent` or `muskeg-hub` for the fallback. Dynamic registration always
-    // yields an id that gets stored, so a credential with none predates id storage and could
-    // only have come from the fallback, which then used the legacy id. The guess is not saved.
-    const clientId = cred.clientId || LEGACY_FALLBACK_OAUTH_CLIENT_ID;
+    // A refresh token can be bound to the client_id it was issued to, so refresh with the id
+    // stored at authorization time: the registered id for dynamic client registration, or the
+    // fallback id (`muskeg-hub`; fallback sign-ins from before the rename store `craft-agent`
+    // explicitly and keep refreshing with it). Never guess a missing id: the token endpoint is
+    // rediscovered from the MCP URL on every refresh, so a refresh token without a recorded
+    // client must not be sent to whatever endpoint that URL advertises now. Re-authenticate instead.
     if (!cred.clientId) {
-      debug(`[SourceCredentialManager] No stored clientId for MCP token refresh, using the legacy fallback client id`);
+      debug(`[SourceCredentialManager] No clientId for MCP token refresh`);
+      this.markSourceNeedsReauth(source, 'Missing clientId for token refresh');
+      return null;
     }
 
     try {
@@ -1262,7 +1264,7 @@ export class SourceCredentialManager {
         }
       );
 
-      const tokens = await oauth.refreshAccessToken(cred.refreshToken!, clientId);
+      const tokens = await oauth.refreshAccessToken(cred.refreshToken!, cred.clientId);
 
       // Update stored credentials
       await this.save(source, {

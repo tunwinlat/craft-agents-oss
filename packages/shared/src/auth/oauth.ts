@@ -37,15 +37,11 @@ const CLIENT_NAME = 'Claude Code (Muskeg Hub)';
  */
 export const FALLBACK_OAUTH_CLIENT_ID = 'muskeg-hub';
 
-/**
- * The fallback client_id used before the rename to `muskeg-hub`. DO NOT REMOVE.
- * Refresh tokens can be bound to the client_id they were issued to, and the
- * credentials of existing connections that authorized through the fallback path
- * carry this value in their stored `clientId`. Those connections must keep
- * refreshing with it, so a credential that stores no client id is refreshed with
- * this id rather than the new one (see `SourceCredentialManager.refreshMcp`).
+/*
+ * Before the rename the fallback id was `craft-agent`. Credentials made that way store it
+ * explicitly in `StoredCredential.clientId` and keep refreshing with it, so no constant or
+ * code path for it exists: refresh always uses the stored id.
  */
-export const LEGACY_FALLBACK_OAUTH_CLIENT_ID = 'craft-agent';
 
 // Generate PKCE code verifier and challenge
 function generatePKCE(): { verifier: string; challenge: string } {
