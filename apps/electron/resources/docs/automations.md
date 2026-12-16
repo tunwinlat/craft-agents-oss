@@ -4,14 +4,14 @@ This guide explains how to configure automations in Muskeg Hub to automate workf
 
 > **CLI-first workflow (recommended):** Use `craft-agent automation ...` commands instead of editing JSON directly.
 > - `craft-agent automation --help`
-> - Canonical command reference: [craft-cli.md](./craft-cli.md)
+> - Canonical command reference: [muskeg-cli.md](./muskeg-cli.md)
 
 ## What Are Automations?
 
 Automations allow you to trigger actions automatically when specific events occur in Muskeg Hub. You can:
 - Send prompts to create agent sessions based on events
 - Send webhook HTTP requests to external services (Slack, Discord, custom APIs, etc.)
-- Run scripts from the workspace (Bun, Node or Python) with the event data in `CRAFT_*` environment variables
+- Run scripts from the workspace (Bun, Node or Python) with the event data in `MUSKEG_*` environment variables
 - Execute actions on a schedule using cron expressions
 - Automate workflows based on permission mode changes, flags, or session status changes
 
@@ -99,7 +99,7 @@ Send a prompt to Muskeg Hub (creates a new session for scheduled prompts).
 
 **Features:**
 - Use `@mentions` to reference sources or skills
-- The event's `CRAFT_*` variables are expanded (e.g., `$CRAFT_LABEL`); no other environment variables, so `$HOME` or an API key expands to nothing
+- The event's `MUSKEG_*` variables are expanded (e.g., `$MUSKEG_LABEL`); no other environment variables, so `$HOME` or an API key expands to nothing
 
 **LLM Connection & Model:** Optionally specify which AI provider and model to use for the created session. If omitted, the workspace default connection and model are used.
 
@@ -121,10 +121,10 @@ Send an HTTP request to an external endpoint when an event fires. Useful for not
 ```json
 {
   "type": "webhook",
-  "url": "https://hooks.slack.com/services/${CRAFT_WH_SLACK_PATH}",
+  "url": "https://hooks.slack.com/services/${MUSKEG_WH_SLACK_PATH}",
   "method": "POST",
   "body": {
-    "text": "Session ${CRAFT_SESSION_NAME} status changed to ${CRAFT_NEW_STATE}"
+    "text": "Session ${MUSKEG_SESSION_NAME} status changed to ${MUSKEG_NEW_STATE}"
   }
 }
 ```
@@ -158,9 +158,9 @@ Instead of manually constructing `Authorization` headers, you can use the `auth`
   "url": "https://api.example.com/events",
   "auth": {
     "type": "bearer",
-    "token": "${CRAFT_WH_API_TOKEN}"
+    "token": "${MUSKEG_WH_API_TOKEN}"
   },
-  "body": { "event": "$CRAFT_EVENT" }
+  "body": { "event": "$MUSKEG_EVENT" }
 }
 ```
 
@@ -171,8 +171,8 @@ Instead of manually constructing `Authorization` headers, you can use the `auth`
   "url": "https://legacy.example.com/webhook",
   "auth": {
     "type": "basic",
-    "username": "${CRAFT_WH_USER}",
-    "password": "${CRAFT_WH_PASS}"
+    "username": "${MUSKEG_WH_USER}",
+    "password": "${MUSKEG_WH_PASS}"
   }
 }
 ```
@@ -194,7 +194,7 @@ The `auth` field is applied before custom `headers`, so you can override the gen
 
 **Variable expansion:** The `url`, `headers` values, `body`, and `auth` fields all support `$VAR` and `${VAR}` syntax for environment variable expansion. See [Environment Variables](#environment-variables) below.
 
-**Security:** Webhook actions only have access to `CRAFT_*` system variables and `CRAFT_WH_*` user-defined secrets. They do **not** have access to your full system environment (e.g., `$HOME`, `$PATH`, or other process variables).
+**Security:** Webhook actions only have access to `MUSKEG_*` system variables and `MUSKEG_WH_*` user-defined secrets. They do **not** have access to your full system environment (e.g., `$HOME`, `$PATH`, or other process variables).
 
 ### Script Actions
 
@@ -217,12 +217,12 @@ Run a script that lives in the workspace. No session is created and no model is 
 | `args` | string[] | `[]` | Extra arguments passed after the script path |
 | `runtime` | `"bun"` \| `"node"` \| `"python3"` | `"bun"` | Runtime the script runs under |
 | `timeoutMs` | number | `60000` | Per-run timeout, clamped to 1,000–900,000 ms (15 min). The script gets SIGTERM, then SIGKILL if it doesn't exit. |
-| `page` | string | - | Slug of the page this script refreshes: adds the `CRAFT_PAGE_*` variables and records the run on the page (see [pages.md](./pages.md)) |
+| `page` | string | - | Slug of the page this script refreshes: adds the `MUSKEG_PAGE_*` variables and records the run on the page (see [pages.md](./pages.md)) |
 
 **How a script runs:**
 - It is spawned directly with its arguments, never through a shell, so `$(...)`, pipes and redirects are not interpreted.
 - The working directory is the workspace root.
-- The environment contains only `HOME` (on Windows, the basic system variables such as `USERPROFILE` and `TEMP`), the event's `CRAFT_*` variables (see [Environment Variables](#environment-variables)), `CRAFT_WORKSPACE_PATH`, and any `CRAFT_*` variables exported in your shell profile. There is **no `PATH`** and no credentials, so call other programs by absolute path (e.g. `/usr/bin/osascript`).
+- The environment contains only `HOME` (on Windows, the basic system variables such as `USERPROFILE` and `TEMP`), the event's `MUSKEG_*` variables (see [Environment Variables](#environment-variables)), `MUSKEG_WORKSPACE_PATH`, and any `MUSKEG_*` (or legacy `CRAFT_*`) variables exported in your shell profile. There is **no `PATH`** and no credentials, so call other programs by absolute path (e.g. `/usr/bin/osascript`).
 - Runs of the same automation never overlap: if the previous run is still going, the new one is skipped and recorded as skipped in the history.
 - The exit code, stdout and stderr are recorded in the automation history (truncated).
 
@@ -232,48 +232,50 @@ Example script (`scripts/log-label.ts`, run by Bun):
 import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const session = process.env.CRAFT_SESSION_NAME ?? process.env.CRAFT_SESSION_ID;
-const line = `${new Date().toISOString()} ${process.env.CRAFT_EVENT} ${process.env.CRAFT_LABEL} (${session})\n`;
-appendFileSync(join(process.env.CRAFT_WORKSPACE_PATH!, 'label-log.txt'), line);
+const session = process.env.MUSKEG_SESSION_NAME ?? process.env.MUSKEG_SESSION_ID;
+const line = `${new Date().toISOString()} ${process.env.MUSKEG_EVENT} ${process.env.MUSKEG_LABEL} (${session})\n`;
+appendFileSync(join(process.env.MUSKEG_WORKSPACE_PATH!, 'label-log.txt'), line);
 ```
 
 > **Page data on a schedule:** to refresh a Page's data, give the page a `refresh` spec (`refresh: { cron, script }`) instead of writing a `SchedulerTick` automation. See "Scheduled refresh" in [pages.md](./pages.md); it uses the same script runner.
 
 ## Environment Variables
 
-Prompt and webhook actions expand `$VAR` and `${VAR}` in their fields; a value is inserted as it is and never expanded again. Script actions receive the same variables as environment variables (`process.env.CRAFT_LABEL`, `os.environ["CRAFT_LABEL"]`, …).
+Prompt and webhook actions expand `$VAR` and `${VAR}` in their fields; a value is inserted as it is and never expanded again. Script actions receive the same variables as environment variables (`process.env.MUSKEG_LABEL`, `os.environ["MUSKEG_LABEL"]`, …).
 
-### System Variables (CRAFT_*)
+> **Legacy `CRAFT_*` names.** Every variable below is also set under its old `CRAFT_*` name (`$MUSKEG_LABEL` = `$CRAFT_LABEL`, `MUSKEG_PAGE_DATA_DIR` = `CRAFT_PAGE_DATA_DIR`, and so on: only the prefix differs). Existing `${CRAFT_…}` placeholders, scripts and `CRAFT_WH_*` secrets keep working, so there is nothing to migrate, but write new automations with `MUSKEG_*`. For user-defined webhook secrets, if both `MUSKEG_WH_X` and `CRAFT_WH_X` are set to different values, `CRAFT_WH_X` wins and a warning (with the name, never the value) is logged.
+
+### System Variables (MUSKEG_*)
 
 These are automatically set by the automation system based on the triggering event:
 
 | Variable | Description | Available For |
 |----------|-------------|---------------|
-| `$CRAFT_EVENT` | Event name (e.g., `LabelAdd`) | All events |
-| `$CRAFT_EVENT_DATA` | Full event payload as JSON | All events |
-| `$CRAFT_SESSION_ID` | Session ID | Events with session context |
-| `$CRAFT_SESSION_NAME` | Session name | Events with session context |
-| `$CRAFT_WORKSPACE_ID` | Workspace ID | All events |
+| `$MUSKEG_EVENT` | Event name (e.g., `LabelAdd`) | All events |
+| `$MUSKEG_EVENT_DATA` | Full event payload as JSON | All events |
+| `$MUSKEG_SESSION_ID` | Session ID | Events with session context |
+| `$MUSKEG_SESSION_NAME` | Session name | Events with session context |
+| `$MUSKEG_WORKSPACE_ID` | Workspace ID | All events |
 
 **Per-event variables:**
 
 | Event | Variable | Description |
 |-------|----------|-------------|
-| `LabelAdd` / `LabelRemove` | `$CRAFT_LABEL` | The label entry that was added/removed (`bug`, `priority::3`) |
-| `PermissionModeChange` | `$CRAFT_OLD_MODE`, `$CRAFT_NEW_MODE` | Previous and new permission mode |
-| `FlagChange` | `$CRAFT_IS_FLAGGED` | `true` or `false` |
-| `SessionStatusChange` | `$CRAFT_OLD_STATE`, `$CRAFT_NEW_STATE` | Previous and new status |
-| `SchedulerTick` | `$CRAFT_LOCAL_TIME`, `$CRAFT_LOCAL_DATE` | Current time (`14:30`) and date (`2026-03-09`) |
+| `LabelAdd` / `LabelRemove` | `$MUSKEG_LABEL` | The label entry that was added/removed (`bug`, `priority::3`) |
+| `PermissionModeChange` | `$MUSKEG_OLD_MODE`, `$MUSKEG_NEW_MODE` | Previous and new permission mode |
+| `FlagChange` | `$MUSKEG_IS_FLAGGED` | `true` or `false` |
+| `SessionStatusChange` | `$MUSKEG_OLD_STATE`, `$MUSKEG_NEW_STATE` | Previous and new status |
+| `SchedulerTick` | `$MUSKEG_LOCAL_TIME`, `$MUSKEG_LOCAL_DATE` | Current time (`14:30`) and date (`2026-03-09`) |
 
-### User-Defined Webhook Secrets (CRAFT_WH_*)
+### User-Defined Webhook Secrets (MUSKEG_WH_*)
 
-For webhook actions, you can define your own secrets by setting environment variables with the `CRAFT_WH_` prefix in your shell profile (e.g., `~/.zshrc`, `~/.bashrc`):
+For webhook actions, you can define your own secrets by setting environment variables with the `MUSKEG_WH_` prefix in your shell profile (e.g., `~/.zshrc`, `~/.bashrc`):
 
 ```bash
 # In your shell profile
-export CRAFT_WH_SLACK_URL="https://hooks.slack.com/services/T.../B.../xxx"
-export CRAFT_WH_DISCORD_URL="https://discord.com/api/webhooks/123/abc"
-export CRAFT_WH_API_TOKEN="your-secret-token"
+export MUSKEG_WH_SLACK_URL="https://hooks.slack.com/services/T.../B.../xxx"
+export MUSKEG_WH_DISCORD_URL="https://discord.com/api/webhooks/123/abc"
+export MUSKEG_WH_API_TOKEN="your-secret-token"
 ```
 
 Then reference them in `automations.json`:
@@ -281,7 +283,7 @@ Then reference them in `automations.json`:
 ```json
 {
   "type": "webhook",
-  "url": "${CRAFT_WH_SLACK_URL}",
+  "url": "${MUSKEG_WH_SLACK_URL}",
   "method": "POST",
   "body": { "text": "Hello from Muskeg Hub!" }
 }
@@ -291,14 +293,14 @@ Then reference them in `automations.json`:
 {
   "type": "webhook",
   "url": "https://api.example.com/events",
-  "headers": { "Authorization": "Bearer ${CRAFT_WH_API_TOKEN}" },
-  "body": { "event": "${CRAFT_EVENT}", "session": "${CRAFT_SESSION_NAME}" }
+  "headers": { "Authorization": "Bearer ${MUSKEG_WH_API_TOKEN}" },
+  "body": { "event": "${MUSKEG_EVENT}", "session": "${MUSKEG_SESSION_NAME}" }
 }
 ```
 
 This keeps secrets out of `automations.json` (which may be shared or committed to version control).
 
-> **Note:** Only variables prefixed with `CRAFT_WH_` are injected into webhook actions. Other environment variables (like `$HOME` or `$DATABASE_URL`) are not accessible to webhooks.
+> **Note:** Only variables prefixed with `MUSKEG_WH_` (or legacy `CRAFT_WH_`) are injected into webhook actions. Other environment variables (like `$HOME` or `$DATABASE_URL`) are not accessible to webhooks.
 
 > **Note:** Environment variables are not expanded during test runs (the "Test" button in the UI). Tests send the raw URL/body as configured.
 
@@ -484,7 +486,7 @@ Combine conditions with `and`, `or`, and `not`:
     "question": "Is the user reporting a bug or crash, rather than asking a question?",
     "threshold": 0.6
   },
-  "actions": [{ "type": "prompt", "prompt": "Triage the bug in session $CRAFT_SESSION_NAME" }]
+  "actions": [{ "type": "prompt", "prompt": "Triage the bug in session $MUSKEG_SESSION_NAME" }]
 }
 ```
 
@@ -668,9 +670,9 @@ Only notify when permission mode changes specifically from `safe` to `allow-all`
         "actions": [
           {
             "type": "webhook",
-            "url": "${CRAFT_WH_SLACK_URL}",
+            "url": "${MUSKEG_WH_SLACK_URL}",
             "method": "POST",
-            "body": { "text": ":warning: Permission escalated from safe to allow-all in *${CRAFT_SESSION_NAME}*" }
+            "body": { "text": ":warning: Permission escalated from safe to allow-all in *${MUSKEG_SESSION_NAME}*" }
           }
         ]
       }
@@ -688,14 +690,14 @@ Only notify when permission mode changes specifically from `safe` to `allow-all`
     "LabelAdd": [
       {
         "actions": [
-          { "type": "prompt", "prompt": "The label $CRAFT_LABEL was added. Log this change with a timestamp." }
+          { "type": "prompt", "prompt": "The label $MUSKEG_LABEL was added. Log this change with a timestamp." }
         ]
       }
     ],
     "LabelRemove": [
       {
         "actions": [
-          { "type": "prompt", "prompt": "The label $CRAFT_LABEL was removed. Log this change with a timestamp." }
+          { "type": "prompt", "prompt": "The label $MUSKEG_LABEL was removed. Log this change with a timestamp." }
         ]
       }
     ]
@@ -741,7 +743,7 @@ Only notify when permission mode changes specifically from `safe` to `allow-all`
 
 ### Slack Notification on Status Change
 
-Sends a Slack message when a session is marked as done. Requires `CRAFT_WH_SLACK_URL` in your shell profile.
+Sends a Slack message when a session is marked as done. Requires `MUSKEG_WH_SLACK_URL` in your shell profile.
 
 ```json
 {
@@ -754,10 +756,10 @@ Sends a Slack message when a session is marked as done. Requires `CRAFT_WH_SLACK
         "actions": [
           {
             "type": "webhook",
-            "url": "${CRAFT_WH_SLACK_URL}",
+            "url": "${MUSKEG_WH_SLACK_URL}",
             "method": "POST",
             "body": {
-              "text": ":white_check_mark: Session *${CRAFT_SESSION_NAME}* marked as done"
+              "text": ":white_check_mark: Session *${MUSKEG_SESSION_NAME}* marked as done"
             }
           }
         ]
@@ -782,9 +784,9 @@ A single automation can have both prompt and webhook actions. They execute in or
         "actions": [
           {
             "type": "webhook",
-            "url": "${CRAFT_WH_SLACK_URL}",
+            "url": "${MUSKEG_WH_SLACK_URL}",
             "method": "POST",
-            "body": { "text": ":rotating_light: Urgent label added to *${CRAFT_SESSION_NAME}*" }
+            "body": { "text": ":rotating_light: Urgent label added to *${MUSKEG_SESSION_NAME}*" }
           },
           {
             "type": "prompt",
@@ -815,8 +817,8 @@ A single automation can have both prompt and webhook actions. They execute in or
             "bodyFormat": "form",
             "body": {
               "grant_type": "client_credentials",
-              "client_id": "${CRAFT_WH_CLIENT_ID}",
-              "client_secret": "${CRAFT_WH_CLIENT_SECRET}"
+              "client_id": "${MUSKEG_WH_CLIENT_ID}",
+              "client_secret": "${MUSKEG_WH_CLIENT_SECRET}"
             }
           }
         ]
@@ -838,17 +840,17 @@ A single automation can have both prompt and webhook actions. They execute in or
         "actions": [
           {
             "type": "webhook",
-            "url": "https://api.example.com/craft-events",
+            "url": "https://api.example.com/muskeg-events",
             "method": "POST",
             "headers": {
-              "Authorization": "Bearer ${CRAFT_WH_API_TOKEN}",
-              "X-Source": "craft-agent"
+              "Authorization": "Bearer ${MUSKEG_WH_API_TOKEN}",
+              "X-Source": "muskeg-hub"
             },
             "body": {
-              "event": "${CRAFT_EVENT}",
-              "session_id": "${CRAFT_SESSION_ID}",
-              "old_status": "${CRAFT_OLD_STATE}",
-              "new_status": "${CRAFT_NEW_STATE}"
+              "event": "${MUSKEG_EVENT}",
+              "session_id": "${MUSKEG_SESSION_ID}",
+              "old_status": "${MUSKEG_OLD_STATE}",
+              "new_status": "${MUSKEG_NEW_STATE}"
             }
           }
         ]
@@ -955,7 +957,7 @@ When a limit is hit, further events of that type are **silently dropped** for th
 ### Webhook not working
 
 1. **Check URL** — Must be a valid `http://` or `https://` URL. Other protocols (ftp, ws, etc.) are rejected at runtime with a clear error.
-2. **Check env vars** — Ensure `CRAFT_WH_*` variables are set in your shell profile and Muskeg Hub was restarted after adding them. URLs using `$VAR` templates are validated after variable expansion — if the variable is empty or unset, the URL will be invalid.
+2. **Check env vars** — Ensure `MUSKEG_WH_*` (or legacy `CRAFT_WH_*`) variables are set in your shell profile and Muskeg Hub was restarted after adding them. URLs using `$VAR` templates are validated after variable expansion — if the variable is empty or unset, the URL will be invalid.
 3. **Use the Test button** — Tests connectivity to the URL (note: env vars are not expanded during test)
 4. **Check method** — Some endpoints require specific HTTP methods (POST, PUT, etc.)
 5. **Check response** — The automation history shows HTTP status codes for webhook executions
@@ -977,5 +979,5 @@ When a webhook execution fails (shown with a red indicator in the timeline), you
 2. **Use labels** - Tag scheduled sessions for easy filtering
 3. **Be specific** - Use matchers to avoid triggering on every event
 4. **Test cron** - Use [crontab.guru](https://crontab.guru/) to verify expressions
-5. **Keep secrets out of config** - Use `CRAFT_WH_*` env vars for webhook URLs and tokens instead of hardcoding them in automations.json
+5. **Keep secrets out of config** - Use `MUSKEG_WH_*` env vars for webhook URLs and tokens instead of hardcoding them in automations.json
 6. **Combine actions** - Use both webhook and prompt actions in a single automation for notification + AI response workflows

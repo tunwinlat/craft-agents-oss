@@ -4,7 +4,7 @@ This guide explains how to configure sources (MCP servers, APIs, local filesyste
 
 > **CLI-first workflow (recommended):** Use `craft-agent source ...` commands instead of editing source config files directly.
 > - `craft-agent source --help`
-> - Canonical command reference: [craft-cli.md](./craft-cli.md)
+> - Canonical command reference: [muskeg-cli.md](./muskeg-cli.md)
 
 ## Source Setup Process
 
@@ -854,7 +854,7 @@ Requires user-provided OAuth credentials in the source config:
 - `googleOAuthClientId`: Your Google OAuth Client ID
 - `googleOAuthClientSecret`: Your Google OAuth Client Secret
 
-Create credentials at [Google Cloud Console](https://console.cloud.google.com/apis/credentials). In the desktop app, a **Desktop app** client works with no redirect URI to register (sign-in uses `http://127.0.0.1:{port}/callback`). In the Web UI, use a **Web application** client and add `https://<your-host>/api/oauth/callback` as an authorized redirect URI, where `https://<your-host>` is the server's `CRAFT_WEBUI_PUBLIC_URL`. Either way, both the client ID and the client secret go in the config.
+Create credentials at [Google Cloud Console](https://console.cloud.google.com/apis/credentials). In the desktop app, a **Desktop app** client works with no redirect URI to register (sign-in uses `http://127.0.0.1:{port}/callback`). In the Web UI, use a **Web application** client and add `https://<your-host>/api/oauth/callback` as an authorized redirect URI, where `https://<your-host>` is the server's `MUSKEG_WEBUI_PUBLIC_URL` (the legacy `CRAFT_WEBUI_PUBLIC_URL` works too). Either way, both the client ID and the client secret go in the config.
 Uses OAuth via `source_google_oauth_trigger`.
 
 ### Outlook, Calendar, OneDrive, Teams, SharePoint (Microsoft)
@@ -866,7 +866,7 @@ To use the user's own app registration instead (their organization requires it, 
 - `microsoftOAuthClientId`: the app's Application (client) ID
 - `microsoftTenantId`: the Directory (tenant) ID or a domain. Needed for a single-tenant app; otherwise leave it out (the sign-in uses `common`).
 
-The app must have the redirect URI `http://localhost/callback` under **Mobile and desktop applications** (not Web), and no client secret. For the Web UI, also add `https://<your-host>/api/oauth/callback` (the server's `CRAFT_WEBUI_PUBLIC_URL` plus `/api/oauth/callback`) on the same platform. Changing `microsoftOAuthClientId` signs the source out; trigger the sign-in again. Setup guide: https://thecraftagents.com/docs/source-guides/microsoft-oauth-setup
+The app must have the redirect URI `http://localhost/callback` under **Mobile and desktop applications** (not Web), and no client secret. For the Web UI, also add `https://<your-host>/api/oauth/callback` (the server's `MUSKEG_WEBUI_PUBLIC_URL` (the legacy `CRAFT_WEBUI_PUBLIC_URL` works too) plus `/api/oauth/callback`) on the same platform. Changing `microsoftOAuthClientId` signs the source out; trigger the sign-in again. Setup guide: https://thecraftagents.com/docs/source-guides/microsoft-oauth-setup
 
 ### Linear
 Provider: `linear`, Type: `mcp`
