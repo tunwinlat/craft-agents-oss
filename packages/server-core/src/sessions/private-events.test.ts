@@ -155,6 +155,18 @@ describe('createPrivatePushFilter: other channels', () => {
     const args = [{ totalUnreadSessions: 1 }]
     expect(filter(RPC_CHANNELS.sessions.UNREAD_SUMMARY_CHANGED, args, 'locked')).toBe(args)
   })
+
+  it('sends only a safe invalidation for mirrored panes, even to a locally unlocked connection', () => {
+    const { filter } = harness()
+    const remote = `remote:${'a'.repeat(64)}:priv`
+    const info = { id: 'pane', workspaceId: 'ws', boundSessionId: remote, ownerSessionId: 'pub',
+      title: 'SECRET', url: 'https://SECRET', favicon: 'data:SECRET', themeColor: '#fff', additionalField: 'SECRET' }
+    for (const clientId of ['locked', 'unlocked']) {
+      const out = filter(RPC_CHANNELS.browserPane.STATE_CHANGED, [info], clientId)
+      expect(JSON.stringify(out)).not.toMatch(SECRET)
+      expect(out?.[0]).toMatchObject({ id: 'pane', boundSessionId: remote, themeColor: null })
+    }
+  })
 })
 
 describe('lockedSessionEvent', () => {

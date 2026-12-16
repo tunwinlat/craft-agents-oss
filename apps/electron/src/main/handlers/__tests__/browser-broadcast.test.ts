@@ -18,6 +18,8 @@ import type { RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
 import { RPC_CHANNELS, type BrowserInstanceInfo } from '@craft-agent/shared/protocol'
 import { PrivateUnlockStore, PRIVATE_UNLOCK_TTL_MS } from '@craft-agent/server-core/sessions'
+import { RemoteBrowserAuthorization } from '../../remote-browser-authorization'
+import { AUTHORIZE_REMOTE_BROWSER } from '../../../shared/remote-browser'
 
 mock.module('electron', () => ({
   ipcMain: { handle: () => {}, on: () => {} },
@@ -349,16 +351,9 @@ describe('browser handlers — Private access', () => {
     expect(launch).toHaveBeenCalledWith(unlocked.webContentsId, payload)
   })
 
-  it('guards creation that targets a private pane or session and preserves private ownership on reuse', async () => {
+  it('guards creation that targets a private pane or session', async () => {
     const createInstance = mock((id?: string) => id ?? 'new-pane')
-    const createForSession = mock((
-      id: string,
-      options: { canReuseManual: (candidate: BrowserInstanceInfo) => boolean },
-    ) => {
-      expect(options.canReuseManual(privatePane)).toBe(id === 'private-session')
-      expect(options.canReuseManual(unboundPane)).toBe(true)
-      return 'session-pane'
-    })
+    const createForSession = mock((_id: string) => 'session-pane')
     await register({ createInstance, createForSession })
     const create = recorder.handlers.get(channels.CREATE)!
     const bind = { bindToSessionId: 'private-session', show: true }
@@ -374,5 +369,43 @@ describe('browser handlers — Private access', () => {
     expect(await create(unlocked, bind)).toBe('session-pane')
     expect(await create(locked, { bindToSessionId: 'public-session' })).toBe('session-pane')
     expect(await create(locked)).toBe('new-pane')
+  })
+
+  it('checks mirror LIST and per-pane access with a proof from the requesting viewer', async () => {
+    const ownerId = `remote:${'a'.repeat(64)}:mirror-session`
+    const mirroredPane = makeInstance('mirrored-pane', { ownerSessionId: ownerId })
+    deps = makeDeps({ instances: [mirroredPane, publicPane] })
+    deps.privateUnlocks = unlocks
+    const auth = new RemoteBrowserAuthorization()
+    deps.remoteBrowserAuthorization = auth
+    recorder.server.hasClientCapability = (_clientId, name) => name === AUTHORIZE_REMOTE_BROWSER
+    recorder.server.invokeClient = async (clientId, _channel, nonce, ids) => {
+      expect(ids).toEqual([ownerId])
+      if (clientId === 'authorized-remote') auth.confirm(2, nonce, ids)
+      if (clientId === 'mismatched-sender') auth.confirm(3, nonce, ids)
+      // A return value on the socket is insufficient by itself.
+      return ids
+    }
+    const snapshot = mock((_id: string) => 'synthetic mirror snapshot')
+    await register({ getAccessibilitySnapshot: snapshot })
+
+    const view = { ...locked, webContentsId: 2 }
+    const authorizedRemote = { ...view, clientId: 'authorized-remote' }
+    const list = recorder.handlers.get(channels.LIST)!
+    const read = recorder.handlers.get(channels.SNAPSHOT)!
+    for (const ctx of [view, unlocked, { ...view, clientId: 'mismatched-sender' }]) {
+      expect(await list(ctx)).toEqual([publicPane])
+      await expect(read(ctx, mirroredPane.id)).rejects.toMatchObject({ code: 'PRIVATE_LOCKED' })
+    }
+    expect(snapshot).not.toHaveBeenCalled()
+    expect(await list(authorizedRemote)).toEqual([mirroredPane, publicPane])
+    expect(await read(authorizedRemote, mirroredPane.id)).toBe('synthetic mirror snapshot')
+
+    recorder.server.invokeClient = async (_clientId, _channel, nonce, ids) => {
+      auth.confirm(2, nonce, ids)
+      mirroredPane.boundSessionId = 'private-session'
+    }
+    await expect(read(authorizedRemote, mirroredPane.id)).rejects.toMatchObject({ code: 'PRIVATE_LOCKED' })
+    expect(snapshot).toHaveBeenCalledTimes(1)
   })
 })

@@ -88,6 +88,11 @@ export class RoutedClient implements RpcClient {
     this.workspaceIdMapping = null
   }
 
+  getRemoteWorkspaceConnection(): { client: WsRpcClient; workspaceId: string } | null {
+    if (!this.workspaceIdMapping || this.workspaceClient === this.localClient) return null
+    return { client: this.workspaceClient, workspaceId: this.workspaceIdMapping.remoteId }
+  }
+
   // -------------------------------------------------------------------------
   // RpcClient interface
   // -------------------------------------------------------------------------

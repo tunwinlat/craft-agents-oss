@@ -9,10 +9,11 @@ import type { SessionManager } from '@craft-agent/server-core/sessions'
 import type { WindowManager } from '../window-manager'
 import type { BrowserPaneManager } from '../browser-pane-manager'
 import type { OAuthFlowStore } from '@craft-agent/shared/auth'
+import type { RemoteBrowserAuthorization } from '../remote-browser-authorization'
 
 export type HandlerDeps = BaseHandlerDeps<
   SessionManager,
   OAuthFlowStore,
   WindowManager,
   BrowserPaneManager
->
+> & { remoteBrowserAuthorization?: RemoteBrowserAuthorization }

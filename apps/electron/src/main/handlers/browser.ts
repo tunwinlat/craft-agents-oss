@@ -5,7 +5,7 @@ import {
   assertCanSeeSession, canSeeSession, privateLockedError,
   privateUnlocks as defaultPrivateUnlocks, sessionsLoaded,
 } from '@craft-agent/server-core/sessions'
-import type { BrowserInstanceInfo } from '@craft-agent/shared/protocol'
+import { browserPaneSessionIds, isRemoteBrowserOwner, type BrowserPaneOwnership } from '@craft-agent/shared/protocol'
 import type { HandlerDeps } from './handler-deps'
 
 export const HANDLED_CHANNELS = [
@@ -29,30 +29,52 @@ export const HANDLED_CHANNELS = [
 ] as const
 
 export function registerBrowserHandlers(server: RpcServer, deps: HandlerDeps): void {
-  const { browserPaneManager, platform, sessionManager, privateUnlocks = defaultPrivateUnlocks } = deps
+  const {
+    browserPaneManager, platform, sessionManager, remoteBrowserAuthorization,
+    privateUnlocks = defaultPrivateUnlocks,
+  } = deps
   if (!browserPaneManager) return
 
-  type PaneOwnership = Pick<BrowserInstanceInfo, 'ownerSessionId' | 'boundSessionId'>
-  function paneSessionIds(pane: PaneOwnership | undefined): string[] {
-    return Array.from(new Set([pane?.ownerSessionId, pane?.boundSessionId].filter((id): id is string => !!id)))
-  }
   async function waitForPrivacy(): Promise<void> {
     if (!await sessionsLoaded(sessionManager)) throw privateLockedError()
   }
-  function assertPaneVisible(ctx: RequestContext, pane: PaneOwnership | undefined): void {
-    for (const id of paneSessionIds(pane)) {
-      assertCanSeeSession(ctx, sessionManager.getSessionPrivacy(id), privateUnlocks)
+  function localPrivacy(id: string) {
+    return isRemoteBrowserOwner(id) ? null : sessionManager.getSessionPrivacy(id)
+  }
+  const authorizeRemote = (ctx: RequestContext, ids: string[]) =>
+    remoteBrowserAuthorization?.authorize(server, ctx, ids)
+
+  async function withVisiblePane<T>(
+    ctx: RequestContext,
+    read: () => BrowserPaneOwnership | undefined,
+    operation: () => T,
+  ): Promise<T> {
+    await waitForPrivacy()
+    const pane = read()
+    const owners = browserPaneSessionIds(pane)
+    const remoteIds = owners.filter(isRemoteBrowserOwner)
+    if (remoteIds.length > 0) {
+      const allowed = await authorizeRemote(ctx, remoteIds)
+      const current = read()
+      const currentOwners = browserPaneSessionIds(current)
+      if (current !== pane || currentOwners.length !== owners.length ||
+          currentOwners.some(id => !owners.includes(id)) || remoteIds.some(id => !allowed?.has(id))) {
+        throw privateLockedError()
+      }
     }
+    for (const id of owners.filter(id => !isRemoteBrowserOwner(id))) {
+      const ref = localPrivacy(id)
+      if (!ref) throw privateLockedError()
+      assertCanSeeSession(ctx, ref, privateUnlocks)
+    }
+    return operation()
   }
   const handlePane = <Args extends unknown[]>(
     channel: string,
     handler: (id: string, ...args: Args) => unknown,
   ): void => {
-    server.handle(channel, async (ctx, id: string, ...args: Args) => {
-      await waitForPrivacy()
-      assertPaneVisible(ctx, browserPaneManager.getInstance(id))
-      return handler(id, ...args)
-    })
+    server.handle(channel, (ctx, id: string, ...args: Args) =>
+      withVisiblePane(ctx, () => browserPaneManager.getInstance(id), () => handler(id, ...args)))
   }
 
   server.handle(RPC_CHANNELS.browserPane.CREATE, async (ctx, input?: string | BrowserPaneCreateOptions) => {
@@ -63,29 +85,25 @@ export function registerBrowserHandlers(server: RpcServer, deps: HandlerDeps): v
     const workspaceId = ctx.workspaceId ?? null
 
     if (typeof input === 'string') {
-      await waitForPrivacy()
-      assertPaneVisible(ctx, browserPaneManager.getInstance(input))
-      return browserPaneManager.createInstance(input, { workspaceId })
+      return withVisiblePane(ctx, () => browserPaneManager.getInstance(input),
+        () => browserPaneManager.createInstance(input, { workspaceId }))
     }
 
     if (input?.bindToSessionId) {
       await waitForPrivacy()
       const sessionId = input.bindToSessionId
-      assertCanSeeSession(ctx, sessionManager.getSessionPrivacy(sessionId), privateUnlocks)
+      const ref = localPrivacy(sessionId)
+      if (!ref) throw privateLockedError()
+      assertCanSeeSession(ctx, ref, privateUnlocks)
       return browserPaneManager.createForSession(sessionId, {
         show: input.show ?? false,
         workspaceId,
-        // The page can outlive its binding. Reusing it for another session
-        // would replace the private owner and expose the existing page.
-        canReuseManual: (pane) => paneSessionIds(pane).every(
-          id => id === sessionId || !sessionManager.getSessionPrivacy(id)?.isPrivate,
-        ),
       })
     }
 
     if (input?.id) {
-      await waitForPrivacy()
-      assertPaneVisible(ctx, browserPaneManager.getInstance(input.id))
+      return withVisiblePane(ctx, () => browserPaneManager.getInstance(input.id!),
+        () => browserPaneManager.createInstance(input.id, { show: input.show, workspaceId }))
     }
     return browserPaneManager.createInstance(input?.id, { show: input?.show, workspaceId })
   })
@@ -96,15 +114,16 @@ export function registerBrowserHandlers(server: RpcServer, deps: HandlerDeps): v
 
   server.handle(RPC_CHANNELS.browserPane.LIST, async (ctx) => {
     await waitForPrivacy()
-    // Workspace isolation is enforced renderer-side
-    // (filterInstancesForWorkspace), which knows BOTH the local workspace id
-    // and the remote-mirror workspace id for the active workspace. A server-
-    // side filter on ctx.workspaceId would miss remote-stamped tabs because
-    // ctx.workspaceId is always the local id (set by updateClientWorkspace).
-    return browserPaneManager.listInstances().filter(pane =>
-      paneSessionIds(pane).every(id => {
-        const ref = sessionManager.getSessionPrivacy(id)
-        return !ref || canSeeSession(ctx, ref, privateUnlocks)
+    const panes = browserPaneManager.listInstances()
+    const remoteIds = [...new Set(panes.flatMap(browserPaneSessionIds).filter(isRemoteBrowserOwner))]
+    const allowed = remoteIds.length ? await authorizeRemote(ctx, remoteIds) : undefined
+    // Re-read after the remote round-trip so a closed or rebound pane cannot
+    // inherit stale authorization. The renderer still filters workspace IDs.
+    return (remoteIds.length ? browserPaneManager.listInstances() : panes).filter(pane =>
+      browserPaneSessionIds(pane).every(id => {
+        if (isRemoteBrowserOwner(id)) return allowed?.has(id) === true
+        const ref = localPrivacy(id)
+        return !!ref && canSeeSession(ctx, ref, privateUnlocks)
       }),
     )
   })
@@ -148,18 +167,11 @@ export function registerBrowserHandlers(server: RpcServer, deps: HandlerDeps): v
     browserPaneManager.focus(id)
   })
 
-  server.handle(RPC_CHANNELS.browserPane.LAUNCH, async (ctx, payload: BrowserEmptyStateLaunchPayload) => {
-    await waitForPrivacy()
-    if (ctx.webContentsId !== null) {
-      assertPaneVisible(ctx, browserPaneManager.findInstanceByPageWebContentsId(ctx.webContentsId))
-    }
-    try {
-      return await browserPaneManager.handleEmptyStateLaunchFromRenderer(ctx.webContentsId!, payload)
-    } catch (err) {
-      platform.logger.error('[browser-pane] empty-state launch IPC failed:', err)
-      throw err
-    }
-  })
+  server.handle(RPC_CHANNELS.browserPane.LAUNCH, (ctx, payload: BrowserEmptyStateLaunchPayload) =>
+    withVisiblePane(ctx,
+      () => ctx.webContentsId === null ? undefined : browserPaneManager.findInstanceByPageWebContentsId(ctx.webContentsId),
+      () => browserPaneManager.handleEmptyStateLaunchFromRenderer(ctx.webContentsId!, payload),
+    ))
 
   handlePane(RPC_CHANNELS.browserPane.SNAPSHOT, async (id) => {
     try {

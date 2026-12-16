@@ -125,6 +125,8 @@ import { setPowerShellValidatorRoot } from '@craft-agent/shared/agent'
 import { handleDeepLink } from './deep-link'
 import { initCrafty, type CraftyController } from './crafty'
 import { BrowserPaneManager } from './browser-pane-manager'
+import { RemoteBrowserAuthorization } from './remote-browser-authorization'
+import { CONFIRM_REMOTE_BROWSER_AUTHORIZATION } from '../shared/remote-browser'
 import { OAuthFlowStore } from '@craft-agent/shared/auth'
 import { registerThumbnailScheme, registerThumbnailHandler } from './thumbnail-protocol'
 import log, { isDebugMode, mainLog, getLogFilePath, getMessagingGatewayLogFilePath, messagingGatewayLog, autoUpdateLog } from './logger'
@@ -515,6 +517,10 @@ app.whenReady().then(async () => {
     browserPaneManager.setWindowManager(windowManager)
     browserPaneManager.registerToolbarIpc()
     browserPaneManager.registerCapabilityIpc()
+    const remoteBrowserAuthorization = new RemoteBrowserAuthorization()
+    ipcMain.handle(CONFIRM_REMOTE_BROWSER_AUTHORIZATION, (event, nonce: string, ownerIds: string[]) => {
+      remoteBrowserAuthorization.confirm(event.sender.id, nonce, ownerIds)
+    })
 
     // Build real PlatformServices from Electron APIs
     const platform: PlatformServices = createElectronPlatform({
@@ -696,6 +702,7 @@ app.whenReady().then(async () => {
         createSessionManager: () => {
           const sm = new SessionManager()
           sm.setBrowserPaneManager(browserPaneManager!)
+          browserPaneManager!.setSessionPrivacyLookup(id => sm.getSessionPrivacy(id))
           // Page preview posters: offscreen capture is Electron-main-only. On
           // capture, nudge the watcher so the pages:changed push carries the
           // fresh thumbnail pointer to open grids.
@@ -744,6 +751,7 @@ app.whenReady().then(async () => {
             browserPaneManager: browserPaneManager ?? undefined,
             oauthFlowStore: ofs,
             messagingRegistry: messagingHandle.registry,
+            remoteBrowserAuthorization,
           }
         },
         // Headless: register only core handlers (no GUI handlers for browser, settings, etc.)
