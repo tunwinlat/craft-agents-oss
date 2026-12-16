@@ -18,7 +18,7 @@ type PrivateLockRequest = { workspaceId: string; lockGrantId?: string }
 const pendingLocksAtom = atom<ReadonlyMap<string, PrivateLockRequest>>(new Map())
 export const pendingPrivateLocksAtom = atom(get => get(pendingLocksAtom))
 const privateGrantIdsAtom = atom<ReadonlyMap<string, string>>(new Map())
-const unlockAttemptsAtom = atom<ReadonlySet<object>>(new Set())
+const unlockAttemptsAtom = atom<ReadonlySet<object>>(new Set<object>())
 export const pendingPrivateUnlockAttemptsAtom = atom(get => get(unlockAttemptsAtom))
 
 export const setPrivateUnlockAttemptAtom = atom(null, (get, set, attempt: object, pending: boolean) => {
