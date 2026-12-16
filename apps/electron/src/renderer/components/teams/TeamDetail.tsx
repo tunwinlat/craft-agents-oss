@@ -229,7 +229,7 @@ export function TeamDetail({ workspaceId, team, onBack }: TeamDetailProps) {
         open={!!makingLead}
         onOpenChange={(open) => { if (!open) setMakeLeadId(null) }}
         title={t('teams.makeLeadTitle', 'Make {{name}} the lead?', { name: makingLead?.name ?? '' })}
-        description={t('teams.makeLeadDescription', 'Existing team chats switch to {{name}}\'s context (model, sources and instructions) on their next message.', { name: makingLead?.name ?? '' })}
+        description={t('teams.makeLeadDescription', "Existing team chats receive {{name}}'s instructions and the team member list on their next message.", { name: makingLead?.name ?? '' })}
         confirmLabel={t('teams.makeLead', 'Make lead')}
         confirmVariant="primary"
         onConfirm={() => makingLead ? makeLead(makingLead.id) : undefined}
