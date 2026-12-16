@@ -1,8 +1,36 @@
+diff --git a/node_modules/@earendil-works/pi-agent-core/.bun-tag-98104e6a6a59e58f b/.bun-tag-98104e6a6a59e58f
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/dist/agent-loop.d.ts b/dist/agent-loop.d.ts
+index ee35880fb4e154011eef3561994b6faec82cbc79..dbc34362981f5549c87b4e1eea42fc75adf3dcca 100644
+--- a/dist/agent-loop.d.ts
++++ b/dist/agent-loop.d.ts
+@@ -10,6 +10,8 @@ export type AgentEventSink = (event: AgentEvent) => Promise<void> | void;
+  * overrides it field by field.
+  */
+ export declare const DEFAULT_AGENT_IDENTITY: ClientIdentity;
++/** craft-local: present only when the text tool-call recovery patch (muskeg-hub #56) is applied. */
++export declare const TEXT_TOOL_CALL_RECOVERY_HOOK = 1;
+ /**
+  * Start an agent loop with a new prompt message.
+  * The prompt is added to the context and events are emitted for it.
 diff --git a/dist/agent-loop.js b/dist/agent-loop.js
-index cf5c4200c557dc8aac150c0903e21f64e24ccea1..dfa4e3613be8f0a7c245f65b9ad4a13f4bcc598f 100644
+index cf5c4200c557dc8aac150c0903e21f64e24ccea1..78c28dcc229660abbf3da14c0bf50b9f91012078 100644
 --- a/dist/agent-loop.js
 +++ b/dist/agent-loop.js
-@@ -313,6 +313,7 @@ async function streamAssistantResponse(context, config, signal, emit, streamFunc
+@@ -9,6 +9,11 @@ import { getDefaultStreamFn } from "./stream-fn.js";
+  * overrides it field by field.
+  */
+ export const DEFAULT_AGENT_IDENTITY = { attribution: PI_ATTRIBUTION };
++/**
++ * craft-local: marker for the text tool-call recovery patch (muskeg-hub #56). Importing it makes a build
++ * against an unpatched pi-agent-core fail instead of silently running without the recovery hook.
++ */
++export const TEXT_TOOL_CALL_RECOVERY_HOOK = 1;
+ /**
+  * Start an agent loop with a new prompt message.
+  * The prompt is added to the context and events are emitted for it.
+@@ -313,6 +318,7 @@ async function streamAssistantResponse(context, config, signal, emit, streamFunc
              case "done":
              case "error": {
                  const finalMessage = await result();
@@ -10,7 +38,7 @@ index cf5c4200c557dc8aac150c0903e21f64e24ccea1..dfa4e3613be8f0a7c245f65b9ad4a13f
                  if (addedPartial) {
                      context.messages[context.messages.length - 1] = finalMessage;
                  }
-@@ -328,6 +329,7 @@ async function streamAssistantResponse(context, config, signal, emit, streamFunc
+@@ -328,6 +334,7 @@ async function streamAssistantResponse(context, config, signal, emit, streamFunc
          }
      }
      const finalMessage = await result();
@@ -18,7 +46,7 @@ index cf5c4200c557dc8aac150c0903e21f64e24ccea1..dfa4e3613be8f0a7c245f65b9ad4a13f
      if (addedPartial) {
          context.messages[context.messages.length - 1] = finalMessage;
      }
-@@ -338,6 +340,36 @@ async function streamAssistantResponse(context, config, signal, emit, streamFunc
+@@ -338,6 +345,36 @@ async function streamAssistantResponse(context, config, signal, emit, streamFunc
      await emit({ type: "message_end", message: finalMessage });
      return finalMessage;
  }
@@ -113,7 +141,7 @@ index e34d91afe7aa539ffff9f886352b02f23a1a51ea..67efd66678213910c8fa8e1a3cac3f4a
              prepareNextTurn: this.prepareNextTurnWithContext || this.prepareNextTurn
                  ? async (context) => {
 diff --git a/dist/types.d.ts b/dist/types.d.ts
-index 755596931fb25f42b9921af432a39e2bbd9dabb6..08c53720d96f2896b96d1b0cd57fa2a7bf4bb27a 100644
+index 755596931fb25f42b9921af432a39e2bbd9dabb6..341a88db8414eacf156ceca7600a31dca8d3ad3f 100644
 --- a/dist/types.d.ts
 +++ b/dist/types.d.ts
 @@ -223,6 +223,12 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
@@ -135,3 +163,4 @@ index 755596931fb25f42b9921af432a39e2bbd9dabb6..08c53720d96f2896b96d1b0cd57fa2a7
  //# sourceMappingURL=types.d.ts.map
 +/** craft-local: see AgentLoopConfig.recoverTextToolCalls. */
 +export type RecoverTextToolCalls = (message: AssistantMessage, context: AgentContext) => AgentToolCall[];
+\ No newline at end of file
