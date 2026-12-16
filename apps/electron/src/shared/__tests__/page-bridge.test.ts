@@ -402,7 +402,7 @@ describe('protocol names (muskeg-pages/v1 current, craft-pages/v1 legacy)', () =
       for (const body of cases) {
         const env = parsePageBridgeEnvelope({ protocol, ...body })
         expect(env?.protocol).toBe(protocol)
-        expect(env?.message.type).toBe(body.type)
+        expect(env?.message.type as string).toBe(body.type)
       }
     }
   })
