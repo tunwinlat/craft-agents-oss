@@ -393,6 +393,7 @@ const EXPECTED_CHANNELS: string[] = [
   'update:getDismissed',
   'update:getInfo',
   'update:install',
+  'update:setAutoCheck',
   'views:list',
   'views:save',
   'window:cancelClose',

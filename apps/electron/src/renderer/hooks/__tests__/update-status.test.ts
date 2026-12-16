@@ -3,6 +3,7 @@ import en from '@craft-agent/shared/i18n/locales/en.json'
 import type { UpdateInfo } from '../../../shared/types'
 import {
   clampPercent,
+  getAutoCheckToggleView,
   getUpdateStatus,
   getUpdateStatusView,
   isConfirmedUpToDate,
@@ -187,5 +188,54 @@ describe('clampPercent', () => {
     expect(clampPercent(undefined)).toBe(0)
     expect(clampPercent(-5)).toBe(0)
     expect(clampPercent(99.5)).toBe(100)
+  })
+})
+
+describe('getAutoCheckToggleView (Settings → About → Check for updates automatically)', () => {
+  it('is on and enabled by default (preference never set)', () => {
+    expect(getAutoCheckToggleView(info({ updatesSupported: true }))).toEqual({
+      visible: true, checked: true, disabled: false, lockedByEnv: false,
+    })
+    // Older main processes don't send updatesSupported or autoCheckEnabled.
+    expect(getAutoCheckToggleView(base)).toMatchObject({ visible: true, checked: true, disabled: false })
+  })
+
+  it('reflects the preference when turned off', () => {
+    expect(getAutoCheckToggleView(info({ updatesSupported: true, autoCheckEnabled: false }))).toEqual({
+      visible: true, checked: false, disabled: false, lockedByEnv: false,
+    })
+  })
+
+  it('env kill switch wins: shown off and disabled even with the preference on, naming the env var', () => {
+    const killed = info({ updatesSupported: false, unsupportedReason: 'disabled', autoCheckEnabled: true, disabledByEnv: 'CRAFT_DISABLE_UPDATES' })
+    expect(getAutoCheckToggleView(killed)).toEqual({
+      visible: true, checked: false, disabled: true, lockedByEnv: true, envName: 'CRAFT_DISABLE_UPDATES',
+    })
+    // An older main process doesn't send the name: fall back to the documented one.
+    const unnamed = info({ updatesSupported: false, unsupportedReason: 'disabled' })
+    expect(getAutoCheckToggleView(unnamed).envName).toBe('MUSKEG_DISABLE_UPDATES')
+  })
+
+  it('env kill switch hides Check Now; the switch being off does not', () => {
+    const killed = info({ updatesSupported: false, unsupportedReason: 'disabled', autoCheckEnabled: true })
+    expect(view(getUpdateStatus(killed)).action).toBeNull()
+    expect(view(getUpdateStatus(killed)).messageKey).toBe('settings.about.unsupported.disabled')
+    const off = info({ updatesSupported: true, autoCheckEnabled: false })
+    expect(view(getUpdateStatus(off)).action).toBe('check')
+  })
+
+  it('is hidden while loading and on builds that never check', () => {
+    expect(getAutoCheckToggleView(null).visible).toBe(false)
+    for (const reason of ['dev', 'platform', 'not-appimage', 'no-feed', 'web'] as const) {
+      expect(getAutoCheckToggleView(info({ updatesSupported: false, unsupportedReason: reason })).visible).toBe(false)
+    }
+    expect(getAutoCheckToggleView(info({ updatesSupported: true }), { isWeb: true }).visible).toBe(false)
+  })
+
+  it('has its copy in en.json', () => {
+    const messages = en as Record<string, string>
+    expect(messages['settings.about.autoCheck']).toBe('Check for updates automatically')
+    expect(messages['settings.about.autoCheckDesc']).toBeTruthy()
+    expect(messages['settings.about.autoCheckEnvNote']).toBe('Turned off for this install by {{name}}. Remove it to use this switch.')
   })
 })

@@ -27,25 +27,49 @@ export const ISSUES_URL = `${PROJECT_URL}/issues`;
 export const DEEPLINK_SCHEME = 'muskeghub';
 
 /**
- * Schemes from before the rebrand that the app still registers and parses, so
- * existing links (notes, skills, automations, bookmarks) keep working.
+ * Schemes from before the rebrand that the app still parses when a link reaches it
+ * internally (old session content, in-app links), so existing links keep working.
+ * Never registered with the OS: `craftagents` belongs to upstream Craft Agents.
  */
 export const LEGACY_DEEPLINK_SCHEMES: readonly string[] = ['craftagents'];
 
 /**
+ * Schemes a `CRAFT_DEEPLINK_SCHEME` override may never take: web, file and script
+ * schemes the app must not register or treat as its own, and the legacy schemes,
+ * which belong to upstream Craft Agents.
+ */
+const RESERVED_DEEPLINK_SCHEMES: ReadonlySet<string> = new Set([
+  'http', 'https', 'file', 'javascript', 'data', 'blob', 'about', 'mailto', 'tel', 'ftp',
+  'ws', 'wss', 'chrome', 'chrome-extension', 'devtools', 'view-source', 'filesystem', 'app',
+  ...LEGACY_DEEPLINK_SCHEMES,
+]);
+
+/**
+ * The `CRAFT_DEEPLINK_SCHEME` override, normalised (trimmed, lower-case, no `:` or `://`),
+ * or undefined when it is empty, malformed or a reserved scheme such as `https`.
+ */
+export function normalizeConfiguredDeepLinkScheme(configuredScheme?: string | null): string | undefined {
+  const scheme = configuredScheme?.trim().toLowerCase().replace(/:(\/\/)?$/, '');
+  if (!scheme || !/^[a-z][a-z0-9+.-]{2,}$/.test(scheme)) return undefined;
+  if (RESERVED_DEEPLINK_SCHEMES.has(scheme)) return undefined;
+  return scheme;
+}
+
+/**
  * Every scheme the app treats as its own, primary first: the configured scheme
- * (`CRAFT_DEEPLINK_SCHEME`, used by multi-instance dev builds), `muskeghub`,
- * then the legacy schemes. Lower-case, without `:`; duplicates removed.
+ * (`CRAFT_DEEPLINK_SCHEME`, used by multi-instance dev builds; ignored when invalid
+ * or reserved), `muskeghub`, then the legacy schemes. Lower-case, without `:`;
+ * duplicates removed.
  */
 export function getAppDeepLinkSchemes(configuredScheme?: string | null): string[] {
-  const schemes = [configuredScheme?.trim().toLowerCase(), DEEPLINK_SCHEME, ...LEGACY_DEEPLINK_SCHEMES];
+  const schemes = [normalizeConfiguredDeepLinkScheme(configuredScheme), DEEPLINK_SCHEME, ...LEGACY_DEEPLINK_SCHEMES];
   return [...new Set(schemes.filter((s): s is string => !!s))];
 }
 
-/** `CRAFT_DEEPLINK_SCHEME` when running under Node/Bun; undefined in browsers. */
+/** `CRAFT_DEEPLINK_SCHEME` when running under Node/Bun and valid; undefined in browsers. */
 export function getConfiguredDeepLinkScheme(): string | undefined {
   if (typeof process === 'undefined' || !process.env) return undefined;
-  return process.env.CRAFT_DEEPLINK_SCHEME?.trim() || undefined;
+  return normalizeConfiguredDeepLinkScheme(process.env.CRAFT_DEEPLINK_SCHEME);
 }
 
 /**

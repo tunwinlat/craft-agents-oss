@@ -147,6 +147,7 @@ export const RPC_CHANNELS = {
     INSTALL: 'update:install',
     DISMISS: 'update:dismiss',
     GET_DISMISSED: 'update:getDismissed',
+    SET_AUTO_CHECK: 'update:setAutoCheck',
     AVAILABLE: 'update:available',
     DOWNLOAD_PROGRESS: 'update:downloadProgress',
   },

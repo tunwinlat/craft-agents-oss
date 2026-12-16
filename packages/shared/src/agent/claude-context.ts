@@ -61,6 +61,7 @@ import {
 } from '../sources/types.ts';
 import { isGoogleOAuthConfigured as isGoogleOAuthConfiguredImpl } from '../auth/google-oauth.ts';
 import { isMicrosoftOAuthConfigured as isMicrosoftOAuthConfiguredImpl } from '../auth/microsoft-oauth.ts';
+import { isSlackOAuthConfigured as isSlackOAuthConfiguredImpl } from '../auth/slack-oauth.ts';
 import { debug } from '../utils/debug.ts';
 import { getSessionPlansPath, getSessionPath, getSessionDataPath } from '../sessions/storage.ts';
 import { describeMediaModels, runEditImage, runGenerateImage, runGenerateVideo, sanitizeMediaSelection, type MediaToolResult } from '../media/service.ts';
@@ -265,6 +266,7 @@ export function createClaudeContext(options: ClaudeContextOptions): SessionToolC
     isMicrosoftOAuthConfigured: (clientId?: string): boolean => {
       return isMicrosoftOAuthConfiguredImpl(clientId);
     },
+    isSlackOAuthConfigured: (): boolean => isSlackOAuthConfiguredImpl(),
 
     // MCP validation
     validateStdioMcpConnection,

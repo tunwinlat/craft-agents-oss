@@ -23,7 +23,8 @@ import {
 import { parseTrustedProxies, resolveClientKey } from './client-ip'
 import { BodyTooLargeError, WEBUI_MAX_BODY_BYTES, readBodyTextWithLimit } from './body-limit'
 import { getForwardedParam } from '../transport/forwarded'
-import { generateCallbackPage } from '@craft-agent/shared/auth'
+import { CALLBACK_PAGE_HEADERS, generateCallbackPage } from '@craft-agent/shared/auth'
+import { WEB_OAUTH_CALLBACK_PATH } from './oauth-redirect'
 import type { PlatformServices } from '../runtime/platform'
 import type { IOAuthFlowStore } from '../handlers/oauth-flow-store-interface'
 import type { ISessionManager } from '../handlers/session-manager-interface'
@@ -144,6 +145,11 @@ export interface WebuiHandlerOptions {
   /** OAuth callback deps — when provided, enables /api/oauth/callback route. */
   oauthCallbackDeps?: OAuthCallbackDeps
   /**
+   * This server's source-OAuth redirect URI (`CRAFT_WEBUI_PUBLIC_URL` + `/api/oauth/callback`).
+   * The callback route only completes flows whose redirect URI is this one.
+   */
+  oauthCallbackUrl?: string
+  /**
    * Trusted reverse-proxy addresses or CIDR blocks (`CRAFT_WEBUI_TRUSTED_PROXIES`). Login rate
    * limiting keys on the socket peer address; only when that peer is one of these does it key on
    * the right-most X-Forwarded-For entry that is not itself a trusted proxy. Throws on an invalid
@@ -156,6 +162,11 @@ export interface WebuiHandlerOptions {
 export interface WebuiRequestInfo {
   /** Socket peer address (Node `socket.remoteAddress`, Bun `server.requestIP(req)`). */
   remoteAddress?: string | null
+}
+
+/** A provider-supplied value made safe for one log line: OAuth error-code characters only, capped. */
+function sanitizeForLog(value: string): string {
+  return value.replace(/[^A-Za-z0-9_.-]/g, '?').slice(0, 64)
 }
 
 /** True when the Content-Type's media type is exactly application/json (parameters allowed). */
@@ -320,30 +331,50 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
       })
     }
 
-    // ── OAuth callback (no cookie auth — state param is CSRF protection) ──
-    // Receives redirect from the relay (or directly from OAuth provider for MCP sources).
-    // Completes the token exchange server-side and renders a success/error page.
-    if (path === '/api/oauth/callback' && req.method === 'GET' && options.oauthCallbackDeps) {
+    // ── OAuth callback (no cookie auth: `state` is the proof) ──
+    // The provider redirects here directly (#68). The session cookie is SameSite=Strict, so
+    // it is not sent on this cross-site redirect and cannot bind the flow; what does is the
+    // single-use, expiring, 128-bit+ `state` the server issued, plus the PKCE verifier only
+    // the server holds (a code minted for another challenge fails the exchange). The flow
+    // must also have been started for this route's redirect URI.
+    // Completes the token exchange server-side and renders a fixed success/error page.
+    if (path === WEB_OAUTH_CALLBACK_PATH && req.method === 'GET' && options.oauthCallbackDeps) {
       const code = url.searchParams.get('code')
       const state = url.searchParams.get('state')
       const error = url.searchParams.get('error')
       const errorDescription = url.searchParams.get('error_description')
+      const flowStore = options.oauthCallbackDeps.flowStore
+
+      // Only flows started for this route: this server's configured callback (Slack included, #70)
+      const flow = state ? flowStore.getByState(state) : null
+      const boundHere = !!flow && !!options.oauthCallbackUrl && flow.redirectUri === options.oauthCallbackUrl
 
       if (error) {
         const errorMsg = errorDescription || error
         // Ending the flow with the provider's reason releases clients that joined it
-        if (state) options.oauthCallbackDeps.flowStore.remove(state, { success: false, error: errorMsg })
-        logger.warn(`[webui] OAuth callback error: ${errorMsg}`)
+        if (boundHere) flowStore.remove(state!, { success: false, error: errorMsg })
+        // Provider text is attacker-controlled: log only a sanitized error code
+        logger.warn(`[webui] OAuth callback error: ${sanitizeForLog(error)}`)
         return new Response(generateCallbackPage({ title: 'Authorization Failed', isSuccess: false, errorDetail: errorMsg }), {
           status: 200,
-          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+          headers: CALLBACK_PAGE_HEADERS,
         })
       }
 
       if (!code || !state) {
         return new Response(generateCallbackPage({ title: 'Authorization Failed', isSuccess: false, errorDetail: 'Missing code or state parameter' }), {
           status: 400,
-          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+          headers: CALLBACK_PAGE_HEADERS,
+        })
+      }
+
+      if (!boundHere) {
+        // Unknown, expired, already used, or started for another redirect (e.g. a desktop
+        // loopback flow): nothing is exchanged and the flow, if any, is left alone
+        logger.warn(`[webui] OAuth callback refused: ${flow ? 'flow not started for this callback' : 'unknown or expired state'}`)
+        return new Response(generateCallbackPage({ title: 'Authorization Failed', isSuccess: false, errorDetail: 'This sign-in is unknown or has expired. Start it again from the app.' }), {
+          status: 400,
+          headers: CALLBACK_PAGE_HEADERS,
         })
       }
 
@@ -352,7 +383,7 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
         const result = await completeOAuthFlow({
           code,
           state,
-          flowStore: options.oauthCallbackDeps.flowStore,
+          flowStore,
           credManager: options.oauthCallbackDeps.credManager as any,
           sessionManager: options.oauthCallbackDeps.sessionManager,
           pushSourcesChanged: options.oauthCallbackDeps.pushSourcesChanged,
@@ -363,12 +394,12 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
         if (result.success) {
           return new Response(generateCallbackPage({ title: 'Authorization Successful', isSuccess: true }), {
             status: 200,
-            headers: { 'Content-Type': 'text/html; charset=utf-8' },
+            headers: CALLBACK_PAGE_HEADERS,
           })
         } else {
           return new Response(generateCallbackPage({ title: 'Authorization Failed', isSuccess: false, errorDetail: result.error }), {
             status: 200,
-            headers: { 'Content-Type': 'text/html; charset=utf-8' },
+            headers: CALLBACK_PAGE_HEADERS,
           })
         }
       } catch (err) {
@@ -376,7 +407,7 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
         logger.error(`[webui] OAuth callback failed: ${msg}`)
         return new Response(generateCallbackPage({ title: 'Authorization Failed', isSuccess: false, errorDetail: msg }), {
           status: 200,
-          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+          headers: CALLBACK_PAGE_HEADERS,
         })
       }
     }

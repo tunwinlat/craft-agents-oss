@@ -21,9 +21,15 @@ export interface SourceOAuthResult {
   email?: string
 }
 
+/** Optional on older servers: the provider redirect and whether the user must register it */
+interface OAuthStartRedirectHint {
+  redirectUri?: string
+  registerRedirectUri?: boolean
+}
+
 export type OAuthStartResult =
-  | { joined: true; flowId: string; expiresInMs?: number }
-  | { joined?: undefined; authUrl: string; state: string; flowId: string; expiresInMs?: number }
+  | ({ joined: true; flowId: string; expiresInMs?: number } & OAuthStartRedirectHint)
+  | ({ joined?: undefined; authUrl: string; state: string; flowId: string; expiresInMs?: number } & OAuthStartRedirectHint)
 
 type Invoke = (channel: string, ...args: any[]) => Promise<any>
 

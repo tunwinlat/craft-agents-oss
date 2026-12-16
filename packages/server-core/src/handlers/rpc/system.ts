@@ -50,6 +50,7 @@ export const UNSUPPORTED_UPDATE_HANDLED_CHANNELS = [
   RPC_CHANNELS.update.INSTALL,
   RPC_CHANNELS.update.DISMISS,
   RPC_CHANNELS.update.GET_DISMISSED,
+  RPC_CHANNELS.update.SET_AUTO_CHECK,
 ] as const
 
 /** UpdateInfo for web UI / server-only mode: never supported, never checks. */
@@ -78,6 +79,8 @@ export function registerUnsupportedUpdateHandlers(server: RpcServer): void {
   })
   server.handle(RPC_CHANNELS.update.DISMISS, async () => {})
   server.handle(RPC_CHANNELS.update.GET_DISMISSED, async () => null)
+  // No updater here: nothing to switch. Report the (unchanged) unsupported state.
+  server.handle(RPC_CHANNELS.update.SET_AUTO_CHECK, async () => getWebUpdateInfo())
 }
 
 interface ParsedInternalDeepLink {

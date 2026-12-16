@@ -1,6 +1,7 @@
-import { createServer as createHttpServer, type Server } from 'http';
+import { createHash, timingSafeEqual } from 'crypto';
+import { createServer as createHttpServer, type RequestListener, type Server } from 'http';
 import { URL } from 'url';
-import { generateCallbackPage, type AppType } from './callback-page.ts';
+import { CALLBACK_PAGE_HEADERS, generateCallbackPage, type AppType } from './callback-page.ts';
 
 // Re-export for backwards compatibility
 export { generateCallbackPage, type AppType } from './callback-page.ts';
@@ -18,22 +19,103 @@ export interface CallbackServer {
   url: string;
   /** Close the callback server. Call this on component unmount to clean up. */
   close: () => void | Promise<void>;
+  /**
+   * Set the OAuth `state` this sign-in sent to the provider. Call it before opening the
+   * browser: until then every callback is refused. Callbacks whose `state` is missing,
+   * different or already used are refused and the server keeps waiting.
+   */
+  expectState: (state: string) => void;
 }
+
+/** Why a callback's `state` was refused, or 'ok'. */
+export type CallbackStateCheck = 'ok' | 'not-ready' | 'missing' | 'mismatch' | 'replayed';
+
+/** Constant-time string comparison (hashing first makes the lengths equal). */
+function statesEqual(a: string, b: string): boolean {
+  const da = createHash('sha256').update(a, 'utf8').digest();
+  const db = createHash('sha256').update(b, 'utf8').digest();
+  return timingSafeEqual(da, db);
+}
+
+/**
+ * Single-use check of the `state` an OAuth provider sends back against the one we sent
+ * (RFC 6749 §10.12). The first matching callback is accepted; anything after it is a replay.
+ */
+export function createCallbackStateVerifier(): {
+  expect: (state: string) => void;
+  check: (received: string | undefined) => CallbackStateCheck;
+} {
+  let expected: string | null = null;
+  let used = false;
+  return {
+    expect: (state: string) => {
+      if (!state) throw new Error('OAuth state must not be empty');
+      expected = state;
+      used = false;
+    },
+    check: (received) => {
+      if (expected === null) return 'not-ready';
+      if (used) return 'replayed';
+      if (!received) return 'missing';
+      if (!statesEqual(received, expected)) return 'mismatch';
+      used = true;
+      return 'ok';
+    },
+  };
+}
+
+const STATE_REJECTION_DETAIL: Record<Exclude<CallbackStateCheck, 'ok'>, string> = {
+  'not-ready': 'no sign-in is waiting for this response.',
+  missing: 'the response has no state parameter, so it can\'t be matched to your sign-in.',
+  mismatch: 'the response doesn\'t match the sign-in in progress.',
+  replayed: 'this response was already used.',
+};
 
 /**
  * Attempt to bind an HTTP server to the given port.
  * Resolves on success, rejects on error (e.g. EADDRINUSE).
  */
-function tryBind(server: Server, port: number): Promise<void> {
+function tryBind(server: Server, port: number, host: string): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     server.once('error', reject);
-    // Use 'localhost' consistently for both the bind address and the URL
-    // that callers construct (avoids subtle mismatches between 127.0.0.1 and localhost).
-    server.listen(port, 'localhost', () => {
+    server.listen(port, host, () => {
       server.removeListener('error', reject);
       resolve();
     });
   });
+}
+
+function errorCode(err: unknown): string | undefined {
+  return err instanceof Error && 'code' in err ? (err as NodeJS.ErrnoException).code : undefined;
+}
+
+/** ::1 cannot be bound on this host (IPv6 disabled or no loopback address). */
+const IPV6_UNAVAILABLE = new Set(['EADDRNOTAVAIL', 'EAFNOSUPPORT']);
+
+/**
+ * Bind the loopback port on both address families: 127.0.0.1 always, ::1 too when the host
+ * has IPv6. `localhost` resolves to either, so holding only one would let another local
+ * process take the other on the same port and receive the redirect (code and state).
+ * Rejects with EADDRINUSE when either family's port is taken; nothing stays bound then.
+ */
+async function bindLoopback(port: number, requestHandler: RequestListener): Promise<Server[]> {
+  const ipv4 = createHttpServer(requestHandler);
+  try {
+    await tryBind(ipv4, port, '127.0.0.1');
+  } catch (err) {
+    ipv4.close();
+    throw err;
+  }
+  const ipv6 = createHttpServer(requestHandler);
+  try {
+    await tryBind(ipv6, port, '::1');
+  } catch (err) {
+    ipv6.close();
+    if (IPV6_UNAVAILABLE.has(errorCode(err) ?? '')) return [ipv4];
+    ipv4.close();
+    throw err;
+  }
+  return [ipv4, ipv6];
 }
 
 export interface CreateCallbackServerOptions {
@@ -44,6 +126,13 @@ export interface CreateCallbackServerOptions {
   port?: number;
   /** URL paths to accept as callbacks. Default: ['/callback', '/oauth/callback']. */
   callbackPaths?: string[];
+  /**
+   * Accept only callbacks carrying the `state` passed to `expectState()`, once (default).
+   * Refused callbacks get an error page and don't end the wait, so a forged request can
+   * neither inject a code nor cancel the real sign-in; the caller's deadline bounds the
+   * wait. Pass `false` only for a flow that has no state: the first callback then wins.
+   */
+  requireState?: boolean;
 }
 
 /**
@@ -58,8 +147,11 @@ export async function createCallbackServer(options?: CreateCallbackServerOptions
   const appType = options?.appType ?? 'terminal';
   const deeplinkUrl = options?.deeplinkUrl;
   const allowedPaths = new Set(options?.callbackPaths ?? ['/callback', '/oauth/callback']);
+  const requireState = options?.requireState !== false;
+  const stateVerifier = createCallbackStateVerifier();
 
-  let server: Server | null = null;
+  // Both loopback listeners, closed together
+  let server: { close: () => void } | null = null;
   let boundPort: number | null = null;
   let resolveCallback: ((payload: CallbackPayload) => void) | null = null;
   let rejectCallback: ((error: Error) => void) | null = null;
@@ -72,11 +164,14 @@ export async function createCallbackServer(options?: CreateCallbackServerOptions
   // Build the request handler. It closes over `boundPort` which is set before
   // any requests can arrive (the browser isn't opened until after we return).
   const requestHandler = async (req: import('http').IncomingMessage, res: import('http').ServerResponse) => {
+    // Refused requests (unknown path, bad state) leave the server listening for the real callback
+    let refused = false;
     try {
       const url = new URL(req.url || '/', `http://localhost:${boundPort}`);
 
       if (!allowedPaths.has(url.pathname)) {
-        res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' });
+        refused = true;
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'X-Content-Type-Options': 'nosniff' });
         res.end('Not found');
         return;
       }
@@ -85,6 +180,22 @@ export async function createCallbackServer(options?: CreateCallbackServerOptions
       url.searchParams.forEach((value, key) => {
         query[key] = value;
       });
+
+      if (requireState) {
+        const check = stateVerifier.check(query.state);
+        if (check !== 'ok') {
+          refused = true;
+          // Refuse without ending the wait: the provider's real redirect may still arrive.
+          res.writeHead(400, CALLBACK_PAGE_HEADERS);
+          res.end(generateCallbackPage({
+            title: 'Sign-in Response Rejected',
+            isSuccess: false,
+            errorDetail: `${STATE_REJECTION_DETAIL[check]} Close this tab and start the sign-in again from the app if it doesn't complete.`,
+            appType,
+          }));
+          return;
+        }
+      }
 
       const payload: CallbackPayload = {
         query,
@@ -103,7 +214,7 @@ export async function createCallbackServer(options?: CreateCallbackServerOptions
         deeplinkUrl: (hasCode && !hasError) ? deeplinkUrl : undefined,
       });
 
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.writeHead(200, CALLBACK_PAGE_HEADERS);
       res.end(html);
 
       if (server) {
@@ -122,14 +233,14 @@ export async function createCallbackServer(options?: CreateCallbackServerOptions
         appType,
       });
 
-      res.writeHead(500, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.writeHead(500, CALLBACK_PAGE_HEADERS);
       res.end(html);
 
       if (rejectCallback) {
         rejectCallback(error instanceof Error ? error : new Error(String(error)));
       }
     } finally {
-      if (server) {
+      if (server && !refused) {
         server.close();
         server = null;
       }
@@ -143,24 +254,22 @@ export async function createCallbackServer(options?: CreateCallbackServerOptions
 
   for (let i = 0; i < portAttempts; i++) {
     const port = portStart + i;
-    const candidate = createHttpServer(requestHandler);
 
     try {
-      await tryBind(candidate, port);
+      const listeners = await bindLoopback(port, requestHandler);
       // Bind succeeded — wire up the error handler for runtime errors
       // and propagate them to the callback promise.
-      server = candidate;
+      server = { close: () => { for (const listener of listeners) listener.close(); } };
       boundPort = port;
-      server.on('error', (err) => {
-        rejectCallback?.(err instanceof Error ? err : new Error(String(err)));
-      });
+      for (const listener of listeners) {
+        listener.on('error', (err) => {
+          rejectCallback?.(err instanceof Error ? err : new Error(String(err)));
+        });
+      }
       break;
     } catch (err: unknown) {
-      // Port in use — close the candidate and try the next one
-      candidate.close();
-      const isAddressInUse =
-        err instanceof Error && 'code' in err && (err as NodeJS.ErrnoException).code === 'EADDRINUSE';
-      if (!isAddressInUse) {
+      // Port in use (on either address family) — try the next one
+      if (errorCode(err) !== 'EADDRINUSE') {
         // Unexpected error (e.g. permission denied) — propagate immediately
         throw err instanceof Error ? err : new Error(String(err));
       }
@@ -185,5 +294,6 @@ export async function createCallbackServer(options?: CreateCallbackServerOptions
         server = null;
       }
     },
+    expectState: (state: string) => stateVerifier.expect(state),
   };
 }

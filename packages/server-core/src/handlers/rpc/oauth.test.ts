@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'bun:test'
-import { OAuthFlowStore, type PreparedOAuthFlow } from '@craft-agent/shared/auth'
-import type { LoadedSource } from '@craft-agent/shared/sources'
-import { completeOAuthFlow, createOAuthFlowStarter } from './oauth'
+import { OAuthFlowStore, SlackSignInUnavailableError, SLACK_SIGN_IN_UNAVAILABLE_MESSAGE, type PreparedOAuthFlow } from '@craft-agent/shared/auth'
+import { SourceCredentialManager, type LoadedSource } from '@craft-agent/shared/sources'
+import { completeOAuthFlow, createOAuthFlowStarter, failAuthRequestIfSignInUnavailable, userRegistersRedirectUri } from './oauth'
 
 const logger = { info: () => {} }
 const stores: OAuthFlowStore[] = []
@@ -133,6 +133,141 @@ describe('oauth:start single flight', () => {
   })
 })
 
+describe('oauth:start callback URL check', () => {
+  const WEB_CALLBACK = 'https://webui.example.com/api/oauth/callback'
+
+  /** A starter that records the callback URL handed to the provider preparation. */
+  function recording(webCallbackUrl?: string, sourceConfig: Record<string, unknown> = {}) {
+    const flowStore = new OAuthFlowStore()
+    stores.push(flowStore)
+    const seen: Array<string | undefined> = []
+    const start = createOAuthFlowStarter({
+      flowStore,
+      logger,
+      webCallbackUrl,
+      prepare: async (_source, options) => {
+        seen.push(options.callbackUrl)
+        return {
+          authUrl: 'https://accounts.example.com/auth',
+          state: `state-${seen.length}`,
+          codeVerifier: 'verifier',
+          tokenEndpoint: 'https://oauth2.example.com/token',
+          clientId: 'oauth-client',
+          redirectUri: options.callbackUrl ?? '',
+          provider: (sourceConfig.provider as 'google' | 'mcp' | undefined) ?? 'google',
+        }
+      },
+    })
+    const req = (overrides: Record<string, unknown>) =>
+      request({ source: { config: { slug: 'gmail', ...sourceConfig }, workspaceId: 'ws-1' }, joinLive: false, ...overrides })
+    return { start, seen, req }
+  }
+
+  it('passes the desktop loopback callback through, with or without a Web UI origin', async () => {
+    for (const web of [undefined, WEB_CALLBACK]) {
+      const { start, seen, req } = recording(web)
+      for (const callbackUrl of ['http://localhost:6477/callback', 'http://127.0.0.1:6478/callback', 'http://[::1]:6479/callback']) {
+        await start(req({ callbackUrl, sourceSlug: callbackUrl }))
+      }
+      expect(seen).toEqual(['http://localhost:6477/callback', 'http://127.0.0.1:6478/callback', 'http://[::1]:6479/callback'])
+    }
+  })
+
+  it('uses the configured Web UI callback, whatever the client sends', async () => {
+    const { start, seen, req } = recording(WEB_CALLBACK)
+    for (const callbackUrl of [
+      WEB_CALLBACK,
+      'https://evil.example/api/oauth/callback', // a spoofed Host / X-Forwarded-Host would end up here
+      'http://127.0.0.1.evil.example:80/callback',
+      'https://webui.example.com/api/oauth/callback?next=https://evil.example',
+    ]) {
+      const started = await start(req({ callbackUrl, sourceSlug: callbackUrl }))
+      expect(started).toMatchObject({ redirectUri: WEB_CALLBACK, registerRedirectUri: true })
+    }
+    expect(seen).toEqual([WEB_CALLBACK, WEB_CALLBACK, WEB_CALLBACK, WEB_CALLBACK])
+  })
+
+  it('refuses a Web UI sign-in without a configured public origin, naming the URI to register', async () => {
+    const { start, seen, req } = recording(undefined)
+    await expect(start(req({ callbackUrl: 'https://webui.example.com/api/oauth/callback' }))).rejects.toThrow(
+      'Set CRAFT_WEBUI_PUBLIC_URL (or MUSKEG_WEBUI_PUBLIC_URL) to https://webui.example.com on the server, restart it, ' +
+      'and register https://webui.example.com/api/oauth/callback as a redirect URI',
+    )
+    // A non-https page origin is not offered as the example
+    await expect(start(req({ callbackUrl: 'http://192.168.1.1:9100/api/oauth/callback' }))).rejects.toThrow(
+      'register https://webui.example.com/api/oauth/callback',
+    )
+    for (const callbackUrl of ['http://evil.example/callback', 'javascript:alert(1)', 'not a url']) {
+      await expect(start(req({ callbackUrl }))).rejects.toThrow('CRAFT_WEBUI_PUBLIC_URL')
+    }
+    expect(seen).toEqual([])
+  })
+
+  it('refuses a loopback callback from a Web UI (session-cookie) connection', async () => {
+    const { start, seen, req } = recording(WEB_CALLBACK)
+    await expect(start(req({ callbackUrl: 'http://127.0.0.1:6477/callback', fromBrowser: true })))
+      .rejects.toThrow('a Web UI sign-in cannot use a loopback callback')
+    // The Web UI's own value is replaced by the configured callback as usual
+    await start(req({ callbackUrl: 'https://webui.example.com/api/oauth/callback', fromBrowser: true }))
+    expect(seen).toEqual([WEB_CALLBACK])
+  })
+
+  it('tells the client whether the user registers the redirect URI', async () => {
+    const mcp = recording(WEB_CALLBACK, { provider: 'mcp', type: 'mcp' })
+    expect(await mcp.start(mcp.req({ callbackUrl: WEB_CALLBACK }))).toMatchObject({ redirectUri: WEB_CALLBACK, registerRedirectUri: false })
+    // A client joining the live flow gets the same hint
+    const google = recording(WEB_CALLBACK, { provider: 'google' })
+    await google.start(google.req({ callbackUrl: WEB_CALLBACK }))
+    expect(await google.start(google.req({ callbackUrl: WEB_CALLBACK, joinLive: true, clientId: 'client-b' })))
+      .toMatchObject({ joined: true, redirectUri: WEB_CALLBACK, registerRedirectUri: true })
+  })
+})
+
+describe('oauth:start with the real credential manager', () => {
+  it('a Web UI Google sign-in redirects to the configured callback; the client value is ignored', async () => {
+    const flowStore = new OAuthFlowStore()
+    stores.push(flowStore)
+    const credManager = new SourceCredentialManager()
+    const start = createOAuthFlowStarter({
+      flowStore,
+      logger,
+      webCallbackUrl: 'https://webui.example.com/api/oauth/callback',
+      prepare: (src, options) => credManager.prepareOAuth(src, options),
+    })
+    const google = {
+      config: {
+        slug: 'gmail', provider: 'google',
+        api: { baseUrl: 'https://gmail.googleapis.com/', authType: 'bearer', googleService: 'gmail', googleOAuthClientId: 'id', googleOAuthClientSecret: 'secret' },
+      },
+      workspaceId: 'ws-1',
+    } as unknown as LoadedSource
+
+    const started = await start(request({ source: google, callbackUrl: 'https://evil.example/api/oauth/callback', joinLive: false }))
+    if (!('authUrl' in started)) throw new Error('expected a new flow')
+    const authUrl = new URL(started.authUrl)
+    expect(authUrl.searchParams.get('redirect_uri')).toBe('https://webui.example.com/api/oauth/callback')
+    expect(authUrl.searchParams.get('state')).toBe(started.state)
+    expect(authUrl.searchParams.get('code_challenge_method')).toBe('S256')
+    expect(started.authUrl).not.toContain('thecraftagents.com')
+    expect(started.authUrl).not.toContain('evil.example')
+    expect(started).toMatchObject({ redirectUri: 'https://webui.example.com/api/oauth/callback', registerRedirectUri: true })
+  })
+})
+
+describe('userRegistersRedirectUri', () => {
+  const flow = (provider: string, api: Record<string, unknown> = {}) =>
+    ({ provider, source: { config: { api } } }) as unknown as Parameters<typeof userRegistersRedirectUri>[0]
+  it('is true only for OAuth apps the user brings', () => {
+    expect(userRegistersRedirectUri(flow('google'))).toBe(true)
+    expect(userRegistersRedirectUri(flow('microsoft', { microsoftOAuthClientId: 'x' }))).toBe(true)
+    expect(userRegistersRedirectUri(flow('microsoft'))).toBe(false)
+    expect(userRegistersRedirectUri(flow('generic', { oauth: { clientId: 'x' } }))).toBe(true)
+    expect(userRegistersRedirectUri(flow('generic'))).toBe(false)
+    expect(userRegistersRedirectUri(flow('mcp'))).toBe(false)
+    expect(userRegistersRedirectUri(flow('slack'))).toBe(false)
+  })
+})
+
 describe('completeOAuthFlow', () => {
   function completionHarness(exchange: () => Promise<{ success: boolean; error?: string; email?: string }>) {
     const { flowStore, start } = harness()
@@ -205,10 +340,54 @@ describe('completeOAuthFlow', () => {
     expect(status.live === false && status.outcome?.error).toBe('network down')
   })
 
+  it('a second completion with the same state is refused while the first exchange runs (no second exchange)', async () => {
+    let exchanges = 0
+    let finish!: (r: { success: boolean }) => void
+    const { start, complete } = completionHarness(() => {
+      exchanges++
+      return new Promise((resolve) => { finish = resolve })
+    })
+    const owner = await start(request({}))
+    const state = 'authUrl' in owner ? owner.state : ''
+
+    const first = complete(state)
+    await expect(complete(state)).rejects.toThrow('already being completed')
+    expect(exchanges).toBe(1)
+
+    finish({ success: true })
+    expect((await first).success).toBe(true)
+    // After completion the state is gone entirely
+    await expect(complete(state)).rejects.toThrow('Unknown or expired OAuth flow')
+    expect(exchanges).toBe(1)
+  })
+
   it('only the owning client can complete over RPC', async () => {
     const { start, complete } = completionHarness(async () => ({ success: true }))
     const owner = await start(request({ clientId: 'someone-else' }))
 
     await expect(complete('authUrl' in owner ? owner.state : '')).rejects.toThrow('owned by different client')
+  })
+})
+
+describe('oauth:start when Slack sign-in is unavailable (#70)', () => {
+  function recorder() {
+    const completed: unknown[][] = []
+    return { completed, sessionManager: { completeAuthRequest: async (...args: unknown[]) => { completed.push(args) } } }
+  }
+
+  it("fails the card that asked, with the user-facing message", async () => {
+    const { completed, sessionManager } = recorder()
+    await failAuthRequestIfSignInUnavailable(new SlackSignInUnavailableError(), { sourceSlug: 'slack', sessionId: 'session-1', authRequestId: 'auth-1' }, sessionManager as never)
+    expect(completed).toEqual([[
+      'session-1',
+      { requestId: 'auth-1', sourceSlug: 'slack', success: false, error: SLACK_SIGN_IN_UNAVAILABLE_MESSAGE },
+    ]])
+  })
+
+  it('leaves cards alone for other (possibly transient) start errors or without a card', async () => {
+    const { completed, sessionManager } = recorder()
+    await failAuthRequestIfSignInUnavailable(new Error('discovery timed out'), { sourceSlug: 'linear', sessionId: 'session-1', authRequestId: 'auth-1' }, sessionManager as never)
+    await failAuthRequestIfSignInUnavailable(new SlackSignInUnavailableError(), { sourceSlug: 'slack' }, sessionManager as never)
+    expect(completed).toEqual([])
   })
 })

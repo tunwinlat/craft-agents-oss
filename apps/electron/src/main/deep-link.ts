@@ -3,20 +3,22 @@
  *
  * Parses muskeghub:// URLs and routes to appropriate actions. The pre-rebrand
  * craftagents:// scheme (and a configured CRAFT_DEEPLINK_SCHEME) are accepted as
- * aliases; the examples below use craftagents:// but any app scheme works.
+ * aliases when a link reaches the app (in-app links, old session content), but the
+ * app no longer registers craftagents:// with the OS: that scheme belongs to upstream
+ * Craft Agents. Legacy links go through exactly the same parsing and trust checks.
  *
  * URL Formats (workspace is optional - uses active window if omitted):
  *
  * Compound format (hierarchical navigation):
- *   craftagents://allSessions[/session/{sessionId}]            - Session list (all sessions)
- *   craftagents://flagged[/session/{sessionId}]             - Session list (flagged filter)
- *   craftagents://state/{stateId}[/session/{sessionId}]     - Session list (state filter)
- *   craftagents://sources[/source/{sourceSlug}]          - Sources list
- *   craftagents://settings[/{subpage}]                   - Settings (general, shortcuts, preferences)
+ *   muskeghub://allSessions[/session/{sessionId}]            - Session list (all sessions)
+ *   muskeghub://flagged[/session/{sessionId}]             - Session list (flagged filter)
+ *   muskeghub://state/{stateId}[/session/{sessionId}]     - Session list (state filter)
+ *   muskeghub://sources[/source/{sourceSlug}]          - Sources list
+ *   muskeghub://settings[/{subpage}]                   - Settings (general, shortcuts, preferences)
  *
  * Action format:
- *   craftagents://action/{actionName}[/{id}][?params]
- *   craftagents://workspace/{workspaceId}/action/{actionName}[?params]
+ *   muskeghub://action/{actionName}[/{id}][?params]
+ *   muskeghub://workspace/{workspaceId}/action/{actionName}[?params]
  *
  * Actions:
  *   new-chat                  - Create new chat, optional ?input=text&name=name&send=true
@@ -27,13 +29,13 @@
  *   unflag-session/{id}       - Unflag session
  *
  * Examples:
- *   craftagents://allSessions                               (all sessions view)
- *   craftagents://allSessions/session/abc123                (specific session)
- *   craftagents://settings/shortcuts                     (shortcuts page)
- *   craftagents://sources/source/github                  (github source info)
- *   craftagents://action/new-chat                        (uses active window)
- *   craftagents://action/resume-sdk-session/{sdkId}      (resume Claude Code session)
- *   craftagents://workspace/ws123/allSessions/session/abc123   (targets specific workspace)
+ *   muskeghub://allSessions                               (all sessions view)
+ *   muskeghub://allSessions/session/abc123                (specific session)
+ *   muskeghub://settings/shortcuts                     (shortcuts page)
+ *   muskeghub://sources/source/github                  (github source info)
+ *   muskeghub://action/new-chat                        (uses active window)
+ *   muskeghub://action/resume-sdk-session/{sdkId}      (resume Claude Code session)
+ *   muskeghub://workspace/ws123/allSessions/session/abc123   (targets specific workspace)
  */
 
 import type { BrowserWindow } from 'electron'
@@ -149,14 +151,14 @@ export function parseDeepLink(url: string): DeepLinkTarget | null {
     }
 
     // For custom protocols, the hostname contains the first path segment
-    // e.g., craftagents://workspace/ws123 → hostname='workspace', pathname='/ws123'
-    // e.g., craftagents://allSessions/chat/abc → hostname='allSessions', pathname='/chat/abc'
+    // e.g., muskeghub://workspace/ws123 → hostname='workspace', pathname='/ws123'
+    // e.g., muskeghub://allSessions/chat/abc → hostname='allSessions', pathname='/chat/abc'
     const host = parsed.hostname
     const pathParts = parsed.pathname.split('/').filter(Boolean)
     const windowMode = parseWindowMode(parsed)
     const rightSidebar = parseRightSidebar(parsed)
 
-    // craftagents://auth-callback?... (OAuth callbacks - return null to let existing handler process)
+    // muskeghub://auth-callback?... (OAuth callbacks - return null to let existing handler process)
     if (host === 'auth-callback') {
       return null
     }
@@ -166,7 +168,7 @@ export function parseDeepLink(url: string): DeepLinkTarget | null {
       'allSessions', 'flagged', 'state', 'sources', 'settings', 'skills'
     ]
 
-    // craftagents://allSessions/..., craftagents://settings/..., etc. (compound routes)
+    // muskeghub://allSessions/..., muskeghub://settings/..., etc. (compound routes)
     if (COMPOUND_ROUTE_PREFIXES.includes(host)) {
       // Reconstruct the full compound route from host + pathname
       const viewRoute = pathParts.length > 0 ? `${host}/${pathParts.join('/')}` : host
@@ -178,7 +180,7 @@ export function parseDeepLink(url: string): DeepLinkTarget | null {
       }
     }
 
-    // craftagents://workspace/{workspaceId}/... (with workspace targeting)
+    // muskeghub://workspace/{workspaceId}/... (with workspace targeting)
     if (host === 'workspace') {
       const workspaceId = pathParts[0]
       if (!workspaceId) return null
@@ -216,7 +218,7 @@ export function parseDeepLink(url: string): DeepLinkTarget | null {
       return result
     }
 
-    // craftagents://action/... (no workspace - uses active window)
+    // muskeghub://action/... (no workspace - uses active window)
     if (host === 'action') {
       const result: DeepLinkTarget = {
         workspaceId: undefined,
@@ -280,6 +282,16 @@ function buildDeepLinkWithoutWindowParam(url: string): string {
 /**
  * Handle a deep link by navigating to the target
  */
+/** True for `<app scheme>://auth-callback...` only (not a URL that merely contains the text). */
+function isAuthCallbackLink(url: string): boolean {
+  try {
+    const parsed = new URL(url)
+    return isAppDeepLinkProtocol(parsed.protocol) && parsed.hostname === 'auth-callback'
+  } catch {
+    return false
+  }
+}
+
 export async function handleDeepLink(
   url: string,
   windowManager: WindowManager,
@@ -292,8 +304,9 @@ export async function handleDeepLink(
   const target = parseDeepLink(url)
 
   if (!target) {
-    // Return success for null targets (like auth-callback) - they're handled elsewhere
-    if (url.includes('auth-callback')) {
+    // Return success for auth-callback links (an app scheme with that exact host): the OAuth
+    // handler processes them. Anything else that failed to parse is invalid.
+    if (isAuthCallbackLink(url)) {
       return { success: true }
     }
     return { success: false, error: 'Invalid deep link URL' }

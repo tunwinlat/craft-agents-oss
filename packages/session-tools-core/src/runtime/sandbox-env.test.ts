@@ -62,10 +62,12 @@ describe('sandbox-env', () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'sandbox-env-node-'));
     createdDirs.push(dataDir);
 
+    // Explicit base env: the ambient one may already define UV_CACHE_DIR (e.g. the setup-uv action
+    // in CI), which is inherited, not added, by createScriptRuntimeEnv.
     const env = createScriptRuntimeEnv({
       language: 'node',
       dataDir,
-    });
+    }, { PATH: process.env.PATH });
 
     expect(env.TMPDIR).toBe(join(dataDir, '.tmp'));
     expect(env.UV_CACHE_DIR).toBeUndefined();

@@ -928,6 +928,25 @@ describe('source_test header auth uses the runtime assembly (regression for #106
     expect(text).toContain('Validation passed with warnings');
   });
 
+  it('a Slack token source (#70: the setup used when Slack sign-in is unavailable) sends the pasted token to auth.test', async () => {
+    writeApiAuthSource('slack-token', {
+      baseUrl: 'https://slack.com/api',
+      authType: 'bearer',
+      testEndpoint: { method: 'GET', path: '/auth.test' },
+    });
+    // The setup the agent is told to write: any provider but "slack" (which always means Slack sign-in)
+    const configPath = join(tempDir, 'sources', 'slack-token', 'config.json');
+    writeFileSync(configPath, JSON.stringify({ ...JSON.parse(readFileSync(configPath, 'utf8')), provider: 'slack-token' }, null, 2));
+    respond = () => new Response('{"ok":true,"team":"Example","user":"me"}', { status: 200 });
+
+    const text = await run('slack-token', 'xoxp-1234-example');
+
+    expect(captured?.url).toBe('https://slack.com/api/auth.test');
+    expect(sentHeaders()['Authorization']).toBe('Bearer xoxp-1234-example');
+    expect(text).toContain('Authenticated request succeeded (HTTP 200)');
+    expect(text).not.toContain('source_slack_oauth_trigger');
+  });
+
   it('a 401 is reported as an auth failure with the response excerpt', async () => {
     writeApiAuthSource('expired', { authType: 'bearer' });
     respond = () => new Response('{"message":"token expired"}', { status: 401 });

@@ -26,6 +26,7 @@
     "./auth/types": "./src/auth/types.ts",
     "./config": "./src/config/index.ts",
     "./config/paths": "./src/config/paths.ts",
+    "./config/child-env": "./src/config/child-env.ts",
     "./config/env-aliases": "./src/config/env-aliases.ts",
     "./config/apply-env-aliases": "./src/config/apply-env-aliases.ts",
     "./docs": "./src/docs/index.ts",
@@ -99,7 +100,6 @@
     "croner": "^10.0.1",
     "date-fns": "^4.1.0",
     "filtrex": "^3.1.0",
-    "glob": "^13.0.0",
     "i18next": "^26.0.3",
     "incr-regex-package": "^1.0.4",
     "shell-quote": "^1.8.3",
@@ -108,7 +108,7 @@
   "peerDependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.321",
     "@modelcontextprotocol/sdk": ">=1.29.0",
-    "zod": ">=4.0.0"
+    "zod": ">=4.6.6"
   },
   "devDependencies": {
     "@types/shell-quote": "^1.7.5",
