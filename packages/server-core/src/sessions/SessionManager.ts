@@ -136,8 +136,8 @@ import type { AgentTeam, SessionDelegation, SessionTeamBinding, TeamProfile } fr
 import type { TeamsCapability, TeamDelegationReport, TeamDelegationStarted } from '@craft-agent/session-tools-core'
 import { resolveDelegationPermissionMode } from '@craft-agent/shared/agent'
 import {
-  buildAssignmentMessage, buildChiefContext, buildProfileContext, buildReportMessage, delegationTitle, describeTeams,
-  describeResolutionFailure, effectiveProfileId, envelopeUntrusted, formatTranscript, neutralizeReportText, isDelegationStalled, leadOf, MAX_DELEGATION_DEPTH, MAX_HANDOVER_CHAIN, MAX_REPORT_ROUNDS, resolveProfile, resolveTeam, safeTitle, summarize, TEAM_REPORT_TRUST_LINE, type SkillRef,
+  buildAssignmentMessage, buildChiefContext, buildProfileContext, buildPrivateDelegationReport, buildReportMessage, delegationTitle, describeTeams,
+  describeResolutionFailure, effectiveProfileId, envelopeUntrusted, formatTranscript, neutralizeReportText, isDelegationStalled, leadOf, MAX_DELEGATION_DEPTH, MAX_HANDOVER_CHAIN, MAX_REPORT_ROUNDS, PRIVATE_DELEGATION_NAME, privateDelegationReportHeader, readDelegationReportHeader, resolveProfile, resolveTeam, safeTitle, summarize, TEAM_REPORT_TRUST_LINE, type SkillRef,
 } from './teams-runtime'
 import { planProjectMove, type ProjectChange, type ProjectMoveNode } from './project-move'
 import { runGit } from '../services/git'
@@ -864,7 +864,7 @@ interface ManagedSession {
   // session header and metadata, so it never rides along in list/metadata broadcasts.
   deferredTeamReports?: string[]
   // Agent Teams: the deferred reports this turn carried (resent on an auth retry)
-  turnDeferredReports?: string | null
+  turnDeferredReports?: string[]
   // Agent Teams: the user stopped this session; team reports wait for the next message sent to it
   // instead of starting a turn. Persisted (session header), so it holds across a restart.
   stoppedByUser?: boolean
@@ -1340,6 +1340,7 @@ const DEFERRED_TEAM_REPORTS_FILE = 'deferred-team-reports.json'
 export type InternalSendOptions = SendMessageOptions & { teamReport?: TeamReportMeta }
 
 interface TeamReportSnapshot {
+  private?: boolean
   outcome: 'delivered' | 'failed' | 'stopped'
   title: string
   /** The final reply (delivered) or the failure reason. */
@@ -7408,6 +7409,27 @@ export class SessionManager implements ISessionManager {
     // Ensure messages are loaded before we try to add new ones
     await this.ensureMessagesLoaded(managed)
 
+    // The report producer may have checked privacy before this send waited in the
+    // admission slot. Recheck against the source before storing or replaying it.
+    const redactTeamReport = (stored?: Message): boolean => {
+      const report = options?.teamReport ?? stored?.teamReport
+      if (!report || managed.isPrivate) return false
+      const source = this.getSessionPrivacy(report.fromSessionId)
+      if (source ? !source.isPrivate : !existingMessageId && !_isAuthRetry) return false
+      const header = privateDelegationReportHeader(report.fromSessionId, report.outcome)
+      if (message.split('\n', 1)[0] === header && report.profileName === PRIVATE_DELEGATION_NAME
+        && !report.role && !report.teamName) return false
+      message = buildPrivateDelegationReport(report.fromSessionId, report.outcome)
+      options = { ...options, teamReport: { ...report, profileName: PRIVATE_DELEGATION_NAME, role: '', teamName: '' } }
+      if (stored) {
+        stored.content = message
+        stored.teamReport = options.teamReport
+        this.persistSession(managed)
+      }
+      return true
+    }
+    redactTeamReport(existingMessageId ? managed.messages.find(m => m.id === existingMessageId) : undefined)
+
     // If currently processing, behavior depends on the connection's
     // `midStreamBehavior` (resolved via {@link resolveMidStreamBehavior},
     // defaults to provider-appropriate value):
@@ -7551,6 +7573,8 @@ export class SessionManager implements ISessionManager {
       // `persistSession` is debounced (500ms). #616. The ack itself waits for the claim below.
       this.persistSession(managed)
       await this.flushSession(managed.id)
+
+      if (redactTeamReport(userMessage)) await this.flushSession(managed.id)
 
       // Emit user_message event so UI can confirm the optimistic message
       this.sendEvent({
@@ -7809,6 +7833,10 @@ export class SessionManager implements ISessionManager {
         ...(turnContext.length > 0 && !isCompactCommand ? { turnContext: turnContext.join('\n\n') } : {}),
       }
 
+      if (redactTeamReport(userMessage)) {
+        managed.lastSentMessage = message
+        managed.lastSentOptions = options
+      }
       sendSpan.mark('chat.starting')
       const chatIterator = agent.chat(message, modelInputAttachments.attachments, Object.keys(chatOptions).length > 0 ? chatOptions : undefined)
       sessionLog.info('Got chat iterator, starting iteration...')
@@ -9433,6 +9461,12 @@ export class SessionManager implements ISessionManager {
       this.pendingPrivateWrites.add(session)
       this.setMetadataWriteGuard(session)
     }
+    const reportParents = new Set(changed.flatMap(session => {
+      const parent = session.isPrivate && session.delegation && session.parentSessionId
+        ? this.sessions.get(session.parentSessionId) : undefined
+      return parent && !parent.isPrivate ? [parent] : []
+    }))
+    for (const parent of reportParents) this.redactDeferredTeamReports(parent)
     const written = await mapWithConcurrency(changed, PROJECT_MOVE_WRITE_CONCURRENCY, async (session) => {
       await sessionPersistenceQueue.patchHeader(session.workspace.rootPath, session.id, () => ({
         isPrivate: session.isPrivate,
@@ -9853,33 +9887,35 @@ export class SessionManager implements ISessionManager {
 
   /** Delegations started from a session, oldest first. */
   private delegationReports(parentId: string): TeamDelegationReport[] {
-    const teams = new Map<string, AgentTeam[]>()
-    const reports: TeamDelegationReport[] = []
-    for (const child of this.sessions.values()) {
-      if (child.parentSessionId !== parentId || !child.delegation) continue
-      const root = child.workspace.rootPath
-      if (!teams.has(root)) teams.set(root, this.loadTeamsSafe(root))
-      const team = teams.get(root)!.find(t => t.slug === child.team?.teamSlug)
+    const parent = this.sessions.get(parentId)
+    if (!parent) return []
+    const children = [...this.sessions.values()]
+      .filter(session => session.parentSessionId === parentId && session.delegation)
+      .sort((a, b) => a.delegation!.startedAt - b.delegation!.startedAt)
+    const teams = this.loadTeamsSafe(parent.workspace.rootPath)
+    return children.map(child => {
+      const delegation = child.delegation!
+      const status = { sessionId: child.id, status: delegation.status }
+      if (child.isPrivate && !parent.isPrivate) return { ...status, private: true }
+      const team = teams.find(t => t.slug === child.team?.teamSlug)
       const profile = team?.profiles.find(p => p.id === child.team?.profileId)
-      reports.push({
-        sessionId: child.id,
-        title: safeTitle(child.delegation.title),
+      return {
+        ...status,
+        title: safeTitle(delegation.title),
         teamName: team?.name ?? child.team?.teamSlug ?? '',
         profileName: profile?.name ?? child.team?.profileId ?? '',
         role: profile?.role ?? '',
-        kind: child.delegation.kind,
-        status: child.delegation.status,
+        kind: delegation.kind,
         working: child.isProcessing,
-        startedAt: child.delegation.startedAt,
-        updatedAt: child.delegation.updatedAt,
+        startedAt: delegation.startedAt,
+        updatedAt: delegation.updatedAt,
         // The child's own words (its reply or failure reason): enveloped like a report
-        ...(child.delegation.summary ? { summary: envelopeUntrusted({
+        ...(delegation.summary ? { summary: envelopeUntrusted({
           from: `${profile?.name ?? child.team?.profileId ?? 'Team member'} (${profile?.role ?? ''}, ${team?.name ?? child.team?.teamSlug ?? ''})`,
-          session: child.id, outcome: child.delegation.status, title: safeTitle(child.delegation.title),
-        }, neutralizeReportText(child.delegation.summary)) } : {}),
-      })
-    }
-    return reports.sort((a, b) => a.startedAt - b.startedAt)
+          session: child.id, outcome: delegation.status, title: safeTitle(delegation.title),
+        }, neutralizeReportText(delegation.summary)) } : {}),
+      }
+    })
   }
 
   private hasDelegatedChildren(sessionId: string): boolean {
@@ -9947,7 +9983,8 @@ export class SessionManager implements ISessionManager {
     opts: { cascade?: boolean; deferReason?: string } = {},
   ): boolean {
     if (child.delegation?.status !== 'running') return false
-    const hasParent = !!child.parentSessionId && this.sessions.has(child.parentSessionId)
+    const parent = child.parentSessionId ? this.sessions.get(child.parentSessionId) : undefined
+    const hasParent = !!parent
     child.delegation = {
       ...child.delegation,
       status: outcome,
@@ -9964,8 +10001,16 @@ export class SessionManager implements ISessionManager {
     if (outcome !== 'delivered' && opts.cascade !== false) {
       this.stopDelegatedDescendants(child.id, `the session that assigned it ${outcome === 'stopped' ? 'was stopped' : 'failed'}`)
     }
-    if (hasParent) {
-      const report: TeamReportSnapshot = { outcome, title: child.delegation.title, text, finishedAt: child.delegation.updatedAt, deferReason: opts.deferReason }
+    if (parent) {
+      const isPrivate = child.isPrivate === true && !parent.isPrivate
+      const report: TeamReportSnapshot = {
+        private: isPrivate,
+        outcome,
+        title: isPrivate ? '' : child.delegation.title,
+        text: isPrivate ? undefined : text,
+        finishedAt: child.delegation.updatedAt,
+        deferReason: opts.deferReason,
+      }
       this.deliverReport(child, report).catch(error => sessionLog.warn(`[teams] Could not report ${child.id}:`, error))
     }
     return true
@@ -10010,12 +10055,21 @@ export class SessionManager implements ISessionManager {
         this.clearReportPending(child)
         return
       }
-      report = { outcome: delegation.status, title: delegation.title, text: await this.recoverReportText(child), finishedAt: delegation.updatedAt, deferReason: delegation.deferReport }
+      const isPrivate = child.isPrivate === true && !parent.isPrivate
+      report = {
+        private: isPrivate,
+        outcome: delegation.status,
+        title: isPrivate ? '' : delegation.title,
+        text: isPrivate ? undefined : await this.recoverReportText(child),
+        finishedAt: delegation.updatedAt,
+        deferReason: delegation.deferReport,
+      }
     }
-    const team = this.loadTeamsSafe(child.workspace.rootPath).find(t => t.slug === child.team?.teamSlug)
+    const isPrivate = report.private || (child.isPrivate && !parent.isPrivate)
+    const team = isPrivate ? undefined : this.loadTeamsSafe(child.workspace.rootPath).find(t => t.slug === child.team?.teamSlug)
     const profile = team?.profiles.find(p => p.id === child.team?.profileId)
     const profileName = profile?.name ?? child.team?.profileId ?? 'Team member'
-    const message = buildReportMessage({
+    const message = isPrivate ? buildPrivateDelegationReport(child.id, report.outcome) : buildReportMessage({
       sessionId: child.id,
       sessionName: child.name ?? child.id,
       profileName,
@@ -10028,7 +10082,7 @@ export class SessionManager implements ISessionManager {
     const deferral = this.reportDeferral(parent) ?? report.deferReason
     if (deferral) {
       sessionLog.info(`[teams] ${child.id} ${report.outcome} → recorded for ${parent.id} without a turn (${deferral})`)
-      await this.deferTeamReport(parent, message, `${profileName} ${report.outcome} its task (session ${child.id}). Not acted on because ${deferral}; it goes with this session's next message.`)
+      await this.deferTeamReport(parent, message, `${profileName} ${report.outcome} its task (session ${child.id}). Not acted on because ${deferral}; it goes with this session's next message.`, isPrivate)
       this.clearReportPending(child, report.finishedAt)
       return
     }
@@ -10037,14 +10091,20 @@ export class SessionManager implements ISessionManager {
     const rounds = delegation.rounds ?? 0
     if (rounds >= MAX_REPORT_ROUNDS) {
       sessionLog.info(`[teams] ${child.id} ${report.outcome} → recorded for ${parent.id} without a turn (report limit of ${MAX_REPORT_ROUNDS} reached)`)
-      await this.deferTeamReport(parent, message, `${profileName} ${report.outcome} its task (session ${child.id}), but this delegation has already woken the session ${MAX_REPORT_ROUNDS} times on its own, so nothing was started automatically. Continue manually: send a message here (the report goes with it), or open that session.`)
+      await this.deferTeamReport(parent, message, `${profileName} ${report.outcome} its task (session ${child.id}), but this delegation has already woken the session ${MAX_REPORT_ROUNDS} times on its own, so nothing was started automatically. Continue manually: send a message here (the report goes with it), or open that session.`, isPrivate)
       this.clearReportPending(child, report.finishedAt)
       return
     }
     sessionLog.info(`[teams] ${child.id} ${report.outcome} → reporting to ${parent.id}`)
     try {
       await this.admitMessage(parent.id, message, undefined, undefined, {
-        teamReport: { fromSessionId: child.id, profileName, role: profile?.role ?? 'team member', teamName: team?.name ?? child.team?.teamSlug ?? 'team', outcome: report.outcome },
+        teamReport: {
+          fromSessionId: child.id,
+          profileName: isPrivate ? PRIVATE_DELEGATION_NAME : profileName,
+          role: isPrivate ? '' : profile?.role ?? 'team member',
+          teamName: isPrivate ? '' : team?.name ?? child.team?.teamSlug ?? 'team',
+          outcome: report.outcome,
+        },
       })
       if (child.delegation) child.delegation = { ...child.delegation, rounds: rounds + 1 }
       this.clearReportPending(child, report.finishedAt)
@@ -10091,31 +10151,61 @@ export class SessionManager implements ISessionManager {
    * Record a team report or notice on `session` without starting a turn: a short line in its
    * transcript for the user, and the full text kept (persisted) for its next turn.
    */
-  private async deferTeamReport(session: ManagedSession, report: string, infoLine: string): Promise<void> {
+  private async deferTeamReport(session: ManagedSession, report: string, infoLine: string, alreadyPrivate = false): Promise<void> {
     await this.ensureMessagesLoaded(session)
     if (this.isDeletedOrDeleting(session)) return
-    this.writeDeferredTeamReports(session, [...this.readDeferredTeamReports(session), report].slice(-SessionManager.MAX_DEFERRED_TEAM_REPORTS))
-    const content = `[Team update] ${infoLine}`
+    const currentReport = this.redactHeldTeamReport(session, report)
+    const header = readDelegationReportHeader(currentReport)
+    const privateNotice = header ? privateDelegationReportHeader(header.sessionId, header.outcome) : '[Team update] Private delegation.'
+    const content = alreadyPrivate || currentReport !== report ? privateNotice : `[Team update] ${infoLine}`
+    this.writeDeferredTeamReports(session, [...this.readDeferredTeamReports(session), currentReport].slice(-SessionManager.MAX_DEFERRED_TEAM_REPORTS))
     const notice: Message = { id: generateMessageId(), role: 'info', content, timestamp: this.monotonic() }
     session.messages.push(notice)
     this.persistSession(session)
     await this.flushSession(session.id)
-    this.sendEvent({ type: 'info', sessionId: session.id, message: content, level: 'info', timestamp: notice.timestamp }, session.workspace.id)
+    // A privacy move during the flush can also make the pending transcript notice private.
+    if (notice.content !== privateNotice && this.redactHeldTeamReport(session, report) !== report) {
+      notice.content = privateNotice
+      this.persistSession(session)
+      await this.flushSession(session.id)
+    }
+    this.sendEvent({ type: 'info', sessionId: session.id, message: notice.content, level: 'info', timestamp: notice.timestamp }, session.workspace.id)
   }
 
-  /** The team reports recorded without a turn, for this turn's context (taken once; an auth retry resends them). */
+  /** Protect a held report if its source moved into Private after the report was written. */
+  private redactHeldTeamReport(parent: ManagedSession, report: string): string {
+    if (parent.isPrivate) return report
+    const header = readDelegationReportHeader(report)
+    if (!header || this.getSessionPrivacy(header.sessionId)?.isPrivate === false) return report
+    const stub = privateDelegationReportHeader(header.sessionId, header.outcome)
+    return report.split('\n', 1)[0] === stub ? report : buildPrivateDelegationReport(header.sessionId, header.outcome)
+  }
+
+  /** Scrub held reports in storage and the current turn's auth-retry cache. */
+  private redactDeferredTeamReports(parent: ManagedSession): void {
+    const stored = this.readDeferredTeamReports(parent)
+    const redacted = stored.map(report => this.redactHeldTeamReport(parent, report))
+    if (redacted.some((report, index) => report !== stored[index])) this.writeDeferredTeamReports(parent, redacted)
+    parent.turnDeferredReports = parent.turnDeferredReports?.map(report => this.redactHeldTeamReport(parent, report))
+  }
+
+  /** The team reports recorded without a turn, for this turn's context (taken once, rechecked on retry). */
   private takeDeferredTeamReports(managed: ManagedSession, authRetry?: boolean): string | null {
-    if (authRetry) return managed.turnDeferredReports ?? null
-    managed.turnDeferredReports = null
-    const reports = this.readDeferredTeamReports(managed)
-    if (reports.length === 0) return null
-    this.writeDeferredTeamReports(managed, [])
-    const text = [
+    if (!authRetry) {
+      const reports = this.readDeferredTeamReports(managed)
+      managed.turnDeferredReports = undefined
+      if (reports.length) {
+        this.writeDeferredTeamReports(managed, [])
+        managed.turnDeferredReports = reports
+      }
+    }
+    const reports = managed.turnDeferredReports?.map(report => this.redactHeldTeamReport(managed, report))
+    managed.turnDeferredReports = reports
+    if (!reports?.length) return null
+    return [
       `[Team updates recorded without waking you (${reports.length}) — not acted on yet; take them into account now]`,
       ...reports,
     ].join('\n\n---\n\n')
-    managed.turnDeferredReports = text
-    return text
   }
 
   private deferredTeamReportsPath(managed: ManagedSession): string {
@@ -10157,7 +10247,8 @@ export class SessionManager implements ISessionManager {
     // Only the trusted header line counts: the rest of a report is the child's text, which may quote any id
     const marker = `(session ${child.id})`
     const isHeaderFor = (content: unknown) => typeof content === 'string' && content.startsWith('[Team update') && (content.split('\n', 1)[0] ?? '').includes(marker)
-    if (this.readDeferredTeamReports(parent).some(isHeaderFor)) return true
+    this.redactDeferredTeamReports(parent)
+    if (this.readDeferredTeamReports(parent).some(report => readDelegationReportHeader(report)?.sessionId === child.id)) return true
     await this.ensureMessagesLoaded(parent)
     return parent.messages.some(m => m.timestamp >= finishedAt && (
       // An admitted report names its sender in its metadata; older ones and the info lines by their header

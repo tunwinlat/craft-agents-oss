@@ -176,20 +176,22 @@ export interface TeamDelegationStarted {
 }
 
 /** One delegation of the calling session, for check_delegations. */
-export interface TeamDelegationReport {
+export type TeamDelegationReport = {
   sessionId: string;
+  status: 'running' | 'delivered' | 'failed' | 'stopped';
+} & ({ private: true } | {
+  private?: false;
   title: string;
   teamName: string;
   profileName: string;
   role: string;
   kind: 'member' | 'team' | 'handover';
-  status: 'running' | 'delivered' | 'failed' | 'stopped';
   /** The session is executing a turn right now. */
   working: boolean;
   startedAt: number;
   updatedAt: number;
   summary?: string;
-}
+});
 
 /** Agent Teams tools (list/assign/delegate/handover/check/read), provided by the session manager. */
 export interface TeamsCapability {
