@@ -12,7 +12,6 @@
  */
 
 import { z } from 'zod';
-import { zodToJsonSchema } from 'zod-to-json-schema';
 import type { SessionToolCallOptions, SessionToolContext } from './context.ts';
 import type { ToolResult } from './types.ts';
 
@@ -1205,6 +1204,38 @@ export interface JsonSchemaToolDef {
 }
 
 /**
+ * Convert one tool input schema to JSON Schema with Zod 4's built-in converter.
+ *
+ * The options keep the output the same as the `zod-to-json-schema` (draft-07) output used
+ * before the Zod 4 upgrade, so MCP / Pi consumers (Pi validates with AJV) see no change:
+ * - `io: 'input'`: describe what callers may send (fields with defaults stay optional).
+ * - `target: 'draft-07'`, `reused: 'inline'`: no `$defs` / `$ref`, draft-07 keywords only.
+ * - Objects without a catchall get `additionalProperties: false`, as before (Zod 4 omits it
+ *   in input mode).
+ * - Records drop the redundant `propertyNames: { type: 'string' }` that Zod 4 adds.
+ */
+export function toolInputJsonSchema(schema: z.ZodType): Record<string, unknown> {
+  return z.toJSONSchema(schema, {
+    io: 'input',
+    target: 'draft-07',
+    reused: 'inline',
+    unrepresentable: 'any',
+    override: ({ zodSchema, jsonSchema }) => {
+      const def = zodSchema._zod.def;
+      if (def.type === 'object' && !def.catchall && jsonSchema.additionalProperties === undefined) {
+        jsonSchema.additionalProperties = false;
+      }
+      if (def.type === 'record') {
+        const names = jsonSchema.propertyNames;
+        if (names && typeof names === 'object' && Object.keys(names).length === 1 && names.type === 'string') {
+          delete jsonSchema.propertyNames;
+        }
+      }
+    },
+  }) as Record<string, unknown>;
+}
+
+/**
  * Convert session tool definitions to JSON Schema format.
  *
  * @param opts.prefix - Optional prefix for tool names (e.g., 'mcp__session__' for Pi)
@@ -1216,9 +1247,7 @@ export function getToolDefsAsJsonSchema(opts?: SessionToolNameOptions): JsonSche
   const defs = getSessionToolDefs(opts);
 
   return defs.map(def => {
-    // Explicit `as any` avoids TS2589 ("type instantiation is excessively deep")
-    // caused by zodToJsonSchema inferring deep generic chains from union schemas.
-    const jsonSchema = zodToJsonSchema(def.inputSchema as any, { $refStrategy: 'none' }) as Record<string, unknown>;
+    const jsonSchema = toolInputJsonSchema(def.inputSchema);
     // Strip metadata not needed by MCP/Pi consumers
     delete jsonSchema.$schema;
     delete jsonSchema.additionalProperties;

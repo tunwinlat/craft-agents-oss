@@ -59,10 +59,17 @@ Bun workspaces (`packages/*`, `apps/*`), TypeScript throughout.
 | Doc-tool smoke tests | `bun run test:doc-tools` (Python) |
 | Local validation | `bun run validate:dev` |
 | What CI runs | `bun run validate:ci` |
+| Every test file, one process each (also run by CI) | `bash scripts/ci/run-tests.sh` |
 | Electron build / dev | `bun run electron:build`, `bun run electron:dev` |
 | Web UI build / dev | `bun run webui:build`, `bun run webui:dev` |
 | Headless server | `bun run server:dev`, `bun run server:build` |
 | Pi subprocess build | `bun run server:build:subprocess` |
+
+CI runs every test file in its own process via `scripts/ci/run-tests.sh`, so a new `*.test.ts(x)` or
+`*.isolated.ts` file is picked up without editing the workflow. Files that already fail on `main` are
+listed with a reason in `scripts/ci/known-failing-tests.txt` (tracking issue #88); don't add to it to get
+a new failure past CI, and remove an entry when you fix its file (the runner fails if a listed file passes).
+Run it locally with a scrubbed environment, because inherited `CRAFT_*` variables change results.
 
 `*.isolated.ts` tests (mostly ones using `mock.module`) must run in their own process so their
 mocks don't leak into other files; `bun run test` handles that. Run them individually with `bun test path/to/file.isolated.ts`.
