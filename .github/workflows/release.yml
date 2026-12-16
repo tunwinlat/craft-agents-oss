@@ -125,7 +125,7 @@ jobs:
             unpacked: win-unpacked
             manifest: latest.yml
             exe_suffix: ".exe"
-            bun_path: vendor/bun/bun.exe
+            bun_path: app/vendor/bun/bun.exe
             files: |
               apps/electron/release/Muskeg-Hub-x64.exe
               apps/electron/release/Muskeg-Hub-x64.exe.blockmap
@@ -185,33 +185,20 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: bun install --frozen-lockfile
 
-      # patches/app-builder-lib@26.4.0.patch backports electron-builder #9769: the stock NSIS
-      # template over-reads a string in setInstallModePerUser and crashes first installs
-      # intermittently (System.dll 0xC0000005, electron-builder #10296). Fail if it didn't apply.
-      # This step is the only enforcement: bun 1.3.10 records no patch hash in bun.lock, so an
-      # edited patch or a dropped patchedDependencies entry still installs with exit 0.
-      - name: NSIS template patch is applied
-        env:
-          # sha256 of the whole patched template (stock 26.4.0 + the patch). Change it only together
-          # with the patch; drop the step with the patch when electron-builder is >= 26.12.0.
-          MULTIUSER_NSH_SHA256: 8cf173309362e5a61807bf30fd6cfaf48c697791a5f4e63ed7b20d739be6790e
+      # electron-builder >= 26.12.0 ships the fix for the NSIS first-install crash (PR #9769: the stock
+      # template over-read the per-user Programs path and crashed first installs intermittently,
+      # System.dll 0xC0000005, electron-builder #10296). Fail if a downgrade brings the old template back.
+      - name: NSIS template has the first-install fix
         run: |
           set -euo pipefail
           f=node_modules/app-builder-lib/templates/nsis/multiUser.nsh
-          sha256sum "$f"
-          # The patched line must be there (a skipped patch fails here) ...
+          node -p "'app-builder-lib ' + require('./node_modules/app-builder-lib/package.json').version"
           if ! grep -nF "System::Call 'KERNEL32::lstrcpynW(w .r0, p r2, i \${NSIS_MAX_STRLEN})p'" "$f"; then
-            echo "::error::$f lacks the patched lstrcpynW line; patches/app-builder-lib@26.4.0.patch did not apply"
+            echo "::error::$f lacks the lstrcpynW fix (electron-builder #9769); use electron-builder >= 26.12.0"
             exit 1
           fi
-          # ... and the over-reading line must be gone (comments excluded).
           if grep -v '^[[:space:]]*#' "$f" | grep -n 'NSIS_MAX_STRLEN} .s)'; then
-            echo "::error::$f still has the over-read (electron-builder #10296); the bun patch did not apply"
-            exit 1
-          fi
-          # ... and the whole file must be exactly the reviewed patched template.
-          if ! echo "$MULTIUSER_NSH_SHA256  $f" | sha256sum -c -; then
-            echo "::error::$f differs from the reviewed patched template (sha256 $MULTIUSER_NSH_SHA256)"
+            echo "::error::$f still has the over-read (electron-builder #10296); use electron-builder >= 26.12.0"
             exit 1
           fi
 
@@ -269,6 +256,12 @@ jobs:
           need "app/node_modules/@anthropic-ai/claude-agent-sdk-binary/claude$EXE"
           need "app/node_modules/@vscode/ripgrep/bin/rg$EXE"
           need "$BUN_PATH"
+          # Exactly one Bun runtime: resources/app/vendor/bun (docs/releasing.md §4). 1.0.1 shipped a
+          # second ~108 MB copy on Windows in resources/vendor/bun.
+          if [ -e "$R/vendor/bun" ]; then
+            echo "::error::resources/vendor/bun exists: the Bun runtime is packaged twice"
+            fail=1
+          fi
           SDK="$R/app/node_modules/@anthropic-ai/claude-agent-sdk-binary/claude$EXE"
           if [ -f "$SDK" ] && [ "$(wc -c < "$SDK")" -lt 50000000 ]; then
             echo "::error::$SDK is smaller than 50 MB"

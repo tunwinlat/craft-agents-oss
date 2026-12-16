@@ -60,11 +60,17 @@ function resolveUpwards(base: string, relativePath: string, maxLevels = 4): stri
 
 function resolveBundledRuntimePath(hostRuntime: BackendHostRuntimeContext): string | undefined {
   const bunBinary = process.platform === 'win32' ? 'bun.exe' : 'bun';
-  const bunBasePath = process.platform === 'win32'
-    ? (hostRuntime.resourcesPath || hostRuntime.appRootPath)
-    : hostRuntime.appRootPath;
-  const bunPath = join(bunBasePath, 'vendor', 'bun', bunBinary);
-  if (existsSync(bunPath)) return bunPath;
+  // Packaged apps ship Bun once, in <resources>/app/vendor/bun (the app root) on every platform,
+  // and that copy always wins. Windows builds up to 1.0.1 also had one in <resources>/vendor/bun:
+  // it is only a fallback, so a stale 1.0.1 copy left behind by an upgrade is never used.
+  const bunBasePaths = process.platform === 'win32'
+    ? [hostRuntime.appRootPath, hostRuntime.resourcesPath]
+    : [hostRuntime.appRootPath];
+  for (const base of bunBasePaths) {
+    if (!base) continue;
+    const bunPath = join(base, 'vendor', 'bun', bunBinary);
+    if (existsSync(bunPath)) return bunPath;
+  }
 
   // Non-packaged (headless server, dev mode): fall back to system bun via PATH.
   // Packaged apps must ship their own bundled bun — never resolve from PATH

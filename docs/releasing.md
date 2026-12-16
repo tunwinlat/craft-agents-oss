@@ -114,28 +114,35 @@ Sentry DSN, verify the update metadata, and finish by printing the packaged `app
 the list of files to upload. They fail if any expected file is missing, or if `latest*.yml`
 doesn't reference the installer by name.
 
-Not bundled in 1.0.x: the `uv` binary (`resources/bin/<platform>/uv`). The app falls back to a
-`uv` on the user's `PATH` for the document tools.
+**Bun runtime: one copy.** Every platform packages Bun once, in `resources/app/vendor/bun/`
+(`bun.exe` on Windows), through the top-level `files` in `electron-builder.yml`. 1.0.1 shipped a
+second `bun.exe` on Windows in `resources/vendor/bun/` (108 MiB extra installed, about 15 MB in the
+installer) from a Windows-only `extraResources` entry. Keep `!vendor/bun/**/*` in `win.files`:
+electron-builder turns a platform `files` list that only excludes into a second matcher starting
+from `**/*`, and without the exclusion both matchers copy `bun.exe` to the same file at once (EBUSY
+on Windows). The release workflow's "Check bundled components" step fails if
+`resources/vendor/bun` exists. The backend runtime resolver checks `resources/app/vendor/bun`
+first and only falls back to `resources/vendor/bun`, so a stale 1.0.1 copy is never preferred.
 
-**Patched dependency: electron-builder's NSIS template.** `patches/app-builder-lib@26.4.0.patch`
-(a `patchedDependencies` entry in the root `package.json`, applied by `bun install`) backports
-electron-builder PR #9769 (commit `a356198e`, released in 26.12.0) into
-`templates/nsis/multiUser.nsh`. Stock 26.4.0 over-reads the per-user Programs path in
-`setInstallModePerUser` and crashes about 1 in 3 first installs on some Windows versions
-(`System.dll`, `0xC0000005`, offset `0x1581`; electron-builder #10296). Update installs are not
-affected: that branch only runs when no `InstallLocation` is registered yet. The release workflow
-fails the build ("NSIS template patch is applied") unless the installed `multiUser.nsh` has the
-patched line, lacks the over-reading line and matches the reviewed patched file by sha256. That step
-is the only enforcement: bun 1.3.10 records no patch hash in `bun.lock`, so `bun install
---frozen-lockfile` still succeeds (exit 0) with an edited patch file or without the
-`patchedDependencies` entry, and then simply doesn't apply it. Changing the patch means updating
-`MULTIUSER_NSH_SHA256` in `release.yml` in the same change. `.gitattributes` marks
-`patches/*.patch` as `-text`: with `core.autocrlf` (the Windows default) git would otherwise check
-the patch out with CRLF and bun would write CRLF on the added lines, so the Windows template would
-differ from the reviewed one. **Drop the patch, its
-`patchedDependencies` entry and the build step when electron-builder is upgraded to 26.12.0 or
-later** (the patch is keyed to `app-builder-lib@26.4.0`, so after an upgrade it no longer applies and
-the step fails until it is removed).
+**`uv` is not bundled.** The document tools (`markitdown`, `pdf-tool`, `docx-tool`, `xlsx-tool`,
+`pptx-tool`, `img-tool`, `doc-diff`, `ical-tool`) run Python scripts with `uv run --python 3.12`.
+The app uses a bundled `resources/bin/<platform>-<arch>/uv` if one exists; releases ship none, so
+it runs the `uv` on the user's `PATH` (see the README's prerequisites). On first use `uv` downloads
+Python 3.12 and the scripts' packages, so the document tools need network access either way.
+Bundling `uv` would add a pinned, checksum-verified binary per platform (about 15 to 18 MB
+compressed, about 50 MB installed, MIT/Apache-2.0 licence text to ship) and a version to keep
+current. That is an owner decision for a later release. If it is bundled, extend the "Check
+bundled components" step to require it.
+
+**NSIS first-install fix: electron-builder 26.12.0 or later.** Stock electron-builder before
+26.12.0 over-reads the per-user Programs path in `setInstallModePerUser` (`multiUser.nsh`) and
+crashes about 1 in 3 first installs on some Windows versions (`System.dll`, `0xC0000005`, offset
+`0x1581`; electron-builder #10296). 1.0.1 carried a bun patch with the fix (electron-builder PR
+#9769); 1.0.2 uses an electron-builder release that includes it, and the patch is gone. The release
+workflow step "NSIS template has the first-install fix" fails the build if the installed
+`app-builder-lib` template lacks the fixed line or still has the over-read, so a downgrade can't
+bring the crash back. Update installs were never affected: that branch only runs when no
+`InstallLocation` is registered yet.
 
 ### Build environment: everything baked in is public
 
@@ -631,7 +638,8 @@ directory: the installer reuses the `InstallLocation` it recorded under the same
 | Windows app updates but ends up installed twice | appId, GUID or install-dir name changed | Revert to the values in section 12 |
 | Linux "updates not supported" | App not run as an AppImage (`APPIMAGE` unset), e.g. extracted or deb | Run the AppImage itself |
 | Updates fail behind a firewall/proxy | `github.com` or the release-asset CDN blocked | Allow the hosts in section 9 |
-| Windows installer crashes on first install, nothing installed (Event 1000: `System.dll` from `%TEMP%\nsy*.tmp`, `0xc0000005`, offset `0x1581`) | Installer built without the NSIS template patch (section 4, electron-builder #10296); a retry usually succeeds | Run the installer again; release a build with the patch (check the "NSIS template patch is applied" build step) |
+| Windows installer crashes on first install, nothing installed (Event 1000: `System.dll` from `%TEMP%\nsy*.tmp`, `0xc0000005`, offset `0x1581`) | Installer built with electron-builder older than 26.12.0 (section 4, electron-builder #10296); a retry usually succeeds | Run the installer again; release a build that passes the "NSIS template has the first-install fix" build step |
+| Document tools fail with `uv: not found` / `'uv' is not recognized` | `uv` is not installed or not on the `PATH` the app was started with (section 4) | Install `uv`, then restart the app (on Linux/macOS, from a session that has it on `PATH`) |
 
 ## Release path verification
 

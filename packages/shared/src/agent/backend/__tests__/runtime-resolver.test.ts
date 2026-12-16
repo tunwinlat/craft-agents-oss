@@ -233,3 +233,79 @@ describe('resolveInterceptorBundlePath dev-mode source preference', () => {
     expect(paths.interceptorBundlePath).toBe(overridePath);
   });
 });
+
+describe('bundled Bun runtime (packaged layout)', () => {
+  const tmpBase = join(tmpdir(), `resolver-bun-test-${Date.now()}`);
+  const realPlatform = process.platform;
+
+  function setPlatform(platform: NodeJS.Platform) {
+    Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+  }
+
+  function writeBun(dir: string, binary: string): string {
+    const bunDir = join(dir, 'vendor', 'bun');
+    mkdirSync(bunDir, { recursive: true });
+    const bunPath = join(bunDir, binary);
+    writeFileSync(bunPath, '// stub');
+    return bunPath;
+  }
+
+  afterEach(() => {
+    setPlatform(realPlatform);
+    try { rmSync(tmpBase, { recursive: true, force: true }); } catch {}
+  });
+
+  it('Windows: finds bun.exe in <resources>/app/vendor/bun when <resources>/vendor/bun is absent (1.0.2+ layout)', () => {
+    setPlatform('win32');
+    const resources = join(tmpBase, 'win-single', 'resources');
+    const appRoot = join(resources, 'app');
+    const bunPath = writeBun(appRoot, 'bun.exe');
+
+    const paths = resolveBackendRuntimePaths({ appRootPath: appRoot, resourcesPath: resources, isPackaged: true });
+    expect(paths.bundledRuntimePath).toBe(bunPath);
+    expect(paths.nodeRuntimePath).toBe(bunPath);
+  });
+
+  it('Windows: prefers the shipped copy over a stale <resources>/vendor/bun left by 1.0.1', () => {
+    setPlatform('win32');
+    const resources = join(tmpBase, 'win-stale', 'resources');
+    const appRoot = join(resources, 'app');
+    const shipped = writeBun(appRoot, 'bun.exe');
+    writeBun(resources, 'bun.exe');
+
+    const paths = resolveBackendRuntimePaths({ appRootPath: appRoot, resourcesPath: resources, isPackaged: true });
+    expect(paths.bundledRuntimePath).toBe(shipped);
+  });
+
+  it('Windows: falls back to <resources>/vendor/bun when only that exists (1.0.1 layout)', () => {
+    setPlatform('win32');
+    const resources = join(tmpBase, 'win-legacy', 'resources');
+    const appRoot = join(resources, 'app');
+    mkdirSync(appRoot, { recursive: true });
+    const legacy = writeBun(resources, 'bun.exe');
+
+    const paths = resolveBackendRuntimePaths({ appRootPath: appRoot, resourcesPath: resources, isPackaged: true });
+    expect(paths.bundledRuntimePath).toBe(legacy);
+  });
+
+  it('Windows: packaged app without any bundled bun resolves none (never the PATH)', () => {
+    setPlatform('win32');
+    const resources = join(tmpBase, 'win-none', 'resources');
+    const appRoot = join(resources, 'app');
+    mkdirSync(appRoot, { recursive: true });
+
+    const paths = resolveBackendRuntimePaths({ appRootPath: appRoot, resourcesPath: resources, isPackaged: true });
+    expect(paths.bundledRuntimePath).toBeUndefined();
+  });
+
+  it('Linux/macOS: uses <app root>/vendor/bun and ignores <resources>/vendor/bun', () => {
+    setPlatform('linux');
+    const resources = join(tmpBase, 'linux', 'resources');
+    const appRoot = join(resources, 'app');
+    const bunPath = writeBun(appRoot, 'bun');
+    writeBun(resources, 'bun');
+
+    const paths = resolveBackendRuntimePaths({ appRootPath: appRoot, resourcesPath: resources, isPackaged: true });
+    expect(paths.bundledRuntimePath).toBe(bunPath);
+  });
+});

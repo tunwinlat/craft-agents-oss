@@ -8,6 +8,7 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 
 ## Improvements
 
+- **Smaller Windows install** — The Windows app no longer includes the bundled Bun runtime twice, so the installer is about 15 MB smaller and the installed app about 108 MB smaller. The document tools still need `uv` installed; the README explains how. (#74)
 - Desktop sign-in for Google, Microsoft, OAuth API and MCP sources now redirects straight to the app on your own computer (`http://127.0.0.1:{port}/callback`) instead of passing through a third-party relay, so no third party sees the authorization code or state.
 - Setup guidance (README, in-app source docs, the agent's sign-in hints) now lists the redirect URIs to register for the desktop app and for your Web UI, instead of upstream's relay. (#69)
 

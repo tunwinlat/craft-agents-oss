@@ -331,9 +331,9 @@ if ($relevantProcesses) {
 }
 Write-Host ""
 
-# NOTE: bun.exe is now copied via extraResources in electron-builder.yml
-# This avoids EBUSY errors from the npm node module collector.
-# See electron-builder.yml for details.
+# NOTE: bun.exe is packaged once, through the top-level `files`, into resources\app\vendor\bun (as
+# on Linux and macOS). The `!vendor/bun/**/*` in win.files keeps a second matcher from copying it
+# to the same place at the same time (EBUSY); see electron-builder.yml.
 
 # Verify bun.exe is accessible (not locked by another process)
 Write-Host "  Verifying $BunExe is accessible..."

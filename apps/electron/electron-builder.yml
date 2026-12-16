@@ -232,14 +232,15 @@ win:
     # Exclude binaries for other platforms
     - "!**/resources/bin/darwin-*/**"
     - "!**/resources/bin/linux-*/**"
-    # WORKAROUND: Exclude bun and uv from regular files on Windows.
-    # electron-builder's npm node module collector causes EBUSY errors when copying
-    # .exe files because it scans/locks files while simultaneously trying to copy them.
-    # Moving them to extraResources avoids this by copying before the collector runs.
-    # See: https://github.com/electron-userland/electron-builder/issues/8250
+    # Keep these exclusions. electron-builder turns the top-level `files` into its own file set,
+    # and a platform `files` list that only excludes becomes a second matcher that starts from
+    # `**/*`. Without `!vendor/bun/**/*` both matchers copy bun.exe to the same destination at once
+    # and Windows fails with EBUSY. With it, bun.exe ships once, in resources/app/vendor/bun, through
+    # the top-level `files` (as on Linux and macOS). 1.0.1 also copied it to resources/vendor/bun
+    # with extraResources (~108 MB twice); release.yml now fails if resources/vendor/bun exists.
     - "!vendor/bun/**/*"
+    # uv (when bundled) is copied by extraResources below.
     - "!**/resources/bin/win32-x64/**"
-  # Copy executables as extraResources to avoid EBUSY file locking (see comment above)
   extraResources:
     - from: node_modules/@anthropic-ai/claude-agent-sdk
       to: app/node_modules/@anthropic-ai/claude-agent-sdk
@@ -247,8 +248,6 @@ win:
       to: app/node_modules/@anthropic-ai/claude-agent-sdk-binary
     - from: node_modules/@vscode/ripgrep
       to: app/node_modules/@vscode/ripgrep
-    - from: vendor/bun/bun.exe
-      to: vendor/bun/bun.exe
     - from: resources/bin/win32-x64
       to: app/resources/bin/win32-x64
     # WhatsApp worker subprocess (self-contained; Baileys bundled in).
