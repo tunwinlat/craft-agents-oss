@@ -70,7 +70,7 @@ function lookup(cache: PathCache | undefined, kind: 'real' | 'link', path: strin
 }
 
 function segments(path: string): string[] {
-  return path.split(/[\\/]+/);
+  return path.split(process.platform === 'win32' ? /[\\/]+/ : /\/+/);
 }
 
 /** Where a walk stands: the real path so far, and whether it went opaque or past a missing entry. */
@@ -135,7 +135,7 @@ function walkAbsolute(absolute: string, cache: PathCache | undefined): WalkState
   if (known) return known;
   const root = parse(absolute).root || sep;
   let state: WalkState;
-  const cut = Math.max(absolute.lastIndexOf('/'), absolute.lastIndexOf('\\'));
+  const cut = process.platform === 'win32' ? Math.max(absolute.lastIndexOf('/'), absolute.lastIndexOf('\\')) : absolute.lastIndexOf('/');
   // (Long paths are walked in one go: no deep recursion.)
   if (cache && cut >= root.length && absolute.length <= MAX_MEMO_PATH) {
     // Most checks share their folders (`<cwd>/a`, `<cwd>/b`): resolve the parent once.

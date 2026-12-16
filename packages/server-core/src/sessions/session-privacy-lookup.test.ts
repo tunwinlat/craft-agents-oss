@@ -26,8 +26,8 @@ describe('SessionManager.getSessionPrivacy', () => {
     rmSync(tmpRoot, { recursive: true, force: true })
   })
 
-  function add(id: string, isPrivate: boolean) {
-    const workspace = { id: 'ws_test', name: 'Test Workspace', rootPath: tmpRoot, createdAt: Date.now() }
+  function add(id: string, isPrivate: boolean, workspaceId = 'ws_test', rootPath = tmpRoot) {
+    const workspace = { id: workspaceId, name: 'Test Workspace', rootPath, createdAt: Date.now() }
     const managed = createManagedSession({ id, name: `${id} name` }, workspace as never, { messagesLoaded: true })
     managed.isPrivate = isPrivate || undefined
     ;(sm as unknown as { sessions: Map<string, unknown> }).sessions.set(id, managed)
@@ -49,6 +49,56 @@ describe('SessionManager.getSessionPrivacy', () => {
     expect(sm.getSessionPrivacy('s')?.isPrivate).toBe(true)
     managed.isPrivate = undefined
     expect(sm.getSessionPrivacy('s')?.isPrivate).toBe(false)
+  })
+
+  it('uses live agent session identity and scopes private file access to the caller workspace', async () => {
+    const caller = add('caller', false)
+    add('same', true)
+    add('other', true, 'ws_other', join(tmpRoot, 'other-workspace'))
+    const same = join(tmpRoot, 'sessions', 'same')
+    const other = join(tmpRoot, 'other-workspace', 'sessions', 'other')
+    const internals = sm as unknown as {
+      getPrivateToolFolders(id: string): Promise<string[]>
+      sessionsGate: { markReady(): void }
+    }
+    let checked = false
+    const beforeReady = internals.getPrivateToolFolders('caller').then(folders => {
+      checked = true
+      return folders
+    })
+    await Promise.resolve()
+    expect(checked).toBe(false)
+    internals.sessionsGate.markReady()
+    expect(await beforeReady).toEqual([same, other])
+    expect(await internals.getPrivateToolFolders('unknown')).toEqual([same, other])
+    caller.isPrivate = true
+    expect(await internals.getPrivateToolFolders('caller')).toEqual([other])
+    caller.isPrivate = undefined
+    expect(await internals.getPrivateToolFolders('caller')).toEqual([same, other])
+  })
+
+  it('includes private task folders outside sessions and grants only a private caller workspace access', async () => {
+    const caller = add('caller', false)
+    add('private-session', true)
+    const privateSession = join(tmpRoot, 'sessions', 'private-session')
+    const ownTask = join(tmpRoot, 'tasks', 'private-task')
+    const otherTask = join(tmpRoot, 'other-workspace', 'tasks', 'private-task')
+    const internals = sm as unknown as {
+      getPrivateToolFolders(id: string): Promise<string[]>
+      getPrivateTaskToolFolders(allowedWorkspaceId?: string): readonly string[]
+      sessionsGate: { markReady(): void }
+    }
+    internals.sessionsGate.markReady()
+    const allowedWorkspaces: Array<string | undefined> = []
+    internals.getPrivateTaskToolFolders = (allowedWorkspaceId) => {
+      allowedWorkspaces.push(allowedWorkspaceId)
+      return allowedWorkspaceId === 'ws_test' ? [otherTask] : [ownTask, otherTask]
+    }
+    expect(await internals.getPrivateToolFolders('caller')).toEqual([privateSession, ownTask, otherTask])
+    expect(await internals.getPrivateToolFolders('unknown')).toEqual([privateSession, ownTask, otherTask])
+    caller.isPrivate = true
+    expect(await internals.getPrivateToolFolders('caller')).toEqual([otherTask])
+    expect(allowedWorkspaces).toEqual([undefined, undefined, 'ws_test'])
   })
 
   it('keeps a deleted private session private, so late events stay filtered', async () => {

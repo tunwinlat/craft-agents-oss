@@ -69,6 +69,7 @@ import {
   createConfigWatcher,
   type ConfigWatcherCallbacks,
 } from '../config/watcher.ts';
+import { privateToolDenial } from './core/private-tool-access.ts';
 // Centralized PreToolUse pipeline
 import {
   runPreToolUseChecks,
@@ -1515,6 +1516,17 @@ export class ClaudeAgent extends BaseAgent {
               }
               const input = _hookInput as Required<Pick<typeof _hookInput, 'tool_name' | 'tool_use_id'>> & typeof _hookInput;
 
+              const toolInput = input.tool_input as Record<string, unknown>;
+              const checkPrivate = (args = toolInput) => privateToolDenial(this.config.getPrivateToolFolders, {
+                toolName: input.tool_name,
+                input: args,
+                cwd: ('cwd' in input && typeof input.cwd === 'string' && input.cwd) || resolvedCwd || this.workspaceRootPath,
+                sessionDir: getSessionPath(this.workspaceRootPath, sessionId),
+                mode: getPermissionMode(sessionId),
+              });
+              const privateDenial = await checkPrivate();
+              if (privateDenial) return blockWithReason(privateDenial);
+
               // Track Read tool calls for prerequisite checking
               if (input.tool_name === 'Read') {
                 this.prerequisiteManager.trackReadTool(input.tool_input as Record<string, unknown>);
@@ -1567,8 +1579,6 @@ export class ClaudeAgent extends BaseAgent {
               const permissionMode = getPermissionMode(sessionId);
               this.onDebug?.(`PreToolUse hook: ${input.tool_name} (sessionId=${sessionId}, permissionMode=${permissionMode})`);
 
-              const toolInput = input.tool_input as Record<string, unknown>;
-
               // Build RTK context fresh per call so toggling the preference
               // takes effect without restart. `getRtkPath()` is cached per
               // process; only the storage read happens each time.
@@ -1605,6 +1615,10 @@ export class ClaudeAgent extends BaseAgent {
                 checkResult = await applyGuardedModeCheck(baseResult, preToolUseInput, this.guardedModeCheck, {
                   signal: signals.length > 1 ? AbortSignal.any(signals) : signals[0],
                 });
+                if (checkResult.type === 'allow' || checkResult.type === 'modify') {
+                  const privateDenial = await checkPrivate(checkResult.type === 'modify' ? checkResult.input : toolInput);
+                  if (privateDenial) return blockWithReason(privateDenial);
+                }
               }
 
               // Agent calls that name no model get the decision model's pick or the Settings default,
@@ -1712,6 +1726,9 @@ export class ClaudeAgent extends BaseAgent {
                       reason: 'User denied permission',
                     };
                   }
+
+                  const privateDenial = await checkPrivate(checkResult.modifiedInput ?? toolInput);
+                  if (privateDenial) return blockWithReason(privateDenial);
 
                   // User approved — return with modified input if transforms were applied
                   if (checkResult.modifiedInput) {

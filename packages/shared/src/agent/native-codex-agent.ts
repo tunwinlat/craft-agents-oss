@@ -66,6 +66,7 @@ import { createClaudeContext, type SessionToolContext } from './claude-context.t
 import { applyGuardedModeCheck, needsGuardedModeCheck } from './core/guarded-mode.ts';
 import { getProtectedReadPaths } from './core/protected-paths.ts';
 import type { PermissionRemember } from './core/permission-remember.ts';
+import { privateToolDenial } from './core/private-tool-access.ts';
 import { runPreToolUseChecks, type FileOperation, type PreToolUseInput } from './core/pre-tool-use.ts';
 import { getRtkPath } from './core/rtk-detector.ts';
 import type { RtkContext } from './core/rtk-rewrite.ts';
@@ -541,6 +542,7 @@ export class NativeCodexAgent extends BaseAgent {
   /** Env profile, cwd, and private TMPDIR of the running app-server. */
   private clientProfile?: EnvProfile;
   private clientCwd?: string;
+  private clientPrivateFolders: readonly string[] = [];
   private clientTmpDir?: string;
   private active?: ActiveTurn;
   private destroyed = false;
@@ -650,15 +652,26 @@ export class NativeCodexAgent extends BaseAgent {
     return !!active && !active.settled && (!!active.turnId || active.acceptAnyTurn === true);
   }
 
+  private async privateFolders(): Promise<string[]> {
+    const folders = await this.config.getPrivateToolFolders?.() ?? [];
+    return [...new Set(folders.map(realPath))].sort();
+  }
+
+  private matchesPrivateFolders(folders: readonly string[]): boolean {
+    return folders.length === this.clientPrivateFolders.length &&
+      folders.every((path, i) => path === this.clientPrivateFolders[i]);
+  }
+
   private async ensureClient(): Promise<CodexAppServerClient> {
+    const privateFolders = await this.privateFolders();
     if (this.destroyed || this.disposed) throw new Error('Native Codex agent is closed.');
     this.clearIdle();
     const profile = envProfileFor(this.permissionManager.getPermissionMode());
     const cwd = this.runCwd();
     if (this.client && !this.client.isClosed) {
-      // Entering or leaving Explore (env profile) or a new cwd (project trust override): restart
-      // between turns; the thread resumes.
-      if ((this.clientProfile === profile && this.clientCwd === cwd) || this.turnInFlight()) return this.client;
+      // Changes to the env, project cwd or Private deny list require a fresh app-server.
+      // Restart between turns and resume the same thread.
+      if ((this.clientProfile === profile && this.clientCwd === cwd && this.matchesPrivateFolders(privateFolders)) || this.turnInFlight()) return this.client;
       this.debug(`Restarting the Codex app-server (${profile} env, cwd ${cwd})`);
       this.closeClient();
     }
@@ -714,6 +727,7 @@ export class NativeCodexAgent extends BaseAgent {
       this.client = client;
       this.clientProfile = profile;
       this.clientCwd = cwd;
+      this.clientPrivateFolders = privateFolders;
       this.clientTmpDir = tmpDir;
       return client;
     })();
@@ -942,7 +956,7 @@ export class NativeCodexAgent extends BaseAgent {
       plans: getSessionPlansPath(root, this._sessionId),
       data: getSessionDataPath(root, this._sessionId),
       tmp: this.clientTmpDir,
-      protectedPaths: codexProtectedPaths(),
+      protectedPaths: [...codexProtectedPaths(), ...this.clientPrivateFolders],
       serviceSockets: serviceSocketDenyPaths(),
       desktopSecrets: desktopCredentialDenyPaths(),
       x11Sockets: [X11_SOCKET_DIR],
@@ -1193,13 +1207,17 @@ export class NativeCodexAgent extends BaseAgent {
     // A turn stopped just before this one may still be running in Codex: never fold this input into it.
     await this.awaitStoppedTurn(active);
     if (active.stopped) return this.settle(active);
-    // The mode may have changed into or out of Explore (or the cwd changed) while the runtime and
-    // thread loaded: restart until the runtime matches. The final mode read below and the turn/start
+    // Mode, cwd or the Private deny list may have changed while the thread loaded.
+    // Restart until the runtime matches. The final mode read below and the turn/start
     // write happen with no await in between.
     for (let attempt = 0; ; attempt++) {
+      const folders = await this.privateFolders();
       const live = this.permissionManager.getPermissionMode();
-      if (this.client === client && !client.isClosed && this.clientProfile === envProfileFor(live) && this.clientCwd === this.runCwd()) break;
+      if (this.client === client && !client.isClosed && this.clientProfile === envProfileFor(live) && this.clientCwd === this.runCwd() && this.matchesPrivateFolders(folders)) break;
       if (attempt >= MAX_RUNTIME_RESTARTS) {
+        if (!this.matchesPrivateFolders(folders)) {
+          throw new Error('Private file access changed while Codex started. Send the message again.');
+        }
         throw new Error('The permission mode kept changing while Codex started. Send the message again.');
       }
       client = await this.ensureClient();
@@ -1707,7 +1725,7 @@ export class NativeCodexAgent extends BaseAgent {
         const auth = await this.authorize('Bash', {
           command: unwrapShellCommand(command),
           ...(typeof params.reason === 'string' && { description: params.reason }),
-        }, { escalation: true, ...(extra && { promptNote: extra }) });
+        }, { escalation: true, cwd: typeof params.cwd === 'string' ? params.cwd : undefined, ...(extra && { promptNote: extra }) });
         return { decision: auth.ok ? 'accept' : 'decline' };
       }
       case 'item/fileChange/requestApproval': {
@@ -1805,7 +1823,7 @@ export class NativeCodexAgent extends BaseAgent {
   /** Craft's pre-tool pipeline: mode rules, source activation, prerequisites, guarded check, prompts. */
   private async authorize(
     toolName: string, input: Record<string, unknown>,
-    options: { escalation: boolean; promptNote?: string; fileOperation?: FileOperation; deferRemember?: PermissionRemember[] }, depth = 0,
+    options: { escalation: boolean; cwd?: string; promptNote?: string; fileOperation?: FileOperation; deferRemember?: PermissionRemember[] }, depth = 0,
   ): Promise<Authorization> {
     // A decision made under a looser mode must not survive a switch to a stricter one while this
     // call waited (source activation, the guarded check, the user's answer): decide again under the
@@ -1839,6 +1857,17 @@ export class NativeCodexAgent extends BaseAgent {
       onDebug: msg => this.debug(`CodexPreToolUse(${sessionId}): ${msg}`),
     });
 
+    const checkPrivate = () => privateToolDenial(this.config.getPrivateToolFolders, {
+      toolName,
+      input,
+      cwd: options.cwd ?? this.clientCwd ?? this.runCwd(),
+      sessionDir: getSessionPath(rootPath, sessionId),
+      mode: this.permissionManager.getPermissionMode(),
+    });
+    const privateDenial = await checkPrivate();
+    if (privateDenial) return { ok: false, reason: privateDenial };
+    if (dropped()) return again();
+
     let check = runPreToolUseChecks(buildInput());
     if (check.type === 'source_activation_needed') {
       const { sourceSlug, sourceExists } = check;
@@ -1861,6 +1890,8 @@ export class NativeCodexAgent extends BaseAgent {
 
     if (needsGuardedModeCheck(check, { sessionId, toolName }, this.guardedModeCheck)) {
       check = await applyGuardedModeCheck(check, buildInput(), this.guardedModeCheck);
+      const privateDenial = await checkPrivate();
+      if (privateDenial) return { ok: false, reason: privateDenial };
       if (dropped()) return again();
     }
 
@@ -1897,6 +1928,8 @@ export class NativeCodexAgent extends BaseAgent {
           });
         });
         if (!allowed) return { ok: false, reason: 'Permission denied by the user.' };
+        const privateDenial = await checkPrivate();
+        if (privateDenial) return { ok: false, reason: privateDenial };
         if (dropped()) return again();
         return { ok: true, input: check.modifiedInput && !options.escalation ? check.modifiedInput : input };
       }

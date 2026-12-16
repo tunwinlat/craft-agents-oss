@@ -327,7 +327,9 @@ The server enforces the PIN:
 - Unlock is held in memory only, so a server restart locks Private again.
 - Locked clients get redacted metadata.
 
-Private **hides** sessions. It does not encrypt them, and internal callers such as automations and messaging are not subject to the lock.
+Private hides sessions and stores their files unencrypted. An agent in a regular session cannot use built-in file tools to read, list or edit private session files, even when a window has unlocked Private. Searches that could include private files may ask you to narrow the search to a public folder. Agents in private sessions can use file tools on other private sessions in the same workspace.
+
+Shell commands run with the agent process's filesystem access. Muskeg Hub blocks direct references it recognizes in Explore, Ask to Edit and Guarded. A shell or script can compute paths at runtime, and Execute permits unsandboxed commands, so shell access can still reach private files. Native Codex uses shell commands for file reads and searches. Its sandbox blocks private folders in Explore, Ask to Edit and Guarded using the session list at the start of the turn. Treat Private as a visibility control for shared app use. Anyone with filesystem access can read the stored files, and copies outside the protected folders remain accessible.
 
 ## Core features
 

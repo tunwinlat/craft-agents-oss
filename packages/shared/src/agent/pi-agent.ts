@@ -99,6 +99,7 @@ import { getSessionDataPath, getSessionPath, getSessionPlansPath } from '../sess
 // Error typing
 import { parseError, type AgentError } from './errors.ts';
 
+import { privateToolDenial } from './core/private-tool-access.ts';
 // Centralized PreToolUse pipeline
 import { runPreToolUseChecks, type PreToolUseCheckResult, type PreToolUseInput } from './core/pre-tool-use.ts';
 import type { PermissionRemember } from './core/permission-remember.ts';
@@ -217,6 +218,7 @@ export class PiAgent extends BaseAgent {
 
   // Subprocess process handle
   private subprocess: ChildProcess | null = null;
+  private subprocessCwd?: string;
   private readline: ReadlineInterface | null = null;
   private subprocessReady: Promise<void> | null = null;
   private subprocessReadyResolve: (() => void) | null = null;
@@ -513,6 +515,7 @@ export class PiAgent extends BaseAgent {
 
     const nodePath = runtime.paths?.node || process.execPath;
     const cwd = this.resolvedCwd();
+    this.subprocessCwd = cwd;
 
     this.debug(`Spawning Pi subprocess: ${nodePath} ${piServerPath}`);
     this.resetSubprocessErrorDedup();
@@ -1381,6 +1384,19 @@ export class PiAgent extends BaseAgent {
       onDebug: (msg: string) => this.debug(`PreToolUse(sessionId=${sessionId}): ${msg}`),
     });
 
+    const blockPrivate = async (args = input) => {
+      const reason = await privateToolDenial(this.config.getPrivateToolFolders, {
+        toolName,
+        input: args,
+        cwd: this.subprocessCwd ?? this.resolvedCwd(),
+        sessionDir: getSessionPath(rootPath, sessionId),
+        mode: this.permissionManager.getPermissionMode(),
+        pi: true,
+      });
+      if (reason) this.send({ type: 'pre_tool_use_response', requestId, action: 'block', reason });
+      return !!reason;
+    };
+    if (await blockPrivate()) return;
     let checkResult = runPreToolUseChecks(buildCheckInput());
 
     // Activate an inactive source first, then run the whole pipeline again so the
@@ -1431,6 +1447,8 @@ export class PiAgent extends BaseAgent {
     // skipped without any await outside Guarded mode.
     if (needsGuardedModeCheck(checkResult, { sessionId, toolName }, this.guardedModeCheck)) {
       checkResult = await applyGuardedModeCheck(checkResult, buildCheckInput(), this.guardedModeCheck, { signal: turnSignal });
+      if ((checkResult.type === 'allow' || checkResult.type === 'modify') &&
+          await blockPrivate(checkResult.type === 'modify' ? checkResult.input : input)) return;
     }
 
     switch (checkResult.type) {
@@ -1512,6 +1530,7 @@ export class PiAgent extends BaseAgent {
           return;
         }
 
+        if (await blockPrivate(checkResult.modifiedInput ?? input)) return;
         if (checkResult.modifiedInput) {
           this.send({ type: 'pre_tool_use_response', requestId, action: 'modify', input: checkResult.modifiedInput });
         } else {

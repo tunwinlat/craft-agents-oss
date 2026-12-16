@@ -1299,6 +1299,11 @@ const DELETED_PRIVATE_SESSIONS_KEPT = 256
 /** Shared result of getSessionPrivacy for a session that isn't private (no allocation per event). */
 const NOT_PRIVATE: PrivateSessionRef = Object.freeze({ isPrivate: false, workspaceId: '' })
 
+/** Implemented by hosts with private task storage. Undefined workspace grants no private access. */
+interface PrivateTaskToolFolderProvider {
+  getPrivateTaskToolFolders?(allowedWorkspaceId?: string): readonly string[]
+}
+
 /**
  * How long the first turn of a session continued from another one (Coding mode switch) waits for
  * the earlier conversation's summary, which is generated in the background (a few seconds).
@@ -4593,6 +4598,7 @@ export class SessionManager implements ISessionManager {
         miniModel,
         thinkingLevel: managed.thinkingLevel,
         session: sessionConfig,
+        getPrivateToolFolders: () => this.getPrivateToolFolders(managed.id),
         onSdkSessionIdUpdate,
         onSdkSessionIdCleared,
         onBranchForkInvalidated,
@@ -10627,6 +10633,22 @@ export class SessionManager implements ISessionManager {
   getSessionSnapshot(sessionId: string): Session | null {
     const managed = this.sessions.get(sessionId)
     return managed ? managedToSession(managed) : null
+  }
+
+  /** Agents have session identity, independent of the PIN state of any UI connection. */
+  private async getPrivateToolFolders(sessionId: string): Promise<string[]> {
+    await this.waitForSessionsLoaded()
+    const caller = this.sessions.get(sessionId)
+    const privateWorkspace = caller?.isPrivate === true ? caller.workspace.id : undefined
+    const folders: string[] = []
+    for (const target of this.sessions.values()) {
+      if (target.isPrivate === true && target.workspace.id !== privateWorkspace) {
+        folders.push(getSessionStoragePath(target.workspace.rootPath, target.id))
+      }
+    }
+    const taskFolders = (this as SessionManager & PrivateTaskToolFolderProvider)
+      .getPrivateTaskToolFolders?.(privateWorkspace)
+    return taskFolders ? folders.concat(taskFolders) : folders
   }
 
   /**

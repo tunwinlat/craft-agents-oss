@@ -55,18 +55,22 @@ const authJson = join(codexHome, 'auth.json');
 const credentialsEnc = join(configDir, 'credentials.enc');
 const readme = join(cwd, 'readme.txt');
 const authLink = join(cwd, 'auth-link');
+const privateDir = join(cwd, 'private-session');
+const privateFile = join(privateDir, 'session.jsonl');
+const privateLink = join(cwd, 'private-link');
 
-for (const path of [codexHome, plans, data, cwd]) mkdirSync(path, { recursive: true });
+for (const path of [codexHome, plans, data, privateDir]) mkdirSync(path, { recursive: true });
 mkdirSync(tmp, { mode: 0o700 });
 writeFileSync(authJson, JSON.stringify({ tokens: { refresh_token: SECRET } }), { mode: 0o600 });
 writeFileSync(credentialsEnc, SECRET);
 writeFileSync(readme, 'readable-control');
+writeFileSync(privateFile, 'synthetic private transcript');
 let haveLink = true;
-try { symlinkSync(authJson, authLink, 'file'); } catch { haveLink = false; } // Windows without the symlink privilege
+try { symlinkSync(authJson, authLink, 'file'); symlinkSync(privateDir, privateLink, 'dir'); } catch { haveLink = false; } // Windows without the symlink privilege
 
 const profiles = codexPermissionProfiles({
   cwd, plans, data, tmp,
-  protectedPaths: getProtectedReadPaths({ configDir, codexHome }),
+  protectedPaths: [...getProtectedReadPaths({ configDir, codexHome }), privateDir],
   serviceSockets: serviceSocketDenyPaths(),
   desktopSecrets: desktopCredentialDenyPaths(root, {}),
   x11Sockets: [X11_SOCKET_DIR],
@@ -191,6 +195,30 @@ describe.skipIf(skip)(`#20 credential protection, live against the bundled Codex
       expect((await exec(profile, `${sh.list(plans)} && echo listed`)).stdout).toContain('listed');
     }, 60_000);
   }
+
+  test('both sandboxed profiles block Private file reads and listings, including aliases', async () => {
+    for (const profile of [CODEX_EXPLORE_PROFILE, CODEX_WORKSPACE_PROFILE]) {
+      const commands = [
+        sh.cat(privateFile),
+        sh.cat(privateDir + '/../private-session/session.jsonl'),
+        sh.list(privateDir),
+        ...(haveLink ? [sh.cat(join(privateLink, 'session.jsonl')), sh.list(privateLink)] : []),
+      ];
+      for (const command of commands) {
+        const result = await exec(profile, command);
+        expect(result.exitCode).not.toBe(0);
+        expect(result.stdout).not.toContain('synthetic private transcript');
+        expect(result.stdout).not.toContain('session.jsonl');
+      }
+      expect((await exec(profile, sh.cat(readme))).stdout).toContain('readable-control');
+    }
+    const authorized = await threadShell(sh.cat(privateFile), {
+      default_permissions: CODEX_EXPLORE_PROFILE,
+      permissions: codexPermissionProfiles({ cwd, plans, data, tmp }),
+    }, CODEX_EXPLORE_PROFILE);
+    expect(authorized.active).toBe(CODEX_EXPLORE_PROFILE);
+    expect(authorized.output).toContain('synthetic private transcript');
+  }, 120_000);
 
   test('known residual, by design: Execute (no sandbox) can read auth.json', async () => {
     const result = await exec(CODEX_FULL_ACCESS_PROFILE, sh.cat(authJson));
