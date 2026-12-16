@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
+import { describe, it, expect, beforeEach, afterEach, setDefaultTimeout } from 'bun:test';
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -6,6 +6,10 @@ import { shouldAllowToolInMode, extractBashWriteTarget } from '../../agent/mode-
 import { setPowerShellValidatorRoot } from '../powershell-validator.ts';
 
 setPowerShellValidatorRoot(new URL('../', import.meta.url).pathname);
+
+// Bash commands go through the PowerShell validator, which starts pwsh (1-2 s alone, more on a loaded
+// CI runner); the 5 s default timeout made the first Bash test fail under load.
+setDefaultTimeout(30_000);
 
 describe('mode-manager path containment for plans/data exceptions', () => {
   let base: string;

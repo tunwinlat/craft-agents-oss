@@ -143,7 +143,7 @@ bun run sync-secrets
 
 **Creating your own OAuth credentials:**
 1. Go to [Google Cloud Console](https://console.cloud.google.com/) → APIs & Services → Credentials
-2. Create OAuth Client ID (Web application type) — add `https://thecraftagents.com/auth/callback` as an authorized redirect URI
+2. Create an OAuth Client ID. For the desktop app, use the **Desktop app** type (no redirect URI needed; sign-in uses `http://127.0.0.1:{port}/callback`). For the Web UI, use the **Web application** type with `https://<your-host>/api/oauth/callback`, where `https://<your-host>` is the server's `CRAFT_WEBUI_PUBLIC_URL`
 3. Enable required scopes in OAuth consent screen:
    - `https://www.googleapis.com/auth/gmail.readonly`
    - `https://www.googleapis.com/auth/userinfo.email`
@@ -229,15 +229,19 @@ navigate(routes.sidebar.flagged())        // Show flagged
 
 ### Deep Links
 
-External apps can navigate using `craftagents://` URLs:
+External apps can navigate using `muskeghub://` URLs:
 
 ```
-craftagents://settings
-craftagents://allSessions/session/session123
-craftagents://sources/source/github
-craftagents://action/new-chat
-craftagents://workspace/{id}/allSessions/session/abc123
+muskeghub://settings
+muskeghub://allSessions/session/session123
+muskeghub://sources/source/github
+muskeghub://action/new-chat
+muskeghub://workspace/{id}/allSessions/session/abc123
 ```
+
+The app doesn't register the pre-rebrand `craftagents://` scheme with the OS, because upstream
+Craft Agents owns it. Legacy links that reach the app another way (old session content, in-app
+links) are still parsed as an alias.
 
 See `CLAUDE.md` for complete route reference.
 

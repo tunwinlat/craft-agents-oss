@@ -8,6 +8,8 @@ export interface RequestContext {
   clientId: string
   workspaceId: string | null
   webContentsId: number | null
+  /** The client authenticated with the Web UI session cookie (a browser), not the bearer token. */
+  authenticatedByCookie?: boolean
 }
 
 export type HandlerFn = (ctx: RequestContext, ...args: any[]) => Promise<any> | any

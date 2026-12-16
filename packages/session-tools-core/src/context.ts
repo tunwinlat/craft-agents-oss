@@ -326,6 +326,12 @@ export interface SessionToolContext {
    */
   isMicrosoftOAuthConfigured?(clientId?: string): boolean;
 
+  /**
+   * Check if Slack sign-in can start: the build or server has a Slack app
+   * (SLACK_OAUTH_CLIENT_ID and SLACK_OAUTH_CLIENT_SECRET). Release builds have none.
+   */
+  isSlackOAuthConfigured?(): boolean;
+
   // ============================================================
   // Icon Management (for source_test)
   // ============================================================

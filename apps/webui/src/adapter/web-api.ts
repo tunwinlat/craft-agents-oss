@@ -277,8 +277,9 @@ export function createWebApi(options: WebApiOptions): {
   // The Electron preload uses shell.openExternal() which isn't available in browsers.
   const oauthOverrides: Partial<ElectronAPI> = {
     // Generic source OAuth — server prepares the flow, we open the auth URL in a new tab.
-    // The OAuth provider redirects through the relay to our server's /api/oauth/callback,
-    // which completes the token exchange and pushes status via WebSocket.
+    // The OAuth provider redirects straight to our server's /api/oauth/callback on its
+    // configured public origin (the server picks it; the callbackUrl sent below only marks
+    // this as a Web UI sign-in), which completes the token exchange and pushes status via WebSocket.
     // One flow per workspace + source: when another tab or session is already signing in,
     // oauth:start joins that flow and we wait for it instead of opening a second sign-in.
     performOAuth: createSignInRunner(async (args, signal) => {

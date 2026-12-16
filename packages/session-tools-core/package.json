@@ -8,15 +8,15 @@
   "types": "src/index.ts",
   "exports": {
     ".": "./src/index.ts",
-    "./api-auth": "./src/api-auth.ts"
+    "./api-auth": "./src/api-auth.ts",
+    "./secret-env": "./src/runtime/secret-env.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "beautiful-mermaid": "*",
-    "zod": "^3.23.0",
-    "zod-to-json-schema": "^3.25.0",
+    "zod": "^4.6.7",
     "gray-matter": "^4.0.3"
   },
   "devDependencies": {
