@@ -52,7 +52,9 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (method === 'thread/resume' && msg.params.threadId === GONE) return setTimeout(() => send({ id, error: { code: -32600, message: 'no rollout found' } }), flag('slow-thread') ? 300 : 0);
   // Like Codex 0.177.1: thread responses report the permission profile they applied.
   // 'legacy-sandbox': as if a config.toml sandbox_mode won over the profile (Codex then reports none).
-  const profile = { activePermissionProfile: msg.params?.permissions && !flag('legacy-sandbox') ? { id: msg.params.permissions, extends: null } : null };
+  // 'legacy-profile-id': a resume reports the pre-rename id (craft-*) of the profile it was asked to apply.
+  const reportedId = flag('legacy-profile-id') && method === 'thread/resume' ? String(msg.params?.permissions).replace(/^muskeg-/, 'craft-') : msg.params?.permissions;
+  const profile = { activePermissionProfile: msg.params?.permissions && !flag('legacy-sandbox') ? { id: reportedId, extends: null } : null };
   if ((method === 'thread/start' || method === 'thread/resume') && flag('slow-thread')) return setTimeout(() => send({ id, result: { thread: { id: THREAD }, ...profile } }), 300);
   if (method === 'thread/compact/start') {
     send({ id, result: {} });
@@ -2000,6 +2002,28 @@ test('#20 F2: a completion thread refuses every command approval (untrusted, no 
     expect(answer.result).toBeUndefined();
     // startCodexSessionClient's default handler refuses every server request.
     expect(answer.error).toMatchObject({ message: 'Not supported in this context' });
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('a resume that reports the pre-rename profile id (craft-workspace) fails closed: no turn, no new thread, no retry loop', async () => {
+  writeFileSync(join(profile, 'legacy-profile-id'), '');
+  const agent = agentFor({
+    session: createMockSession({
+      id: SESSION, workspaceRootPath: join(dir, 'workspace'), workingDirectory: join(dir, 'project'), sdkSessionId: `codex:${THREAD}`,
+    }),
+  });
+  agent.setPermissionMode('ask');
+  try {
+    const events = await collectEvents(agent.chat('again'));
+    expect(events.find(e => e.type === 'error')).toMatchObject({ message: expect.stringContaining("did not apply Muskeg Hub's permission profile (muskeg-workspace; got craft-workspace)") });
+    const log = messages();
+    // The thread is kept (not replaced), asked once with the new profile, and nothing ran under the old id.
+    expect(log.filter(m => m.method === 'thread/resume')).toHaveLength(1);
+    expect(log.find(m => m.method === 'thread/resume')!.params).toMatchObject({ threadId: THREAD, permissions: 'muskeg-workspace', config: { default_permissions: 'muskeg-workspace' } });
+    expect(log.some(m => m.method === 'thread/start')).toBe(false);
+    expect(log.some(m => m.method === 'turn/start')).toBe(false);
   } finally {
     agent.destroy();
   }
