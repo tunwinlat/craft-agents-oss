@@ -535,9 +535,12 @@ export function ensurePluginManifest(rootPath: string, workspaceName: string): v
     mkdirSync(pluginDir, { recursive: true });
   }
 
-  // Create minimal plugin manifest
+  // Create minimal plugin manifest. Only new manifests get this prefix: an existing
+  // plugin.json is never rewritten (see the early return above) and keeps whatever name it
+  // has, e.g. `craft-workspace-*` from before the rename. That name is read back verbatim
+  // (readPluginName) to qualify skills, and nothing matches on the prefix.
   const manifest = {
-    name: `craft-workspace-${workspaceName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+    name: `muskeg-workspace-${workspaceName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
     version: '1.0.0',
   };
 
