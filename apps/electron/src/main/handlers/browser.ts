@@ -44,10 +44,10 @@ export function registerBrowserHandlers(server: RpcServer, deps: HandlerDeps): v
       assertCanSeeSession(ctx, sessionManager.getSessionPrivacy(id), privateUnlocks)
     }
   }
-  function handlePane<Args extends unknown[]>(
+  const handlePane = <Args extends unknown[]>(
     channel: string,
     handler: (id: string, ...args: Args) => unknown,
-  ): void {
+  ): void => {
     server.handle(channel, async (ctx, id: string, ...args: Args) => {
       await waitForPrivacy()
       assertPaneVisible(ctx, browserPaneManager.getInstance(id))

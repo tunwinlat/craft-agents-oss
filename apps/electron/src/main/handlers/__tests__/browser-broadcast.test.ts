@@ -316,18 +316,16 @@ describe('browser handlers — Private access', () => {
   })
 
   it('checks both associations when a pane has a different owner and binding', async () => {
-    const manager = deps.browserPaneManager!
-    manager.getInstance = (() => ({
-      ...boundOnlyPane,
-      ownerSessionId: 'public-session',
-    })) as typeof manager.getInstance
+    const mixedPane = { ...boundOnlyPane, ownerSessionId: 'public-session' }
+    deps = makeDeps({ instances: [mixedPane] })
+    deps.privateUnlocks = unlocks
     const focus = mock((_id: string) => {})
     await register({ focus })
     const handle = recorder.handlers.get(channels.FOCUS)!
-    await expect(handle(locked, boundOnlyPane.id)).rejects.toMatchObject({ code: 'PRIVATE_LOCKED' })
+    await expect(handle(locked, mixedPane.id)).rejects.toMatchObject({ code: 'PRIVATE_LOCKED' })
     expect(focus).not.toHaveBeenCalled()
-    await handle(unlocked, boundOnlyPane.id)
-    expect(focus).toHaveBeenCalledWith(boundOnlyPane.id)
+    await handle(unlocked, mixedPane.id)
+    expect(focus).toHaveBeenCalledWith(mixedPane.id)
   })
 
   it('slides an authorized pane operation for its own connection', async () => {
