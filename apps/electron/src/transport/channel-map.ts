@@ -467,6 +467,8 @@ export const CHANNEL_MAP = {
   executePageAction: invoke(RPC_CHANNELS.pages.EXECUTE_ACTION),
   cancelPageAction: invoke(RPC_CHANNELS.pages.CANCEL_ACTION),
   getPageShareCapabilities: invoke(RPC_CHANNELS.pages.GET_SHARE_CAPABILITIES),
+  getSharingStatus: invoke(RPC_CHANNELS.sharing.GET_STATUS),
+  setSharingEnabled: invoke(RPC_CHANNELS.sharing.SET_ENABLED),
   getPageShareDataScan: invoke(RPC_CHANNELS.pages.GET_SHARE_DATA_SCAN),
   publishPage: invoke(RPC_CHANNELS.pages.PUBLISH),
   setPagePublicationPassword: invoke(RPC_CHANNELS.pages.SET_PUBLICATION_PASSWORD),

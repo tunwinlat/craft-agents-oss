@@ -109,6 +109,8 @@ export interface StoredConfig {
   // once per user (e.g. restoring a previously-removed model to connection
   // lists without re-adding it if the user later removes it deliberately).
   migrationsApplied?: string[];
+  // Session sharing / Pages publishing opt-in (default: off). See sharing/policy.ts.
+  sharing?: import('../sharing/policy.ts').StoredSharingSettings;
 }
 
 const CONFIG_FILE = join(CONFIG_DIR, 'config.json');

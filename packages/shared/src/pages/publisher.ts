@@ -21,35 +21,52 @@
  *   - If the vault write fails right after a create, the remote publication
  *     is deleted immediately so no unmanageable public copy is left behind.
  *
- * Feature gating: publish/republish/password check `isPagesSharingEnabled()`;
- * unpublish deliberately does not, so disabling the flag never strands a
+ * Gating: publish/republish/password call `assertSharingAllowed('pages')`
+ * with the API base they are about to use, so they are refused unless the
+ * user turned Pages publishing on in Settings and confirmed that destination
+ * host (and the operator has not set CRAFT_FEATURE_PAGES_SHARING=0).
+ * Unpublish deliberately is not gated, so turning sharing off never strands a
  * published page (design §12).
  */
 
 import type { PageConfig, PageShareInfo } from '@craft-agent/core';
-import { isPagesSharingEnabled } from '../feature-flags.ts';
+import {
+  assertSharingAllowed,
+  DEFAULT_PAGES_SHARE_API_BASE_URL,
+  existingShareAllowedHosts,
+  normalizeShareBaseUrl,
+  resolveExistingShareTarget,
+  resolvePagesShareBaseUrl,
+  shareHostOf,
+  SharingError,
+} from '../sharing/index.ts';
 import { deletePage, loadPageConfig, setPageShareState } from './storage.ts';
 import { buildPageShareBundle, PageShareError } from './share-bundle.ts';
 
-/** Default publication API base (the agents-router forwards /p/* to the Worker) */
-export const DEFAULT_PAGES_SHARE_API_BASE_URL = 'https://thecraftagents.com/p/api';
+/** Default publication API base (upstream; the agents-router forwards /p/* to the Worker) */
+export { DEFAULT_PAGES_SHARE_API_BASE_URL };
 
 /**
  * Resolve the publication API base URL. `CRAFT_PAGES_SHARE_API_URL` overrides
- * for local Worker development (e.g. http://localhost:8787/p/api).
+ * it (a self-hosted endpoint, or a local Worker such as
+ * http://localhost:8787/p/api).
  */
 export function resolvePagesShareApiBaseUrl(): string {
-  const override =
-    typeof process !== 'undefined' ? process.env?.CRAFT_PAGES_SHARE_API_URL : undefined;
-  const base = override?.trim() || DEFAULT_PAGES_SHARE_API_BASE_URL;
-  return base.replace(/\/+$/, '');
+  return resolvePagesShareBaseUrl();
 }
 
 /** Minimal vault seam so tests can run without the real CredentialManager */
 export interface PagePublishTokenStore {
   get(workspaceId: string, pageId: string): Promise<string | null>;
-  set(workspaceId: string, pageId: string, token: string): Promise<void>;
+  /** `apiBaseUrl`: the publication API base the token belongs to, kept next to it */
+  set(workspaceId: string, pageId: string, token: string, apiBaseUrl?: string): Promise<void>;
   delete(workspaceId: string, pageId: string): Promise<boolean>;
+  /**
+   * API base stored next to the token (null for tokens stored before 1.0.2,
+   * or a store that doesn't record it). The vault is the source of truth:
+   * page.json is in the workspace, where the agent can edit it (#71).
+   */
+  getApiBaseUrl?(workspaceId: string, pageId: string): Promise<string | null>;
 }
 
 /**
@@ -65,9 +82,14 @@ export function createCredentialPagePublishTokenStore(): PagePublishTokenStore {
       const stored = await getCredentialManager().get(credentialId(workspaceId, pageId));
       return stored?.value ?? null;
     },
-    async set(workspaceId, pageId, token) {
+    async set(workspaceId, pageId, token, apiBaseUrl) {
       const { getCredentialManager } = await import('../credentials/index.ts');
-      await getCredentialManager().set(credentialId(workspaceId, pageId), { value: token });
+      await getCredentialManager().set(credentialId(workspaceId, pageId), apiBaseUrl ? { value: token, apiBaseUrl } : { value: token });
+    },
+    async getApiBaseUrl(workspaceId, pageId) {
+      const { getCredentialManager } = await import('../credentials/index.ts');
+      const stored = await getCredentialManager().get(credentialId(workspaceId, pageId));
+      return stored?.apiBaseUrl ?? null;
     },
     async delete(workspaceId, pageId) {
       const { getCredentialManager } = await import('../credentials/index.ts');
@@ -83,6 +105,13 @@ export interface PagePublisherOptions {
   /** Publication API base, e.g. https://thecraftagents.com/p/api */
   apiBaseUrl?: string;
   log?: (message: string) => void;
+  /**
+   * Throws unless uploads to `apiBaseUrl` are allowed. Defaults to the
+   * Settings opt-in (`assertSharingAllowed('pages', apiBaseUrl)`).
+   */
+  sharingGate?: (apiBaseUrl: string) => void;
+  /** Hosts requests about existing publications may go to (default: `existingShareAllowedHosts('pages')`) */
+  allowedHosts?: () => readonly string[];
 }
 
 export interface PublishPageOptions {
@@ -120,12 +149,16 @@ export class PagePublisher {
   private readonly fetchFn: typeof fetch;
   private readonly apiBaseUrl: string;
   private readonly log: (message: string) => void;
+  private readonly sharingGate: (apiBaseUrl: string) => void;
+  private readonly allowedHosts: () => readonly string[];
 
   constructor(options: PagePublisherOptions) {
     this.tokenStore = options.tokenStore;
     this.fetchFn = options.fetchFn ?? fetch;
     this.apiBaseUrl = (options.apiBaseUrl ?? resolvePagesShareApiBaseUrl()).replace(/\/+$/, '');
     this.log = options.log ?? (() => {});
+    this.sharingGate = options.sharingGate ?? ((apiBaseUrl) => assertSharingAllowed('pages', apiBaseUrl));
+    this.allowedHosts = options.allowedHosts ?? (() => existingShareAllowedHosts('pages'));
   }
 
   /**
@@ -155,7 +188,8 @@ export class PagePublisher {
           'The key for managing this page\'s public copy is missing from secure storage. Unpublish the page, then publish it again.',
         );
       }
-      return this.uploadRevision(workspaceRootPath, pageSlug, config, existingShare, token, bundle);
+      const target = await this.existingTarget(workspaceId, config.id, existingShare, { forUpload: true });
+      return this.uploadRevision(workspaceRootPath, pageSlug, config, existingShare, token, bundle, target.baseUrl);
     }
 
     // Create a fresh publication
@@ -175,8 +209,11 @@ export class PagePublisher {
 
     // Vault write MUST succeed before we acknowledge the publication locally;
     // otherwise delete the remote copy so it never becomes unmanageable.
+    // The API base goes into the vault next to the token: later requests
+    // carrying the token are sent only there (#71)
+    const recordedBase = normalizeShareBaseUrl(this.apiBaseUrl) ?? this.apiBaseUrl;
     try {
-      await this.tokenStore.set(workspaceId, config.id, dto.adminToken);
+      await this.tokenStore.set(workspaceId, config.id, dto.adminToken, recordedBase);
     } catch (err) {
       this.log(`Vault write failed after publication create; rolling back remote ${dto.id}`);
       try {
@@ -219,6 +256,7 @@ export class PagePublisher {
 
     const config = this.requirePage(workspaceRootPath, pageSlug);
     const share = this.requireShare(config);
+    const target = await this.existingTarget(workspaceId, config.id, share, { forUpload: true });
     const token = await this.requireToken(workspaceId, config.id);
 
     const form = new FormData();
@@ -228,6 +266,7 @@ export class PagePublisher {
     const response = await this.request('PUT', `/publications/${encodeURIComponent(share.publicationId)}`, {
       body: form,
       adminToken: token,
+      baseUrl: target.baseUrl,
     });
     const dto = await this.parsePublication(response, 200);
 
@@ -261,12 +300,23 @@ export class PagePublisher {
       this.log(`Unpublished ${pageSlug} locally only — admin token missing from vault`);
       return { config: updated, warning: 'remote-copy-may-remain' };
     }
+    // The host that holds the publication (from the vault); throws, keeping
+    // the record and token, when it is invalid or not an approved host
+    const target = await this.existingTarget(workspaceId, config.id, share, { forUpload: false });
 
     const response = await this.request(
       'DELETE',
       `/publications/${encodeURIComponent(share.publicationId)}`,
-      { adminToken: token },
+      { adminToken: token, baseUrl: target.baseUrl },
     );
+    // A 404 means "already gone" only from a host known to hold the page. A
+    // pre-1.0.2 record whose link points elsewhere keeps its record and token.
+    if (response.status === 404 && !target.trusted) {
+      throw new PageShareError(
+        'PAGE_SHARE_REMOTE_ERROR',
+        `${shareHostOf(target.baseUrl)} doesn't know this page, but its link points to ${shareHostOf(share.url) ?? share.url}. The local record was kept so the public copy can still be removed.`,
+      );
+    }
     if (!response.ok && response.status !== 404) {
       throw new PageShareError(
         'PAGE_SHARE_REMOTE_ERROR',
@@ -291,6 +341,7 @@ export class PagePublisher {
     share: PageShareInfo,
     token: string,
     bundle: ReturnType<typeof buildPageShareBundle>,
+    baseUrl: string,
   ): Promise<PageConfig> {
     const form = new FormData();
     form.set('manifest', JSON.stringify(bundle.manifest));
@@ -304,7 +355,7 @@ export class PagePublisher {
       const response = await this.request(
         'PUT',
         `/publications/${encodeURIComponent(share.publicationId)}`,
-        { body: form, adminToken: token },
+        { body: form, adminToken: token, baseUrl },
       );
       dto = await this.parsePublication(response, 200);
     } catch (err) {
@@ -328,12 +379,49 @@ export class PagePublisher {
   }
 
   private assertSharingEnabled(): void {
-    if (!isPagesSharingEnabled()) {
+    try {
+      this.sharingGate(this.apiBaseUrl);
+    } catch (error) {
+      // Keep the inner SHARING_* code: the renderer maps it to localized text
+      const message = error instanceof SharingError
+        ? error.message
+        : `SHARING_DISABLED: ${error instanceof Error ? error.message : String(error)}`;
+      throw new PageShareError('PAGE_SHARING_DISABLED', message);
+    }
+  }
+
+  /**
+   * Where requests about an existing publication go: the API base recorded at
+   * publish time, or the built-in default for pages published before 1.0.2.
+   * Never the currently configured destination, so the management token is
+   * not sent to a host that never had the page (#71). The base comes from the
+   * vault entry next to the token, and must be an approved host (built-in
+   * default, current destination, or one the user confirmed). Uploads
+   * (republish, password) additionally require it to still be the destination.
+   */
+  private async existingTarget(
+    workspaceId: string,
+    pageId: string,
+    share: PageShareInfo,
+    { forUpload }: { forUpload: boolean },
+  ) {
+    // Only the vault copy counts; page.json is agent-editable
+    const recorded = (await this.tokenStore.getApiBaseUrl?.(workspaceId, pageId)) ?? undefined;
+    const target = resolveExistingShareTarget(recorded, DEFAULT_PAGES_SHARE_API_BASE_URL, share.url, this.allowedHosts());
+    if (!target.ok) {
       throw new PageShareError(
-        'PAGE_SHARING_DISABLED',
-        'Pages sharing is disabled (set CRAFT_FEATURE_PAGES_SHARING=1 to enable)',
+        'PAGE_SHARE_DESTINATION_INVALID',
+        'The address this page was published to is not one Muskeg Hub recognises, so nothing was sent. The local record was kept.',
       );
     }
+    const current = normalizeShareBaseUrl(this.apiBaseUrl);
+    if (forUpload && target.baseUrl !== current) {
+      throw new PageShareError(
+        'PAGE_SHARE_DESTINATION_CHANGED',
+        `This page was published to ${shareHostOf(target.baseUrl)}. Unpublish it, then publish it again to use ${shareHostOf(current) ?? this.apiBaseUrl}.`,
+      );
+    }
+    return target;
   }
 
   private requirePage(workspaceRootPath: string, pageSlug: string): PageConfig {
@@ -363,12 +451,12 @@ export class PagePublisher {
   private async request(
     method: 'POST' | 'PUT' | 'DELETE',
     path: string,
-    options: { body?: FormData; adminToken?: string } = {},
+    options: { body?: FormData; adminToken?: string; baseUrl?: string } = {},
   ): Promise<Response> {
     const headers: Record<string, string> = {};
     if (options.adminToken) headers['Authorization'] = `Bearer ${options.adminToken}`;
     try {
-      return await this.fetchFn(`${this.apiBaseUrl}${path}`, {
+      return await this.fetchFn(`${options.baseUrl ?? this.apiBaseUrl}${path}`, {
         method,
         headers,
         body: options.body,
@@ -430,14 +518,19 @@ export interface DeletePageOutcome {
  * The single implementation behind BOTH the `pages:delete` RPC and the
  * `delete_page` session tool — keep it that way so the two paths cannot
  * drift (unpublish-before-delete is a policy, not a handler detail).
- * Unpublish failures are logged and folded into `publicCopyMayRemain`,
- * never blocking the local delete.
+ * By default (user-initiated delete in the UI) unpublish failures are logged
+ * and folded into `publicCopyMayRemain`, never blocking the local delete.
+ * With `keepPageIfUnpublishFails` (the agent's `delete_page`, #71) a failed
+ * or refused unpublish throws `PAGE_PUBLIC_COPY_STILL_ONLINE` and nothing is
+ * deleted, so the page and its vault token stay as the handle for removing
+ * the public copy. A missing vault token still deletes: there is no handle to
+ * keep.
  */
 export async function deletePageWithUnpublish(
   workspaceRootPath: string,
   workspaceId: string,
   pageSlug: string,
-  options?: { log?: (message: string) => void },
+  options?: { log?: (message: string) => void; keepPageIfUnpublishFails?: boolean },
 ): Promise<DeletePageOutcome> {
   let publicCopyMayRemain = false;
   const wasShared = Boolean(loadPageConfig(workspaceRootPath, pageSlug)?.share);
@@ -450,10 +543,16 @@ export async function deletePageWithUnpublish(
       const result = await publisher.unpublish(workspaceRootPath, workspaceId, pageSlug);
       publicCopyMayRemain = result.warning === 'remote-copy-may-remain';
     } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      options?.log?.(`Unpublish before delete failed for ${pageSlug}: ${reason}`);
+      if (options?.keepPageIfUnpublishFails) {
+        throw new Error(
+          `PAGE_PUBLIC_COPY_STILL_ONLINE: The page "${pageSlug}" is published and its public copy could not be removed ` +
+          `(${reason.replace(/^PAGE_[A-Z0-9_]+:\s*/, '')}). Nothing was deleted. The public copy is still online: ` +
+          'ask the user to unpublish it from the page\'s Share dialog first, or retry delete_page later.',
+        );
+      }
       publicCopyMayRemain = true;
-      options?.log?.(
-        `Unpublish before delete failed for ${pageSlug}: ${error instanceof Error ? error.message : String(error)}`,
-      );
     }
   }
   try {

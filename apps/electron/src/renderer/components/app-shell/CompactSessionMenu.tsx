@@ -263,7 +263,7 @@ export function CompactSessionMenu({
               hasUnread={_hasUnread}
               hasTransferTargets={hasTransferTargets}
               onShowInfo={closeAfter(onShowInfo)}
-              onShare={closeAfter(actions.share)}
+              onShare={actions.shareUnavailable ? undefined : closeAfter(actions.share)}
               onOpenShareSub={() => setView('share')}
               onSendToWorkspace={closeAfter(onSendToWorkspace)}
               onOpenMessagingSub={() => setView('messaging')}
@@ -310,6 +310,7 @@ export function CompactSessionMenu({
               onCopyLink={closeAfter(actions.copySharedLink)!}
               onUpdateShare={closeAfter(actions.updateShare)!}
               onRevokeShare={closeAfter(actions.revokeShare)!}
+              updateShareBlocked={actions.updateShareBlocked}
             />
           )}
 
@@ -571,18 +572,23 @@ function SharePane({
   onCopyLink,
   onUpdateShare,
   onRevokeShare,
+  updateShareBlocked,
 }: {
   onOpenInBrowser: () => void
   onCopyLink: () => void
   onUpdateShare: () => void
   onRevokeShare: () => void
+  updateShareBlocked: boolean
 }) {
   const { t } = useTranslation()
   return (
     <div className="flex flex-col">
       <Row icon={<Globe className="h-4 w-4" />} label={t('sessionMenu.openInBrowser')} onTap={onOpenInBrowser} />
       <Row icon={<Copy className="h-4 w-4" />} label={t('sessionMenu.copyLink')} onTap={onCopyLink} />
-      <Row icon={<RefreshCw className="h-4 w-4" />} label={t('sessionMenu.updateShare')} onTap={onUpdateShare} />
+      {/* Updating uploads again, so it needs sharing on; stopping never does (#71) */}
+      {updateShareBlocked
+        ? <p className="px-2 py-2 text-label-sm text-tertiary" role="note">{t('sessionMenu.updateShareOff')}</p>
+        : <Row icon={<RefreshCw className="h-4 w-4" />} label={t('sessionMenu.updateShare')} onTap={onUpdateShare} />}
       <Separator />
       <Row icon={<Link2Off className="h-4 w-4" />} label={t('sessionMenu.stopSharing')} destructive onTap={onRevokeShare} />
     </div>

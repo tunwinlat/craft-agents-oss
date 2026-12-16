@@ -776,7 +776,7 @@ Data model: kv is key → any JSON value; series are named lists of { t: epoch m
 
   delete_page: `Delete a Page permanently — removes its folder including content, data store, and grants. DESTRUCTIVE: confirm with the user first unless they explicitly asked for the deletion.
 
-A published page is unpublished first (best effort); the result reports publicCopyMayRemain when the remote copy could not be confirmed removed.`,
+A published page is unpublished first. If that fails or is refused, nothing is deleted and the tool returns an error saying the public copy is still online: tell the user to unpublish it from the page's Share dialog, or retry later. publicCopyMayRemain is true only when the page's management key was already missing, so its public copy couldn't be removed.`,
 
   pr_status: `Read the pull requests this Coding session is tracking: its branch's PR plus any PRs pinned with pr_bind, deduped. Returns each PR's state, check rollup, review decision, merge state, unresolved threads, local ahead/dirty, and auto-merge state (autoMergeBlocked: why GitHub won't turn it on) — the same data the chat-header PR chip shows.
 

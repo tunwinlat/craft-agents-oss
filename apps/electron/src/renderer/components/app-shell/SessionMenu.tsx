@@ -120,8 +120,9 @@ export function SessionMenu({
   return (
     <>
       {/* Share/Shared based on shared state */}
+      {/* Sharing is opt-in (#71): Share asks for consent first when it is off */}
       {!sharedUrl ? (
-        <MenuItem onClick={actions.share}>
+        <MenuItem onClick={actions.share} disabled={actions.shareUnavailable}>
           <CloudUpload className="h-3.5 w-3.5" />
           <span className="flex-1">{t("sessionMenu.share")}</span>
         </MenuItem>
@@ -137,6 +138,7 @@ export function SessionMenu({
               onCopyLink={actions.copySharedLink}
               onUpdateShare={actions.updateShare}
               onRevokeShare={actions.revokeShare}
+              updateShareBlocked={actions.updateShareBlocked}
               menu={{ MenuItem, Separator }}
             />
           </SubContent>

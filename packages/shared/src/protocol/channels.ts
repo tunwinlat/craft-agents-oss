@@ -377,6 +377,11 @@ export const RPC_CHANNELS = {
     GET_BROWSER_TOOL_ENABLED: 'tools:getBrowserToolEnabled',
     SET_BROWSER_TOOL_ENABLED: 'tools:setBrowserToolEnabled',
   },
+  // Session sharing / Pages publishing opt-in (#71)
+  sharing: {
+    GET_STATUS: 'sharing:getStatus',
+    SET_ENABLED: 'sharing:setEnabled',
+  },
   caching: {
     GET_EXTENDED_PROMPT_CACHE: 'caching:getExtendedPromptCache',
     SET_EXTENDED_PROMPT_CACHE: 'caching:setExtendedPromptCache',
