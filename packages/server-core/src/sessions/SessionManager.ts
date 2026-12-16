@@ -5,7 +5,7 @@ import type { ISessionManager, IBrowserPaneManager, ExecutePromptAutomationInput
 import { RemoteBrowserPaneManager } from './RemoteBrowserPaneManager'
 import { validateFilePath, getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
 import { createScopedLogger, CONSOLE_LOGGER, type PlatformServices, type Logger } from '@craft-agent/server-core/runtime'
-import { basename, dirname, join } from 'path'
+import { basename, dirname, join, resolve } from 'path'
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'fs'
 import { readFile, writeFile, mkdir } from 'fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
@@ -77,7 +77,7 @@ import {
   pickSessionFields,
 } from '@craft-agent/shared/sessions'
 import { serializeHeaderCredential, loadWorkspaceSources, loadAllSources, getSourcesBySlugs, isSourceUsable, type LoadedSource, type McpServerConfig, getSourcesNeedingAuth, getSourceCredentialManager, TokenRefreshManager } from '@craft-agent/shared/sources'
-import { buildTaskSessionContext, isTaskPrivate, listPrivateTaskSlugs, listTaskSlugs, loadTaskSpec, parseTaskSpec, setTaskPrivate, taskSubtasks, taskYamlPath, uniqueTaskSlug, type TaskSpec } from '@craft-agent/shared/tasks'
+import { buildTaskSessionContext, isTaskPrivate, listPrivateTaskSlugs, listTaskSlugs, loadTaskSpec, parseTaskSpec, setTaskPrivate, taskDir, taskSubtasks, taskYamlPath, uniqueTaskSlug, type TaskSpec } from '@craft-agent/shared/tasks'
 import type { SessionTaskInfo } from '@craft-agent/session-tools-core'
 import { createTaskFromSpec, resolveCreateTaskProjectId } from '../tasks'
 import { buildPagesToolCallbacks } from '../pages/tool-callbacks'
@@ -1442,6 +1442,8 @@ export function canSteerTextPayload(
 
 export class SessionManager implements ISessionManager {
   private sessions: Map<string, ManagedSession> = new Map()
+  private pendingPrivateWrites = new WeakSet<ManagedSession>()
+  private pendingAgentTaskSlugs = new Map<string, Set<string>>()
   /** Recently deleted private sessions → workspace id (bounded), see getSessionPrivacy. */
   private deletedPrivateSessions: Map<string, string> = new Map()
   /** Test seam for HANDOFF_SUMMARY_WAIT_MS. */
@@ -3573,7 +3575,11 @@ export class SessionManager implements ISessionManager {
     // announced to the renderer (see notifySessionCreated). Callers that announce it themselves
     // pass `{ emitCreatedEvent: false }`: the `sessions:create` RPC tells every client but the
     // caller, which adds the session from the return value.
-    internal?: { emitCreatedEvent?: boolean; privacySourceSessionId?: string },
+    internal?: {
+      emitCreatedEvent?: boolean
+      privacySourceSessionId?: string
+      preparePublication?: (isPrivate: boolean) => void
+    },
   ): Promise<Session> {
     const workspace = getWorkspaceByNameOrId(workspaceId)
     if (!workspace) {
@@ -3917,9 +3923,12 @@ export class SessionManager implements ISessionManager {
       enabledSourceSlugs: options?.enabledSourceSlugs,
     })
 
-    if (isPrivate && readSessionHeader(getSessionFilePath(workspaceRootPath, storedSession.id))?.isPrivate !== true) {
-      deleteStoredSession(workspaceRootPath, storedSession.id)
-      throw new Error('Could not persist the new private session')
+    if (isPrivate || internal?.preparePublication) {
+      const header = readSessionHeader(getSessionFilePath(workspaceRootPath, storedSession.id))
+      if (!header || (isPrivate && header.isPrivate !== true)) {
+        deleteStoredSession(workspaceRootPath, storedSession.id)
+        throw new Error('Could not persist the new session before publication')
+      }
     }
 
     // Branch: copy messages from source session up to and including the branch point
@@ -4065,6 +4074,29 @@ export class SessionManager implements ISessionManager {
       }
     }
 
+    // A source can move into Private while the initial save or branch copy is in flight.
+    // Recheck before publishing the new session through the runtime map or the event stream.
+    const inheritedDuringSave = !managed.isPrivate && inheritsPrivacy()
+    try {
+      if (inheritedDuringSave) {
+        managed.isPrivate = true
+        await sessionPersistenceQueue.patchHeader(workspaceRootPath, managed.id, () => ({ isPrivate: true }))
+        if (readSessionHeader(getSessionFilePath(workspaceRootPath, managed.id))?.isPrivate !== true) {
+          throw new Error('Could not persist the inherited session privacy')
+        }
+      }
+      if (managed.isPrivate && !loadWorkspaceConfig(workspaceRootPath)?.privateSessions) {
+        throw new Error('Private sessions are no longer enabled for this workspace')
+      }
+      if (internal?.preparePublication) {
+        internal.preparePublication(managed.isPrivate === true)
+      } else if (managed.isPrivate && managed.taskSlug && !managed.parentSessionId) {
+        setTaskPrivate(workspaceRootPath, managed.taskSlug, true)
+      }
+    } catch (error) {
+      deleteStoredSession(workspaceRootPath, storedSession.id)
+      throw error
+    }
     // Initialize mode-manager state immediately to avoid UI/enforcement races
     // before the agent instance is lazily created.
     setPermissionMode(storedSession.id, managed.permissionMode ?? 'ask', { changedBy: 'restore' })
@@ -4072,26 +4104,7 @@ export class SessionManager implements ISessionManager {
       hydratePreviousPermissionMode(storedSession.id, managed.previousPermissionMode)
     }
 
-    // A source can move into Private while the initial save or branch copy is in flight.
-    // Recheck before publishing the new session through the runtime map or the event stream.
-    const inheritedDuringSave = !managed.isPrivate && inheritsPrivacy()
-    if (inheritedDuringSave) managed.isPrivate = true
-    if (managed.isPrivate && !loadWorkspaceConfig(workspaceRootPath)?.privateSessions) {
-      deleteStoredSession(workspaceRootPath, storedSession.id)
-      throw new Error('Private sessions are no longer enabled for this workspace')
-    }
-    if (managed.isPrivate && managed.taskSlug && !managed.parentSessionId) {
-      setTaskPrivate(workspaceRootPath, managed.taskSlug, true)
-    }
     this.sessions.set(storedSession.id, managed)
-    if (inheritedDuringSave) {
-      await sessionPersistenceQueue.patchHeader(workspaceRootPath, managed.id, () => ({ isPrivate: managed.isPrivate }))
-      const header = readSessionHeader(getSessionFilePath(workspaceRootPath, managed.id))
-      if (!header || !!header.isPrivate !== !!managed.isPrivate) {
-        await this.deleteSession(managed.id)
-        throw new Error('Could not persist the inherited session privacy')
-      }
-    }
 
     // Initialize session metadata in AutomationSystem for diffing
     const automationSystem = this.automationSystems.get(workspaceRootPath)
@@ -5409,7 +5422,10 @@ export class SessionManager implements ISessionManager {
           const projectId = resolveCreateTaskProjectId(input.projectId, managed.projectId)
           // Slug is derived from the title and must never overwrite an existing task
           // (unlike the TaskEditor, where re-saving the same slug is the edit flow).
-          const slug = uniqueTaskSlug(input.title, new Set(listTaskSlugs(ws.rootPath)))
+          const pending = this.pendingAgentTaskSlugs.get(ws.id) ?? new Set<string>()
+          const slug = uniqueTaskSlug(input.title, new Set([
+            ...listTaskSlugs(ws.rootPath), ...listPrivateTaskSlugs(ws.rootPath), ...pending,
+          ]))
 
           // Fail-soft reference checks: unknown slugs warn, they don't block creation
           // (matching the finish() philosophy in the tasks:create handler).
@@ -5446,8 +5462,15 @@ export class SessionManager implements ISessionManager {
             throw new Error(`Invalid task spec: ${parsed.error.issues.map(i => i.message).join('; ')}`)
           }
 
-          const created = await createTaskFromSpec(this, ws.id, ws.rootPath, parsed.data, { sourceSessionId: managed.id })
-          return { ...created, warnings: [...warnings, ...created.warnings] }
+          pending.add(slug)
+          this.pendingAgentTaskSlugs.set(ws.id, pending)
+          try {
+            const created = await createTaskFromSpec(this, ws.id, ws.rootPath, parsed.data, { sourceSessionId: managed.id })
+            return { ...created, warnings: [...warnings, ...created.warnings] }
+          } finally {
+            pending.delete(slug)
+            if (!pending.size) this.pendingAgentTaskSlugs.delete(ws.id)
+          }
         },
         // project_memory_append — one O_APPEND write per note, so sessions sharing a
         // project never drop each other's notes (rewriting MEMORY.md from a
@@ -9370,8 +9393,6 @@ export class SessionManager implements ISessionManager {
     }
   }
 
-  private pendingPrivateWrites = new WeakSet<ManagedSession>()
-
   /** Move a session and its descendants together within their workspace. */
   async setSessionPrivate(sessionId: string, isPrivate: boolean, authorizeRelease?: (id: string) => void): Promise<void> {
     const root = this.sessions.get(sessionId)
@@ -10492,6 +10513,13 @@ export class SessionManager implements ISessionManager {
     if (!managed) return
     managed.prMonitors = { ...(managed.prMonitors ?? {}), [prId]: { ...(managed.prMonitors?.[prId] ?? {}), lastFixAt: at, lastFixSignature: signature } }
     this.persistSession(managed)
+  }
+
+  /** Marked task artifacts also remain protected after an orchestrator is removed. */
+  getPrivateTaskToolFolders(allowedWorkspaceId?: string): string[] {
+    return getWorkspaces()
+      .filter(workspace => workspace.id !== allowedWorkspaceId)
+      .flatMap(workspace => listPrivateTaskSlugs(workspace.rootPath).map(slug => resolve(taskDir(workspace.rootPath, slug))))
   }
 
   /** A session's metadata without loading its messages (cheap, unlike getSession). */

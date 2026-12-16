@@ -1,5 +1,5 @@
-import { afterAll, expect, it, mock } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { afterAll, expect, it, mock, spyOn } from 'bun:test'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { HandlerDeps } from '../handlers/handler-deps'
@@ -25,8 +25,8 @@ mock.module('@craft-agent/shared/agent/backend', () => ({
 const { addWorkspace, saveConfig } = await import('@craft-agent/shared/config')
 const { RPC_CHANNELS } = await import('@craft-agent/shared/protocol')
 const { loadLabelConfig } = await import('@craft-agent/shared/labels/storage')
-const { loadSession } = await import('@craft-agent/shared/sessions')
-const { taskYamlPath } = await import('@craft-agent/shared/tasks')
+const { loadSession, sessionPersistenceQueue } = await import('@craft-agent/shared/sessions')
+const { isTaskPrivate, setTaskPrivate, taskDir, taskYamlPath } = await import('@craft-agent/shared/tasks')
 const { getSessionScopedToolCallbacks } = await import('../../../shared/src/agent/session-scoped-tool-callback-registry')
 const { SessionManager, setSessionPlatform } = await import('./SessionManager')
 const { assertPathReadable, PrivateUnlockStore } = await import('./private-access')
@@ -74,6 +74,16 @@ function harness(name: string) {
   return { workspace, manager, store, announcements, pushFilter, call, create, move, get }
 }
 
+function startAgent(manager: InstanceType<typeof SessionManager>, sessionId: string) {
+  const runtime = manager as unknown as {
+    sessions: Map<string, unknown>
+    getOrCreateAgent(session: unknown): Promise<{
+      onSpawnSession(request: { name: string; prompt: string }): Promise<{ sessionId: string }>
+    }>
+  }
+  return runtime.getOrCreateAgent(runtime.sessions.get(sessionId))
+}
+
 const locked = 'locked'
 const unlocked = 'unlocked'
 const { sessions, workspace: privateSettings, tasks } = RPC_CHANNELS
@@ -92,13 +102,7 @@ it('persists private chat, spawned child and task privacy before the first annou
   expect(parent).toMatchObject({ isPrivate: true })
   await expect(create(locked, { parentSessionId: parent.id })).rejects.toMatchObject({ code: 'PRIVATE_LOCKED' })
 
-  const runtime = manager as unknown as {
-    sessions: Map<string, unknown>
-    getOrCreateAgent(session: unknown): Promise<{
-      onSpawnSession(request: { name: string; prompt: string }): Promise<{ sessionId: string }>
-    }>
-  }
-  const agent = await runtime.getOrCreateAgent(runtime.sessions.get(parent.id))
+  const agent = await startAgent(manager, parent.id)
   const send = mock(async () => {})
   manager.sendMessage = send
   const child = await agent.onSpawnSession({ name: 'Fixture child', prompt: 'Fixture first message' })
@@ -131,7 +135,7 @@ it('persists private chat, spawned child and task privacy before the first annou
   expect(await directories(unlocked)).toContain(task.slug)
   await expect(call(locked, tasks.RUN, workspace.id, { slug: task.slug })).rejects.toMatchObject({ code: 'PRIVATE_LOCKED' })
   const publicParent = await create(locked, { name: 'Fixture public chat' })
-  await runtime.getOrCreateAgent(runtime.sessions.get(publicParent.id))
+  await startAgent(manager, publicParent.id)
   const publicTask = await getSessionScopedToolCallbacks(publicParent.id)!.createTaskFn!({
     title: 'Fixture public task', description: 'Public task goal',
   })
@@ -169,4 +173,73 @@ it('moves the entire subtree in both directions and preflights release for a mix
     expect((await get(locked, id)).isPrivate).toBeUndefined()
     expect(loadSession(workspace.rootPath, id)?.isPrivate).toBeUndefined()
   }
+})
+
+for (const fail of [false, true]) {
+  it(fail ? 'leaves no task artifacts after a deferred privacy write fails' : 'publishes a deferred task only after inheriting its source privacy', async () => {
+    const { workspace, manager, announcements, call, create, move } = harness(fail ? 'deferred-failure' : 'deferred-success')
+    expect(await call(unlocked, privateSettings.PRIVATE_ENABLE, workspace.id, '123456')).toEqual({ ok: true })
+    expect(await call(unlocked, privateSettings.PRIVATE_UNLOCK, workspace.id, '123456')).toEqual({ ok: true })
+    const parent = await create(locked)
+    await startAgent(manager, parent.id)
+    await manager.flushAllSessions()
+
+    const reachedSave = Promise.withResolvers<string>()
+    const resumeCreation = Promise.withResolvers<void>()
+    const flush = sessionPersistenceQueue.flush.bind(sessionPersistenceQueue)
+    const flushSpy = spyOn(sessionPersistenceQueue, 'flush').mockImplementationOnce(async id => {
+      await flush(id)
+      reachedSave.resolve(id)
+      await resumeCreation.promise
+    })
+    const input = { title: 'Deferred fixture', description: 'Deferred fixture goal' }
+    const slug = 'deferred-fixture'
+    const yaml = taskYamlPath(workspace.rootPath, slug)
+    const creating = getSessionScopedToolCallbacks(parent.id)!.createTaskFn!(input)
+    const orchestrator = await reachedSave.promise
+    const patch = sessionPersistenceQueue.patchHeader.bind(sessionPersistenceQueue)
+    const patchSpy = spyOn(sessionPersistenceQueue, 'patchHeader').mockImplementation(async (root, id, fields) => {
+      if (fail && id === orchestrator) throw new Error('Fixture privacy write failed')
+      await patch(root, id, fields)
+    })
+    try {
+      expect(existsSync(yaml)).toBe(false)
+      await move(locked, parent.id, true)
+      expect(existsSync(yaml)).toBe(false)
+      expect(await call(locked, tasks.LIST, workspace.id)).not.toContain(slug)
+      expect(announcements.has(orchestrator)).toBe(false)
+      resumeCreation.resolve()
+      if (fail) {
+        await expect(creating).rejects.toThrow('Fixture privacy write failed')
+        expect(existsSync(yaml)).toBe(false)
+        expect(isTaskPrivate(workspace.rootPath, slug)).toBe(false)
+        expect(announcements.has(orchestrator)).toBe(false)
+        expect(manager.getSessionSnapshot(orchestrator)).toBeNull()
+        expect(loadSession(workspace.rootPath, orchestrator)).toBeNull()
+      } else {
+        expect(await creating).toMatchObject({ slug, orchestratorSessionId: orchestrator })
+        expect(announcements.get(orchestrator)).toEqual({ runtimePrivate: true, storedPrivate: true })
+        await expect(call(locked, tasks.GET, workspace.id, slug)).rejects.toMatchObject({ code: 'PRIVATE_LOCKED' })
+        expect(await call(unlocked, tasks.GET, workspace.id, slug)).toMatchObject({ spec: { goal: input.description } })
+      }
+    } finally {
+      resumeCreation.resolve()
+      await creating.catch(() => {})
+      flushSpy.mockRestore()
+      patchSpy.mockRestore()
+      await manager.flushAllSessions()
+    }
+  })
+}
+
+it('enumerates marked task folders for agent tools, including markers without a session or spec', () => {
+  const { workspace, manager } = harness('agent-folders')
+  const other = addWorkspace({ name: 'Other tool workspace', rootPath: join(configDir, 'other-tool-workspace') })
+  setTaskPrivate(workspace.rootPath, 'orphan-fixture', true)
+  setTaskPrivate(other.rootPath, 'remote-fixture', true)
+  const ownFolder = taskDir(workspace.rootPath, 'orphan-fixture')
+  const otherFolder = taskDir(other.rootPath, 'remote-fixture')
+  expect(manager.getPrivateTaskToolFolders()).toEqual(expect.arrayContaining([ownFolder, otherFolder]))
+  expect(manager.getPrivateTaskToolFolders(workspace.id)).not.toContain(ownFolder)
+  expect(manager.getPrivateTaskToolFolders(workspace.id)).toContain(otherFolder)
 })
