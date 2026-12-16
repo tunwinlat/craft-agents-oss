@@ -41,6 +41,7 @@ export type {
   AnnotationTarget,
   AnnotationV1,
   Message,
+  TeamReportMeta,
   StoredMessage,
   TokenUsage,
   AgentEventUsage,

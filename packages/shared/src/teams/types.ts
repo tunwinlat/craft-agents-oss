@@ -124,6 +124,22 @@ export interface SessionDelegation {
    * second report to its own parent. Cleared when it runs again.
    */
   handedOverTo?: string;
+  /**
+   * How deep this delegation sits: a session a top-level (user-driven) session delegated to is 1,
+   * what that one delegated to is 2, and so on. Missing on records written before the limit
+   * existed: counted from the parent's delegation instead (see SessionManager.delegationDepth).
+   */
+  depth?: number;
+  /**
+   * Reports of this delegation admitted to its parent so far (each wakes the parent). Capped at
+   * MAX_REPORT_ROUNDS: further reports are recorded without a turn, with a visible notice.
+   */
+  rounds?: number;
+  /**
+   * handover_to_team only: slugs of the teams this line of handovers has passed through, ending with
+   * this session's team. A handover to a team already in it is refused, and so is a longer chain.
+   */
+  handoverChain?: string[];
 }
 
 /** For the creation popup and the editor: what profiles can use. */

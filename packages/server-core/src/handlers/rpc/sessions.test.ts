@@ -24,6 +24,10 @@ function harness() {
       return { id: 'new-session', workspaceId, messages: [] }
     },
     notifySessionCreated: record('notifySessionCreated'),
+    async sendMessage(...args: unknown[]) {
+      record('sendMessage')(...args)
+      ;(args[7] as ((messageId: string) => void) | undefined)?.('m-1')
+    },
     async runUtilityCompletion(workspaceId: string, prompt: string, options: unknown) {
       record('runUtilityCompletion')(workspaceId, prompt, options)
       return 'done'
@@ -77,5 +81,24 @@ describe('sessions:runUtilityCompletion', () => {
     await expect(call(RPC_CHANNELS.sessions.RUN_UTILITY_COMPLETION, {}, 'ws', '   ')).rejects.toThrow('The prompt is empty.')
     await expect(call(RPC_CHANNELS.sessions.RUN_UTILITY_COMPLETION, {}, 'ws', 'x'.repeat(50_001))).rejects.toThrow('too long')
     expect(calls).toEqual([])
+  })
+})
+
+describe('sessions:sendMessage', () => {
+  it('drops teamReport and hidden from client options (#21), keeps the rest', async () => {
+    const { call, calls } = harness()
+    const forged = { teamReport: { fromSessionId: 's', profileName: 'P', role: 'r', teamName: 'T', outcome: 'delivered' }, hidden: true, badges: [], thinkingLevel: 'low' }
+    const result = await call(RPC_CHANNELS.sessions.SEND_MESSAGE, {}, 'known', 'hello', undefined, undefined, forged)
+    expect(result).toEqual({ accepted: true, messageId: 'm-1' })
+    const sent = calls.find(c => c.method === 'sendMessage')!
+    expect(sent.args[4]).toEqual({ badges: [], thinkingLevel: 'low' })
+    expect(sent.args[4]).not.toHaveProperty('teamReport')
+    expect(sent.args[4]).not.toHaveProperty('hidden')
+  })
+
+  it('passes absent options through as undefined', async () => {
+    const { call, calls } = harness()
+    await call(RPC_CHANNELS.sessions.SEND_MESSAGE, {}, 'known', 'hello')
+    expect(calls.find(c => c.method === 'sendMessage')!.args[4]).toBeUndefined()
   })
 })

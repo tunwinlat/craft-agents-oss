@@ -5,6 +5,7 @@ import type { Session, Message } from "../../shared/types"
 import type { SessionMeta } from "../atoms/sessions"
 import type { SessionStatusId } from "../config/session-status-config"
 import { isRedactedPrivateSession } from "../atoms/private-sessions"
+import { findFirstUserAuthored } from "../components/app-shell/chat-display/team-report"
 
 /** Common session fields used by getSessionTitle */
 type SessionLike = Pick<Session, 'name' | 'preview'> & { messages?: Session['messages']; isPrivate?: boolean }
@@ -48,7 +49,7 @@ export function getSessionTitle(session: SessionLike | SessionMeta): string {
 
   // Check loaded messages first (only available on full Session)
   if ('messages' in session && session.messages) {
-    const firstUserMessage = session.messages.find(m => m.role === 'user')
+    const firstUserMessage = findFirstUserAuthored(session.messages)
     if (firstUserMessage?.content) {
       const sanitized = sanitizePreview(firstUserMessage.content)
       if (sanitized) {
@@ -80,7 +81,7 @@ export function getSessionPreviewText(session: SessionLike | SessionMeta, maxLen
   if (isRedactedPrivateSession(session)) return null
   const source = session.preview
     || (('messages' in session && session.messages)
-      ? session.messages.find(m => m.role === 'user')?.content
+      ? findFirstUserAuthored(session.messages)?.content
       : undefined)
 
   if (!source) return null

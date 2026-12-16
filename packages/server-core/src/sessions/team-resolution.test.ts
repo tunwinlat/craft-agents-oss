@@ -134,9 +134,11 @@ describe('team resolution and lead binding (#24)', () => {
 
     it('a delegated member asking for a fuzzy ref never resolves to itself', async () => {
       const risk = session('risk', { delegated: true })
-      // "assess" fuzzy-matches the lead's role and the caller's own name; the caller is excluded
-      const started = await fns(risk).delegateToMember({ member: 'assess', task: 't' })
-      expect(started.profileName).toBe('Principal Investigator')
+      // "assess" fuzzy-matches the lead's role and the caller's own name; the caller is excluded, so it
+      // resolves to the lead, which a member may not delegate to (#22): refused as that, not as "own profile"
+      const before = created.length
+      await expect(fns(risk).delegateToMember({ member: 'assess', task: 't' })).rejects.toThrow(/leads this team/)
+      expect(created).toHaveLength(before)
     })
 
     it('refs are trimmed and case-insensitive for teams and members', async () => {

@@ -56,6 +56,17 @@ function sessionWorkspaceDistribution(sessions: Array<{ workspaceId?: string }>)
  * Clean up session file watcher for a client.
  * Called from main process disconnect hooks to prevent watcher leaks.
  */
+/**
+ * Options a client sent with `sessions.sendMessage`, minus the ones only the server may set: `hidden`
+ * (no renderer client uses it: it drives a turn without a visible bubble) and `teamReport` (marks a
+ * message as delegated work's report instead of the user's own text). Dropped silently.
+ */
+export function sanitizeClientSendOptions(options: SendMessageOptions | undefined): SendMessageOptions | undefined {
+  if (!options || typeof options !== 'object') return undefined
+  const { hidden: _hidden, teamReport: _teamReport, ...allowed } = options as SendMessageOptions & { teamReport?: unknown }
+  return allowed
+}
+
 export function cleanupSessionFileWatchForClient(clientId: string): void {
   const state = clientSessionWatches.get(clientId)
   if (!state) return
@@ -332,7 +343,9 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
   //   - Post-persist errors (model API failures, etc.) are routed via the
   //     event stream as today.
   // attachments: FileAttachment[] for Claude (has content), storedAttachments: StoredAttachment[] for persistence (has thumbnailBase64)
-  server.handle(RPC_CHANNELS.sessions.SEND_MESSAGE, async (ctx, sessionId: string, message: string, attachments?: FileAttachment[], storedAttachments?: StoredAttachment[], options?: SendMessageOptions) => {
+  server.handle(RPC_CHANNELS.sessions.SEND_MESSAGE, async (ctx, sessionId: string, message: string, attachments?: FileAttachment[], storedAttachments?: StoredAttachment[], rawOptions?: SendMessageOptions) => {
+    // Only the server itself marks a message hidden or as a team report, never a client (#21)
+    const options = sanitizeClientSendOptions(rawOptions)
     // Refused before anything is persisted or admitted
     guardSession(ctx, sessionId)
     // Capture the caller's clientId for error routing

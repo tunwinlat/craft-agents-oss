@@ -7,12 +7,15 @@ import { IconButton } from "@/components/ui/button"
 import { Markdown, CollapsibleMarkdownProvider, StreamingMarkdown, type RenderMode } from "@/components/markdown"
 import type { Message } from "../../../../shared/types"
 import { ErrorMessage } from "./ErrorMessage"
+import { TeamReportMessage } from "./TeamReportMessage"
+import { isTeamReport } from "./team-report"
 
 /**
  * MessageBubble - Renders a single message based on its role
  *
  * Message Roles & Styles:
  * - user:      Right-aligned bubble (UserMessageBubble)
+ * - user + teamReport: left-aligned "Team report" card (not user-authored, #21)
  * - assistant: Plain copy on the transcript, markdown rendered with clickable links
  * - error:     Inline error marker (destructive tint + 2px rule) with collapsible details
  * - status:    Live-line style row with the working spinner
@@ -60,6 +63,11 @@ export function MessageBubble({
   onRetry,
 }: MessageBubbleProps) {
   const { t } = useTranslation()
+
+  // === TEAM REPORT: a delegated member's reply admitted as a user-role message. Not user-authored. ===
+  if (isTeamReport(message)) {
+    return <TeamReportMessage content={message.content} report={message.teamReport} compactMode={compactMode} />
+  }
 
   // === USER MESSAGE: Right-aligned bubble with attachments above ===
   if (message.role === 'user') {
@@ -198,6 +206,8 @@ export const MemoizedMessageBubble = React.memo(MessageBubble, (prev, next) => {
     prev.message.id === next.message.id &&
     prev.message.content === next.message.content &&
     prev.message.role === next.message.role &&
+    prev.message.teamReport?.fromSessionId === next.message.teamReport?.fromSessionId &&
+    prev.message.teamReport?.outcome === next.message.teamReport?.outcome &&
     prev.sessionId === next.sessionId &&
     prev.compactMode === next.compactMode
   )
