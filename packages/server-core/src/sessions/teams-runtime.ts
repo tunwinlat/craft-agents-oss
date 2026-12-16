@@ -17,24 +17,78 @@ export interface SkillRef {
 
 const norm = (s: string) => s.trim().toLowerCase()
 
-/** A team by slug or (case-insensitive) name. */
-export function resolveTeam(teams: AgentTeam[], ref: string): AgentTeam | undefined {
-  const r = norm(ref)
-  return teams.find(t => t.slug === r) ?? teams.find(t => norm(t.name) === r)
-    ?? teams.find(t => norm(t.name).includes(r) || r.includes(norm(t.name)))
+/** Outcome of resolving a user/model-supplied reference strictly. */
+export type Resolution<T> =
+  | { ok: true; value: T }
+  | { ok: false; reason: 'not_found' | 'ambiguous'; candidates: T[] }
+
+/**
+ * The first stage that yields candidates decides: exactly one → resolved; several → ambiguous
+ * (never an arbitrary pick); none → next stage. Stages go from exact to fuzzy.
+ */
+function resolveStaged<T>(items: T[], stages: Array<(item: T) => boolean>): Resolution<T> {
+  for (const matches of stages) {
+    const found = items.filter(matches)
+    if (found.length === 1) return { ok: true, value: found[0]! }
+    if (found.length > 1) return { ok: false, reason: 'ambiguous', candidates: found }
+  }
+  return { ok: false, reason: 'not_found', candidates: [] }
 }
 
-/** A profile by id, name or role (case-insensitive). */
-export function resolveProfile(team: AgentTeam, ref: string): TeamProfile | undefined {
+/** A team by slug, then (case-insensitive) name, then a unique name/slug substring. */
+export function resolveTeam(teams: AgentTeam[], ref: string): Resolution<AgentTeam> {
   const r = norm(ref)
-  return team.profiles.find(p => p.id === r)
-    ?? team.profiles.find(p => norm(p.name) === r)
-    ?? team.profiles.find(p => norm(p.role) === r)
-    ?? team.profiles.find(p => norm(p.role).includes(r) || norm(p.name).includes(r))
+  if (!r) return { ok: false, reason: 'not_found', candidates: [] }
+  return resolveStaged(teams, [
+    t => t.slug === r,
+    t => norm(t.name) === r,
+    t => norm(t.name).includes(r) || t.slug.includes(r),
+  ])
+}
+
+/**
+ * A profile by id, then name, then role (all exact, case-insensitive), then a unique name/role
+ * substring. `excludeId` (the caller's own profile) never competes in the fuzzy stage; an exact
+ * ref to it still resolves to it, for the caller to reject.
+ */
+export function resolveProfile(team: AgentTeam, ref: string, opts: { excludeId?: string } = {}): Resolution<TeamProfile> {
+  const r = norm(ref)
+  if (!r) return { ok: false, reason: 'not_found', candidates: [] }
+  // Exact stages see every profile, so an exact ref to the caller's own profile resolves to it
+  // (the caller refuses that); only the fuzzy stage leaves the caller out.
+  const exact = resolveStaged(team.profiles, [p => p.id === r, p => norm(p.name) === r, p => norm(p.role) === r])
+  if (exact.ok || exact.reason === 'ambiguous') return exact
+  const others = opts.excludeId ? team.profiles.filter(p => p.id !== opts.excludeId) : team.profiles
+  return resolveStaged(others, [p => norm(p.role).includes(r) || norm(p.name).includes(r)])
+}
+
+/** The error text for a failed resolution, naming the candidates when there are several. */
+export function describeResolutionFailure<T>(
+  res: Extract<Resolution<T>, { ok: false }>,
+  what: string,
+  ref: string,
+  label: (item: T) => string,
+  hint: string,
+): string {
+  if (res.reason === 'ambiguous') {
+    return `"${ref}" matches more than one ${what}: ${res.candidates.map(label).join(', ')}. Use the exact id.`
+  }
+  return `No ${what} matches "${ref}". ${hint}`
 }
 
 export function leadOf(team: AgentTeam): TeamProfile | undefined {
   return team.profiles.find(p => p.id === team.lead)
+}
+
+/**
+ * The profile id a team-bound session currently acts as. A delegated session keeps the profile it
+ * was started as; a user-driven one (the user talks to the team) follows the team's current lead,
+ * so changing the lead takes effect on its next turn. Bindings persisted before this carry the
+ * lead's id at the time, which is why `delegated` — not the stored id — decides.
+ */
+export function effectiveProfileId(team: AgentTeam, binding: { profileId: string }, delegated: boolean): string | undefined {
+  if (delegated) return binding.profileId
+  return leadOf(team)?.id
 }
 
 export function membersOf(team: AgentTeam): TeamProfile[] {

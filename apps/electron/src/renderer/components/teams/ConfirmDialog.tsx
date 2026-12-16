@@ -17,6 +17,7 @@ export function ConfirmDialog({
   title,
   description,
   confirmLabel,
+  confirmVariant = 'danger-solid',
   onConfirm,
 }: {
   open: boolean
@@ -24,6 +25,8 @@ export function ConfirmDialog({
   title: string
   description?: string
   confirmLabel: string
+  /** 'danger-solid' for irreversible actions, 'primary' for a plain confirmation */
+  confirmVariant?: 'danger-solid' | 'primary'
   onConfirm: () => Promise<void> | void
 }) {
   const { t } = useTranslation()
@@ -50,7 +53,7 @@ export function ConfirmDialog({
           <Button variant="secondary" onClick={() => onOpenChange(false)} disabled={busy}>
             {t('teams.cancel', 'Cancel')}
           </Button>
-          <Button variant="danger-solid" onClick={confirm} disabled={busy}>
+          <Button variant={confirmVariant} onClick={confirm} disabled={busy}>
             {confirmLabel}
           </Button>
         </DialogFooter>

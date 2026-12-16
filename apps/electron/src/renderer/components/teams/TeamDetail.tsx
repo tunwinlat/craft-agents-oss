@@ -49,10 +49,12 @@ export function TeamDetail({ workspaceId, team, onBack }: TeamDetailProps) {
   const [teamDialogOpen, setTeamDialogOpen] = React.useState(false)
   const [deleteProfileId, setDeleteProfileId] = React.useState<string | null>(null)
   const [deleteTeamOpen, setDeleteTeamOpen] = React.useState(false)
+  const [makeLeadId, setMakeLeadId] = React.useState<string | null>(null)
 
   const lead = team.profiles.find(p => p.id === team.lead)
   const members = team.profiles.filter(p => p.id !== team.lead)
   const editingProfile = editor?.mode === 'edit' ? team.profiles.find(p => p.id === editor.profileId) : undefined
+  const makingLead = makeLeadId ? team.profiles.find(p => p.id === makeLeadId) : undefined
   const deletingProfile = deleteProfileId ? team.profiles.find(p => p.id === deleteProfileId) : undefined
   const addMemberConfig = getEditConfig('add-team-member', team.path)
 
@@ -170,7 +172,7 @@ export function TeamDetail({ workspaceId, team, onBack }: TeamDetailProps) {
                 key={profile.id}
                 profile={profile}
                 onOpen={() => setEditor({ mode: 'edit', profileId: profile.id })}
-                onMakeLead={() => makeLead(profile.id)}
+                onMakeLead={() => setMakeLeadId(profile.id)}
                 onDelete={() => setDeleteProfileId(profile.id)}
               />
             ))}
@@ -217,11 +219,21 @@ export function TeamDetail({ workspaceId, team, onBack }: TeamDetailProps) {
         teamSlug={team.slug}
         profile={editingProfile}
         isLead={!!editingProfile && editingProfile.id === team.lead}
-        onMakeLead={editingProfile ? () => { const id = editingProfile.id; setEditor(null); void makeLead(id) } : undefined}
+        onMakeLead={editingProfile ? () => { const id = editingProfile.id; setEditor(null); setMakeLeadId(id) } : undefined}
         onDelete={editingProfile ? () => { const id = editingProfile.id; setEditor(null); setDeleteProfileId(id) } : undefined}
       />
 
       <TeamEditDialog open={teamDialogOpen} onOpenChange={setTeamDialogOpen} workspaceId={workspaceId} team={team} />
+
+      <ConfirmDialog
+        open={!!makingLead}
+        onOpenChange={(open) => { if (!open) setMakeLeadId(null) }}
+        title={t('teams.makeLeadTitle', 'Make {{name}} the lead?', { name: makingLead?.name ?? '' })}
+        description={t('teams.makeLeadDescription', "Existing team chats receive {{name}}'s instructions and the team member list on their next message.", { name: makingLead?.name ?? '' })}
+        confirmLabel={t('teams.makeLead', 'Make lead')}
+        confirmVariant="primary"
+        onConfirm={() => makingLead ? makeLead(makingLead.id) : undefined}
+      />
 
       <ConfirmDialog
         open={!!deletingProfile}

@@ -22,9 +22,28 @@ export function resolveTeamBinding(teams: readonly AgentTeam[], binding: Session
   return { team, profile, isLead: !!team && team.lead === binding.profileId }
 }
 
-/** The team's lead profile (falls back to the first profile when the lead is missing). */
+/**
+ * The team's lead profile, or undefined when `team.lead` doesn't name a loaded profile. Strict on
+ * purpose, like the server's `leadOf`: no fallback to another profile, so the picker and the server
+ * agree on whether a team has a usable lead (#24).
+ */
 export function teamLead(team: AgentTeam): TeamProfile | undefined {
-  return team.profiles.find(p => p.id === team.lead) ?? team.profiles[0]
+  if (!team.lead) return undefined
+  return team.profiles.find(p => p.id === team.lead)
+}
+
+/** Whether the team has a usable lead (a session can only be bound to such a team). */
+export function teamHasLead(team: AgentTeam): boolean {
+  return !!teamLead(team)
+}
+
+/**
+ * Whether the picker lets the user choose this team. A team without a usable lead can't be bound
+ * (the server rejects it), so it is disabled, unless it is already the session's team (stays visible
+ * and selected so the binding isn't hidden).
+ */
+export function canSelectTeam(team: AgentTeam, currentSlug: string | null): boolean {
+  return teamHasLead(team) || team.slug === currentSlug
 }
 
 /** "security-lead" → "Security lead": a readable fallback when the profile isn't loaded. */
