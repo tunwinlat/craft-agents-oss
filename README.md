@@ -11,7 +11,7 @@ Muskeg Hub is **not affiliated with or endorsed by Craft Docs Ltd.** "Craft" and
 
 The name comes from muskeg, the northern Canadian peatland of black spruce, moss and open water. A few internal names still say Craft, such as the `~/.craft-agent` data folder and the `MUSKEG_*` environment variables. See [Names kept from upstream](#names-kept-from-upstream).
 
-The current version is 1.0.1, the first Muskeg Hub release. It is based on upstream Craft Agents 0.16.3, and Muskeg Hub versions are numbered independently from upstream from now on. See [docs/releasing.md](docs/releasing.md) for how releases are made.
+The current version is 1.0.2. It is based on upstream Craft Agents 0.16.3, and Muskeg Hub versions are numbered independently from upstream from now on. See [docs/releasing.md](docs/releasing.md) for how releases are made.
 
 ![A chat session with the session list on the left and the conversation and tool activity on the right](docs/images/chat-session.png)
 
