@@ -19,6 +19,10 @@ const TEAMS: AgentTeam[] = [{
     { id: 'pi', name: 'Principal Investigator', role: 'Study design', sources: [], skills: [], instructions: '', path: '/p/pi.md' },
     { id: 'ecologist', name: 'Field Ecologist', role: 'Surveys', sources: [], skills: [], instructions: '', path: '/p/eco.md' },
   ],
+}, {
+  // A handover goes to another team: a team that hands over to itself is a loop (#22)
+  slug: 'lab', name: 'Lab Analysis', description: 'Sample analysis', lead: 'chemist', charter: '', path: '/ws/teams/lab',
+  profiles: [{ id: 'chemist', name: 'Lab Chemist', role: 'Analysis', sources: [], skills: [], instructions: '', path: '/p/chem.md' }],
 }]
 
 type Tool = 'assign_team' | 'delegate_to_member' | 'handover_to_team'
@@ -76,7 +80,7 @@ describe('startDelegation permission mode (#12)', () => {
     const base = { task: 'survey the wetland', title: undefined, permissionMode }
     if (tool === 'assign_team') return fns.assignTeam({ ...base, team: 'field-research' }) as Promise<{ permissionMode: string; permissionNote?: string }>
     if (tool === 'delegate_to_member') return fns.delegateToMember({ ...base, member: 'ecologist' }) as Promise<{ permissionMode: string; permissionNote?: string }>
-    return fns.handoverToTeam({ ...base, team: 'field-research', summary: 's' }) as Promise<{ permissionMode: string; permissionNote?: string }>
+    return fns.handoverToTeam({ ...base, team: 'lab', summary: 's' }) as Promise<{ permissionMode: string; permissionNote?: string }>
   }
 
   for (const tool of TOOLS) {

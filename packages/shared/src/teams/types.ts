@@ -135,6 +135,11 @@ export interface SessionDelegation {
    * MAX_REPORT_ROUNDS: further reports are recorded without a turn, with a visible notice.
    */
   rounds?: number;
+  /**
+   * handover_to_team only: slugs of the teams this line of handovers has passed through, ending with
+   * this session's team. A handover to a team already in it is refused, and so is a longer chain.
+   */
+  handoverChain?: string[];
 }
 
 /** For the creation popup and the editor: what profiles can use. */

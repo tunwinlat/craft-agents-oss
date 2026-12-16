@@ -131,12 +131,13 @@ import { buildBackendRuntimeSignature, buildRestartRequiredSignature, filterAtta
 import { validateArchiveTarget } from './archive-guards'
 import { spawnedSessionOptions, spawnRequestError } from './spawn-options'
 import { loadTeams, validateTeam, getTeamSetupInfo } from '@craft-agent/shared/teams'
+import type { TeamReportMeta } from '@craft-agent/core/types'
 import type { AgentTeam, SessionDelegation, SessionTeamBinding, TeamProfile } from '@craft-agent/shared/teams/types'
 import type { TeamsCapability, TeamDelegationReport, TeamDelegationStarted } from '@craft-agent/session-tools-core'
 import { resolveDelegationPermissionMode } from '@craft-agent/shared/agent'
 import {
   buildAssignmentMessage, buildChiefContext, buildProfileContext, buildReportMessage, delegationTitle, describeTeams,
-  describeResolutionFailure, effectiveProfileId, formatTranscript, isDelegationStalled, leadOf, MAX_DELEGATION_DEPTH, MAX_REPORT_ROUNDS, resolveProfile, resolveTeam, summarize, type SkillRef,
+  describeResolutionFailure, effectiveProfileId, envelopeUntrusted, formatTranscript, neutralizeReportText, isDelegationStalled, leadOf, MAX_DELEGATION_DEPTH, MAX_HANDOVER_CHAIN, MAX_REPORT_ROUNDS, resolveProfile, resolveTeam, safeTitle, summarize, TEAM_REPORT_TRUST_LINE, type SkillRef,
 } from './teams-runtime'
 import { planProjectMove, type ProjectChange, type ProjectMoveNode } from './project-move'
 import { runGit } from '../services/git'
@@ -903,7 +904,7 @@ interface ManagedSession {
     message: string
     attachments?: FileAttachment[]
     storedAttachments?: StoredAttachment[]
-    options?: SendMessageOptions
+    options?: InternalSendOptions
     messageId?: string  // Pre-generated ID for matching with UI
     optimisticMessageId?: string  // Frontend's ID for reliable event matching
     /**
@@ -948,7 +949,7 @@ interface ManagedSession {
   replayMergedIds?: Map<string, string[]>
   lastSentAttachments?: FileAttachment[]
   lastSentStoredAttachments?: StoredAttachment[]
-  lastSentOptions?: SendMessageOptions
+  lastSentOptions?: InternalSendOptions
   // Flag to prevent infinite retry loops (reset at start of each sendMessage)
   authRetryAttempted?: boolean
   // Flag indicating auth retry is in progress (to prevent complete handler from interfering)
@@ -1331,6 +1332,13 @@ export function labelSystemNotice(text: string): string {
 const DEFERRED_TEAM_REPORTS_FILE = 'deferred-team-reports.json'
 
 /** Agent Teams: the report of one delegation outcome, as recorded when it ended. */
+/**
+ * What the server itself may attach to a message: `SendMessageOptions` plus the team-report marker.
+ * `teamReport` is only ever set by the team runtime (deliverReportNow); the RPC boundary strips it
+ * from client-supplied options (sanitizeClientSendOptions in rpc/sessions.ts), so a client can't mark text as a report.
+ */
+export type InternalSendOptions = SendMessageOptions & { teamReport?: TeamReportMeta }
+
 interface TeamReportSnapshot {
   outcome: 'delivered' | 'failed' | 'stopped'
   title: string
@@ -1905,7 +1913,7 @@ export class SessionManager implements ISessionManager {
   private startPreTurnDecisions(
     managed: ManagedSession,
     message: string,
-    options?: SendMessageOptions,
+    options?: InternalSendOptions,
     turn: { activationResend?: boolean; authRetry?: boolean; attachments?: FileAttachment[] } = {},
   ): Promise<{ thinkingOverride: ThinkingLevel | null; suggestionHint: string | null; routingHint: string | null }> | null {
     // An auto-retry continues the same request: keep its thinking level, ask nothing again. An
@@ -5582,7 +5590,7 @@ export class SessionManager implements ISessionManager {
         },
         teamsFns: this.buildTeamsFns(managed),
         sendAgentMessageFn: (sessionId: string, message: string, attachments?: Array<{ path: string; name?: string }>) =>
-          this.deliverAgentMessage(managed, sessionId, message, attachments),
+          this.sendAgentMessageFrom(managed, sessionId, message, attachments),
         activateSourceInSessionFn: async (sourceSlug: string) => {
           const cb = managed.agent?.onSourceActivationRequest
           if (!cb) {
@@ -7116,7 +7124,7 @@ export class SessionManager implements ISessionManager {
     message: string,
     attachments?: FileAttachment[],
     storedAttachments?: StoredAttachment[],
-    options?: SendMessageOptions,
+    options?: InternalSendOptions,
     existingMessageId?: string,
     _isAuthRetry?: boolean,
     /**
@@ -7149,7 +7157,7 @@ export class SessionManager implements ISessionManager {
     message: string,
     attachments?: FileAttachment[],
     storedAttachments?: StoredAttachment[],
-    options?: SendMessageOptions,
+    options?: InternalSendOptions,
   ): Promise<AdmittedMessage> {
     return new Promise<AdmittedMessage>((resolve, reject) => {
       let admitted: { outcome: MessageAdmission; generation: number } | undefined
@@ -7291,7 +7299,7 @@ export class SessionManager implements ISessionManager {
     message: string,
     attachments?: FileAttachment[],
     storedAttachments?: StoredAttachment[],
-    options?: SendMessageOptions,
+    options?: InternalSendOptions,
     existingMessageId?: string,
     _isAuthRetry?: boolean,
     onAck?: (messageId: string, outcome: MessageAdmission) => void,
@@ -7319,7 +7327,8 @@ export class SessionManager implements ISessionManager {
       sessionLog.info(`sendMessage: dropped duplicate source-activation retry for ${sessionId}`)
       return
     }
-    if (!activationResend && !_isAuthRetry) managed.turnFromUser = !options?.hidden
+    // A team report is not the user answering anything: its turn is not "from the user" (TaskRunner ignores such turns for a step waiting on the user)
+    if (!activationResend && !_isAuthRetry) managed.turnFromUser = !options?.hidden && !options?.teamReport
     // A message someone sent (not a hidden system nudge) resumes a session the user stopped (#23)
     if (!options?.hidden && !_isAuthRetry && !existingMessageId && managed.stoppedByUser) {
       managed.stoppedByUser = undefined
@@ -9422,11 +9431,15 @@ export class SessionManager implements ISessionManager {
   private takeTeamContext(managed: ManagedSession, authRetry?: boolean): string | null {
     if (authRetry) return managed.turnTeamContext ?? null
     managed.turnTeamContext = null
-    if (managed.hidden || managed.systemPromptPreset === 'mini') return null
+    // Hidden and mini sessions get no team context, but one that delegated (assign_team works from
+    // any session) still has to be told that the reports it gets are data (#21)
+    const noTeamContext = !!managed.hidden || managed.systemPromptPreset === 'mini'
     const root = managed.workspace.rootPath
-    const teams = this.loadTeamsSafe(root)
+    const teams = noTeamContext ? [] : this.loadTeamsSafe(root)
     let context: string | null = null
-    if (managed.team) {
+    if (noTeamContext) {
+      // fall through to the delegation notice below
+    } else if (managed.team) {
       const team = teams.find(t => t.slug === managed.team!.teamSlug)
       const profileId = team ? effectiveProfileId(team, managed.team, !!managed.delegation) : undefined
       const profile = team?.profiles.find(p => p.id === profileId)
@@ -9447,6 +9460,7 @@ export class SessionManager implements ISessionManager {
     } else if (teams.length > 0 && !managed.triggeredBy) {
       context = buildChiefContext(teams)
     }
+    if (!context && this.hasDelegatedChildren(managed.id)) context = `<team_reports>\n${TEAM_REPORT_TRUST_LINE}\n</team_reports>`
     if (!context) return null
     const fingerprint = createHash('sha256').update(context).digest('hex').slice(0, 16)
     if (managed.teamContextFingerprint === fingerprint) return null
@@ -9508,9 +9522,10 @@ export class SessionManager implements ISessionManager {
         const lead = leadOf(team)
         if (!lead) throw new Error(`Team "${team.name}" has no lead profile.`)
         this.refuseOwnTeam(managed, team, 'handover_to_team')
+        const handoverChain = this.nextHandoverChain(managed, team)
         // The next team reports to whoever assigned this one (the chief), else to this session
         const chief = managed.delegation && managed.parentSessionId ? this.sessions.get(managed.parentSessionId) : undefined
-        const started = await this.startDelegation(chief ?? managed, managed, { team, profile: lead, kind: 'handover', task, summary, title, permissionMode })
+        const started = await this.startDelegation(chief ?? managed, managed, { team, profile: lead, kind: 'handover', task, summary, title, permissionMode, handoverChain })
         if (chief) {
           // This assignment is done: the new team reports the result. No report of its own goes to
           // the chief, so the chief gets exactly one, from the new team (#23).
@@ -9538,9 +9553,9 @@ export class SessionManager implements ISessionManager {
           // The chief learns of the handover with the new team's report: recorded now, no turn
           const fromTeam = managed.team ? this.loadTeamsSafe(root()).find(t => t.slug === managed.team!.teamSlug) : undefined
           const fromProfile = fromTeam?.profiles.find(p => p.id === effectiveProfileId(fromTeam, managed.team!, !!managed.delegation))
-          const from = fromProfile ? `${fromProfile.name} (${fromProfile.role}, ${fromTeam!.name})` : `Session "${managed.name ?? managed.id}"`
+          const from = fromProfile ? `${fromProfile.name} (${fromProfile.role}, ${fromTeam!.name})` : `Session "${safeTitle(managed.name ?? managed.id)}"`
           const notice = [
-            `[Team update — handed over] ${from} handed the work you assigned over to ${started.teamName}: ${started.profileName} is now working on "${delegationTitle(title, task)}" in session ${started.sessionId}.`,
+            `[Team update — handed over] ${from} handed the work you assigned over to ${started.teamName}: ${started.profileName} is now working on "${safeTitle(delegationTitle(title, task))}" in session ${started.sessionId}.`,
             'Its result will be reported here like any assignment of yours; nothing to do until then.',
           ].join('\n')
           this.deferTeamReport(chief, notice, `${from} handed the work over to ${started.teamName} (session ${started.sessionId}). Its result will be reported here.`)
@@ -9562,11 +9577,55 @@ export class SessionManager implements ISessionManager {
     }
   }
 
+  /**
+   * A delegated session may only message sessions it delegated to (its descendants). A message to its
+   * parent or anyone else would arrive as a plain user turn, without the report envelope, badge or
+   * round cap; what it has to say goes in its final reply, which is reported automatically (#21, #22).
+   */
+  private assertMayMessageSession(sender: ManagedSession, targetId: string): void {
+    if (!sender.delegation) return
+    let current = this.sessions.get(targetId)
+    for (let i = 0; current && i < MAX_DELEGATION_DEPTH + 8; i++) {
+      if (current.parentSessionId === sender.id && current.delegation) return
+      current = current.parentSessionId ? this.sessions.get(current.parentSessionId) : undefined
+    }
+    // An unknown target falls through to deliverAgentMessage's own "not found"
+    if (!this.sessions.has(targetId)) return
+    throw new Error("Delegated sessions can't message their parent or other sessions; put it in your final reply, which is reported automatically. You can message the sessions you delegated to.")
+  }
+
+  /** The send_agent_message tool: who may be messaged is checked first (assertMayMessageSession), then deliverAgentMessage. */
+  private async sendAgentMessageFrom(
+    sender: ManagedSession,
+    sessionId: string,
+    message: string,
+    attachments?: Array<{ path: string; name?: string }>,
+  ): Promise<{ delivery: MessageAdmission }> {
+    this.assertMayMessageSession(sender, sessionId)
+    return this.deliverAgentMessage(sender, sessionId, message, attachments)
+  }
+
   /** A delegated session may not give work to its own team (a team assigning itself never ends). */
   private refuseOwnTeam(managed: ManagedSession, team: AgentTeam, tool: 'assign_team' | 'handover_to_team'): void {
     if (managed.delegation && managed.team?.teamSlug === team.slug) {
       throw new Error(`${tool} can't target your own team ("${team.name}"): you were assigned this work as part of it. Do the work yourself or delegate to a member with delegate_to_member.`)
     }
+  }
+
+  /**
+   * The teams this line of handovers has passed through, plus `to`. A handover keeps its depth (the
+   * next team reports to the chief), so depth can't stop A → B → A → …: refuse a team already in the
+   * chain and a chain longer than MAX_HANDOVER_CHAIN.
+   */
+  private nextHandoverChain(from: ManagedSession, to: AgentTeam): string[] {
+    const chain = from.delegation?.handoverChain ?? (from.team ? [from.team.teamSlug] : [])
+    if (chain.includes(to.slug)) {
+      throw new Error(`The work already went through ${to.name} (handed over along ${chain.join(' → ')}); handing it back would loop. Finish it yourself or end your turn with what you have.`)
+    }
+    if (chain.length + 1 > MAX_HANDOVER_CHAIN) {
+      throw new Error(`The work has already been handed over ${chain.length - 1} times (${chain.join(' → ')}); the limit is ${MAX_HANDOVER_CHAIN - 1}. Finish it yourself or end your turn with what you have.`)
+    }
+    return [...chain, to.slug]
   }
 
   /**
@@ -9594,7 +9653,7 @@ export class SessionManager implements ISessionManager {
   private async startDelegation(
     parent: ManagedSession,
     caller: ManagedSession,
-    req: { team: AgentTeam; profile: TeamProfile; kind: SessionDelegation['kind']; task: string; title?: string; summary?: string; permissionMode?: string },
+    req: { team: AgentTeam; profile: TeamProfile; kind: SessionDelegation['kind']; task: string; title?: string; summary?: string; permissionMode?: string; handoverChain?: string[] },
   ): Promise<TeamDelegationStarted> {
     const { team, profile } = req
     const depth = this.delegationDepth(parent) + 1
@@ -9623,7 +9682,7 @@ export class SessionManager implements ISessionManager {
     const child = this.sessions.get(created.id)
     if (!child) throw new Error('The team session could not be created.')
     child.team = { teamSlug: team.slug, profileId: profile.id }
-    child.delegation = { kind: req.kind, title, task: req.task, status: 'running', startedAt: now, updatedAt: now, depth, rounds: 0 }
+    child.delegation = { kind: req.kind, title, task: req.task, status: 'running', startedAt: now, updatedAt: now, depth, rounds: 0, ...(req.handoverChain ? { handoverChain: req.handoverChain } : {}) }
     // Work started from a private session stays private
     if (parent.isPrivate) child.isPrivate = true
     this.persistSession(child)
@@ -9675,7 +9734,7 @@ export class SessionManager implements ISessionManager {
       const profile = team?.profiles.find(p => p.id === child.team?.profileId)
       reports.push({
         sessionId: child.id,
-        title: child.delegation.title,
+        title: safeTitle(child.delegation.title),
         teamName: team?.name ?? child.team?.teamSlug ?? '',
         profileName: profile?.name ?? child.team?.profileId ?? '',
         role: profile?.role ?? '',
@@ -9684,10 +9743,21 @@ export class SessionManager implements ISessionManager {
         working: child.isProcessing,
         startedAt: child.delegation.startedAt,
         updatedAt: child.delegation.updatedAt,
-        ...(child.delegation.summary ? { summary: child.delegation.summary } : {}),
+        // The child's own words (its reply or failure reason): enveloped like a report
+        ...(child.delegation.summary ? { summary: envelopeUntrusted({
+          from: `${profile?.name ?? child.team?.profileId ?? 'Team member'} (${profile?.role ?? ''}, ${team?.name ?? child.team?.teamSlug ?? ''})`,
+          session: child.id, outcome: child.delegation.status,
+        }, neutralizeReportText(child.delegation.summary)) } : {}),
       })
     }
     return reports.sort((a, b) => a.startedAt - b.startedAt)
+  }
+
+  private hasDelegatedChildren(sessionId: string): boolean {
+    for (const child of this.sessions.values()) {
+      if (child.parentSessionId === sessionId && child.delegation) return true
+    }
+    return false
   }
 
   private hasRunningDelegations(sessionId: string): boolean {
@@ -9829,7 +9899,7 @@ export class SessionManager implements ISessionManager {
     const deferral = this.reportDeferral(parent) ?? report.deferReason
     if (deferral) {
       sessionLog.info(`[teams] ${child.id} ${report.outcome} → recorded for ${parent.id} without a turn (${deferral})`)
-      await this.deferTeamReport(parent, message, `${profileName} ${report.outcome} "${report.title}" (session ${child.id}). Not acted on because ${deferral}; it goes with this session's next message.`)
+      await this.deferTeamReport(parent, message, `${profileName} ${report.outcome} "${safeTitle(report.title)}" (session ${child.id}). Not acted on because ${deferral}; it goes with this session's next message.`)
       this.clearReportPending(child, report.finishedAt)
       return
     }
@@ -9838,7 +9908,7 @@ export class SessionManager implements ISessionManager {
     const rounds = delegation.rounds ?? 0
     if (rounds >= MAX_REPORT_ROUNDS) {
       sessionLog.info(`[teams] ${child.id} ${report.outcome} → recorded for ${parent.id} without a turn (report limit of ${MAX_REPORT_ROUNDS} reached)`)
-      await this.deferTeamReport(parent, message, `${profileName} ${report.outcome} "${report.title}" (session ${child.id}), but this delegation has already woken the session ${MAX_REPORT_ROUNDS} times on its own, so nothing was started automatically. Continue manually: send a message here (the report goes with it), or open that session.`)
+      await this.deferTeamReport(parent, message, `${profileName} ${report.outcome} "${safeTitle(report.title)}" (session ${child.id}), but this delegation has already woken the session ${MAX_REPORT_ROUNDS} times on its own, so nothing was started automatically. Continue manually: send a message here (the report goes with it), or open that session.`)
       this.clearReportPending(child, report.finishedAt)
       return
     }
@@ -9955,11 +10025,15 @@ export class SessionManager implements ISessionManager {
   /** At a re-send after a restart: does the parent already have this child's report (admitted or deferred)? */
   private async parentHasReport(parent: ManagedSession, child: ManagedSession): Promise<boolean> {
     const finishedAt = child.delegation?.updatedAt ?? 0
+    // Only the trusted header line counts: the rest of a report is the child's text, which may quote any id
     const marker = `(session ${child.id})`
-    if (this.readDeferredTeamReports(parent).some(r => r.includes(marker))) return true
+    const isHeaderFor = (content: unknown) => typeof content === 'string' && content.startsWith('[Team update') && (content.split('\n', 1)[0] ?? '').includes(marker)
+    if (this.readDeferredTeamReports(parent).some(isHeaderFor)) return true
     await this.ensureMessagesLoaded(parent)
-    return parent.messages.some(m => (m.role === 'user' || m.role === 'info') && m.timestamp >= finishedAt
-      && typeof m.content === 'string' && m.content.startsWith('[Team update') && m.content.includes(marker))
+    return parent.messages.some(m => m.timestamp >= finishedAt && (
+      // An admitted report names its sender in its metadata; older ones and the info lines by their header
+      m.role === 'user' ? (m.teamReport ? m.teamReport.fromSessionId === child.id : isHeaderFor(m.content))
+        : m.role === 'info' && isHeaderFor(m.content)))
   }
 
   /** The text a report re-sent after a restart carries: the final reply, or the failure reason. */

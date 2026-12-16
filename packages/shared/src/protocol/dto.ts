@@ -10,7 +10,6 @@ import type {
   Message,
   TypedError,
   ContentBadge,
-  TeamReportMeta,
   ToolDisplayMeta,
   AnnotationV1,
   ContextUsageSnapshot,
@@ -530,11 +529,6 @@ export interface SendMessageOptions {
    * surfacing) that should wake the agent without looking user-authored.
    */
   hidden?: boolean
-  /**
-   * Marks the message as a team report from delegated work (set by the team runtime only): it is
-   * stored on the user-role message as `teamReport` so it never renders as user-authored text.
-   */
-  teamReport?: TeamReportMeta
   /**
    * Thinking level for this turn only (and its automatic retries); the session's own level is
    * unchanged and no adaptive-thinking check runs. Used by app-driven turns with a known shape,
