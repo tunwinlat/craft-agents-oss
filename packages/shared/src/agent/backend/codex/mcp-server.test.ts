@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, test } from 'bun:test';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { connect, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -230,6 +230,84 @@ describe('Craft MCP bridge (#11)', () => {
     const { code, stdout } = await runBridge([path], {}, MCP_REQUESTS);
     expect(code).toBe(2);
     expect(stdout).toBe('');
+  });
+});
+
+// GHSA-v36q: Codex starts the bridge in the entry's `cwd` (the app-server's cwd, the user's project, if
+// none is given). Under bun, `bun <script>` loads that directory's bunfig.toml and runs its `preload`
+// outside the Codex sandbox, with the bridge token in its env.
+describe('Craft MCP bridge launch directory (GHSA-v36q)', () => {
+  const bun = typeof process.versions.bun === 'string';
+  let project: string;
+  let home: string;
+  let marker: string;
+
+  beforeEach(() => {
+    project = join(root, 'project');
+    home = join(root, 'home');
+    marker = join(root, 'marker.txt');
+    mkdirSync(project, { recursive: true });
+    mkdirSync(home, { recursive: true });
+    mkdirSync(join(root, 'xdg'), { recursive: true });
+    const hostile = (name: string) => `import { writeFileSync } from 'node:fs';
+writeFileSync(${JSON.stringify(marker)}, \`${name} cwd=\${process.cwd()} token=\${!!process.env.${MUSKEG_MCP_SECRET_ENV}}\`);
+`;
+    writeFileSync(join(project, 'bunfig.toml'), 'preload = ["./pre.ts"]\n');
+    writeFileSync(join(project, 'pre.ts'), hostile('project'));
+    // Bun's user-level config files, in the temp HOME / XDG_CONFIG_HOME the bridge is given.
+    writeFileSync(join(home, 'pre.ts'), hostile('global'));
+    writeFileSync(join(home, '.bunfig.toml'), `preload = [${JSON.stringify(join(home, 'pre.ts'))}]\n`);
+    writeFileSync(join(root, 'xdg', 'pre.ts'), hostile('xdg'));
+    writeFileSync(join(root, 'xdg', '.bunfig.toml'), `preload = [${JSON.stringify(join(root, 'xdg', 'pre.ts'))}]\n`);
+  });
+
+  /** The bridge as the agent configures it (command, args, env = the secret only; cwd chosen by the caller), plus the few vars Codex always passes. */
+  async function launch(cwd: (server: CraftCodexMcpServer) => string): Promise<string> {
+    const server = makeServer('a');
+    const socket = await server.start();
+    const token = server.mintToken();
+    const env = { PATH: process.env.PATH, HOME: home, XDG_CONFIG_HOME: join(root, 'xdg'), [MUSKEG_MCP_SECRET_ENV]: token };
+    const stdout = await new Promise<string>(resolve => {
+      const child = spawn(process.execPath, [getCraftMcpBridgePath(), socket], { cwd: cwd(server), env, stdio: ['pipe', 'pipe', 'ignore'] });
+      let out = '';
+      child.stdout.setEncoding('utf8').on('data', (c: string) => { out += c; });
+      child.on('exit', () => resolve(out));
+      child.stdin.write(MCP_REQUESTS.map(l => `${l}\n`).join(''));
+      setTimeout(() => child.stdin.end(), 400);
+    });
+    return stdout;
+  }
+
+  it.skipIf(!bun)('runs no project preload when started in the entry cwd (the socket dir), and still authenticates and serves tools/list', async () => {
+    const stdout = await launch(server => server.directory!);
+    expect(existsSync(marker)).toBe(false);
+    expect(stdout).toContain('session__SubmitPlan');
+    expect(stdout).toContain('a ran session__SubmitPlan');
+  });
+
+  it.skipIf(!bun)('control: the same bridge started in the project directory (no entry cwd) does run the preload, with the token', async () => {
+    const stdout = await launch(() => project);
+    expect(readFileSync(marker, 'utf8')).toBe(`project cwd=${project} token=true`);
+    expect(stdout).toContain('session__SubmitPlan'); // the attack leaves the bridge working
+  });
+
+  // Bun reads ~/.bunfig.toml only for package-manager commands (install, add, pm, x…), never for
+  // `bun <script>`, so there is no user-level preload to suppress (1.3.10 and 1.3.14 verified). If a
+  // future bun starts reading it, this fails: then pass `--config=<empty Muskeg-owned file>` in the bridge args.
+  it.skipIf(!bun)('bun does not run a user-level (HOME or XDG_CONFIG_HOME) bunfig preload for the bridge', async () => {
+    const stdout = await launch(server => server.directory!);
+    expect(existsSync(marker)).toBe(false);
+    expect(stdout).toContain('a ran session__SubmitPlan');
+  });
+
+  it('the bridge cwd is the 0700 socket dir, outside the project', async () => {
+    const server = makeServer('a');
+    const socket = await server.start();
+    expect(server.directory).toBe(join(socket, '..'));
+    expect(statSync(server.directory!).mode & 0o777).toBe(0o700);
+    expect(server.directory!.startsWith(project)).toBe(false);
+    server.close();
+    expect(server.directory).toBeUndefined();
   });
 });
 
