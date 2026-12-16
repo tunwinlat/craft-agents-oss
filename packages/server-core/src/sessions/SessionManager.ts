@@ -1298,6 +1298,11 @@ const DELETED_PRIVATE_SESSIONS_KEPT = 256
 /** Shared result of getSessionPrivacy for a session that isn't private (no allocation per event). */
 const NOT_PRIVATE: PrivateSessionRef = Object.freeze({ isPrivate: false, workspaceId: '' })
 
+/** Implemented by hosts with private task storage. Undefined workspace grants no private access. */
+interface PrivateTaskToolFolderProvider {
+  getPrivateTaskToolFolders?(allowedWorkspaceId?: string): readonly string[]
+}
+
 /**
  * How long the first turn of a session continued from another one (Coding mode switch) waits for
  * the earlier conversation's summary, which is generated in the background (a few seconds).
@@ -10282,7 +10287,9 @@ export class SessionManager implements ISessionManager {
         folders.push(getSessionStoragePath(target.workspace.rootPath, target.id))
       }
     }
-    return folders
+    const taskFolders = (this as SessionManager & PrivateTaskToolFolderProvider)
+      .getPrivateTaskToolFolders?.(privateWorkspace)
+    return taskFolders ? folders.concat(taskFolders) : folders
   }
 
   /**
