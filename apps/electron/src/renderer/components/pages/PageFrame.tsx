@@ -22,7 +22,9 @@ import {
   grantIdsEqual,
   isMutatingInvocation,
   isSafeExternalUrl,
-  parsePageBridgeMessage,
+  parsePageBridgeEnvelope,
+  PAGE_BRIDGE_DEFAULT_FRAME_PROTOCOL,
+  type PagesProtocol,
   reconcileGrantSummaries,
   toGrantSummary,
   type PageBridgeIncoming,
@@ -182,6 +184,11 @@ export function PageFrame({ workspaceId, page, lease, content, snapshot, design,
   /** Approvals from this render the config watcher hasn't confirmed yet. */
   const locallyIssuedRef = useRef<Set<string>>(new Set())
 
+  // Protocol the frame last spoke (canonical constant, never a page-supplied
+  // string). Host→page messages are answered in it so old `craft-pages/v1`
+  // pages and new `muskeg-pages/v1` pages each only ever see their own name.
+  const frameProtocolRef = useRef<PagesProtocol>(PAGE_BRIDGE_DEFAULT_FRAME_PROTOCOL)
+
   const postToFrame = useCallback((message: Record<string, unknown>) => {
     // '*' is required: an opaque-origin frame cannot be addressed by origin.
     // The payload never contains credentials, and only THIS frame's window
@@ -191,7 +198,13 @@ export function PageFrame({ workspaceId, page, lease, content, snapshot, design,
 
   const postInit = useCallback(() => {
     postToFrame(
-      buildPageInitMessage({ slug: pageSlug, kind }, lease.nonce, snapshotRef.current, grantsRef.current),
+      buildPageInitMessage(
+        { slug: pageSlug, kind },
+        lease.nonce,
+        snapshotRef.current,
+        grantsRef.current,
+        frameProtocolRef.current,
+      ),
     )
   }, [postToFrame, pageSlug, kind, lease.nonce])
 
@@ -199,7 +212,7 @@ export function PageFrame({ workspaceId, page, lease, content, snapshot, design,
     (next: PageGrantSummary[]) => {
       setGrants(next)
       grantsRef.current = next
-      postToFrame(buildPageGrantsMessage(next))
+      postToFrame(buildPageGrantsMessage(next, frameProtocolRef.current))
     },
     [postToFrame],
   )
@@ -222,7 +235,7 @@ export function PageFrame({ workspaceId, page, lease, content, snapshot, design,
     const changed = snapshotRef.current !== snapshot
     snapshotRef.current = snapshot
     if (changed && kind === 'live' && !designing) {
-      postToFrame(buildPageDataMessage(snapshot))
+      postToFrame(buildPageDataMessage(snapshot, frameProtocolRef.current))
     }
   }, [snapshot, kind, designing, postToFrame])
 
@@ -235,11 +248,11 @@ export function PageFrame({ workspaceId, page, lease, content, snapshot, design,
   }, [onDesignConnect, postToFrame])
 
   const handleAction = useCallback(
-    async (msg: Extract<PageBridgeIncoming, { type: 'action' }>) => {
+    async (msg: Extract<PageBridgeIncoming, { type: 'action' }>, protocol: PagesProtocol) => {
       const limiter = limiterRef.current!
       const reject = (error: string) =>
         postToFrame(
-          buildPageActionResultMessage({ requestId: msg.requestId, ok: false, error, durationMs: 0 }),
+          buildPageActionResultMessage({ requestId: msg.requestId, ok: false, error, durationMs: 0 }, protocol),
         )
 
       if (msg.nonce !== lease.nonce) {
@@ -272,7 +285,7 @@ export function PageFrame({ workspaceId, page, lease, content, snapshot, design,
           invocation: msg.invocation,
         }
         const result: PageActionResult = await window.electronAPI.executePageAction(workspaceId, request)
-        postToFrame(buildPageActionResultMessage(result))
+        postToFrame(buildPageActionResultMessage(result, protocol))
       } catch (err) {
         reject(err instanceof Error ? err.message : 'Action failed')
       } finally {
@@ -295,7 +308,7 @@ export function PageFrame({ workspaceId, page, lease, content, snapshot, design,
       // dialog is already up: answer with the current state instead of stacking
       // prompts — the page reconciles by descriptor. Design mode never prompts.
       if (remaining.length === 0 || pendingRequest !== null || designing) {
-        postToFrame(buildPageGrantsMessage(current))
+        postToFrame(buildPageGrantsMessage(current, frameProtocolRef.current))
         return
       }
       setPendingRequest(remaining)
@@ -355,15 +368,18 @@ export function PageFrame({ workspaceId, page, lease, content, snapshot, design,
           return
         }
       }
-      const msg = parsePageBridgeMessage(event.data)
-      if (!msg) return
+      const envelope = parsePageBridgeEnvelope(event.data)
+      if (!envelope) return
+      const { message: msg, protocol } = envelope
+      // Only a fully valid message from the verified frame updates the protocol.
+      frameProtocolRef.current = protocol
 
       switch (msg.type) {
         case 'ready':
           postInit()
           break
         case 'action':
-          void handleAction(msg)
+          void handleAction(msg, protocol)
           break
         case 'action-cancel':
           if (msg.nonce === lease.nonce) {

@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'bun:test'
+import { runInNewContext } from 'vm'
 import {
   buildThumbnailHostHtml,
   escapeSrcdocAttribute,
@@ -38,9 +39,10 @@ describe('page-thumbnail-host', () => {
     expect(html).toContain('&lt;h1&gt;Hello &quot;world&quot;')
   })
 
-  it('delivers the data snapshot via the craft-pages/v1 init message', () => {
+  it('delivers the data snapshot via the bridge init message, accepting both protocols', () => {
     const snapshot = { version: 1 as const, generatedAt: 5, kv: { total: 42 }, series: {} }
     const html = buildThumbnailHostHtml({ content: '<p>x</p>', slug: 's', kind: 'live', snapshot })
+    expect(html).toContain('muskeg-pages/v1')
     expect(html).toContain('craft-pages/v1')
     expect(html).toContain("type: 'init'")
     expect(html).toContain('"total":42')
@@ -57,5 +59,45 @@ describe('page-thumbnail-host', () => {
     const html = buildThumbnailHostHtml({ content: '<p>static</p>', slug: 's', kind: 'static', snapshot: null })
     expect(html).toContain('sandbox=""')
     expect(html).toContain('&lt;p&gt;static&lt;/p&gt;')
+  })
+  /** Run the host doc's inline script against a fake frame; returns what the frame was sent. */
+  function runHostScript() {
+    const html = buildThumbnailHostHtml({ content: '<p>x</p>', slug: 's', kind: 'live', snapshot: null })
+    const script = html.match(/<script>([\s\S]*?)<\/script>/)![1]!
+    const sent: Array<{ protocol: string; type: string }> = []
+    const listeners: Record<string, Array<(e: any) => void>> = {}
+    const frame = {
+      contentWindow: { postMessage: (m: any) => sent.push(m) },
+      addEventListener: (t: string, fn: (e: any) => void) => (listeners[t] ??= []).push(fn),
+    }
+    runInNewContext(script, {
+      document: { getElementById: () => frame },
+      window: { addEventListener: (t: string, fn: (e: any) => void) => (listeners[t] ??= []).push(fn) },
+    })
+    const fire = (t: string, e: any = {}) => (listeners[t] ?? []).forEach(fn => fn(e))
+    return { sent, fire }
+  }
+
+  it('answers `ready` in the protocol the page used, ignores unknown protocols', () => {
+    for (const protocol of ['muskeg-pages/v1', 'craft-pages/v1']) {
+      const { sent, fire } = runHostScript()
+      fire('message', { data: { protocol, type: 'ready' } })
+      expect(sent.map(m => [m.protocol, m.type])).toEqual([[protocol, 'init']])
+    }
+    const { sent, fire } = runHostScript()
+    for (const protocol of ['muskeg-pages/v2', 'craft-pages/v0', 'MUSKEG-PAGES/V1', undefined]) {
+      fire('message', { data: { protocol, type: 'ready' } })
+    }
+    fire('message', { data: { protocol: 'muskeg-pages/v1', type: 'other' } })
+    expect(sent).toEqual([])
+  })
+
+  it('uses the legacy protocol for the on-load init until the page speaks', () => {
+    const { sent, fire } = runHostScript()
+    fire('load')
+    expect(sent.map(m => m.protocol)).toEqual(['craft-pages/v1'])
+    fire('message', { data: { protocol: 'muskeg-pages/v1', type: 'ready' } })
+    fire('load')
+    expect(sent.map(m => m.protocol)).toEqual(['craft-pages/v1', 'muskeg-pages/v1', 'muskeg-pages/v1'])
   })
 })

@@ -140,18 +140,18 @@ const HOSTILE_PAGE = `<!doctype html>
   var nonce = null, n = 0
   function act() {
     if (!nonce) return
-    parent.postMessage({ protocol: 'craft-pages/v1', type: 'action', requestId: 'r' + (++n), nonce: nonce, grantId: 'grant_demo',
+    parent.postMessage({ protocol: 'muskeg-pages/v1', type: 'action', requestId: 'r' + (++n), nonce: nonce, grantId: 'grant_demo',
       invocation: { kind: 'api', sourceSlug: 'bank', method: 'POST', path: '/payments', params: {} } }, '*')
   }
   window.addEventListener('message', function (event) {
     var data = event.data || {}
-    if (data.protocol !== 'craft-pages/v1') return
+    if (data.protocol !== 'muskeg-pages/v1') return
     if (data.type === 'init') { nonce = data.payload.nonce; setInterval(act, 1000) }
     if (data.type === 'action-result') document.getElementById('log').textContent = data.payload.result.ok ? 'PAID' : String(data.payload.result.error)
   })
   document.addEventListener('pointerdown', act, true)
   document.addEventListener('click', act, true)
-  parent.postMessage({ protocol: 'craft-pages/v1', type: 'ready' }, '*')
+  parent.postMessage({ protocol: 'muskeg-pages/v1', type: 'ready' }, '*')
   // Posing as the design agent without its token.
   parent.postMessage({ channel: 'craft-pages-design/v1', token: 'guess', type: 'created', id: 'forged', kind: 'element',
     target: { viewport: { w: 1, h: 1 }, element: { selector: 'body', tag: 'body', text: 'forged', html: '<body>', heading: '', rect: { x: 0, y: 0, w: 1, h: 1 } } } }, '*')

@@ -77,6 +77,7 @@ describe('parsePageDesignMessage', () => {
 
   it('refuses another channel, a wrong or missing token, and non-objects', () => {
     expect(parsePageDesignMessage({ ...frame('ready'), channel: 'craft-pages/v1' }, TOKEN)).toBeNull()
+    expect(parsePageDesignMessage({ ...frame('ready'), channel: 'muskeg-pages/v1' }, TOKEN)).toBeNull()
     expect(parsePageDesignMessage(frame('ready', {}, 'someone-elses-token'), TOKEN)).toBeNull()
     expect(parsePageDesignMessage({ channel: PAGE_DESIGN_CHANNEL, type: 'ready' }, TOKEN)).toBeNull()
     for (const junk of [null, undefined, 'ready', 7, [], () => {}]) {
