@@ -81,6 +81,20 @@ describe('RoutedClient', () => {
       expect(local.invoke).not.toHaveBeenCalled()
     })
 
+    it('relocks the local workspace on the local connection after switching to a mirror', async () => {
+      const local = stubClient()
+      const mirror = stubClient()
+      const routed = new RoutedClient(local, mirror)
+      routed.setWorkspaceMapping('mirror-entry', 'local-workspace')
+
+      await routed.invoke(RPC_CHANNELS.workspace.PRIVATE_LOCK, 'local-workspace')
+      expect(local.invoke).toHaveBeenCalledWith(RPC_CHANNELS.workspace.PRIVATE_LOCK, 'local-workspace')
+      expect(mirror.invoke).not.toHaveBeenCalled()
+
+      await routed.invoke(RPC_CHANNELS.workspace.PRIVATE_LOCK, 'mirror-entry')
+      expect(mirror.invoke).toHaveBeenCalledWith(RPC_CHANNELS.workspace.PRIVATE_LOCK, 'local-workspace')
+    })
+
     it('routes LOCAL_ONLY listeners to localClient', () => {
       const local = stubClient()
       const workspace = stubClient()

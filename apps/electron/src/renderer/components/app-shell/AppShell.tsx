@@ -94,7 +94,7 @@ import { getSessionTitle } from "@/utils/session"
 import { useSetAtom } from "jotai"
 import type { Session, Workspace, FileAttachment, PermissionRequest, LoadedSource, LoadedSkill, PermissionMode, SourceFilter, AutomationFilter } from "../../../shared/types"
 import { sessionMetaMapAtom, sendToWorkspaceAtom, type SessionMeta } from "@/atoms/sessions"
-import { privateEnabledWorkspacesAtom, privateListVisibleAtom, privatePinPromptAtom, privateUnlockedWorkspacesAtom, relockedWorkspaces } from "@/atoms/private-sessions"
+import { acknowledgePrivateLockAtom, pendingPrivateLocksAtom, privateEnabledWorkspacesAtom, privateListVisibleAtom, privatePinPromptAtom, privateUnlockedWorkspacesAtom } from "@/atoms/private-sessions"
 import { privateArrivalAction, privateEnabledFor, shouldRelockPrivate, type LoadedPrivateEnabled } from "@/lib/private-navigation"
 import { compactLayoutAtom } from "@/atoms/layout"
 import { PrivatePinDialog } from "@/components/private/PrivatePinDialog"
@@ -1633,21 +1633,25 @@ function AppShellContent({
   // PRIVATE_LOCKED), lock it on the server for this connection too and drop private session names
   // and messages from memory (#14). Watching the atom covers every place that relocks.
   const redactLockedPrivateSessions = useSetAtom(redactLockedPrivateSessionsAtom)
-  const previousPrivateUnlockedRef = useRef(privateUnlocked)
+  const pendingPrivateLocks = useAtomValue(pendingPrivateLocksAtom)
+  const acknowledgePrivateLock = useSetAtom(acknowledgePrivateLockAtom)
+  const requestedPrivateLocks = useRef(new WeakSet<object>())
   useEffect(() => {
-    const previous = previousPrivateUnlockedRef.current
-    previousPrivateUnlockedRef.current = privateUnlocked
-    const relocked = relockedWorkspaces(previous, privateUnlocked)
+    const relocked = [...pendingPrivateLocks.values()].filter(request => !requestedPrivateLocks.current.has(request))
     if (relocked.length === 0) return
     redactLockedPrivateSessions()
     // Loaded images of private sessions must not stay in memory either (#101)
     clearFileLoaderCaches()
-    for (const workspaceId of relocked) {
-      window.electronAPI.lockPrivateSessions(workspaceId).catch((error: unknown) => {
-        console.error('[AppShell] Failed to lock Private sessions on the server:', error)
-      })
+    for (const request of relocked) {
+      if (store.get(pendingPrivateLocksAtom).get(request.workspaceId) !== request) continue
+      requestedPrivateLocks.current.add(request)
+      window.electronAPI.lockPrivateSessions(request.workspaceId)
+        .then(() => acknowledgePrivateLock(request))
+        .catch((error: unknown) => {
+          console.error('[AppShell] Failed to lock Private sessions on the server:', error)
+        })
     }
-  }, [privateUnlocked, redactLockedPrivateSessions])
+  }, [pendingPrivateLocks, acknowledgePrivateLock, redactLockedPrivateSessions, store])
 
   // After the PIN is accepted, refetch private sessions: the server only sent their names to this
   // connection once it was unlocked (#14)

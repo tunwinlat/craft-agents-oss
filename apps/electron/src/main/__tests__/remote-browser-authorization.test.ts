@@ -11,7 +11,7 @@ const otherOwner = `remote:${otherScope}:session`
 
 function harness() {
   const auth = new RemoteBrowserAuthorization()
-  const invokeClient = mock(async (_clientId: string, _channel: string, _nonce: string, _ids: string[]): Promise<unknown> => {})
+  const invokeClient = mock(async (_clientId: string, _channel: string, _nonce: string, _ids: string[]): Promise<unknown> => undefined)
   const server: RpcServer = {
     handle() {},
     push() {},

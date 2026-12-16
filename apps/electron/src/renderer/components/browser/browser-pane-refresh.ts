@@ -5,6 +5,7 @@ export function createBrowserPaneRefresh(
   list: () => Promise<BrowserInstanceInfo[]>,
   apply: (items: BrowserInstanceInfo[]) => void,
   onError: (error: unknown) => void,
+  mayPublish: () => boolean = () => true,
 ) {
   let disposed = false
   let loading = false
@@ -20,14 +21,14 @@ export function createBrowserPaneRefresh(
   }
 
   async function refresh() {
-    if (disposed || loading) return
+    if (disposed || loading || !mayPublish()) return
     dirty = false
     loading = true
     try {
       const items = await list()
-      if (!disposed && !dirty) apply(items)
+      if (!disposed && !dirty && mayPublish()) apply(items)
     } catch (error) {
-      if (!disposed && !dirty) onError(error)
+      if (!disposed && !dirty && mayPublish()) onError(error)
     } finally {
       loading = false
       schedule()

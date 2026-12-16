@@ -1,6 +1,10 @@
 import { expect, it, mock } from 'bun:test'
+import { createStore } from 'jotai'
 import type { BrowserInstanceInfo } from '@craft-agent/shared/protocol'
 import { createBrowserPaneRefresh } from '../browser-pane-refresh'
+import {
+  acknowledgePrivateLockAtom, captureBrowserPanePublication, pendingPrivateLocksAtom, privateUnlockedWorkspacesAtom,
+} from '../../../atoms/private-sessions'
 
 const pane: BrowserInstanceInfo = {
   id: 'fixture-pane',
@@ -31,6 +35,53 @@ it('does not publish a LIST response from before a relock replaced its subscript
   await olderRefresh
   expect(apply.mock.calls).toEqual([[[]]])
   lockedSubscription.dispose()
+})
+
+it('pauses LIST and suppresses old metadata from relock until the server acknowledges it', async () => {
+  const store = createStore()
+  const workspace = 'fixture-workspace'
+  store.set(privateUnlockedWorkspacesAtom, new Set([workspace]))
+  const old = Promise.withResolvers<BrowserInstanceInfo[]>()
+  const apply = mock((_items: BrowserInstanceInfo[]) => {})
+  const unlockedRefresh = createBrowserPaneRefresh(
+    () => old.promise, apply, () => {}, captureBrowserPanePublication(store.get),
+  )
+  const oldResponse = unlockedRefresh.refresh()
+
+  store.set(privateUnlockedWorkspacesAtom, new Set())
+  const lock = store.get(pendingPrivateLocksAtom).get(workspace)!
+  const list = mock(async () => [])
+  const beforeAck = createBrowserPaneRefresh(list, apply, () => {}, captureBrowserPanePublication(store.get))
+  await beforeAck.refresh()
+  expect(list).not.toHaveBeenCalled()
+  old.resolve([pane])
+  await oldResponse
+  expect(apply).not.toHaveBeenCalled()
+
+  const acknowledged = Promise.withResolvers<void>()
+  const signal = acknowledged.promise.then(() => store.set(acknowledgePrivateLockAtom, lock))
+  acknowledged.resolve()
+  await signal
+  const afterAck = createBrowserPaneRefresh(list, apply, () => {}, captureBrowserPanePublication(store.get))
+  await afterAck.refresh()
+  expect(list).toHaveBeenCalledTimes(1)
+  expect(apply.mock.calls).toEqual([[[]]])
+})
+
+it('does not let an earlier lock acknowledgement release a newer relock', () => {
+  const store = createStore()
+  const workspace = 'fixture-workspace'
+  store.set(privateUnlockedWorkspacesAtom, new Set([workspace]))
+  store.set(privateUnlockedWorkspacesAtom, new Set())
+  const first = store.get(pendingPrivateLocksAtom).get(workspace)!
+  store.set(privateUnlockedWorkspacesAtom, new Set([workspace]))
+  store.set(privateUnlockedWorkspacesAtom, new Set())
+  const second = store.get(pendingPrivateLocksAtom).get(workspace)!
+
+  store.set(acknowledgePrivateLockAtom, first)
+  expect(captureBrowserPanePublication(store.get)()).toBe(false)
+  store.set(acknowledgePrivateLockAtom, second)
+  expect(captureBrowserPanePublication(store.get)()).toBe(true)
 })
 
 it('discards invalidated metadata and reconciles once the pending refresh settles', async () => {

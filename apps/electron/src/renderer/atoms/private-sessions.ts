@@ -1,6 +1,7 @@
-import { atom } from 'jotai'
+import { atom, type createStore } from 'jotai'
 import { parseRouteToNavigationState } from '../../shared/route-parser'
 import { panelStackAtom } from './panel-stack'
+import { setBrowserInstancesAtom } from './browser-pane'
 
 /**
  * Private sessions: which workspaces' Private lists are unlocked in this window. In memory only,
@@ -11,7 +12,46 @@ import { panelStackAtom } from './panel-stack'
  * (`lockPrivateSessions`), and a `PRIVATE_LOCKED` error from the server removes the workspace from
  * it (see `isPrivateLockedError`).
  */
-export const privateUnlockedWorkspacesAtom = atom<ReadonlySet<string>>(new Set<string>())
+const unlockedWorkspacesAtom = atom<ReadonlySet<string>>(new Set<string>())
+
+type PrivateLockRequest = { workspaceId: string }
+const pendingLocksAtom = atom<ReadonlyMap<string, PrivateLockRequest>>(new Map())
+export const pendingPrivateLocksAtom = atom(get => get(pendingLocksAtom))
+
+export const privateUnlockedWorkspacesAtom = atom(
+  get => get(unlockedWorkspacesAtom),
+  (get, set, update: ReadonlySet<string> | ((previous: ReadonlySet<string>) => ReadonlySet<string>)) => {
+    const previous = get(unlockedWorkspacesAtom)
+    const next = typeof update === 'function' ? update(previous) : update
+    const relocked = relockedWorkspaces(previous, next)
+    const pending = get(pendingLocksAtom)
+    const superseded = [...pending.keys()].filter(id => next.has(id))
+    if (relocked.length || superseded.length) {
+      const requests = new Map(pending)
+      for (const id of superseded) requests.delete(id)
+      for (const id of relocked) requests.set(id, { workspaceId: id })
+      set(pendingLocksAtom, requests)
+    }
+    if (relocked.length) set(setBrowserInstancesAtom, [])
+    set(unlockedWorkspacesAtom, next)
+  },
+)
+
+export const acknowledgePrivateLockAtom = atom(null, (get, set, request: PrivateLockRequest) => {
+  const pending = get(pendingLocksAtom)
+  if (pending.get(request.workspaceId) !== request) return
+  const remaining = new Map(pending)
+  remaining.delete(request.workspaceId)
+  set(pendingLocksAtom, remaining)
+})
+
+/** Read synchronously so an old response can't publish between an atom write and React cleanup. */
+export function captureBrowserPanePublication(get: ReturnType<typeof createStore>['get']): () => boolean {
+  const pending = get(pendingPrivateLocksAtom)
+  const unlocked = get(privateUnlockedWorkspacesAtom)
+  return () => pending.size === 0 && pending === get(pendingPrivateLocksAtom) &&
+    unlocked === get(privateUnlockedWorkspacesAtom)
+}
 
 /** The PIN prompt: open with the workspace to unlock and what to do once it is unlocked. */
 export interface PrivatePinPrompt {

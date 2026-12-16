@@ -6,7 +6,7 @@
  */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
-import { useAtom, useAtomValue, useSetAtom } from 'jotai'
+import { useAtom, useAtomValue, useSetAtom, useStore } from 'jotai'
 import * as Icons from 'lucide-react'
 import { Spinner } from '@craft-agent/ui'
 import {
@@ -28,7 +28,7 @@ import {
   removeBrowserInstanceAtom,
 } from '@/atoms/browser-pane'
 import { useAppShellContext } from '@/context/AppShellContext'
-import { privateUnlockedWorkspacesAtom } from '@/atoms/private-sessions'
+import { captureBrowserPanePublication, pendingPrivateLocksAtom, privateUnlockedWorkspacesAtom } from '@/atoms/private-sessions'
 import { browserPaneSessionIds, isRemoteBrowserOwner, parseRemoteBrowserOwner } from '@craft-agent/shared/protocol'
 import { BrowserTabBadge } from './BrowserTabBadge'
 import { createBrowserPaneRefresh } from './browser-pane-refresh'
@@ -61,6 +61,8 @@ export function BrowserTabStrip({
   const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId)
   const remoteWorkspaceId = activeWorkspace?.remoteServer?.remoteWorkspaceId ?? null
   const privateUnlocked = useAtomValue(privateUnlockedWorkspacesAtom)
+  const pendingPrivateLocks = useAtomValue(pendingPrivateLocksAtom)
+  const store = useStore()
   const allInstances = useAtomValue(browserInstancesAtom)
   const instances = useMemo(
     () => filterInstancesForWorkspace(allInstances, activeWorkspaceId, remoteWorkspaceId),
@@ -101,7 +103,8 @@ export function BrowserTabStrip({
 
     const browserPaneApi = window.electronAPI?.browserPane
     setInstances([])
-    if (!browserPaneApi || !window.electronAPI.isChannelAvailable('browser-pane:list')) return
+    const mayPublish = captureBrowserPanePublication(store.get)
+    if (!mayPublish() || !browserPaneApi || !window.electronAPI.isChannelAvailable('browser-pane:list')) return
 
     const paneRefresh = createBrowserPaneRefresh(
       () => browserPaneApi.list(),
@@ -110,9 +113,11 @@ export function BrowserTabStrip({
         console.warn('[BrowserTabStrip] Failed to list browser panes:', error)
         setInstances([])
       },
+      mayPublish,
     )
 
     const cleanupState = browserPaneApi.onStateChanged((info: BrowserInstanceInfo) => {
+      if (!mayPublish()) return
       if (browserPaneSessionIds(info).some(isRemoteBrowserOwner)) {
         // Mirrored pushes invalidate the last result. LIST checks this
         // viewer against the remote server before returning page fields.
@@ -152,7 +157,7 @@ export function BrowserTabStrip({
       cleanupInteracted()
       cleanupTransport?.()
     }
-  }, [instancesOverride, activeWorkspaceId, remoteWorkspaceId, privateUnlocked,
+  }, [instancesOverride, activeWorkspaceId, remoteWorkspaceId, privateUnlocked, pendingPrivateLocks, store,
     updateInstance, removeInstance, setActiveInstanceId, setInstances])
 
   useEffect(() => {

@@ -98,7 +98,12 @@ export class RoutedClient implements RpcClient {
   // -------------------------------------------------------------------------
 
   async invoke(channel: string, ...args: any[]): Promise<any> {
-    const isLocal = isLocalOnly(channel)
+    // A workspace switch can finish before AppShell relocks the workspace it
+    // just left. A remote connection that was replaced is already destroyed.
+    // Keep that lock off the new remote connection and clear any local grant.
+    const locksOtherWorkspace = channel === RPC_CHANNELS.workspace.PRIVATE_LOCK && this.workspaceIdMapping &&
+      args[0] !== this.workspaceIdMapping.localId
+    const isLocal = locksOtherWorkspace || isLocalOnly(channel)
     const target = isLocal ? this.localClient : this.workspaceClient
 
     // Translate local workspace IDs → remote workspace IDs for remote-routed calls.
