@@ -108,13 +108,21 @@ mocks don't leak into other files; `bun run test` handles that. Run them individ
 
 ## Branding
 
-This repo is **Muskeg Hub**, a fork of Craft Agents. Upstream's [`TRADEMARK.md`](TRADEMARK.md)
-requires a fork to:
+This repo is **Muskeg Hub**, a fork of Craft Agents. [`TRADEMARK.md`](TRADEMARK.md) is Muskeg Hub's
+own policy: "Muskeg Hub" and its logos and icons are trademarks of **PoCo Technologies Canada Ltd.** The code is
+Apache-2.0, which grants no trademark rights. The fork has already:
 
-- use a name without "Craft",
-- replace the Craft logos and icons,
-- use its own bundle identifier, and
-- drop `craft.do` references unless they connect to official Craft services.
+- dropped "Craft" from its name,
+- replaced the Craft logos and icons,
+- taken its own bundle identifier, and
+- dropped `craft.do` references unless they connect to official Craft services.
+
+**Ownership rule.** The trademarks and the copyright in the fork's own changes belong to
+**PoCo Technologies Canada Ltd.** (Coquitlam, British Columbia, Canada; https://pocotech.ca). Use that
+full name in copyright, trademark-owner and author fields. The short form "PoCo Technologies" is
+fine only after the full name is defined in the same document. Trademark and conduct questions go
+to compliance@pocotech.ca, general contact to info@pocotech.ca. Don't describe the fork's marks as
+belonging to Craft Docs Ltd., and don't claim rights in "Craft" or "Craft Agents".
 
 ### Renamed
 
@@ -133,7 +141,7 @@ requires a fork to:
 
 ### Kept as Craft on purpose
 
-- **Attribution and legal text.** This covers `LICENSE`, `NOTICE`, `TRADEMARK.md`, "fork of Craft Agents" lines and copyright notes. These are factual statements, and the license requires them.
+- **Attribution and legal text.** This covers `LICENSE`, the upstream attribution block in `NOTICE` (Apache §4(d) requires it verbatim), the non-affiliation disclaimer (one in the README, one in `TRADEMARK.md`), the "community fork of Craft Agents" line and the upstream copyright line in the README License section. Keep each to one mention per document. These are factual statements, and the license requires them. `TRADEMARK.md` is the fork's own policy and is not upstream text.
 - **Official Craft services.** Craft docs MCP and source integrations, Craft OAuth and `craft.do` APIs keep their names, because they name the real Craft product.
 - **Publishing and sharing.** Pages publishing, share links, `apps/viewer` and their endpoints still default to upstream's service. Both are off until the user opts in, and the consent dialog names the upstream host (#71). Self-hosters override the endpoints with `CRAFT_SESSION_SHARE_URL` / `CRAFT_PAGES_SHARE_API_URL`.
 - **Upstream services the fork still uses.** For example, the upstream docs at `thecraftagents.com/docs`. Sign-in doesn't use upstream's OAuth relay: providers redirect to the desktop app's loopback callback or to the Web UI's own `/api/oauth/callback`.
@@ -146,7 +154,8 @@ Any other user-visible or platform-identifying "Craft" is a miss. Rebrand it.
 
 - Replace "Craft Agents" with "Muskeg Hub". Where "Craft" means this app, write "Muskeg Hub" or "the app". The possessive is "Muskeg Hub's".
 - Don't translate or inflect "Muskeg Hub" or "Muskie" in locale files. Keep the names as written in every language.
-- Don't call the app official, and don't imply that Craft Docs Ltd. endorses it.
+- Don't call the app official, and don't imply that Craft Docs Ltd. or the upstream project endorses it.
+- Keep exactly one non-affiliation disclaimer per document: one in the README and one in `TRADEMARK.md`. Other documents link to `TRADEMARK.md` instead of repeating it.
 
 ### Upstream merges
 
@@ -168,7 +177,7 @@ Any other user-visible or platform-identifying "Craft" is a miss. Rebrand it.
 - Branch names: `feature/...`, `fix/...`, `refactor/...`, `docs/...`.
 - This is a fork. `origin` is the fork; `upstream` is `craft-ai-agents/craft-agents-oss`. Keep
   changes easy to rebase on upstream: small focused commits, no unrelated reformatting.
-- Keep `LICENSE`, `NOTICE` and `TRADEMARK.md` intact.
+- Keep `LICENSE` untouched and the upstream block in `NOTICE` intact. Edit `TRADEMARK.md` only to change the fork's own policy.
 - PR descriptions: what changed, why, and how it was tested (commands and results).
 - Re-read the [public repo rule](#public-repo-no-private-deployment-details) before writing commit
   messages and PR text.

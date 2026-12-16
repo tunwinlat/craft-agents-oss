@@ -1,7 +1,7 @@
 /**
- * Craft Agent Session Viewer
+ * Muskeg Hub Session Viewer
  *
- * A minimal web app for viewing Craft Agent session transcripts.
+ * A minimal web app for viewing Muskeg Hub session transcripts.
  * Users can upload session JSON files or view shared sessions via URL.
  *
  * Routes:

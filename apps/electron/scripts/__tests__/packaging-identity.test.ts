@@ -75,5 +75,12 @@ describe('electron-builder packaging identity', () => {
     expect(raw).not.toContain('lukilabs')
     expect(raw).not.toContain('thecraftagents.com')
     expect(raw).not.toContain('support@craft.do')
+    expect(raw).not.toContain('Craft Docs')
+  })
+
+  it('names PoCo Technologies Canada Ltd. as the copyright holder and package maintainer', () => {
+    expect(builder.copyright).toBe('Copyright © 2026 PoCo Technologies Canada Ltd.')
+    expect(builder.linux.maintainer).toBe('PoCo Technologies Canada Ltd. <noreply@pocotech.ca>')
+    expect(pkg.author).toEqual({ name: 'PoCo Technologies Canada Ltd.', email: 'noreply@pocotech.ca', url: 'https://pocotech.ca' })
   })
 })

@@ -1,7 +1,7 @@
 {
   "name": "Muskeg Hub",
   "description": "Cool neutrals with a violet accent",
-  "author": "Craft Agent",
+  "author": "Muskeg Hub",
   "license": "MIT",
   "supportedModes": ["light", "dark"],
   "shikiTheme": {

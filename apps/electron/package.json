@@ -1,12 +1,13 @@
 {
   "name": "@craft-agent/electron",
   "version": "1.0.2",
-  "description": "Muskeg Hub desktop app (a fork of Craft Agents)",
+  "description": "Muskeg Hub desktop app",
   "main": "dist/main.cjs",
   "private": true,
   "author": {
-    "name": "Muskeg Hub contributors",
-    "email": "noreply@pocotech.ca"
+    "name": "PoCo Technologies Canada Ltd.",
+    "email": "noreply@pocotech.ca",
+    "url": "https://pocotech.ca"
   },
   "homepage": "https://github.com/tunwinlat/muskeg-hub",
   "repository": {

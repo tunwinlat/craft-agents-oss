@@ -2,7 +2,7 @@
 # shortcuts, and the main process should pass the same value to app.setAppUserModelId().
 appId: ca.pocotech.muskeg-hub
 productName: Muskeg Hub
-copyright: Copyright © 2026 Muskeg Hub contributors. Based on Craft Agents © Craft Docs Ltd.
+copyright: Copyright © 2026 PoCo Technologies Canada Ltd.
 
 electronVersion: "45.7.0"
 
@@ -271,7 +271,7 @@ nsis:
 linux:
   icon: resources/icon.png
   category: Utility
-  maintainer: "Muskeg Hub <noreply@pocotech.ca>"
+  maintainer: "PoCo Technologies Canada Ltd. <noreply@pocotech.ca>"
   # Binary name inside the package. desktopName in package.json (muskeg-hub.desktop) must match
   # the .desktop file name so xdg protocol registration and Wayland app_id line up.
   executableName: muskeg-hub

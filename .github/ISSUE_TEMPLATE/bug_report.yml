@@ -7,7 +7,7 @@ body:
       value: |
         Thanks for taking the time to report a bug! Please fill out the sections below so we can reproduce and fix the issue.
 
-        Muskeg Hub is a community fork of Craft Agents. If the bug is in the official Craft Agents app, report it to the [upstream project](https://github.com/craft-ai-agents/craft-agents-oss/issues) instead. To report a security vulnerability, follow [SECURITY.md](https://github.com/tunwinlat/muskeg-hub/blob/main/SECURITY.md) and don't open a public issue.
+        If the bug is also present in upstream [Craft Agents](https://github.com/craft-ai-agents/craft-agents-oss), report it to the [upstream issue tracker](https://github.com/craft-ai-agents/craft-agents-oss/issues) instead. To report a security vulnerability, follow [SECURITY.md](https://github.com/tunwinlat/muskeg-hub/blob/main/SECURITY.md) and don't open a public issue.
 
   - type: input
     id: version

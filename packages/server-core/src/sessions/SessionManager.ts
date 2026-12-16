@@ -10693,7 +10693,7 @@ export class SessionManager implements ISessionManager {
 
   /**
    * Start a turn in an idle session with an app-generated notice: hidden (never a transcript bubble)
-   * and labelled as sent by Craft Agents, not the user — the same path background-task completions
+   * and labelled as sent by Muskeg Hub, not the user — the same path background-task completions
    * use. Returns false, sending nothing, when the session is missing or busy, so the caller can retry.
    */
   wakeIdleSessionWithNotice(sessionId: string, text: string): boolean {

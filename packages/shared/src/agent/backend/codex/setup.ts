@@ -28,15 +28,15 @@ import {
  *   Execute (approved at once) and explicit for anyone reading the profile.
  *
  * These rules are NOT what guards Ask/Guarded/Explore. Those modes run Codex with the `untrusted`
- * approval policy (see codexPolicy), so every command and every patch is escalated to Craft's
+ * approval policy (see codexPolicy), so every command and every patch is escalated to Muskeg Hub's
  * permission pipeline anyway. Prefix rules could not express
  * `find … -delete` or `python -c "shutil.rmtree(…)"` in any case.
  *
  * (An `allow` rule would be unsafe: Codex runs allowed commands outside the sandbox in every mode.)
  */
 export const CRAFT_CODEX_RULES = `# Managed by Muskeg Hub: rewritten at every start.
-# Deletions become approval requests; Craft answers by session mode (Execute approves them).
-# Ask/Guarded/Explore escalate every non-read-only command to Craft regardless of these rules.
+# Deletions become approval requests; Muskeg Hub answers by session mode (Execute approves them).
+# Ask/Guarded/Explore escalate every non-read-only command to Muskeg Hub regardless of these rules.
 prefix_rule(pattern = ["rm"], decision = "prompt", justification = "Deletes files")
 prefix_rule(pattern = ["git", "clean"], decision = "prompt", justification = "Deletes untracked files")
 prefix_rule(pattern = ["xargs", "rm"], decision = "prompt", justification = "Deletes files")

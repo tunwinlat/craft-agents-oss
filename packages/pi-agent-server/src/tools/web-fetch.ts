@@ -361,7 +361,7 @@ export function createWebFetchTool(
       try {
         response = await fetch(url, {
           headers: {
-            'User-Agent': 'Mozilla/5.0 (compatible; CraftAgent/1.0)',
+            'User-Agent': 'Mozilla/5.0 (compatible; MuskegHub/1.0)',
             Accept:
               'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
           },

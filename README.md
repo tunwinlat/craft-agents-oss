@@ -5,13 +5,13 @@
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![Contributor Covenant](https://img.shields.io/badge/Contributor%20Covenant-2.1-4baaaa.svg)](CODE_OF_CONDUCT.md)
 
-Muskeg Hub is a **community fork** of [Craft Agents](https://github.com/craft-ai-agents/craft-agents-oss), the open source agent desktop app, headless server, Web UI and CLI by Craft Docs Ltd. It tracks upstream and adds a native Codex provider, image and video generation, agent teams, private session lists and a set of security fixes.
+Muskeg Hub is a community fork of [Craft Agents](https://github.com/craft-ai-agents/craft-agents-oss), licensed under Apache 2.0. It is an open source agent desktop app, headless server, Web UI and CLI. It tracks upstream and adds a native Codex provider, image and video generation, agent teams, private session lists and a set of security fixes.
 
-Muskeg Hub is **not affiliated with or endorsed by Craft Docs Ltd.** "Craft" and "Craft Agents" are trademarks of Craft Docs Ltd. (see [Trademark](#trademark)). For the official app, releases and support, use the [upstream project](https://github.com/craft-ai-agents/craft-agents-oss).
+"Muskeg Hub" and its logos are trademarks of PoCo Technologies Canada Ltd. (see [TRADEMARK.md](TRADEMARK.md)). "Craft" and "Craft Agents" are trademarks of their respective owner. Muskeg Hub claims no rights in them and is not affiliated with or endorsed by them. For the original app, releases and support, use the [upstream project](https://github.com/craft-ai-agents/craft-agents-oss).
 
-The name comes from muskeg, the northern Canadian peatland of black spruce, moss and open water. A few internal names still say Craft, such as the `~/.craft-agent` data folder and the `MUSKEG_*` environment variables. See [Names kept from upstream](#names-kept-from-upstream).
+The name comes from muskeg, the northern Canadian peatland of black spruce, moss and open water. A few internal names still carry the upstream name, such as the `~/.craft-agent` data folder and the `CRAFT_*` environment variables (`MUSKEG_*` works as an alias). See [Names kept from upstream](#names-kept-from-upstream).
 
-The current version is 1.0.2. It is based on upstream Craft Agents 0.16.3, and Muskeg Hub versions are numbered independently from upstream from now on. See [docs/releasing.md](docs/releasing.md) for how releases are made.
+The current version is 1.0.2. It is based on upstream version 0.16.3, and Muskeg Hub versions are numbered independently from upstream from now on. See [docs/releasing.md](docs/releasing.md) for how releases are made.
 
 ![A chat session with the session list on the left and the conversation and tool activity on the right](docs/images/chat-session.png)
 
@@ -580,10 +580,10 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## License
 
-This project is licensed under the [Apache License 2.0](LICENSE), and the [NOTICE](NOTICE) file applies. The original work is copyright Craft Docs Ltd. The fork's changes are released under the same license.
+This project is licensed under the [Apache License 2.0](LICENSE), and the [NOTICE](NOTICE) file applies. The original work is copyright Craft Docs Ltd. The fork's changes are copyright PoCo Technologies Canada Ltd. and are released under the same license.
 
 This project uses the [Claude Agent SDK](https://www.npmjs.com/package/@anthropic-ai/claude-agent-sdk), which is subject to [Anthropic's Commercial Terms of Service](https://www.anthropic.com/legal/commercial-terms).
 
 ### Trademark
 
-"Craft" and "Craft Agents" are trademarks of Craft Docs Ltd. This fork is not the official Craft Agents and is not affiliated with or endorsed by Craft Docs Ltd. See [TRADEMARK.md](TRADEMARK.md) for the usage guidelines that apply to forks.
+"Muskeg Hub" and the Muskeg Hub logos are trademarks of PoCo Technologies Canada Ltd. The Apache 2.0 license covers the code and grants no trademark rights. See [TRADEMARK.md](TRADEMARK.md) for what forks and redistributors may and may not do.
