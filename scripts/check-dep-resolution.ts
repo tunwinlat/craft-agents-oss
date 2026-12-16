@@ -12,10 +12,14 @@
  *    (`a`, `a/b` for nested, `<workspace-name>/b` for workspace-local) with a matching version;
  *  - every workspace that depends on `zod` resolves a Zod >= 4 (needs `z.toJSONSchema`).
  *
- * Severity:
- *  - error:   a CRITICAL package (see CRITICAL_PACKAGES) is stale, or a workspace resolves Zod < 4.
- *             Exits 1: the app is known to break at runtime.
- *  - warning: any other stale/mismatched copy. Reported, exit 0 (harmless today, but drift).
+ * Severity (errors are limited to what is known to break the app, so a healthy existing checkout
+ * with harmless third-party leftovers is never blocked):
+ *  - error:   a workspace that depends on zod resolves Zod < 4, or a workspace-local
+ *             `packages/*` / `apps/*` `node_modules/<critical package>` is not in bun.lock or has a
+ *             different version (the #103 shape). Exits 1.
+ *  - warning: every other stale/mismatched copy, including nested copies under third-party packages
+ *             (e.g. `node_modules/@modelcontextprotocol/sdk/node_modules/zod`, which only that
+ *             package loads). Reported, exit 0.
  *
  * Usage:
  *   bun scripts/check-dep-resolution.ts              # report; exit 1 only on errors
@@ -28,7 +32,11 @@
 import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 
-/** Packages where a stale copy is known to break runtime behaviour, so it is an error. */
+/**
+ * Packages where a stale copy shadowing the locked one inside OUR workspaces breaks runtime
+ * behaviour. Only workspace-local copies (`packages/<x>/node_modules/<pkg>`) are errors; nested
+ * copies inside third-party packages are warnings because only that package loads them.
+ */
 export const CRITICAL_PACKAGES: ReadonlySet<string> = new Set(['zod']);
 
 export type Severity = 'error' | 'warning';
@@ -186,12 +194,12 @@ export function checkDepResolution(rootInput: string): CheckResult {
   const findings: Finding[] = [];
   let scanned = 0;
 
-  const inspect = (name: string, dir: string, lockKey: string) => {
+  const inspect = (name: string, dir: string, lockKey: string, workspaceLocal = false) => {
     scanned++;
     const pkg = readJson(join(dir, 'package.json'));
     const installed: string | undefined = pkg?.version;
     const entry = lockPackages[lockKey];
-    const severity: Severity = CRITICAL_PACKAGES.has(name) ? 'error' : 'warning';
+    const severity: Severity = workspaceLocal && CRITICAL_PACKAGES.has(name) ? 'error' : 'warning';
     if (!entry) {
       findings.push({
         severity, path: rel(dir), lockKey, installedVersion: installed, reason: 'not-in-lockfile',
@@ -214,7 +222,7 @@ export function checkDepResolution(rootInput: string): CheckResult {
 
   for (const pkg of listInstalled(join(root, 'node_modules'))) inspect(pkg.name, pkg.dir, pkg.name);
   for (const ws of workspaces) {
-    for (const pkg of listInstalled(join(ws.dir, 'node_modules'))) inspect(pkg.name, pkg.dir, `${ws.name}/${pkg.name}`);
+    for (const pkg of listInstalled(join(ws.dir, 'node_modules'))) inspect(pkg.name, pkg.dir, `${ws.name}/${pkg.name}`, true);
   }
 
   // Hard guarantee for the #103 failure: every workspace that uses zod must resolve Zod >= 4.
@@ -253,7 +261,7 @@ export function formatReport(result: CheckResult): string {
   const warnings = result.findings.filter(f => f.severity === 'warning');
   const lines: string[] = [];
   if (errors.length) {
-    lines.push(`ERROR: ${errors.length} stale install(s) that break the app at runtime:`);
+    lines.push(`ERROR: ${errors.length} stale install(s) that shadow a locked dependency in a workspace package and break the app at runtime:`);
     for (const f of errors) lines.push(`  - ${f.message}`);
   }
   if (warnings.length) {

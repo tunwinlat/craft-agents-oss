@@ -66,6 +66,33 @@ describe('checkDepResolution', () => {
     expect(f.reason).toBe('not-in-lockfile');
   });
 
+  it('only warns for stale nested zod copies under third-party packages (healthy existing checkout)', () => {
+    // The WS03 shape: harmless leftovers that only the owning package loads.
+    pkgAt('node_modules/@scope/lib/node_modules/zod', 'zod', '4.3.6'); // e.g. @modelcontextprotocol/sdk
+    pkgAt('node_modules/left-pad/node_modules/eslint-plugin/node_modules/zod', 'zod', '3.25.76'); // e.g. eslint-plugin-react-hooks
+    const r = checkDepResolution(root);
+    expect(r.findings.filter(f => f.path.endsWith('/zod'))).toHaveLength(2);
+    expect(r.findings.every(f => f.severity === 'warning' && f.reason === 'not-in-lockfile')).toBe(true);
+    const report = formatReport(r);
+    expect(report).not.toContain('ERROR');
+    expect(report).toContain('bun run deps:clean-install');
+  });
+
+  it('warns (not errors) for a hoisted zod that is >= 4 but not the locked version', () => {
+    pkgAt('node_modules/zod', 'zod', '4.3.6');
+    const f = checkDepResolution(root).findings.find(x => x.path === 'node_modules/zod')!;
+    expect(f.severity).toBe('warning');
+    expect(f.reason).toBe('version-mismatch');
+  });
+
+  it('errors on a workspace-local zod even when mixed with harmless third-party leftovers', () => {
+    pkgAt('node_modules/@scope/lib/node_modules/zod', 'zod', '4.3.6');
+    pkgAt('packages/core/node_modules/zod', 'zod', '4.3.6');
+    const r = checkDepResolution(root);
+    expect(r.findings.filter(f => f.severity === 'error').map(f => f.path)).toEqual(['packages/core/node_modules/zod']);
+    expect(r.findings.filter(f => f.severity === 'warning').map(f => f.path)).toEqual(['node_modules/@scope/lib/node_modules/zod']);
+  });
+
   it('flags a hoisted zod at the wrong version', () => {
     pkgAt('node_modules/zod', 'zod', '3.25.76');
     const f = checkDepResolution(root).findings.find(x => x.path === 'node_modules/zod')!;

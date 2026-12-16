@@ -24,8 +24,16 @@ export interface ResolvedZodInfo {
   version?: string;
 }
 
+/**
+ * Default resolver. `require.resolve` works in Bun ESM (resolves relative to this file, same as the
+ * `import { z } from 'zod'` in tool-defs.ts) and in the esbuild CJS bundles. `import.meta.resolve`
+ * does not: esbuild compiles `import.meta` to `{}` in CJS output, which warns and loses the path.
+ * Throws when unavailable; describeResolvedZod() turns that into an empty result.
+ */
+const defaultResolve = (specifier: string): string => require.resolve(specifier);
+
 /** Best-effort: where does `import 'zod'` resolve from this package? Never throws. */
-export function describeResolvedZod(resolve: (specifier: string) => string = (s) => import.meta.resolve(s)): ResolvedZodInfo {
+export function describeResolvedZod(resolve: (specifier: string) => string = defaultResolve): ResolvedZodInfo {
   try {
     const url = resolve('zod');
     let dir = dirname(url.startsWith('file:') ? fileURLToPath(url) : url);
