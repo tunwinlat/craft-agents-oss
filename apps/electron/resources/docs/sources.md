@@ -325,7 +325,7 @@ Model Context Protocol servers provide tools via HTTP/SSE.
 
 After creating, use `source_oauth_trigger` to authenticate.
 
-If the server only accepts loopback redirect URIs (client registration fails with an error like "only HTTP loopback callbacks"), add `"oauthRelay": false` to the `mcp` block. This skips the hosted OAuth relay and uses the local callback URL directly. Default (unset) uses the relay.
+MCP OAuth registers its redirect URI dynamically: the desktop app's loopback callback (`http://127.0.0.1:{port}/callback`) or the Web UI's own `/api/oauth/callback`. No hosted relay is used, so `"oauthRelay"` in the `mcp` block no longer has any effect (older configs with it still load).
 
 If the server grants narrower default scopes than you need (e.g. read-only), list them in the `mcp` block: `"scopes": ["app:read", "app:write"]`. They are sent as the `scope` parameter on authorization; re-authenticate after adding them. Default (unset) sends no `scope`.
 
@@ -854,7 +854,7 @@ Requires user-provided OAuth credentials in the source config:
 - `googleOAuthClientId`: Your Google OAuth Client ID
 - `googleOAuthClientSecret`: Your Google OAuth Client Secret
 
-Create credentials at [Google Cloud Console](https://console.cloud.google.com/apis/credentials) as a **Web application** client (not "Desktop app"), and add `https://thecraftagents.com/auth/callback` as an authorized redirect URI. A client secret is required.
+Create credentials at [Google Cloud Console](https://console.cloud.google.com/apis/credentials). In the desktop app, a **Desktop app** client works with no redirect URI to register (sign-in uses `http://127.0.0.1:{port}/callback`). In the Web UI, use a **Web application** client and add `https://<your-host>/api/oauth/callback` as an authorized redirect URI, where `https://<your-host>` is the server's `CRAFT_WEBUI_PUBLIC_URL`. Either way, both the client ID and the client secret go in the config.
 Uses OAuth via `source_google_oauth_trigger`.
 
 ### Outlook, Calendar, OneDrive, Teams, SharePoint (Microsoft)
@@ -866,7 +866,7 @@ To use the user's own app registration instead (their organization requires it, 
 - `microsoftOAuthClientId`: the app's Application (client) ID
 - `microsoftTenantId`: the Directory (tenant) ID or a domain. Needed for a single-tenant app; otherwise leave it out (the sign-in uses `common`).
 
-The app must have the redirect URIs `https://thecraftagents.com/auth/callback` and `http://localhost/callback` under **Mobile and desktop applications** (not Web), and no client secret. Changing `microsoftOAuthClientId` signs the source out; trigger the sign-in again. Setup guide: https://thecraftagents.com/docs/source-guides/microsoft-oauth-setup
+The app must have the redirect URI `http://localhost/callback` under **Mobile and desktop applications** (not Web), and no client secret. For the Web UI, also add `https://<your-host>/api/oauth/callback` (the server's `CRAFT_WEBUI_PUBLIC_URL` plus `/api/oauth/callback`) on the same platform. Changing `microsoftOAuthClientId` signs the source out; trigger the sign-in again. Setup guide: https://thecraftagents.com/docs/source-guides/microsoft-oauth-setup
 
 ### Linear
 Provider: `linear`, Type: `mcp`
