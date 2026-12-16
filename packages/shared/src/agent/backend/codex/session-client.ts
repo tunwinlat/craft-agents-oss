@@ -1,4 +1,5 @@
 import { homedir, tmpdir } from 'node:os';
+import { CHILD_ENV_DENY_RULES, isDeniedEnvName } from '@craft-agent/session-tools-core/secret-env';
 import type { ModelDefinition } from '../../../config/models.ts';
 import { CodexAppServerClient, type CodexServerRequestHandler } from './app-server-client.ts';
 import type { NativeCodexHost } from './session-runtime.ts';
@@ -45,6 +46,9 @@ export function buildCodexEnv(host: NativeCodexHost, source: NodeJS.ProcessEnv =
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(source)) {
     if (value === undefined || !(opts.restricted ? RESTRICTED_ENV : PASSTHROUGH_ENV).test(key)) continue;
+    // Defence in depth: an allowlisted family (GIT_*, XDG_*, LC_*) never carries an OAuth client
+    // credential or a release build secret either (#72).
+    if (isDeniedEnvName(key, CHILD_ENV_DENY_RULES)) continue;
     env[key] = value;
   }
   const basePath = source.PATH || '/usr/local/bin:/usr/bin:/bin';

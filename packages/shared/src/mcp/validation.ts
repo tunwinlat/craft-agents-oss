@@ -8,6 +8,7 @@
 
 import { CraftMcpClient } from './client.js';
 import { debug } from '../utils/debug.ts';
+import { toolSubprocessEnv } from '../config/child-env.ts';
 import { normalizeMcpUrl } from '../sources/server-builder.ts';
 import type { McpTransport } from '../sources/types.ts';
 
@@ -360,13 +361,8 @@ export async function validateStdioMcpConnection(
     }
   };
 
-  // Filter out undefined entries from process.env before merging.
-  const processEnv: Record<string, string> = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (value !== undefined) {
-      processEnv[key] = value;
-    }
-  }
+  // The app's environment without its secrets, as for a running MCP server (client.ts).
+  const processEnv = toolSubprocessEnv(process.env);
 
   const withTimeout = <T>(p: Promise<T>, ms: number, label: string): Promise<T> => {
     return new Promise<T>((resolve, reject) => {

@@ -26,6 +26,7 @@
     "./auth/types": "./src/auth/types.ts",
     "./config": "./src/config/index.ts",
     "./config/paths": "./src/config/paths.ts",
+    "./config/child-env": "./src/config/child-env.ts",
     "./config/env-aliases": "./src/config/env-aliases.ts",
     "./config/apply-env-aliases": "./src/config/apply-env-aliases.ts",
     "./docs": "./src/docs/index.ts",
