@@ -69,18 +69,18 @@ jobs:
       - name: Build Linux AppImage
         run: bash apps/electron/scripts/build-linux.sh x64
 
-      - name: Install libfuse2 and Xvfb
+      - name: Install libfuse2, Xvfb and xwininfo
         run: |
           set -euo pipefail
           sudo apt-get update -qq
           # Ubuntu 24.04 renamed libfuse2 to libfuse2t64.
           if apt-cache show libfuse2t64 >/dev/null 2>&1; then fuse=libfuse2t64; else fuse=libfuse2; fi
-          sudo apt-get install -y -qq --no-install-recommends "$fuse" xvfb
+          sudo apt-get install -y -qq --no-install-recommends "$fuse" xvfb x11-utils
           ls -l /dev/fuse
 
       - name: Sandbox check
         env:
-          MODE: measure
+          MODE: assert
           README_FILE: README.md
         run: bash scripts/release/verify/linux-sandbox.sh apps/electron/release/Muskeg-Hub-x86_64.AppImage "$RUNNER_TEMP/evidence"
 
