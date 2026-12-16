@@ -337,7 +337,7 @@ These features come from upstream and work the same in this fork:
 - **Permission modes.** Explore (read-only), Ask to Edit (prompts before edits), Guarded (autonomous, with actions the decision model flags as risky asking first) and Execute (no prompts). Press **Shift+Tab** to cycle modes. Rules are configured per workspace and per source; see [`apps/electron/resources/docs/permissions.md`](apps/electron/resources/docs/permissions.md).
 - **Automations.** Start agent sessions on label changes, status changes, tool use, session start or end, or a cron schedule. See [`apps/electron/resources/docs/automations.md`](apps/electron/resources/docs/automations.md).
 - **Messaging gateway** for Telegram, WhatsApp and Lark.
-- **Attachments, multi-file diffs, themes and deep links** (`muskeghub://`; existing `craftagents://` links still work).
+- **Attachments, multi-file diffs, themes and deep links** (`muskeghub://`).
 
 ### LLM connections
 
@@ -377,7 +377,7 @@ Muskeg Hub keeps some upstream names so that existing setups keep working and up
 
 - **Data folder.** App state stays in `~/.craft-agent/`, and the desktop app keeps using an existing `Craft Agents` app-data folder if it finds one. Nothing is moved or copied.
 - **Environment variables.** Every `CRAFT_*` variable still works. See [Environment variable names](#environment-variable-names).
-- **CLI and links.** `craft-cli` still works as an alias for `muskeg-cli`, and `craftagents://` deep links still open the app.
+- **CLI and links.** `craft-cli` still works as an alias for `muskeg-cli`. `craftagents://` links inside the app (for example in old sessions) still work, but the app no longer registers `craftagents://` with the OS, so it no longer takes over links meant for upstream Craft Agents. Use `muskeghub://` for links from other apps.
 - **Internal identifiers.** Package scopes (`@craft-agent/*`), log folders, OS keychain entries and source file names are unchanged.
 
 ### Environment variable names

@@ -123,7 +123,7 @@ requires a fork to:
 | Product name | **Muskeg Hub**: two words, title case. Use "Muskeg" alone only where space is tight. The agent also calls itself Muskeg Hub. |
 | Bundle ID, Windows AppUserModelID | `ca.pocotech.muskeg-hub` (`ca.pocotech.muskeg_hub` where an ID can't contain hyphens) |
 | Linux executable and desktop entry | `muskeg-hub`, `muskeg-hub.desktop` |
-| Deep links | `muskeghub://`. `craftagents://` is still handled as a legacy alias. |
+| Deep links | `muskeghub://`, the only scheme registered with the OS. `craftagents://` belongs to upstream Craft Agents: never register it. Links that reach the app internally are still parsed as a legacy alias, and the app releases a `craftagents` registration left by 1.0.0/1.0.1. Generate `muskeghub://` links only. |
 | CLI | `muskeg-cli`. `craft-cli` stays as an alias. |
 | Environment variables | Every `CRAFT_*` variable can also be set as `MUSKEG_*`. If both are set, `CRAFT_*` wins and a warning is logged. Code keeps reading `CRAFT_*`. |
 | Logos and icons | SVG sources in `apps/electron/resources/brand/`. Regenerate every derived icon with `apps/electron/resources/generate-icons.sh`. |

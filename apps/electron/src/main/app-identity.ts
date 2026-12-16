@@ -11,6 +11,7 @@ import {
   DEEPLINK_SCHEME,
   LEGACY_DEEPLINK_SCHEMES,
   LEGACY_PRODUCT_NAME,
+  normalizeConfiguredDeepLinkScheme,
   PRODUCT_NAME,
 } from '@craft-agent/shared/branding'
 
@@ -83,32 +84,83 @@ export function lstatPathKind(lstatSync: (path: string) => { isDirectory(): bool
 }
 
 /**
- * Schemes to register with the OS, primary first.
+ * Schemes to register with the OS.
  *
- * A configured `CRAFT_DEEPLINK_SCHEME` (multi-instance dev, e.g. `craftagents1`)
- * replaces the defaults so a dev instance never takes over the installed app's
- * schemes. Otherwise: `muskeghub` plus the legacy `craftagents`.
+ * Only `muskeghub`, or a configured `CRAFT_DEEPLINK_SCHEME` (multi-instance dev, e.g.
+ * `muskeghub1`) in its place so a dev instance never takes over the installed app's scheme.
+ * The legacy `craftagents` scheme is never registered: it belongs to upstream Craft Agents,
+ * and claiming it made whichever app launched last receive every `craftagents://` link.
+ * Legacy links that reach the app another way are still parsed (see `getAppDeepLinkSchemes`).
  */
 export function getDeepLinkSchemesToRegister(configuredScheme?: string): string[] {
-  const configured = configuredScheme?.trim().toLowerCase()
-  if (configured) return [configured]
-  return [DEEPLINK_SCHEME, ...LEGACY_DEEPLINK_SCHEMES]
+  if (!configuredScheme?.trim()) return [DEEPLINK_SCHEME]
+  // An invalid or reserved override (`https`, `file`, `craftagents`, ...) registers nothing:
+  // neither the bad value nor the installed app's `muskeghub`.
+  const configured = normalizeConfiguredDeepLinkScheme(configuredScheme)
+  return configured ? [configured] : []
 }
 
-export interface LegacySchemeOwnership {
-  /** `app.isDefaultProtocolClient(scheme)`: we already own it */
-  isDefaultClient: boolean
-  /** `app.getApplicationNameForProtocol('<scheme>://')`: '' when no app handles it */
-  currentOwnerName: string
+/** The slice of Electron's `app` that {@link releaseOwnedLegacySchemes} touches (fakeable in tests). */
+export interface ProtocolClientApp {
+  isDefaultProtocolClient(protocol: string, path?: string, args?: string[]): boolean
+  removeAsDefaultProtocolClient(protocol: string, path?: string, args?: string[]): boolean
+}
+
+export type LegacySchemeReleaseOutcome =
+  /** Another app (or nothing) handles the scheme: left alone. */
+  | 'not-owned'
+  /** We were the default handler and gave it up. */
+  | 'released'
+  /** We were the default handler, but the OS call reported failure. */
+  | 'release-failed'
+  /** We are the default handler, but Electron can't unregister on this platform (Linux). */
+  | 'unsupported'
+
+export interface LegacySchemeRelease {
+  scheme: string
+  outcome: LegacySchemeReleaseOutcome
+}
+
+export interface ReleaseLegacySchemesOptions {
+  platform: NodeJS.Platform
+  /** Dev (`process.defaultApp`): the executable and script the registration points at. */
+  devArgs?: [string, string[]]
+  /** Defaults to {@link LEGACY_DEEPLINK_SCHEMES}. */
+  schemes?: readonly string[]
 }
 
 /**
- * Claim a legacy scheme (`craftagents`) only if no other app owns it or we already
- * do, so installing Muskeg Hub never hijacks an upstream Craft Agents install.
- * The primary scheme is always claimed.
+ * Give up a legacy scheme (`craftagents`) that this app still owns from 1.0.0/1.0.1, which
+ * claimed it at every launch. Only acts when this executable is the current default handler,
+ * so an upstream Craft Agents registration is never touched. Upstream re-registers
+ * `craftagents` on its own next launch.
+ *
+ * `removeAsDefaultProtocolClient` exists on macOS (hands the scheme to the next registered
+ * handler, or none) and Windows (deletes our `HKCU\Software\Classes\<scheme>` command).
+ * Electron has no Linux implementation, so there it is reported as `unsupported`.
  */
-export function shouldClaimLegacyScheme(ownership: LegacySchemeOwnership): boolean {
-  return ownership.isDefaultClient || ownership.currentOwnerName.trim() === ''
+export function releaseOwnedLegacySchemes(app: ProtocolClientApp, options: ReleaseLegacySchemesOptions): LegacySchemeRelease[] {
+  const schemes = options.schemes ?? LEGACY_DEEPLINK_SCHEMES
+  const [devPath, devArgs] = options.devArgs ?? []
+  return schemes.map((scheme) => {
+    let owned = false
+    try {
+      owned = devPath ? app.isDefaultProtocolClient(scheme, devPath, devArgs) : app.isDefaultProtocolClient(scheme)
+    } catch {
+      owned = false
+    }
+    if (!owned) return { scheme, outcome: 'not-owned' }
+    if (options.platform !== 'darwin' && options.platform !== 'win32') return { scheme, outcome: 'unsupported' }
+    let removed = false
+    try {
+      removed = devPath
+        ? app.removeAsDefaultProtocolClient(scheme, devPath, devArgs)
+        : app.removeAsDefaultProtocolClient(scheme)
+    } catch {
+      removed = false
+    }
+    return { scheme, outcome: removed ? 'released' : 'release-failed' }
+  })
 }
 
 /** The first `<scheme>://` argument on a command line (Windows/Linux second-instance launch). */
