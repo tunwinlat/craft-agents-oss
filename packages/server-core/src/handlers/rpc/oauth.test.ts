@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'bun:test'
-import { OAuthFlowStore, type PreparedOAuthFlow } from '@craft-agent/shared/auth'
+import { OAuthFlowStore, SlackSignInUnavailableError, SLACK_SIGN_IN_UNAVAILABLE_MESSAGE, type PreparedOAuthFlow } from '@craft-agent/shared/auth'
 import { SourceCredentialManager, type LoadedSource } from '@craft-agent/shared/sources'
-import { completeOAuthFlow, createOAuthFlowStarter, userRegistersRedirectUri } from './oauth'
+import { completeOAuthFlow, createOAuthFlowStarter, failAuthRequestIfSignInUnavailable, userRegistersRedirectUri } from './oauth'
 
 const logger = { info: () => {} }
 const stores: OAuthFlowStore[] = []
@@ -366,5 +366,28 @@ describe('completeOAuthFlow', () => {
     const owner = await start(request({ clientId: 'someone-else' }))
 
     await expect(complete('authUrl' in owner ? owner.state : '')).rejects.toThrow('owned by different client')
+  })
+})
+
+describe('oauth:start when Slack sign-in is unavailable (#70)', () => {
+  function recorder() {
+    const completed: unknown[][] = []
+    return { completed, sessionManager: { completeAuthRequest: async (...args: unknown[]) => { completed.push(args) } } }
+  }
+
+  it("fails the card that asked, with the user-facing message", async () => {
+    const { completed, sessionManager } = recorder()
+    await failAuthRequestIfSignInUnavailable(new SlackSignInUnavailableError(), { sourceSlug: 'slack', sessionId: 'session-1', authRequestId: 'auth-1' }, sessionManager as never)
+    expect(completed).toEqual([[
+      'session-1',
+      { requestId: 'auth-1', sourceSlug: 'slack', success: false, error: SLACK_SIGN_IN_UNAVAILABLE_MESSAGE },
+    ]])
+  })
+
+  it('leaves cards alone for other (possibly transient) start errors or without a card', async () => {
+    const { completed, sessionManager } = recorder()
+    await failAuthRequestIfSignInUnavailable(new Error('discovery timed out'), { sourceSlug: 'linear', sessionId: 'session-1', authRequestId: 'auth-1' }, sessionManager as never)
+    await failAuthRequestIfSignInUnavailable(new SlackSignInUnavailableError(), { sourceSlug: 'slack' }, sessionManager as never)
+    expect(completed).toEqual([])
   })
 })

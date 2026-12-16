@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { getWorkspaceByNameOrId } from '@craft-agent/shared/config'
 import { loadSource, loadWorkspaceSources, getSourceCredentialManager, type LoadedSource } from '@craft-agent/shared/sources'
-import { createPendingFlow, type OAuthFlowWaiter, type PendingOAuthFlow, type PreparedOAuthFlow } from '@craft-agent/shared/auth'
+import { createPendingFlow, SlackSignInUnavailableError, type OAuthFlowWaiter, type PendingOAuthFlow, type PreparedOAuthFlow } from '@craft-agent/shared/auth'
 import { pushTyped, type RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
 import { resolveOAuthCallbackUrl } from './oauth-callback-url'
@@ -114,6 +114,26 @@ export async function completeOAuthFlow(opts: {
 export interface OAuthRedirectHint {
   redirectUri: string
   registerRedirectUri: boolean
+}
+
+/**
+ * A sign-in that can never start in this build (Slack without a Slack app) fails the card
+ * that asked for it, so the card shows why instead of a button that does nothing.
+ * Other start errors may be transient and leave the card pending for a retry.
+ */
+export async function failAuthRequestIfSignInUnavailable(
+  err: unknown,
+  request: { sourceSlug: string; sessionId?: string; authRequestId?: string },
+  sessionManager: Pick<ISessionManager, 'completeAuthRequest'>,
+): Promise<void> {
+  if (!(err instanceof SlackSignInUnavailableError)) return
+  if (!request.sessionId || !request.authRequestId) return
+  await sessionManager.completeAuthRequest(request.sessionId, {
+    requestId: request.authRequestId,
+    sourceSlug: request.sourceSlug,
+    success: false,
+    error: err.message,
+  }).catch(() => {})
 }
 
 /** What oauth:start answers: a new flow to open in the browser, or the live one to wait on. */
@@ -271,7 +291,12 @@ export function registerOAuthHandlers(server: RpcServer, deps: HandlerDeps): voi
       throw new Error(`Source not found: ${sourceSlug}`)
     }
 
-    return startOAuthFlow({ ...args, workspaceId: ctx.workspaceId, clientId: ctx.clientId, source, fromBrowser: ctx.authenticatedByCookie === true })
+    try {
+      return await startOAuthFlow({ ...args, workspaceId: ctx.workspaceId, clientId: ctx.clientId, source, fromBrowser: ctx.authenticatedByCookie === true })
+    } catch (err) {
+      await failAuthRequestIfSignInUnavailable(err, args, deps.sessionManager)
+      throw err
+    }
   })
 
   // ── oauth:complete ───────────────────────────────────────────

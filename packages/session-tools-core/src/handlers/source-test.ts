@@ -982,7 +982,9 @@ async function checkAuthStatus(
       } else if (source.provider === 'slack') {
         hasWarning = true;
         lines.push('⚠ Source not authenticated');
-        lines.push('  Use source_slack_oauth_trigger to authenticate');
+        lines.push(ctx.isSlackOAuthConfigured && !ctx.isSlackOAuthConfigured()
+          ? '  Slack sign-in isn\'t available in this build: use a bearer token from the user\'s own Slack app (source_slack_oauth_trigger explains the setup)'
+          : '  Use source_slack_oauth_trigger to authenticate');
       } else if (source.provider === 'microsoft') {
         hasWarning = true;
         lines.push('⚠ Source not authenticated');

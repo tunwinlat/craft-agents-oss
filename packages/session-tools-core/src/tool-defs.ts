@@ -549,6 +549,8 @@ Opens a browser window for the user to sign in with their Google account.
 
 Opens a browser window for the user to sign in with their Slack account.
 
+Not available in builds without a built-in Slack app (release builds); there the tool explains how to use a bearer-token Slack API source instead.
+
 **IMPORTANT:** After calling this tool, execution will be paused while OAuth completes.`,
 
   source_microsoft_oauth_trigger: `Trigger Microsoft OAuth authentication for a Microsoft API source.

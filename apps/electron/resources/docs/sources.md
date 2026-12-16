@@ -163,7 +163,7 @@ After validation passes, trigger the appropriate auth flow:
 - Bearer/API key: `source_credential_prompt({ sourceSlug: "{slug}", mode: "bearer" })`
 - Google services: `source_google_oauth_trigger({ sourceSlug: "{slug}" })`
 - Microsoft services: `source_microsoft_oauth_trigger({ sourceSlug: "{slug}" })`
-- Slack: `source_slack_oauth_trigger({ sourceSlug: "{slug}" })`
+- Slack: `source_slack_oauth_trigger({ sourceSlug: "{slug}" })`. Release builds have no built-in Slack app, so the tool refuses there and explains the alternative: a Slack API source with `provider: "slack-token"`, `authType: "bearer"` and a token from the user's own Slack app
 
 **Do NOT skip validation** - it catches config errors before they cause runtime failures.
 
@@ -920,7 +920,7 @@ Technical steps:
    - `source_oauth_trigger` for MCP OAuth
    - `source_google_oauth_trigger` for Google services (Gmail, Calendar, Drive, Docs, Sheets, YouTube, Search Console)
    - `source_microsoft_oauth_trigger` for Microsoft services
-   - `source_slack_oauth_trigger` for Slack
+   - `source_slack_oauth_trigger` for Slack (in builds without a Slack app, use `source_credential_prompt` with a token from the user's own Slack app; the trigger explains the setup)
    - `source_credential_prompt` for API keys/tokens
    - For basic auth with optional password: `source_credential_prompt({ mode: "basic", passwordRequired: false })`
 
