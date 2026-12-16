@@ -41,10 +41,11 @@ import {
 import { execSync } from 'child_process';
 import {
   existsSync, readFileSync, mkdirSync, unlinkSync, copyFileSync, chmodSync,
-  openSync, writeSync, fsyncSync, closeSync, renameSync,
+  openSync, writeSync, fsyncSync, closeSync, renameSync, linkSync, fstatSync,
+  readdirSync, statSync, realpathSync,
 } from 'fs';
 import { hostname, userInfo, homedir } from 'os';
-import { join, dirname } from 'path';
+import { join, dirname, basename } from 'path';
 
 import type { CredentialBackend } from './types.ts';
 import type { CredentialId, StoredCredential } from '../types.ts';
@@ -181,7 +182,8 @@ interface CredentialStore {
 /** Overrides for tests; production uses the defaults (config dir file, real machine identity). */
 export interface SecureStorageOptions {
   file?: string;
-  machineId?: string;
+  /** Machine id, or a function returning it. Resolved at most once per instance. */
+  machineId?: string | (() => string);
   /** Identity inputs of the v1 (hostname-based) key. */
   v1Identity?: { host: string; username: string; home: string };
 }
@@ -192,6 +194,14 @@ interface LegacyOriginal {
   version: 'v1' | 'v2';
 }
 
+/** Why a credentials file was quarantined. */
+type CorruptReason = 'short' | 'unknown-magic' | 'no-key';
+
+/** Quarantined files kept per credentials file (newest first); older ones are removed. */
+const QUARANTINE_KEEP = 3;
+/** Stray `*.tmp` files (crashed writes) older than this are removed on load. */
+const STALE_TEMP_MS = 60 * 60 * 1000;
+
 export class SecureStorageBackend implements CredentialBackend {
   readonly name = 'secure-storage';
   readonly priority = 100;
@@ -200,10 +210,32 @@ export class SecureStorageBackend implements CredentialBackend {
   private encryptionKey: Buffer | null = null;
   private salt: Buffer | null = null;
   private legacyOriginal: LegacyOriginal | null = null;
-  private readonly file: string;
+  private machineId: string | null = null;
+  private readonly configuredFile: string;
 
   constructor(private readonly options: SecureStorageOptions = {}) {
-    this.file = options.file ?? CREDENTIALS_FILE;
+    this.configuredFile = options.file ?? CREDENTIALS_FILE;
+  }
+
+  /**
+   * The file to read and write, with symlinks resolved so the temp file, the backup and the rename
+   * all sit next to the real file (a symlinked credentials.enc keeps working, and stays a link).
+   */
+  private get file(): string {
+    try {
+      return realpathSync(this.configuredFile);
+    } catch {
+      return this.configuredFile;
+    }
+  }
+
+  /** Machine id, read once per instance so decrypt and re-encrypt use the same value. */
+  private getMachineId(): string {
+    if (this.machineId === null) {
+      const configured = this.options.machineId;
+      this.machineId = typeof configured === 'string' ? configured : (configured ?? getStableMachineId)();
+    }
+    return this.machineId;
   }
 
   async isAvailable(): Promise<boolean> {
@@ -291,19 +323,21 @@ export class SecureStorageBackend implements CredentialBackend {
 
     if (!this.options.file) migrateCredentialsIfNeeded();
 
-    if (!existsSync(this.file)) return null;
+    const file = this.file;
+    this.sweepStaleTempFiles(file);
+
+    if (!existsSync(file)) return null;
 
     let fileData: Buffer;
     try {
-      fileData = readFileSync(this.file);
+      fileData = readFileSync(file);
     } catch {
       return null;
     }
 
     // Validate minimum size
     if (fileData.length < HEADER_SIZE + IV_SIZE + AUTH_TAG_SIZE) {
-      // File is corrupted, delete and return null
-      this.handleCorruptedFile();
+      this.quarantineCorruptedFile(file, 'short');
       return null;
     }
 
@@ -321,18 +355,19 @@ export class SecureStorageBackend implements CredentialBackend {
         this.cachedStore = store;
         return store;
       }
+      this.quarantineCorruptedFile(file, 'no-key');
+      return null;
     }
 
-    // Legacy format (MIGRATION-ONLY): CRAFT01 magic, v2 key, then v1 key.
+    // Legacy format (MIGRATION-ONLY): CRAFT01 magic, v2 key, then v1 key (derived only if needed).
     if (magic.equals(LEGACY_MAGIC_BYTES)) {
-      const machineId = this.options.machineId ?? getStableMachineId();
       const v1 = this.options.v1Identity ?? { host: hostname(), username: userInfo().username, home: homedir() };
-      const attempts: Array<['v2' | 'v1', Buffer]> = [
-        ['v2', deriveCredentialKeyV2(machineId, salt)],
-        ['v1', deriveCredentialKeyV1(v1.host, v1.username, v1.home, salt)],
+      const attempts: Array<['v2' | 'v1', () => Buffer]> = [
+        ['v2', () => deriveCredentialKeyV2(this.getMachineId(), salt)],
+        ['v1', () => deriveCredentialKeyV1(v1.host, v1.username, v1.home, salt)],
       ];
-      for (const [version, key] of attempts) {
-        const store = this.tryDecrypt(encryptedData, key);
+      for (const [version, deriveKey] of attempts) {
+        const store = this.tryDecrypt(encryptedData, deriveKey());
         if (!store) continue;
         this.salt = salt;
         this.cachedStore = store;
@@ -340,10 +375,11 @@ export class SecureStorageBackend implements CredentialBackend {
         this.migrateLegacyFile(store);
         return store;
       }
+      this.quarantineCorruptedFile(file, 'no-key');
+      return null;
     }
 
-    // Unknown magic, or no key version decrypts it: file is truly corrupted
-    this.handleCorruptedFile();
+    this.quarantineCorruptedFile(file, 'unknown-magic');
     return null;
   }
 
@@ -362,22 +398,69 @@ export class SecureStorageBackend implements CredentialBackend {
   }
 
   /**
-   * One-time backup of a legacy file next to it, e.g. `credentials.enc.legacy-craft-v2.bak`.
-   * `wx` makes creation exclusive, so an existing backup is never overwritten.
+   * Write `data` to a new temp file next to the credentials file (0600): every byte, fsync, then
+   * read back and check. Returns the temp path; throws (after removing the temp file) on any
+   * failure, including a short write that the OS reported without an error.
    */
-  private backupLegacyOriginal(): void {
-    if (!this.legacyOriginal) return;
-    const { bytes, version } = this.legacyOriginal;
+  private writeVerifiedTemp(file: string, data: Buffer, verify: (onDisk: Buffer) => boolean): string {
+    const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
     try {
-      const fd = openSync(`${this.file}.legacy-craft-${version}.bak`, 'wx', 0o600);
+      const fd = openSync(tmp, 'wx', 0o600);
       try {
-        writeSync(fd, bytes);
+        let written = 0;
+        while (written < data.length) {
+          const n = writeSync(fd, data, written, data.length - written);
+          if (n <= 0) throw Object.assign(new Error('short write'), { code: 'ESHORTWRITE' });
+          written += n;
+        }
         fsyncSync(fd);
+        if (fstatSync(fd).size !== data.length) {
+          throw Object.assign(new Error('short write'), { code: 'ESHORTWRITE' });
+        }
       } finally {
         closeSync(fd);
       }
+      const onDisk = readFileSync(tmp);
+      if (!onDisk.equals(data) || !verify(onDisk)) {
+        throw Object.assign(new Error('verification failed'), { code: 'EVERIFY' });
+      }
+      return tmp;
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+      try { unlinkSync(tmp); } catch { /* temp file may not exist */ }
+      throw err;
+    }
+  }
+
+  /**
+   * One-time backup of a legacy file next to it, e.g. `credentials.enc.legacy-craft-v2.bak`.
+   * The bytes go to a verified temp file that is hard-linked into place: link() fails with EEXIST
+   * instead of replacing, so an existing backup is never overwritten and a backup is never
+   * half-written. If one already exists with other bytes (stale from an earlier upgrade/rollback
+   * cycle, or truncated), the backup is written to `credentials.enc.legacy-craft-v2.<sha256[:8]>.bak`.
+   */
+  private backupLegacyOriginal(file: string): void {
+    if (!this.legacyOriginal) return;
+    const { bytes, version } = this.legacyOriginal;
+    const base = `${file}.legacy-craft-${version}`;
+    const digest = createHash('sha256').update(bytes).digest('hex').slice(0, 8);
+    const sameBytes = (path: string): boolean => {
+      try { return readFileSync(path).equals(bytes); } catch { return false; }
+    };
+
+    const tmp = this.writeVerifiedTemp(file, bytes, () => true);
+    try {
+      for (const target of [`${base}.bak`, `${base}.${digest}.bak`]) {
+        try {
+          linkSync(tmp, target);
+          return;
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+          if (sameBytes(target)) return;
+        }
+      }
+      throw Object.assign(new Error('conflicting backup exists'), { code: 'EEXIST' });
+    } finally {
+      try { unlinkSync(tmp); } catch { /* already removed */ }
     }
   }
 
@@ -405,7 +488,8 @@ export class SecureStorageBackend implements CredentialBackend {
   }
 
   private saveStoreSync(store: CredentialStore): void {
-    const dir = dirname(this.file);
+    const file = this.file;
+    const dir = dirname(file);
     // Ensure directory exists
     if (!existsSync(dir)) {
       mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -438,51 +522,85 @@ export class SecureStorageBackend implements CredentialBackend {
     // Combine all parts
     const fileData = Buffer.concat([header, iv, authTag, ciphertext]);
 
-    // Never replace a legacy file without a backup of its original bytes.
-    this.backupLegacyOriginal();
+    // Never replace a legacy file without a verified backup of its original bytes.
+    this.backupLegacyOriginal(file);
 
-    // Atomic write: temp file in the same dir (owner read/write only) + fsync + rename, so a crash
-    // or a concurrent reader sees either the old file or the new one, never a torn file.
-    const tmp = `${this.file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+    // Atomic write: verified temp file (0600, fully written, fsynced, decrypts) + rename, so a
+    // crash or a concurrent reader sees either the old file or the new one, never a torn file.
+    const tmp = this.writeVerifiedTemp(file, fileData, (onDisk) =>
+      this.tryDecrypt(onDisk.subarray(HEADER_SIZE), key) !== null);
     try {
-      const fd = openSync(tmp, 'wx', 0o600);
-      try {
-        writeSync(fd, fileData);
-        fsyncSync(fd);
-      } finally {
-        closeSync(fd);
-      }
-      renameSync(tmp, this.file);
+      renameSync(tmp, file);
     } catch (err) {
       try { unlinkSync(tmp); } catch { /* temp file may not exist */ }
       throw err;
     }
+    this.syncDirectory(dir);
     this.legacyOriginal = null;
     this.cachedStore = store;
+  }
+
+  /** Flush the rename itself to disk (POSIX only; best effort). */
+  private syncDirectory(dir: string): void {
+    if (process.platform === 'win32') return;
+    try {
+      const fd = openSync(dir, 'r');
+      try { fsyncSync(fd); } finally { closeSync(fd); }
+    } catch {
+      // Not all filesystems allow fsync on a directory.
+    }
+  }
+
+  /** Remove `credentials.enc.*.tmp` files left by a crashed write, once they are over an hour old. */
+  private sweepStaleTempFiles(file: string): void {
+    try {
+      const prefix = `${basename(file)}.`;
+      const dir = dirname(file);
+      for (const name of readdirSync(dir)) {
+        if (!name.startsWith(prefix) || !name.endsWith('.tmp')) continue;
+        const path = join(dir, name);
+        if (Date.now() - statSync(path).mtimeMs > STALE_TEMP_MS) unlinkSync(path);
+      }
+    } catch {
+      // Missing dir or a racing sweeper: nothing to do.
+    }
   }
 
   private getEncryptionKey(salt: Buffer): Buffer {
     if (this.encryptionKey) return this.encryptionKey;
 
     // v3 key from the hardware UUID, far more stable than a hostname that can change with DHCP
-    this.encryptionKey = deriveCredentialKeyV3(this.options.machineId ?? getStableMachineId(), salt);
+    this.encryptionKey = deriveCredentialKeyV3(this.getMachineId(), salt);
 
     return this.encryptionKey;
   }
 
-  private handleCorruptedFile(): void {
-    // Delete corrupted file - user will need to re-enter credentials
-    try {
-      if (existsSync(this.file)) {
-        unlinkSync(this.file);
-      }
-    } catch {
-      // Ignore deletion errors
-    }
+  /**
+   * A credentials file that no key version can read (damaged, truncated, other machine, unknown
+   * format) is moved aside as `credentials.enc.corrupt-<ISO8601, colons as dashes>-<rand>` (0600)
+   * instead of deleted, so it can still be recovered by hand. Only the newest
+   * QUARANTINE_KEEP are kept. The log line names the reason and path, never contents.
+   */
+  private quarantineCorruptedFile(file: string, reason: CorruptReason): void {
     this.cachedStore = null;
     this.encryptionKey = null;
     this.salt = null;
-    this.legacyOriginal = null;
+    try {
+      const stamp = new Date().toISOString().replace(/:/g, '-');
+      const quarantined = `${file}.corrupt-${stamp}-${randomBytes(3).toString('hex')}`;
+      renameSync(file, quarantined);
+      chmodSync(quarantined, 0o600);
+      console.warn(`[secure-storage] Credentials file could not be read (${reason}); moved to ${quarantined}`);
+
+      const prefix = `${basename(file)}.corrupt-`;
+      const dir = dirname(file);
+      const old = readdirSync(dir).filter((n) => n.startsWith(prefix)).sort().reverse().slice(QUARANTINE_KEEP);
+      for (const name of old) {
+        try { unlinkSync(join(dir, name)); } catch { /* best effort */ }
+      }
+    } catch {
+      console.warn(`[secure-storage] Credentials file could not be read (${reason}) and could not be moved aside: ${file}`);
+    }
   }
 
   /** Clear cached data (for testing or forced refresh) */
