@@ -24,7 +24,7 @@ mock.module('@craft-agent/shared/agent/backend', () => ({
 
 const { addWorkspace, saveConfig } = await import('@craft-agent/shared/config')
 const { RPC_CHANNELS } = await import('@craft-agent/shared/protocol')
-const { loadLabelConfig } = await import('@craft-agent/shared/labels')
+const { loadLabelConfig } = await import('@craft-agent/shared/labels/storage')
 const { loadSession } = await import('@craft-agent/shared/sessions')
 const { taskYamlPath } = await import('@craft-agent/shared/tasks')
 const { getSessionScopedToolCallbacks } = await import('../../../shared/src/agent/session-scoped-tool-callback-registry')
@@ -49,7 +49,7 @@ function harness(name: string) {
   const store = new PrivateUnlockStore()
   const handlers = new Map<string, HandlerFn>()
   const server = { handle(channel: string, handler: HandlerFn) { handlers.set(channel, handler) } } as RpcServer
-  const deps = { sessionManager: manager, platform, privateUnlocks: store } as HandlerDeps
+  const deps = { sessionManager: manager, platform, privateUnlocks: store } as unknown as HandlerDeps
   registerFilesHandlers(server, deps)
   registerSessionsHandlers(server, deps)
   registerSettingsHandlers(server, deps)
