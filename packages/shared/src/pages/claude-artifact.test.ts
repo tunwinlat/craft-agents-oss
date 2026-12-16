@@ -109,6 +109,17 @@ describe('bridge shim', () => {
     expect(protocols).toEqual([]);
   });
 
+  test('a reloaded document starts at the legacy default again (shim state is per document)', () => {
+    const html = buildClaudeArtifactHtml('<html><head></head></html>', PAGE, snapshot);
+    const first = runShimWithProtocols(html);
+    first.postToHost({ protocol: 'muskeg-pages/v1', type: 'ready' });
+    first.flush();
+    const reloaded = runShimWithProtocols(html);
+    reloaded.windowEvents.load!();
+    reloaded.flush();
+    expect(reloaded.protocols).toEqual(['craft-pages/v1']);
+  });
+
   test('uses the legacy protocol for the on-load init until the page speaks, then the page\'s own', () => {
     const { windowEvents, protocols, postToHost, flush } = runShimWithProtocols(buildClaudeArtifactHtml('<html><head></head></html>', PAGE, snapshot));
     windowEvents.load!();

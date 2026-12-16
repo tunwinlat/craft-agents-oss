@@ -72,7 +72,8 @@ export function buildThumbnailHostHtml(input: {
   // Accepted protocols (closed set). Answer in the one the page last spoke;
   // legacy until it speaks, as for PageFrame (see shared/pages/protocol.ts).
   var PROTOCOLS = ${JSON.stringify(PAGES_PROTOCOLS)};
-  var proto = ${JSON.stringify(PAGES_PROTOCOL_LEGACY)};
+  var LEGACY = ${JSON.stringify(PAGES_PROTOCOL_LEGACY)};
+  var proto = LEGACY;
   var frame = document.getElementById('frame');
   function deliver() {
     try {
@@ -82,8 +83,12 @@ export function buildThumbnailHostHtml(input: {
       );
     } catch (e) { /* opaque-origin race — the ready handler retries */ }
   }
-  frame.addEventListener('load', deliver);
+  // A (re)load means a new document: forget the previous one's protocol.
+  frame.addEventListener('load', function () { proto = LEGACY; deliver(); });
   window.addEventListener('message', function (event) {
+    // Only the preview frame's own window may drive the host (same rule as PageFrame).
+    var w = frame.contentWindow;
+    if (!w || event.source !== w) return;
     var m = event.data;
     var i = m ? PROTOCOLS.indexOf(m.protocol) : -1;
     if (i !== -1 && m.type === 'ready') { proto = PROTOCOLS[i]; deliver(); }

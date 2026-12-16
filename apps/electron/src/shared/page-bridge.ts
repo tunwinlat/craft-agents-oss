@@ -70,6 +70,35 @@ export const PAGE_BRIDGE_PROTOCOL = PAGES_PROTOCOL
 export const PAGE_BRIDGE_DEFAULT_FRAME_PROTOCOL: PagesProtocol = PAGES_PROTOCOL_LEGACY
 export { type PagesProtocol }
 
+/**
+ * Which accepted protocol a frame's CURRENT document last spoke. Starts (and
+ * resets) at PAGE_BRIDGE_DEFAULT_FRAME_PROTOCOL so a freshly loaded document
+ * never inherits the previous document's choice. Pure so the reset rule is
+ * unit-testable without React.
+ */
+export interface FrameProtocolTracker {
+  readonly current: PagesProtocol
+  /** Record the protocol of a fully validated message from the frame. */
+  observe(protocol: PagesProtocol): void
+  /** The frame's document changed (new srcDoc / new iframe element). */
+  reset(): void
+}
+
+export function createFrameProtocolTracker(): FrameProtocolTracker {
+  let current: PagesProtocol = PAGE_BRIDGE_DEFAULT_FRAME_PROTOCOL
+  return {
+    get current() {
+      return current
+    },
+    observe(protocol) {
+      current = protocol
+    },
+    reset() {
+      current = PAGE_BRIDGE_DEFAULT_FRAME_PROTOCOL
+    },
+  }
+}
+
 // Bounded inputs: anything larger is dropped before further processing.
 const MAX_MESSAGE_JSON_CHARS = 256 * 1024
 const MAX_ID_CHARS = 128

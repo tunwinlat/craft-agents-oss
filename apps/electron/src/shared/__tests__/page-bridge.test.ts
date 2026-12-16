@@ -10,6 +10,7 @@ import {
   PAGE_BRIDGE_PROTOCOL,
   PageActionRateLimiter,
   buildPageActionResultMessage,
+  createFrameProtocolTracker,
   buildPageDataMessage,
   buildPageGrantsMessage,
   buildPageInitMessage,
@@ -478,5 +479,25 @@ describe('protocol names (muskeg-pages/v1 current, craft-pages/v1 legacy)', () =
       expect(buildPageDataMessage(null, protocol).protocol).toBe(protocol)
       expect(buildPageActionResultMessage({ requestId: 'r', ok: true, durationMs: 1 }, protocol).protocol).toBe(protocol)
     }
+  })
+})
+
+describe('createFrameProtocolTracker', () => {
+  test('starts at the legacy default and follows the protocol the frame speaks', () => {
+    const t = createFrameProtocolTracker()
+    expect(t.current).toBe('craft-pages/v1')
+    t.observe('muskeg-pages/v1')
+    expect(t.current).toBe('muskeg-pages/v1')
+    t.observe('craft-pages/v1')
+    expect(t.current).toBe('craft-pages/v1')
+  })
+
+  test('reset (srcDoc change or iframe remount) returns to the default', () => {
+    const t = createFrameProtocolTracker()
+    t.observe('muskeg-pages/v1')
+    t.reset()
+    expect(t.current).toBe(PAGE_BRIDGE_DEFAULT_FRAME_PROTOCOL)
+    // a reloaded document's unsolicited init is therefore legacy again
+    expect(buildPageInitMessage({ slug: 's', kind: 'live' }, 'n', null, [], t.current).protocol).toBe('craft-pages/v1')
   })
 })

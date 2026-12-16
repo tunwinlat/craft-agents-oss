@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { useTranslation } from 'react-i18next'
 import type {
@@ -23,7 +23,7 @@ import {
   isMutatingInvocation,
   isSafeExternalUrl,
   parsePageBridgeEnvelope,
-  PAGE_BRIDGE_DEFAULT_FRAME_PROTOCOL,
+  createFrameProtocolTracker,
   type PagesProtocol,
   reconcileGrantSummaries,
   toGrantSummary,
@@ -187,7 +187,16 @@ export function PageFrame({ workspaceId, page, lease, content, snapshot, design,
   // Protocol the frame last spoke (canonical constant, never a page-supplied
   // string). Host→page messages are answered in it so old `craft-pages/v1`
   // pages and new `muskeg-pages/v1` pages each only ever see their own name.
-  const frameProtocolRef = useRef<PagesProtocol>(PAGE_BRIDGE_DEFAULT_FRAME_PROTOCOL)
+  const frameProtocolRef = useRef<ReturnType<typeof createFrameProtocolTracker> | null>(null)
+  if (!frameProtocolRef.current) frameProtocolRef.current = createFrameProtocolTracker()
+  const frameProtocol = frameProtocolRef.current
+  const frameKey = designToken ? `design:${designToken}` : 'view'
+  // A new document (srcDoc change or a remounted iframe) starts unknown again:
+  // back to the legacy default so it never inherits the previous document's
+  // protocol. Layout effect = before the new document can post anything.
+  useLayoutEffect(() => {
+    frameProtocol.reset()
+  }, [frameContent, frameKey, frameProtocol])
 
   const postToFrame = useCallback((message: Record<string, unknown>) => {
     // '*' is required: an opaque-origin frame cannot be addressed by origin.
@@ -203,7 +212,7 @@ export function PageFrame({ workspaceId, page, lease, content, snapshot, design,
         lease.nonce,
         snapshotRef.current,
         grantsRef.current,
-        frameProtocolRef.current,
+        frameProtocol.current,
       ),
     )
   }, [postToFrame, pageSlug, kind, lease.nonce])
@@ -212,7 +221,7 @@ export function PageFrame({ workspaceId, page, lease, content, snapshot, design,
     (next: PageGrantSummary[]) => {
       setGrants(next)
       grantsRef.current = next
-      postToFrame(buildPageGrantsMessage(next, frameProtocolRef.current))
+      postToFrame(buildPageGrantsMessage(next, frameProtocol.current))
     },
     [postToFrame],
   )
@@ -235,7 +244,7 @@ export function PageFrame({ workspaceId, page, lease, content, snapshot, design,
     const changed = snapshotRef.current !== snapshot
     snapshotRef.current = snapshot
     if (changed && kind === 'live' && !designing) {
-      postToFrame(buildPageDataMessage(snapshot, frameProtocolRef.current))
+      postToFrame(buildPageDataMessage(snapshot, frameProtocol.current))
     }
   }, [snapshot, kind, designing, postToFrame])
 
@@ -308,7 +317,7 @@ export function PageFrame({ workspaceId, page, lease, content, snapshot, design,
       // dialog is already up: answer with the current state instead of stacking
       // prompts — the page reconciles by descriptor. Design mode never prompts.
       if (remaining.length === 0 || pendingRequest !== null || designing) {
-        postToFrame(buildPageGrantsMessage(current, frameProtocolRef.current))
+        postToFrame(buildPageGrantsMessage(current, frameProtocol.current))
         return
       }
       setPendingRequest(remaining)
@@ -372,7 +381,7 @@ export function PageFrame({ workspaceId, page, lease, content, snapshot, design,
       if (!envelope) return
       const { message: msg, protocol } = envelope
       // Only a fully valid message from the verified frame updates the protocol.
-      frameProtocolRef.current = protocol
+      frameProtocol.observe(protocol)
 
       switch (msg.type) {
         case 'ready':
@@ -418,7 +427,7 @@ export function PageFrame({ workspaceId, page, lease, content, snapshot, design,
       <iframe
         // A new element per mode and design session: `sandbox` only applies to a
         // navigation that starts after it is set, so it must be there before srcDoc.
-        key={designToken ? `design:${designToken}` : 'view'}
+        key={frameKey}
         ref={iframeRef}
         title={page.config.name}
         sandbox={designing ? DESIGN_SANDBOX : sandboxForKind(kind)}

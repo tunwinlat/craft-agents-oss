@@ -89,6 +89,8 @@ export function buildClaudeArtifactHtml(
   // Accepted protocols (closed set); each message is answered in the protocol
   // the page used, and the on-load init uses the legacy name until the page speaks.
   var PROTOCOLS = ${JSON.stringify(PAGES_PROTOCOLS)};
+  // This state lives inside the page's own document, so a reload re-runs the shim
+  // and starts back at the legacy default — nothing carries over between documents.
   var P = ${JSON.stringify(PAGES_PROTOCOL_LEGACY)};
   var INIT = { page: ${scriptSafeJson({ slug: page.slug, kind: page.kind })}, nonce: 'claude-artifact', snapshot: ${scriptSafeJson(snapshot ?? null)}, grants: [] };
   function deliver(protocol, type, payload) {
