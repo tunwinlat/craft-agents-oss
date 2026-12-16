@@ -66,6 +66,7 @@ jobs:
             ./scripts/release/__tests__/check-release.test.ts
             ./scripts/release/__tests__/install-identity.test.ts
             ./scripts/release/__tests__/check-build-env.test.ts
+            ./scripts/release/__tests__/prepare-candidate.test.ts
           )
           for f in "${release_tests[@]}"; do
             [ -f "$f" ] || { echo "::error::missing test file $f"; exit 1; }
@@ -85,6 +86,10 @@ jobs:
             echo "::endgroup::"
           done
           bash -n scripts/install-app.sh
+          # Release path verification scripts (.github/workflows/release-verify.yml): syntax only.
+          for f in scripts/release/verify/*.sh; do bash -n "$f"; done
+          node --check scripts/release/verify/cdp.mjs
+          pwsh -NoProfile -Command '$e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile("scripts/release/verify/windows-nsis-update.ps1", [ref]$null, [ref]$e); if ($e) { $e | ForEach-Object { Write-Host "::error::$_" }; exit 1 }'
 
       # Crash reports must not go to upstream's Sentry project: the main-process DSN is baked in
       # at build time from SENTRY_ELECTRON_INGEST_URL, which this repo's CI never sets.
