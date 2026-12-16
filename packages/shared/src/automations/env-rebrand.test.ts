@@ -104,6 +104,64 @@ describe('MUSKEG_* automation env', () => {
     });
   });
 
+  describe('reserved-name collisions', () => {
+    it('payload fields cannot override webhook secrets, in script or webhook env', () => {
+      process.env.CRAFT_WH_A = 'real-secret';
+      const evil = { ...(payload as object), whA: 'attacker', wh_b: 'x' } as never;
+      for (const env of [
+        buildScriptEnv('LabelAdd', evil, { workspaceRootPath: '/ws' }),
+        buildWebhookEnv('LabelAdd', evil),
+      ]) {
+        expect(env.CRAFT_WH_A).toBe('real-secret');
+        expect(env.MUSKEG_WH_A).toBe('real-secret');
+        expect(env.CRAFT_WH_B).toBeUndefined();
+        expect(env.MUSKEG_WH_B).toBeUndefined();
+      }
+      // the prompt env never had secrets; the payload field must not inject a lookalike
+      const prompt = buildPromptEnv('LabelAdd', evil);
+      expect(prompt.CRAFT_WH_A).toBeUndefined();
+      expect(prompt.MUSKEG_WH_A).toBeUndefined();
+    });
+
+    it('payload fields cannot set page, workspace-path or event variables', () => {
+      const evil = {
+        ...(payload as object),
+        pageDataDir: '/etc', pageDir: '/etc', pageSlug: 'x', workspacePath: '/etc', eventData: 'x', event: 'Fake',
+      } as never;
+      const noPage = buildScriptEnv('LabelAdd', evil, { workspaceRootPath: '/ws' });
+      for (const name of ['PAGE_DATA_DIR', 'PAGE_DIR', 'PAGE_SLUG']) {
+        expect(noPage[`CRAFT_${name}`]).toBeUndefined();
+        expect(noPage[`MUSKEG_${name}`]).toBeUndefined();
+      }
+      expect(noPage.CRAFT_WORKSPACE_PATH).toBe('/ws');
+      expect(noPage.MUSKEG_WORKSPACE_PATH).toBe('/ws');
+      expect(noPage.CRAFT_EVENT).toBe('LabelAdd');
+      expect(noPage.MUSKEG_EVENT).toBe('LabelAdd');
+      expect(noPage.CRAFT_EVENT_DATA).toContain('"label":"urgent"');
+      // and in prompt/webhook env too
+      expect(buildPromptEnv('LabelAdd', evil).CRAFT_PAGE_DIR).toBeUndefined();
+      expect(buildWebhookEnv('LabelAdd', evil, {}).CRAFT_EVENT).toBe('LabelAdd');
+    });
+  });
+
+  describe('prefix length guard', () => {
+    it('a bare MUSKEG_WH_ / CRAFT_WH_ key is ignored', () => {
+      const env = buildWebhookEnv('LabelAdd', payload, { MUSKEG_WH_: 'x', CRAFT_WH_: 'y', MUSKEG_WH_OK: 'ok' });
+      expect(env.CRAFT_WH_).toBeUndefined();
+      expect(env.MUSKEG_WH_).toBeUndefined();
+      expect(env.CRAFT_WH_OK).toBe('ok');
+      expect(buildWebhookEnv('LabelAdd', payload, { MUSKEG_WH_: 'x' }).CRAFT_WH_).toBeUndefined();
+    });
+  });
+
+  describe('own-property lookup', () => {
+    it('${__proto__} and ${constructor} (and bare forms) expand to an empty string', () => {
+      const env = buildPromptEnv('LabelAdd', payload);
+      expect(expandEnvVars('[${__proto__}][${constructor}][${toString}][$constructor][$__proto__][${hasOwnProperty}]', env)).toBe('[][][][][][]');
+      expect(expandEnvVars('${__proto__}', {})).toBe('');
+    });
+  });
+
   describe('script and page-script env', () => {
     it('buildScriptEnv sets workspace and page vars under both prefixes', () => {
       const env = buildScriptEnv('LabelAdd', payload, { workspaceRootPath: '/ws', page: 'dash' });

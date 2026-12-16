@@ -79,19 +79,18 @@ describe('buildPiSubprocessEnv', () => {
     expect(env.CRAFT_WORKSPACE_PATH).toBe('/ws')
   })
 
-  it('strips MUSKEG_-named server secrets too (should one ever reach the env) and keeps MUSKEG_WORKSPACE_PATH', () => {
+  it('strips MUSKEG_-named server secrets too (should one ever reach the env)', () => {
     process.env.MUSKEG_SERVER_TOKEN = 'server-token'
     process.env.MUSKEG_WEBUI_PASSWORD = 'webui-password'
 
     const env = buildPiSubprocessEnv({
-      envOverrides: { MUSKEG_SERVER_TOKEN: 'override-token', MUSKEG_WEBUI_SESSION_SECRET: 's', MUSKEG_WORKSPACE_PATH: '/ws' },
+      envOverrides: { MUSKEG_SERVER_TOKEN: 'override-token', MUSKEG_WEBUI_SESSION_SECRET: 's' },
       awsEnv: {},
     })
 
     expect(env.MUSKEG_SERVER_TOKEN).toBeUndefined()
     expect(env.MUSKEG_WEBUI_PASSWORD).toBeUndefined()
     expect(env.MUSKEG_WEBUI_SESSION_SECRET).toBeUndefined()
-    expect(env.MUSKEG_WORKSPACE_PATH).toBe('/ws')
     delete process.env.MUSKEG_SERVER_TOKEN
     delete process.env.MUSKEG_WEBUI_PASSWORD
   })

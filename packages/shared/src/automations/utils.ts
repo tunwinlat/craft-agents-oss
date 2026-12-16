@@ -48,7 +48,11 @@ export function toSnakeCase(str: string): string {
 export function expandEnvVars(str: string, env: Record<string, string>): string {
   return str.replace(
     /\$\{([^}]+)\}|\$([A-Z_][A-Z0-9_]*)/gi,
-    (_, braced: string | undefined, bare: string | undefined) => env[(braced ?? bare)!] ?? '',
+    (_, braced: string | undefined, bare: string | undefined) => {
+      // Own properties only: `${__proto__}` / `${constructor}` must not reach Object.prototype.
+      const name = (braced ?? bare)!;
+      return Object.hasOwn(env, name) ? (env[name] ?? '') : '';
+    },
   );
 }
 
@@ -262,6 +266,19 @@ function addMuskegAliases(env: Record<string, string>): void {
 }
 
 /**
+ * `<X>` of `CRAFT_<X>` names that payload fields may not produce: webhook secrets
+ * (`WH_*`), the workspace/page paths set by applyWorkspaceAndPageEnv (`WORKSPACE_PATH`,
+ * `PAGE_*`) and the event's own `EVENT` / `EVENT_DATA`.
+ */
+function isReservedPayloadSuffix(suffix: string): boolean {
+  return suffix.startsWith('WH_')
+    || suffix.startsWith('PAGE_')
+    || suffix === 'WORKSPACE_PATH'
+    || suffix === 'EVENT'
+    || suffix === 'EVENT_DATA';
+}
+
+/**
  * The event's variables, shared by prompt, webhook and script actions: event
  * info, session metadata, scheduler time and payload fields, as raw text.
  * Every `CRAFT_<X>` (legacy name) also comes as `MUSKEG_<X>` with the same value.
@@ -291,10 +308,13 @@ function buildBaseEventEnv(event: AutomationEvent, payload: BaseEventPayload): R
     env.CRAFT_LOCAL_DATE = now.toISOString().split('T')[0]!;
   }
 
-  // Payload fields as CRAFT_ vars
+  // Payload fields as CRAFT_ vars. A payload key must never land on a name this
+  // module owns elsewhere (webhook secrets, workspace/page paths, event data, server secrets).
   for (const [key, value] of Object.entries(payload)) {
     if (PAYLOAD_SKIP_KEYS.has(key)) continue;
-    const envKey = `CRAFT_${toSnakeCase(key).toUpperCase()}`;
+    const suffix = toSnakeCase(key).toUpperCase();
+    const envKey = `CRAFT_${suffix}`;
+    if (isReservedPayloadSuffix(suffix) || SERVER_SECRET_KEYS.has(envKey)) continue;
     env[envKey] = typeof value === 'string' ? value : String(value);
   }
 
@@ -342,7 +362,11 @@ function collectWebhookSecrets(source: NodeJS.ProcessEnv): Record<string, string
   const candidates: Record<string, string | undefined> = {};
   for (const [key, value] of Object.entries(source)) {
     if (value === undefined) continue;
-    if (key.length > CRAFT_WH_PREFIX.length && (key.startsWith(CRAFT_WH_PREFIX) || key.startsWith(MUSKEG_WH_PREFIX))) {
+    // Each prefix is checked against its own length: a bare `CRAFT_WH_` / `MUSKEG_WH_` is ignored.
+    if (
+      (key.startsWith(CRAFT_WH_PREFIX) && key.length > CRAFT_WH_PREFIX.length)
+      || (key.startsWith(MUSKEG_WH_PREFIX) && key.length > MUSKEG_WH_PREFIX.length)
+    ) {
       candidates[key] = value;
     }
   }
@@ -487,6 +511,9 @@ export function buildScriptEnv(
 
   // Event context wins over any same-named pass-through
   Object.assign(env, buildBaseEventEnv(event, payload));
+
+  // Webhook secrets after the event env, same order as buildWebhookEnv.
+  Object.assign(env, collectWebhookSecrets(process.env));
 
   // Workspace/page context is applied last so an event payload can never
   // clobber CRAFT_WORKSPACE_PATH / CRAFT_PAGE_* (unchanged ordering).
