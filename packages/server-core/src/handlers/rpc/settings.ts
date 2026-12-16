@@ -49,6 +49,8 @@ export const HANDLED_CHANNELS = [
   RPC_CHANNELS.settings.SET_SUBAGENT_MODEL,
   RPC_CHANNELS.tools.GET_BROWSER_TOOL_ENABLED,
   RPC_CHANNELS.tools.SET_BROWSER_TOOL_ENABLED,
+  RPC_CHANNELS.sharing.GET_STATUS,
+  RPC_CHANNELS.sharing.SET_ENABLED,
   RPC_CHANNELS.settings.GET_NETWORK_PROXY,
   RPC_CHANNELS.dialog.OPEN_FOLDER,
   RPC_CHANNELS.rtk.GET_ENABLED,
@@ -500,6 +502,27 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
   server.handle(RPC_CHANNELS.tools.SET_BROWSER_TOOL_ENABLED, async (_ctx, enabled: boolean) => {
     const { setBrowserToolEnabled } = await import('@craft-agent/shared/config/storage')
     setBrowserToolEnabled(enabled)
+  })
+
+  // ============================================================
+  // Sharing opt-in (#71): session sharing and Pages publishing are off until
+  // the user turns them on and confirms the destination host. The upload
+  // paths re-check this server-side; these handlers only read and change it.
+  // ============================================================
+
+  server.handle(RPC_CHANNELS.sharing.GET_STATUS, async () => {
+    const { getSharingStatus } = await import('@craft-agent/shared/sharing')
+    return getSharingStatus()
+  })
+
+  server.handle(RPC_CHANNELS.sharing.SET_ENABLED, async (
+    _ctx,
+    kind: 'session' | 'pages',
+    enabled: boolean,
+    acknowledgedHost?: string,
+  ) => {
+    const { setSharingEnabled } = await import('@craft-agent/shared/sharing')
+    return setSharingEnabled(kind, enabled === true, typeof acknowledgedHost === 'string' ? acknowledgedHost : undefined)
   })
 
   // ============================================================

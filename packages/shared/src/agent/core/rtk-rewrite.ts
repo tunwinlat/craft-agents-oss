@@ -25,6 +25,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
+import { toolSubprocessEnv } from '../../config/child-env.ts';
 
 const SPAWN_TIMEOUT_MS = 200;
 
@@ -70,7 +71,8 @@ export function rewriteBashWithRtk(
     const result = spawnSync(rtkPath, ['rewrite', command], {
       encoding: 'utf-8',
       timeout: timeoutMs,
-      env: { ...process.env, RTK_TELEMETRY_DISABLED: '1' },
+      // A third-party binary: no inherited credentials (#72).
+      env: { ...toolSubprocessEnv(process.env), RTK_TELEMETRY_DISABLED: '1' },
     });
 
     if (result.error) {

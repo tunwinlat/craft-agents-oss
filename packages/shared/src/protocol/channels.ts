@@ -147,6 +147,7 @@ export const RPC_CHANNELS = {
     INSTALL: 'update:install',
     DISMISS: 'update:dismiss',
     GET_DISMISSED: 'update:getDismissed',
+    SET_AUTO_CHECK: 'update:setAutoCheck',
     AVAILABLE: 'update:available',
     DOWNLOAD_PROGRESS: 'update:downloadProgress',
   },
@@ -375,6 +376,11 @@ export const RPC_CHANNELS = {
   tools: {
     GET_BROWSER_TOOL_ENABLED: 'tools:getBrowserToolEnabled',
     SET_BROWSER_TOOL_ENABLED: 'tools:setBrowserToolEnabled',
+  },
+  // Session sharing / Pages publishing opt-in (#71)
+  sharing: {
+    GET_STATUS: 'sharing:getStatus',
+    SET_ENABLED: 'sharing:setEnabled',
   },
   caching: {
     GET_EXTENDED_PROMPT_CACHE: 'caching:getExtendedPromptCache',

@@ -52,7 +52,7 @@ export const SESSION_PERSISTENT_FIELDS = [
   // Coding mode: per-PR monitor state (auto-fix toggle + what it last acted on), keyed by PR id
   'prMonitors',
   // Sharing
-  'sharedUrl', 'sharedId',
+  'sharedUrl', 'sharedId', 'sharedBaseUrl',
   // Plan execution
   'pendingPlanExecution',
   // Archive
@@ -169,6 +169,8 @@ export interface SessionConfig {
   sharedUrl?: string;
   /** Shared session ID in viewer (for revoke) */
   sharedId?: string;
+  /** Viewer base URL the share was uploaded to; revoke/update go there (absent: shared before 1.0.2, built-in default) */
+  sharedBaseUrl?: string;
   /** Model to use for this session (overrides global config if set) */
   model?: string;
   /** LLM connection slug for this session (locked after first message) */
@@ -334,6 +336,8 @@ export interface SessionHeader {
   sharedUrl?: string;
   /** Shared session ID in viewer (for revoke) */
   sharedId?: string;
+  /** Viewer base URL the share was uploaded to; revoke/update go there (absent: shared before 1.0.2, built-in default) */
+  sharedBaseUrl?: string;
   /** Model to use for this session (overrides global config if set) */
   model?: string;
   /** LLM connection slug for this session (locked after first message) */
@@ -464,6 +468,8 @@ export interface SessionMetadata {
   sharedUrl?: string;
   /** Shared session ID in viewer (for revoke) */
   sharedId?: string;
+  /** Viewer base URL the share was uploaded to; revoke/update go there (absent: shared before 1.0.2, built-in default) */
+  sharedBaseUrl?: string;
   /** Working directory for this session */
   workingDirectory?: string;
   /** SDK cwd for session storage - set once at creation, never changes */

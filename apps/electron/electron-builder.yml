@@ -85,14 +85,15 @@ extraMetadata:
   # The runtime does not read this name: app-identity.ts sets the app name and userData folder.
   name: muskeg-hub
 
-# Deep links. `muskeghub` is the primary scheme; `craftagents` stays registered as a legacy
-# alias so existing links and OAuth redirects keep opening the app. electron-builder turns this
-# into CFBundleURLTypes (macOS), the NSIS protocol keys (Windows) and the .desktop MimeType (Linux).
+# Deep links: `muskeghub` only. electron-builder turns this into CFBundleURLTypes (macOS) and
+# the .desktop MimeType (Linux); on Windows the app registers it at runtime (HKCU). Don't add
+# `craftagents`: that scheme belongs to upstream Craft Agents, and registering it made whichever
+# app launched last receive its links. The app still parses `craftagents://` links it receives
+# internally, and releases a `craftagents` registration left by 1.0.0/1.0.1 (app-identity.ts).
 protocols:
   - name: Muskeg Hub
     schemes:
       - muskeghub
-      - craftagents
 
 # Auto-update feed: GitHub Releases on tunwinlat/muskeg-hub (public repo, no token).
 # electron-builder writes this into resources/app-update.yml (read by electron-updater at runtime)

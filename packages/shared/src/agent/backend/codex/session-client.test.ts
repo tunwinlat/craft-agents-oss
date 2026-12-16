@@ -38,3 +38,19 @@ test('#20: thread config hides CODEX_HOME from command envs; the app-server env 
   expect(buildCodexEnv(host, source).CODEX_HOME).toBe('/p/codex');
   expect(buildCodexEnv(host, source, { restricted: true }).CODEX_HOME).toBe('/p/codex');
 });
+
+test('#72: OAuth client credentials and release build secrets never reach Codex or its commands', () => {
+  const withSecrets = {
+    ...source,
+    GOOGLE_OAUTH_CLIENT_SECRET: 'g', SLACK_OAUTH_CLIENT_ID: 's', MICROSOFT_OAUTH_CLIENT_ID: 'm', MICROSOFT_OAUTH_CLIENT_SECRET: 'm2',
+    CSC_KEY_PASSWORD: 'c', APPLE_APP_SPECIFIC_PASSWORD: 'a', SENTRY_AUTH_TOKEN: 't',
+    // Inside allowlisted families: still stripped.
+    GIT_OAUTH_TOKEN: 'git', XDG_OAUTH_CLIENT_SECRET: 'xdg',
+  };
+  for (const env of [buildCodexEnv(host, withSecrets), buildCodexEnv(host, withSecrets, { restricted: true })]) {
+    for (const key of Object.keys(withSecrets).filter(k => /OAUTH|CSC_|APPLE_|SENTRY_/.test(k))) expect(env[key]).toBeUndefined();
+    expect(env.HOME).toBe('/home/u');
+    expect(env.PATH).toBe('/x:/usr/bin');
+  }
+  expect(buildCodexEnv(host, withSecrets).GIT_DIR).toBe('/repo/.git');
+});

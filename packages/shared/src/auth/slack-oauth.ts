@@ -22,39 +22,54 @@ import type { PreparedOAuthFlow, OAuthExchangeParams, OAuthExchangeResult } from
 // Re-export for convenience
 export type { SlackService } from '../sources/types.ts';
 
-// Slack OAuth configuration - must be set via environment variables
-// These are baked into the build at compile time
-const SLACK_CLIENT_ID = process.env.SLACK_OAUTH_CLIENT_ID || '';
-const SLACK_CLIENT_SECRET = process.env.SLACK_OAUTH_CLIENT_SECRET || '';
-
 // Slack OAuth endpoints
 const SLACK_AUTH_URL = 'https://slack.com/oauth/v2/authorize';
 
 /**
- * The redirect URI registered in the Craft Agents Slack app. Slack requires
- * HTTPS, so the agents-router worker relays it to the desktop callback server
- * (`http://localhost:<port>/callback`). The generic relay
- * (`https://thecraftagents.com/auth/callback`) is not registered there, which
- * is why desktop flows must keep using this one (OSS #1068).
+ * Shown wherever Slack sign-in is asked for in a build without a Slack app
+ * (release builds ship no Slack client: a desktop app can't keep its secret).
+ * Stable text: clients may compare against it.
  */
-export const SLACK_LEGACY_RELAY_CALLBACK_URL = 'https://thecraftagents.com/auth/slack/callback';
+export const SLACK_SIGN_IN_UNAVAILABLE_MESSAGE =
+  "Slack sign-in isn't available in this build because it has no built-in Slack app. " +
+  'Connect Slack with a token from your own Slack app instead. Ask the agent to set it up.';
 
-/** Redirect URI for a desktop flow whose callback server listens on `port`. */
-export function slackLegacyRelayRedirectUri(port: number): string {
-  return `${SLACK_LEGACY_RELAY_CALLBACK_URL}?port=${port}`;
+/** Thrown when Slack sign-in, token exchange or refresh is asked for without a Slack app. */
+export class SlackSignInUnavailableError extends Error {
+  readonly code = 'SLACK_SIGN_IN_UNAVAILABLE';
+  constructor() {
+    super(SLACK_SIGN_IN_UNAVAILABLE_MESSAGE);
+    this.name = 'SlackSignInUnavailableError';
+  }
 }
 
 /**
- * Port of a desktop callback target the legacy Slack relay can serve, or
- * undefined. The relay redirects to `http://localhost:<port>/callback`, so the
- * target must be a loopback URL with an explicit port and exactly that path;
- * anything else (WebUI HTTPS callbacks, other paths) needs the generic relay.
+ * The Slack app this build or server uses: `SLACK_OAUTH_CLIENT_ID` and
+ * `SLACK_OAUTH_CLIENT_SECRET` (inlined into dev builds, or set in a server's
+ * environment). Null when either is missing. Read on every call so a server's
+ * environment and tests both apply.
  */
-export function slackLegacyRelayPortForReturnTo(returnTo: string | undefined): number | undefined {
-  if (!returnTo) return undefined;
+function getSlackClient(): { clientId: string; clientSecret: string } | null {
+  const clientId = process.env.SLACK_OAUTH_CLIENT_ID || '';
+  const clientSecret = process.env.SLACK_OAUTH_CLIENT_SECRET || '';
+  return clientId && clientSecret ? { clientId, clientSecret } : null;
+}
+
+function requireSlackClient(): { clientId: string; clientSecret: string } {
+  const client = getSlackClient();
+  if (!client) throw new SlackSignInUnavailableError();
+  return client;
+}
+
+/**
+ * Port of a desktop loopback callback target (`http://localhost:<port>/callback`
+ * or 127.0.0.1 / [::1]), or undefined for anything else.
+ */
+export function slackLoopbackCallbackPort(callbackUrl: string | undefined): number | undefined {
+  if (!callbackUrl) return undefined;
   let url: URL;
   try {
-    url = new URL(returnTo);
+    url = new URL(callbackUrl);
   } catch {
     return undefined;
   }
@@ -62,6 +77,50 @@ export function slackLegacyRelayPortForReturnTo(returnTo: string | undefined): n
   if (url.protocol !== 'http:' || !loopback || url.pathname !== '/callback' || !url.port) return undefined;
   const port = Number(url.port);
   return Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : undefined;
+}
+
+/**
+ * Optional `SLACK_OAUTH_RELAY_URL`: an HTTPS redirect URI registered in your own
+ * Slack app that forwards `code` and `state` to `http://localhost:<port>/callback`,
+ * taking the port from its `?port=` query. Only needed for desktop sign-in with
+ * your own Slack app, because Slack requires HTTPS redirect URIs. Nothing is
+ * relayed unless it is set.
+ */
+function getSlackRelayUrl(): string | undefined {
+  const value = process.env.SLACK_OAUTH_RELAY_URL?.trim();
+  if (!value) return undefined;
+  try {
+    return new URL(value).protocol === 'https:' ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The redirect_uri for a Slack sign-in. An HTTPS callback (the web UI's own
+ * `/api/oauth/callback`) is used directly; register it in the Slack app. A desktop
+ * loopback callback needs `SLACK_OAUTH_RELAY_URL`, otherwise it is refused.
+ */
+export function slackRedirectUri(options: { callbackPort?: number; callbackUrl?: string }): string {
+  if (options.callbackUrl) {
+    try {
+      if (new URL(options.callbackUrl).protocol === 'https:') return options.callbackUrl;
+    } catch {
+      // fall through to the loopback checks
+    }
+  }
+  const port = options.callbackUrl ? slackLoopbackCallbackPort(options.callbackUrl) : options.callbackPort;
+  const relay = getSlackRelayUrl();
+  if (port !== undefined && relay) {
+    const url = new URL(relay);
+    url.searchParams.set('port', String(port));
+    return url.toString();
+  }
+  throw new Error(
+    'Slack requires an HTTPS redirect URI. To sign in from the desktop app with your own Slack app, ' +
+    'set SLACK_OAUTH_RELAY_URL to an HTTPS redirect registered in that app that forwards to ' +
+    'http://localhost:<port>/callback (port from its ?port= query), or sign in from the web UI.'
+  );
 }
 const SLACK_TOKEN_URL = 'https://slack.com/api/oauth.v2.access';
 
@@ -154,7 +213,8 @@ async function exchangeCodeForTokens(
   userId: string;
 }> {
   // Use HTTP Basic auth as recommended by Slack
-  const authHeader = Buffer.from(`${SLACK_CLIENT_ID}:${SLACK_CLIENT_SECRET}`).toString('base64');
+  const { clientId, clientSecret } = requireSlackClient();
+  const authHeader = Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
 
   const params = new URLSearchParams({
     code,
@@ -210,9 +270,13 @@ export async function refreshSlackToken(
   refreshToken: string,
   clientId?: string
 ): Promise<{ accessToken: string; expiresAt?: number }> {
-  const authHeader = Buffer.from(
-    `${clientId || SLACK_CLIENT_ID}:${SLACK_CLIENT_SECRET}`
-  ).toString('base64');
+  // No Slack app: nothing to refresh with (never send an empty secret)
+  const client = requireSlackClient();
+  // The secret only belongs with its own client ID; a token from another Slack app needs a new sign-in
+  if (clientId && clientId !== client.clientId) {
+    throw new Error('This Slack token was issued to a different Slack app. Sign in again or use a token.');
+  }
+  const authHeader = Buffer.from(`${client.clientId}:${client.clientSecret}`).toString('base64');
 
   const params = new URLSearchParams({
     grant_type: 'refresh_token',
@@ -249,7 +313,7 @@ export async function refreshSlackToken(
  * Check if Slack OAuth is configured (client ID and secret are set)
  */
 export function isSlackOAuthConfigured(): boolean {
-  return Boolean(SLACK_CLIENT_ID && SLACK_CLIENT_SECRET);
+  return getSlackClient() !== null;
 }
 
 /**
@@ -286,24 +350,18 @@ export interface PrepareSlackOAuthOptions {
  * Prepare a Slack OAuth flow without starting a callback server or opening a browser.
  * Returns everything needed to construct the auth URL and later exchange the code.
  *
- * Slack uses a Cloudflare relay for HTTPS redirects since Slack requires HTTPS redirect URIs.
+ * Throws SlackSignInUnavailableError without a Slack app, and refuses a desktop
+ * callback unless SLACK_OAUTH_RELAY_URL is set (see slackRedirectUri).
  */
 export function prepareSlackOAuth(options: PrepareSlackOAuthOptions): PreparedOAuthFlow {
-  if (!isSlackOAuthConfigured()) {
-    throw new Error(
-      'Slack OAuth not configured. Set SLACK_OAUTH_CLIENT_ID and SLACK_OAUTH_CLIENT_SECRET environment variables.'
-    );
-  }
+  const { clientId, clientSecret } = requireSlackClient();
 
   const userScopes = getSlackScopes(options);
   const state = generateState();
-
-  // Slack requires HTTPS → use the registered Cloudflare relay when using callbackPort
-  const redirectUri = options.callbackUrl
-    ?? slackLegacyRelayRedirectUri(options.callbackPort!);
+  const redirectUri = slackRedirectUri(options);
 
   const authUrl = new URL(SLACK_AUTH_URL);
-  authUrl.searchParams.set('client_id', SLACK_CLIENT_ID);
+  authUrl.searchParams.set('client_id', clientId);
   authUrl.searchParams.set('redirect_uri', redirectUri);
   authUrl.searchParams.set('state', state);
   authUrl.searchParams.set('user_scope', userScopes.join(','));
@@ -313,8 +371,8 @@ export function prepareSlackOAuth(options: PrepareSlackOAuthOptions): PreparedOA
     state,
     codeVerifier: '',  // Slack doesn't use PKCE
     tokenEndpoint: SLACK_TOKEN_URL,
-    clientId: SLACK_CLIENT_ID,
-    clientSecret: SLACK_CLIENT_SECRET,
+    clientId,
+    clientSecret,
     redirectUri,
     provider: 'slack',
   };
@@ -365,13 +423,10 @@ export async function exchangeSlackOAuth(params: OAuthExchangeParams): Promise<O
  */
 export async function startSlackOAuth(options: SlackOAuthOptions = {}): Promise<SlackOAuthResult> {
   try {
-    // Verify OAuth credentials are configured
-    if (!isSlackOAuthConfigured()) {
-      return {
-        success: false,
-        error:
-          'Slack OAuth not configured. Set SLACK_OAUTH_CLIENT_ID and SLACK_OAUTH_CLIENT_SECRET environment variables.',
-      };
+    // Without a Slack app there is nothing to sign in with
+    const client = getSlackClient();
+    if (!client) {
+      return { success: false, error: SLACK_SIGN_IN_UNAVAILABLE_MESSAGE };
     }
 
     // Get user scopes for this request
@@ -384,19 +439,22 @@ export async function startSlackOAuth(options: SlackOAuthOptions = {}): Promise<
     const appType = options.appType || 'electron';
     const deeplinkUrl = buildOAuthDeeplinkUrl(options.sessionContext);
     const callbackServer = await createCallbackServer({ appType, deeplinkUrl });
+    // Only the callback carrying this state is accepted (forged ones don't end the wait)
+    callbackServer.expectState(state);
 
-    // Extract port from local callback URL
-    const localUrl = new URL(callbackServer.url);
-    const port = localUrl.port;
-
-    // Use Cloudflare Worker relay for Slack OAuth (Slack requires HTTPS)
-    // The relay redirects: https://thecraftagents.com/auth/slack/callback → http://localhost:{port}/callback
-    const redirectUri = `https://thecraftagents.com/auth/slack/callback?port=${port}`;
+    // Slack requires HTTPS: a desktop callback goes through SLACK_OAUTH_RELAY_URL or is refused
+    let redirectUri: string;
+    try {
+      redirectUri = slackRedirectUri({ callbackPort: Number(new URL(callbackServer.url).port) });
+    } catch (error) {
+      callbackServer.close();
+      throw error;
+    }
 
     // Build authorization URL
     // Use user_scope (not scope) to get a user token instead of bot token
     const authUrl = new URL(SLACK_AUTH_URL);
-    authUrl.searchParams.set('client_id', SLACK_CLIENT_ID);
+    authUrl.searchParams.set('client_id', client.clientId);
     authUrl.searchParams.set('redirect_uri', redirectUri);
     authUrl.searchParams.set('state', state);
     // user_scope = authenticate as user, scope = install bot

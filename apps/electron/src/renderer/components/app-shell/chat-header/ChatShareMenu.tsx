@@ -1,6 +1,10 @@
 /**
  * The chat header's Share button: publish the session to the web viewer, or manage the published
  * link. Side effects come from `useSessionMenuActions`, shared with the session menus.
+ *
+ * Session sharing is opt-in (#71): while it is off, Share asks for consent first (the dialog names
+ * the host and what is uploaded) and Update Share is disabled with a hint; open, copy and stop
+ * sharing always work.
  */
 
 import { useTranslation } from 'react-i18next'
@@ -14,6 +18,7 @@ import {
 } from '@/components/ui/styled-dropdown'
 import { PanelHeaderCenterButton } from '@/components/ui/PanelHeaderCenterButton'
 import { useSessionMenuActions } from '@/hooks/useSessionMenuActions'
+import { UpdateShareOffHint } from '../SessionMenuParts'
 import type { SessionMeta } from '@/atoms/sessions'
 
 const SHARING_DOCS_URL = 'https://thecraftagents.com/docs/go-further/sharing'
@@ -49,10 +54,11 @@ export function ChatShareMenu({ item }: { item: SessionMeta }) {
               <Copy className="h-3.5 w-3.5" />
               <span className="flex-1">{t('sessionMenu.copyLink')}</span>
             </StyledDropdownMenuItem>
-            <StyledDropdownMenuItem onClick={actions.updateShare}>
+            <StyledDropdownMenuItem onClick={actions.updateShare} disabled={actions.updateShareBlocked}>
               <RefreshCw className="h-3.5 w-3.5" />
               <span className="flex-1">{t('sessionMenu.updateShare')}</span>
             </StyledDropdownMenuItem>
+            {actions.updateShareBlocked && <UpdateShareOffHint />}
             <StyledDropdownMenuSeparator />
             <StyledDropdownMenuItem onClick={actions.revokeShare} variant="destructive">
               <Link2Off className="h-3.5 w-3.5" />
@@ -60,7 +66,7 @@ export function ChatShareMenu({ item }: { item: SessionMeta }) {
             </StyledDropdownMenuItem>
           </>
         ) : (
-          <StyledDropdownMenuItem onClick={actions.share}>
+          <StyledDropdownMenuItem onClick={actions.share} disabled={actions.shareUnavailable}>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true"><path d={SHARE_PATH} /></svg>
             <span className="flex-1">{t('chat.shareOnline')}</span>
           </StyledDropdownMenuItem>

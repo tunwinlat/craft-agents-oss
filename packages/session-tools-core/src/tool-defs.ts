@@ -12,7 +12,6 @@
  */
 
 import { z } from 'zod';
-import { zodToJsonSchema } from 'zod-to-json-schema';
 import type { SessionToolCallOptions, SessionToolContext } from './context.ts';
 import type { ToolResult } from './types.ts';
 
@@ -550,6 +549,8 @@ Opens a browser window for the user to sign in with their Google account.
 
 Opens a browser window for the user to sign in with their Slack account.
 
+Not available in builds without a built-in Slack app (release builds); there the tool explains how to use a bearer-token Slack API source instead.
+
 **IMPORTANT:** After calling this tool, execution will be paused while OAuth completes.`,
 
   source_microsoft_oauth_trigger: `Trigger Microsoft OAuth authentication for a Microsoft API source.
@@ -775,7 +776,7 @@ Data model: kv is key → any JSON value; series are named lists of { t: epoch m
 
   delete_page: `Delete a Page permanently — removes its folder including content, data store, and grants. DESTRUCTIVE: confirm with the user first unless they explicitly asked for the deletion.
 
-A published page is unpublished first (best effort); the result reports publicCopyMayRemain when the remote copy could not be confirmed removed.`,
+A published page is unpublished first. If that fails or is refused, nothing is deleted and the tool returns an error saying the public copy is still online: tell the user to unpublish it from the page's Share dialog, or retry later. publicCopyMayRemain is true only when the page's management key was already missing, so its public copy couldn't be removed.`,
 
   pr_status: `Read the pull requests this Coding session is tracking: its branch's PR plus any PRs pinned with pr_bind, deduped. Returns each PR's state, check rollup, review decision, merge state, unresolved threads, local ahead/dirty, and auto-merge state (autoMergeBlocked: why GitHub won't turn it on) — the same data the chat-header PR chip shows.
 
@@ -1203,6 +1204,38 @@ export interface JsonSchemaToolDef {
 }
 
 /**
+ * Convert one tool input schema to JSON Schema with Zod 4's built-in converter.
+ *
+ * The options keep the output the same as the `zod-to-json-schema` (draft-07) output used
+ * before the Zod 4 upgrade, so MCP / Pi consumers (Pi validates with AJV) see no change:
+ * - `io: 'input'`: describe what callers may send (fields with defaults stay optional).
+ * - `target: 'draft-07'`, `reused: 'inline'`: no `$defs` / `$ref`, draft-07 keywords only.
+ * - Objects without a catchall get `additionalProperties: false`, as before (Zod 4 omits it
+ *   in input mode).
+ * - Records drop the redundant `propertyNames: { type: 'string' }` that Zod 4 adds.
+ */
+export function toolInputJsonSchema(schema: z.ZodType): Record<string, unknown> {
+  return z.toJSONSchema(schema, {
+    io: 'input',
+    target: 'draft-07',
+    reused: 'inline',
+    unrepresentable: 'any',
+    override: ({ zodSchema, jsonSchema }) => {
+      const def = zodSchema._zod.def;
+      if (def.type === 'object' && !def.catchall && jsonSchema.additionalProperties === undefined) {
+        jsonSchema.additionalProperties = false;
+      }
+      if (def.type === 'record') {
+        const names = jsonSchema.propertyNames;
+        if (names && typeof names === 'object' && Object.keys(names).length === 1 && names.type === 'string') {
+          delete jsonSchema.propertyNames;
+        }
+      }
+    },
+  }) as Record<string, unknown>;
+}
+
+/**
  * Convert session tool definitions to JSON Schema format.
  *
  * @param opts.prefix - Optional prefix for tool names (e.g., 'mcp__session__' for Pi)
@@ -1214,9 +1247,7 @@ export function getToolDefsAsJsonSchema(opts?: SessionToolNameOptions): JsonSche
   const defs = getSessionToolDefs(opts);
 
   return defs.map(def => {
-    // Explicit `as any` avoids TS2589 ("type instantiation is excessively deep")
-    // caused by zodToJsonSchema inferring deep generic chains from union schemas.
-    const jsonSchema = zodToJsonSchema(def.inputSchema as any, { $refStrategy: 'none' }) as Record<string, unknown>;
+    const jsonSchema = toolInputJsonSchema(def.inputSchema);
     // Strip metadata not needed by MCP/Pi consumers
     delete jsonSchema.$schema;
     delete jsonSchema.additionalProperties;

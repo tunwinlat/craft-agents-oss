@@ -43,4 +43,13 @@ describe('server-only / web update handlers', () => {
     expect(await h.get(RPC_CHANNELS.update.DISMISS)!({}, '1.0.2')).toBeUndefined()
     expect(await h.get(RPC_CHANNELS.update.GET_DISMISSED)!({})).toBeNull()
   })
+
+  it('setAutoCheck changes nothing and still reports unsupported (web)', async () => {
+    const h = collect()
+    expect(await h.get(RPC_CHANNELS.update.SET_AUTO_CHECK)!({}, true)).toMatchObject({
+      updatesSupported: false,
+      unsupportedReason: 'web',
+      checking: false,
+    })
+  })
 })

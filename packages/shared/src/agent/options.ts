@@ -4,7 +4,7 @@ import { homedir } from "os";
 import { existsSync, readFileSync, writeFileSync, unlinkSync, readdirSync } from "fs";
 import { debug } from "../utils/debug";
 import { getProxyEnvVars } from "../config/proxy-env.ts";
-import { withoutCraftServerSecrets } from "../config/server-secrets.ts";
+import { agentSubprocessEnv } from "../config/child-env.ts";
 import { getGitBashPath } from "../config/storage.ts";
 
 declare const CRAFT_AGENT_CLI_VERSION: string | undefined;
@@ -218,20 +218,21 @@ export const CLAUDE_AUTH_ENV_KEYS = [
  *   given, they replace every {@link CLAUDE_AUTH_ENV_KEYS} variable, so the CLI never starts
  *   with another session's credentials or endpoint left in process.env, or the shell's.
  *
- * Craft server secrets (the RPC token, the Web UI password) are never passed on: the CLI's Bash
- * tool runs with this environment.
+ * Craft server secrets (the RPC token, the Web UI password), OAuth client IDs and secrets
+ * (`*_OAUTH_*`) and the release build secrets are never passed on (agentSubprocessEnv): the CLI's
+ * Bash tool runs with this environment. The CLI's own auth variables (CLAUDE_AUTH_ENV_KEYS) are kept.
  */
 export function buildClaudeSubprocessEnv(
     envOverrides?: Record<string, string>,
     connectionEnv?: Record<string, string>,
 ): NodeJS.ProcessEnv {
-    const env: NodeJS.ProcessEnv = withoutCraftServerSecrets({
+    const env: NodeJS.ProcessEnv = agentSubprocessEnv({
         ...process.env,
         ...getProxyEnvVars(),
         ...envOverrides,
         // Propagate debug mode from argv flag OR existing env var
         CRAFT_DEBUG: (process.argv.includes('--debug') || process.env.CRAFT_DEBUG === '1') ? '1' : '0',
-    });
+    }, CLAUDE_AUTH_ENV_KEYS);
     if (connectionEnv) {
         for (const key of CLAUDE_AUTH_ENV_KEYS) delete env[key];
         Object.assign(env, connectionEnv);

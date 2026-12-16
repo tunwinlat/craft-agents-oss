@@ -32,7 +32,8 @@ import {
 } from '@/components/settings'
 import { useUpdateChecker } from '@/hooks/useUpdateChecker'
 import { CraftySettingsSection } from './CraftySettingsSection'
-import { AboutUpdatesRow } from './AboutUpdatesRow'
+import { SharingSettingsSection } from './SharingSettingsSection'
+import { AboutAutoCheckToggle, AboutUpdatesRow } from './AboutUpdatesRow'
 
 export const meta: DetailsPageMeta = {
   navigator: 'settings',
@@ -289,6 +290,9 @@ export default function AppSettingsPage() {
         </SettingsCard>
       </SettingsSection>
 
+      {/* Sharing: session sharing and Pages publishing opt-in (#71) */}
+      <SharingSettingsSection />
+
       {/* About */}
       <SettingsSection title={t("settings.about.title")}>
         <SettingsCard>
@@ -300,6 +304,7 @@ export default function AppSettingsPage() {
             </div>
           </SettingsRow>
           <AboutUpdatesRow updateChecker={updateChecker} />
+          <AboutAutoCheckToggle updateChecker={updateChecker} />
         </SettingsCard>
       </SettingsSection>
     </SettingsPage>

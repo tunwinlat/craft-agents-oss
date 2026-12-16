@@ -228,7 +228,12 @@ export function buildPagesToolCallbacks(deps: PagesToolCallbacksDeps): PagesTool
       const { deletePageWithUnpublish, loadPage } = await import('@craft-agent/shared/pages')
       const existing = loadPage(workspaceRootPath, slug)
       if (!existing) throw new Error(`Page not found: ${slug}`)
-      const outcome = await deletePageWithUnpublish(workspaceRootPath, workspaceId, existing.config.slug, { log: deps.log })
+      // Agent-initiated: if unpublish fails or is refused, keep the page (and
+      // its vault token) so the public copy isn't stranded without a handle (#71)
+      const outcome = await deletePageWithUnpublish(workspaceRootPath, workspaceId, existing.config.slug, {
+        log: deps.log,
+        keepPageIfUnpublishFails: true,
+      })
       await mutated(existing.config.slug)
       deps.log?.(`pages tool: deleted page ${existing.config.slug}`)
       return { deleted: true as const, publicCopyMayRemain: outcome.publicCopyMayRemain }

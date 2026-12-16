@@ -60,15 +60,17 @@ export function isEmbeddedServerEnabled(): boolean {
 }
 
 /**
- * Runtime-evaluated check for Pages sharing (Cloudflare publication).
+ * Operator kill switch for Pages publishing (Cloudflare publication).
  *
- * Server-evaluated: the renderer learns it via `pages:getShareCapabilities`,
- * never from its own process.env. Gates publish/update only — unpublish stays
- * available regardless, so disabling the flag never strands a published page.
+ * This only says whether the feature is AVAILABLE. Publishing also needs the
+ * user's opt-in in Settings (see `sharing/index.ts`, default off), which this
+ * flag can never bypass. Server-evaluated: the renderer learns it via
+ * `pages:getShareCapabilities` / `sharing:getStatus`, never from its own
+ * process.env. Unpublish stays available regardless, so switching it off
+ * never strands a published page.
  *
- * Defaults to ENABLED as of 2026-08-27 (the Cloudflare publication Worker is
- * deployed and verified live). Publishing sends the page bundle to Cloudflare,
- * so this is opt-out: set CRAFT_FEATURE_PAGES_SHARING=0 to hide the Share UI.
+ * Defaults to available. Set CRAFT_FEATURE_PAGES_SHARING=0 to remove the
+ * feature entirely.
  */
 export function isPagesSharingEnabled(): boolean {
   const override = parseBooleanEnv(getEnv('CRAFT_FEATURE_PAGES_SHARING'));
@@ -105,10 +107,8 @@ export const FEATURE_FLAGS = {
     return isEmbeddedServerEnabled();
   },
   /**
-   * Enable Pages sharing (publish to Cloudflare).
-   *
-   * Defaults to ENABLED (Worker deployed 2026-08-27). Opt out with
-   * CRAFT_FEATURE_PAGES_SHARING=0.
+   * Pages publishing is available (operator kill switch; the user still has
+   * to opt in in Settings). Switch off with CRAFT_FEATURE_PAGES_SHARING=0.
    */
   get pagesSharing(): boolean {
     return isPagesSharingEnabled();

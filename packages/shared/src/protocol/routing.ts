@@ -92,6 +92,7 @@ export const LOCAL_ONLY_CHANNELS = new Set<string>([
   RPC_CHANNELS.update.INSTALL,
   RPC_CHANNELS.update.DISMISS,
   RPC_CHANNELS.update.GET_DISMISSED,
+  RPC_CHANNELS.update.SET_AUTO_CHECK,
   RPC_CHANNELS.update.AVAILABLE,
   RPC_CHANNELS.update.DOWNLOAD_PROGRESS,
 
@@ -489,6 +490,9 @@ export const REMOTE_ELIGIBLE_CHANNELS = new Set<string>([
   // Sharing runs on the workspace server: it holds the page files, the vault
   // token, and evaluates the CRAFT_FEATURE_PAGES_SHARING flag.
   RPC_CHANNELS.pages.GET_SHARE_CAPABILITIES,
+  // Sharing opt-in lives with the uploads: on the server that owns the workspace
+  RPC_CHANNELS.sharing.GET_STATUS,
+  RPC_CHANNELS.sharing.SET_ENABLED,
   RPC_CHANNELS.pages.GET_SHARE_DATA_SCAN,
   RPC_CHANNELS.pages.PUBLISH,
   RPC_CHANNELS.pages.SET_PUBLICATION_PASSWORD,
