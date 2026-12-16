@@ -67,7 +67,7 @@ Rules that make pages work everywhere (local sandbox AND published copies):
 
 ### Bridge snippet (copy-paste)
 
-The bridge protocol is `muskeg-pages/v1`. Pages written for the old name `craft-pages/v1` keep working (the host still accepts it), but write new pages with `muskeg-pages/v1`. Page scripts get `MUSKEG_PAGE_*` / `MUSKEG_WORKSPACE_PATH` environment variables; the old `CRAFT_*` names are still set as legacy aliases (see [automations.md](./automations.md#environment-variables)).
+The bridge protocol is `muskeg-pages/v1`; its legacy name is `craft-pages/v1`. Send every message from the page (`ready`, `open-url`, `grant-request`, `action`) as `muskeg-pages/v1`, but make the inbound handler accept **both** names (as in the snippet below), and ignore messages whose `event.source` isn't `window.parent`. Page scripts get `MUSKEG_PAGE_*` / `MUSKEG_WORKSPACE_PATH` environment variables; the old `CRAFT_*` names are still set as legacy aliases (see [automations.md](./automations.md#environment-variables)).
 
 ```html
 <script>
@@ -79,8 +79,9 @@ The bridge protocol is `muskeg-pages/v1`. Pages written for the old name `craft-
   }
 
   window.addEventListener('message', (event) => {
+    if (event.source !== window.parent) return;
     const msg = event.data;
-    if (!msg || msg.protocol !== 'muskeg-pages/v1') return;
+    if (!msg || !['muskeg-pages/v1', 'craft-pages/v1'].includes(msg.protocol)) return;
     if (msg.type === 'init') {           // { page: {slug, kind}, nonce, snapshot, grants }
       nonce = msg.payload.nonce;
       handleGrants(msg.payload.grants);  // [{ id, action, expiresAt }] — usable grants
@@ -94,7 +95,8 @@ The bridge protocol is `muskeg-pages/v1`. Pages written for the old name `craft-
     }
   });
 
-  // Ask the host for init (also delivered automatically after load)
+  // New pages should send `ready`: the host answers in the protocol the page used.
+  // The automatic on-load `init` uses the legacy name `craft-pages/v1`, which is why the handler accepts both.
   window.parent.postMessage({ protocol: 'muskeg-pages/v1', type: 'ready' }, '*');
 </script>
 ```
@@ -274,7 +276,7 @@ How to act on it:
 
 ## Sharing
 
-Users publish pages from the page's **Share** button: password-protectable public URL, opt-in data snapshot, instant revocation. Publishing is **off until the user turns it on** (the first Publish, or Settings → App → Sharing, asks them to confirm). By default it uploads to thecraftagents.com, a service run by the upstream Craft Agents project, not Muskeg Hub; the dialog names the destination and what is uploaded. With a Claude account connected, the desktop app's **Publish as Claude artifact** puts the page on claude.ai (with its current data snapshot, view-only). You don't publish or share pages or sessions yourself, and you can't turn sharing on: publishing is always the user's action. Remember: published copies block all network egress and disable source actions, which is why inline-everything authoring matters. `delete_page` unpublishes a published page first. If that fails or is refused, nothing is deleted and you get an error saying the public copy is still online: tell the user to unpublish it from the page's Share dialog, or retry later. Never try to work around it by deleting the page folder.
+Users publish pages from the page's **Share** button: password-protectable public URL, opt-in data snapshot, instant revocation. Publishing is **off until the user turns it on** (the first Publish, or Settings → App → Sharing, asks them to confirm). By default it uploads to thecraftagents.com, a service run by the upstream Craft Agents project, not Muskeg Hub; the dialog names the destination and what is uploaded. With a Claude account connected, the desktop app's **Publish as Claude artifact** puts the page on claude.ai (with its current data snapshot, view-only). You don't publish or share pages or sessions yourself, and you can't turn sharing on: publishing is always the user's action. Copies published through the upstream sharing service are served by its viewer, which may speak only `craft-pages/v1` (not verified), so a handler that accepts both names keeps working there. Remember: published copies block all network egress and disable source actions, which is why inline-everything authoring matters. `delete_page` unpublishes a published page first. If that fails or is refused, nothing is deleted and you get an error saying the public copy is still online: tell the user to unpublish it from the page's Share dialog, or retry later. Never try to work around it by deleting the page folder.
 
 ## Starter template
 
@@ -315,8 +317,9 @@ Users publish pages from the page's **Share** button: password-protectable publi
   }
 
   window.addEventListener('message', (event) => {
+    if (event.source !== window.parent) return;
     const msg = event.data;
-    if (!msg || msg.protocol !== 'muskeg-pages/v1') return;
+    if (!msg || !['muskeg-pages/v1', 'craft-pages/v1'].includes(msg.protocol)) return;
     if (msg.type === 'init') { nonce = msg.payload.nonce; render(msg.payload.snapshot); }
     else if (msg.type === 'data') { render(msg.payload.snapshot); }
   });
