@@ -106,6 +106,7 @@ import { createWebFetchTool } from './tools/web-fetch.ts';
 import { createLiveSearchProvider } from './tools/search/resolve-provider.ts';
 import { createSearchTool } from './tools/search/create-search-tool.ts';
 import { allowCraftMetadataProperties, stripCraftMetadata } from './craft-metadata-schema.ts';
+import { installTextToolCallRecovery } from './text-tool-call-recovery.ts';
 import {
   createCraftResourceLoader,
   createSystemPromptOverride,
@@ -815,6 +816,8 @@ async function ensureSession(): Promise<AgentSession> {
   if (!sessionOptions.model && session.model) {
     debugLog(`Session runs on the Pi SDK's default model: ${session.model.provider}/${session.model.id}`);
   }
+  // #56: recover tool calls the model emitted as literal DSML text (patched pi-agent-core hook).
+  installTextToolCallRecovery(session.agent, debugLog);
   piSession = session;
   piSessionPromptOverride = systemPromptOverride;
 
