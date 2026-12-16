@@ -16,7 +16,7 @@
  * NOTE: this deliberately does NOT set `ScriptAction.page`. That field makes the
  * runner overwrite the page's scheduled-refresh completion marker
  * (recordPageRefresh); an on-demand run a user clicks must not masquerade as a
- * refresh. CRAFT_PAGE_* env is still injected via buildBaseScriptEnv so the
+ * refresh. MUSKEG_PAGE_* / CRAFT_PAGE_* env is still injected via buildBaseScriptEnv so the
  * script can find its own data dir.
  */
 

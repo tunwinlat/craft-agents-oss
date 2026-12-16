@@ -7,7 +7,7 @@
  * Guarantees (locked design):
  * - Script path is workspace-relative and must resolve inside the workspace
  *   (symlink-aware isPathWithinDirectory).
- * - Child env is CRAFT_*-only (see buildScriptEnv in utils.ts).
+ * - Child env is CRAFT_* and MUSKEG_* only (see buildScriptEnv in utils.ts).
  * - SIGTERM on timeout with a SIGKILL fallback so trapped signals can't hang
  *   the host process.
  * - Page refreshes record their outcome on page.json LAST, making it the

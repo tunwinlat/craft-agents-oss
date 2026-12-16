@@ -351,6 +351,48 @@ describe('PromptHandler', () => {
       }
     });
 
+    it('expands MUSKEG_* and CRAFT_* names alike in prompt, labels and topic', async () => {
+      const onPromptsReady = jest.fn();
+      const configProvider = createMockConfigProvider({
+        SessionStatusChange: [{
+          labels: ['s::$MUSKEG_NEW_STATE'],
+          telegramTopic: 'T $MUSKEG_SESSION_NAME / $CRAFT_SESSION_NAME',
+          actions: [{ type: 'prompt', prompt: '${MUSKEG_OLD_STATE}>${CRAFT_NEW_STATE} $MUSKEG_SESSION_ID ${CRAFT_SESSION_ID} ${MUSKEG_EVENT}/$CRAFT_EVENT' }],
+        }],
+      });
+      const handler = new PromptHandler(createOptions({ onPromptsReady }), configProvider);
+      handler.subscribe(bus);
+      await bus.emit('SessionStatusChange', {
+        workspaceId: 'test-workspace', timestamp: Date.now(), sessionId: 's-9', sessionName: 'Nine', oldState: 'todo', newState: 'done',
+      } as never);
+      const prompts: PendingPrompt[] = onPromptsReady.mock.calls[0]![0];
+      expect(prompts[0]!.prompt).toBe('todo>done s-9 s-9 SessionStatusChange/SessionStatusChange');
+      expect(prompts[0]!.labels).toEqual(['s::done']);
+      expect(prompts[0]!.telegramTopic).toBe('T Nine / Nine');
+      handler.dispose();
+    });
+
+    it('never expands MUSKEG_WH_*, CRAFT_WH_* or the server token', async () => {
+      const names = ['MUSKEG_WH_PROMPT_T', 'CRAFT_WH_PROMPT_T', 'MUSKEG_SERVER_TOKEN', 'CRAFT_SERVER_TOKEN', 'CRAFT_WEBUI_PASSWORD', 'MUSKEG_WEBUI_PASSWORD'];
+      const saved = names.map((n) => process.env[n]);
+      names.forEach((n) => { process.env[n] = `secret-${n}`; });
+      try {
+        const onPromptsReady = jest.fn();
+        const configProvider = createMockConfigProvider({
+          LabelAdd: [{ actions: [{ type: 'prompt', prompt: names.map((n) => '[${' + n + '}$' + n + ']').join('') + ' $MUSKEG_LABEL' }] }],
+        });
+        const handler = new PromptHandler(createOptions({ onPromptsReady }), configProvider);
+        handler.subscribe(bus);
+        await bus.emit('LabelAdd', { workspaceId: 'test-workspace', timestamp: Date.now(), label: 'urgent' });
+        const prompt = (onPromptsReady.mock.calls[0]![0] as PendingPrompt[])[0]!.prompt;
+        expect(prompt).toBe('[]'.repeat(names.length) + ' urgent');
+        expect(prompt).not.toContain('secret-');
+        handler.dispose();
+      } finally {
+        names.forEach((n, i) => { if (saved[i] === undefined) delete process.env[n]; else process.env[n] = saved[i]; });
+      }
+    });
+
     it('inserts values as they are: no shell escaping, no second expansion', async () => {
       const onPromptsReady = jest.fn();
       const configProvider = createMockConfigProvider({

@@ -118,6 +118,34 @@ describe('script-executor', () => {
       }
     });
 
+    it('a spawned script sees MUSKEG_* and legacy CRAFT_* variables, but no server token', async () => {
+      writeFileSync(
+        join(workspaceDir, 'both.ts'),
+        'const e = process.env; console.log(JSON.stringify({ m: e.MUSKEG_EVENT, c: e.CRAFT_EVENT, mw: e.MUSKEG_WORKSPACE_PATH, cw: e.CRAFT_WORKSPACE_PATH, mp: e.MUSKEG_PAGE_DATA_DIR, cp: e.CRAFT_PAGE_DATA_DIR, t: [e.CRAFT_SERVER_TOKEN, e.MUSKEG_SERVER_TOKEN, e.CRAFT_WEBUI_PASSWORD].map((v) => v ?? null) }))',
+      );
+      const keys = ['CRAFT_SERVER_TOKEN', 'MUSKEG_SERVER_TOKEN', 'CRAFT_WEBUI_PASSWORD'];
+      const saved = keys.map((k) => process.env[k]);
+      process.env.CRAFT_SERVER_TOKEN = 'tok-a';
+      process.env.MUSKEG_SERVER_TOKEN = 'tok-b';
+      process.env.CRAFT_WEBUI_PASSWORD = 'tok-c';
+      try {
+        const env = buildScriptEnv('LabelAdd', { workspaceId: 'ws', timestamp: 1 } as never, { workspaceRootPath: workspaceDir, page: 'dash' });
+        const result = await executeScriptAction(action({ script: 'both.ts' }), ctx(env));
+        expect(result.success).toBe(true);
+        const p = JSON.parse(result.stdout) as Record<string, unknown>;
+        expect(p.m).toBe('LabelAdd');
+        expect(p.c).toBe('LabelAdd');
+        expect(p.mw).toBe(workspaceDir);
+        expect(p.cw).toBe(workspaceDir);
+        expect(p.mp).toBe(join(workspaceDir, 'pages', 'dash', 'data'));
+        expect(p.cp).toBe(p.mp);
+        expect(p.t).toEqual([null, null, null]);
+        expect(result.stdout).not.toContain('tok-');
+      } finally {
+        keys.forEach((k, i) => { if (saved[i] === undefined) delete process.env[k]; else process.env[k] = saved[i]; });
+      }
+    });
+
     it('kills scripts that exceed their timeout', async () => {
       writeFileSync(join(workspaceDir, 'hang.ts'), 'await new Promise(() => {})');
       const result = await executeScriptAction(
@@ -258,13 +286,18 @@ describe('script-executor', () => {
         expect(env.CRAFT_PAGE_SLUG).toBe('dash');
         expect(env.CRAFT_PAGE_DIR).toBe(join(workspaceDir, 'pages', 'dash'));
         expect(env.CRAFT_PAGE_DATA_DIR).toBe(join(workspaceDir, 'pages', 'dash', 'data'));
+        expect(env.MUSKEG_EVENT).toBe('SchedulerTick');
+        expect(env.MUSKEG_WORKSPACE_PATH).toBe(workspaceDir);
+        expect(env.MUSKEG_PAGE_SLUG).toBe('dash');
+        expect(env.MUSKEG_PAGE_DIR).toBe(join(workspaceDir, 'pages', 'dash'));
+        expect(env.MUSKEG_PAGE_DATA_DIR).toBe(join(workspaceDir, 'pages', 'dash', 'data'));
         expect(env.PATH).toBeUndefined();
-        // Every key is CRAFT_* or a documented essential
+        // Every key is CRAFT_*, MUSKEG_* or a documented essential
         const essentials = new Set(IS_WINDOWS
           ? ['USERPROFILE', 'SYSTEMROOT', 'WINDIR', 'SYSTEMDRIVE', 'COMSPEC', 'PATHEXT', 'TEMP', 'TMP']
           : ['HOME']);
         for (const key of Object.keys(env)) {
-          expect(key.startsWith('CRAFT_') || essentials.has(key)).toBe(true);
+          expect(key.startsWith('CRAFT_') || key.startsWith('MUSKEG_') || essentials.has(key)).toBe(true);
         }
       } finally {
         delete process.env.CRAFT_TEST_PASSTHROUGH;

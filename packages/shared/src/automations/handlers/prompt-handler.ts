@@ -97,7 +97,7 @@ export class PromptHandler implements AutomationHandler {
 
     for (const { matcherId, automationName, telegramTopic, projectId, semanticCondition, prompts } of matcherPrompts) {
       // Topic name accepts env-var expansion so users can route by event payload
-      // (e.g. telegramTopic: "Label: $CRAFT_LABEL"). Empty after expansion → drop it.
+      // (e.g. telegramTopic: "Label: $MUSKEG_LABEL"). Empty after expansion → drop it.
       const expandedTopic = telegramTopic ? expandEnvVars(telegramTopic, env).trim() : undefined;
       const finalTopic = expandedTopic && expandedTopic.length > 0 ? expandedTopic : undefined;
 

@@ -11,6 +11,12 @@ import type { AutomationEvent, AutomationMatcher, PromptReferences, AgentEvent, 
 import { matchesCron } from './cron-matcher.ts';
 import { evaluateConditions } from './conditions.ts';
 import { SERVER_SECRET_ENV_KEYS_ALL_FORMS } from '../config/server-secrets.ts';
+import {
+  applyMuskegEnvAliases,
+  formatMuskegEnvConflictWarning,
+  CRAFT_ENV_PREFIX,
+  MUSKEG_ENV_PREFIX,
+} from '../config/env-aliases.ts';
 
 // ============================================================================
 // String Utilities
@@ -231,8 +237,34 @@ export function matcherMatchesSdk(matcher: AutomationMatcher, event: AgentEvent,
 const PAYLOAD_SKIP_KEYS = new Set(['sessionId', 'sessionName', 'workspaceId', 'timestamp']);
 
 /**
- * The event's CRAFT_* variables, shared by prompt, webhook and script actions:
- * event info, session metadata, scheduler time and payload fields, as raw text.
+ * Server secrets are CRAFT_* / MUSKEG_* names too, but never reach a prompt,
+ * webhook or script: skipped even if an event payload field would map onto one.
+ */
+const SERVER_SECRET_KEYS: ReadonlySet<string> = new Set(SERVER_SECRET_ENV_KEYS_ALL_FORMS);
+
+/**
+ * Add the `MUSKEG_<X>` twin of every `CRAFT_<X>` key in `env` (same value).
+ *
+ * Explicit by construction: it only visits keys of the env object the caller
+ * just built from event payloads and workspace paths. It is never pointed at
+ * process.env, so a generic "copy every CRAFT_* to MUSKEG_*" cannot leak
+ * through here. `CRAFT_*` stays the legacy name and keeps working.
+ */
+function addMuskegAliases(env: Record<string, string>): void {
+  for (const key of Object.keys(env)) {
+    if (!key.startsWith(CRAFT_ENV_PREFIX)) continue;
+    if (SERVER_SECRET_KEYS.has(key)) {
+      delete env[key];
+      continue;
+    }
+    env[MUSKEG_ENV_PREFIX + key.slice(CRAFT_ENV_PREFIX.length)] = env[key]!;
+  }
+}
+
+/**
+ * The event's variables, shared by prompt, webhook and script actions: event
+ * info, session metadata, scheduler time and payload fields, as raw text.
+ * Every `CRAFT_<X>` (legacy name) also comes as `MUSKEG_<X>` with the same value.
  */
 function buildBaseEventEnv(event: AutomationEvent, payload: BaseEventPayload): Record<string, string> {
   const env: Record<string, string> = {
@@ -266,46 +298,96 @@ function buildBaseEventEnv(event: AutomationEvent, payload: BaseEventPayload): R
     env[envKey] = typeof value === 'string' ? value : String(value);
   }
 
+  // Mirrored last so MUSKEG_X always equals CRAFT_X, payload overrides included.
+  addMuskegAliases(env);
   return env;
 }
 
 /**
- * Variables for prompt actions: the event's CRAFT_* variables only, as raw text.
+ * Variables for prompt actions: the event's CRAFT_* / MUSKEG_* variables only, as raw text.
  *
  * The prompt text, labels and Telegram topic name are expanded with these, and
  * the result goes to the model, the session and Telegram. So no process
  * environment — in the app it holds the connection's OAuth token or API key
  * (ClaudeAgent.postInit sets them), and `$CLAUDE_CODE_OAUTH_TOKEN` in a prompt
- * used to expand to the real token — and no CRAFT_WH_* webhook secrets. Values are not shell-escaped: prompts are not a
+ * used to expand to the real token — and no CRAFT_WH_* / MUSKEG_WH_* webhook secrets (nor the server token under either prefix). Values are not shell-escaped: prompts are not a
  * shell (the old escaping put backslashes into session names and labels).
  */
 export function buildPromptEnv(event: AutomationEvent, payload: BaseEventPayload): Record<string, string> {
   return buildBaseEventEnv(event, payload);
 }
 
-/**
- * Build environment variables for webhook actions: the event's CRAFT_* variables
- * plus the user's CRAFT_WH_* variables from process.env (webhook secrets), and
- * nothing else from process.env.
- *
- * Users set webhook secrets in their shell profile:
- *   export CRAFT_WH_SLACK_URL="https://hooks.slack.com/services/T.../B.../xxx"
- *   export CRAFT_WH_DISCORD_TOKEN="abc123"
- *
- * Then reference them in automations.json:
- *   "url": "${CRAFT_WH_SLACK_URL}"
- *   "headers": { "Authorization": "Bearer ${CRAFT_WH_DISCORD_TOKEN}" }
- */
-export function buildWebhookEnv(event: AutomationEvent, payload: BaseEventPayload): Record<string, string> {
-  const env = buildBaseEventEnv(event, payload);
+/** Webhook secret names: `CRAFT_WH_<X>` (legacy) and `MUSKEG_WH_<X>`. */
+const WEBHOOK_SECRET_INFIX = 'WH_';
+const CRAFT_WH_PREFIX = CRAFT_ENV_PREFIX + WEBHOOK_SECRET_INFIX;
+const MUSKEG_WH_PREFIX = MUSKEG_ENV_PREFIX + WEBHOOK_SECRET_INFIX;
 
-  // User-defined webhook secrets: only CRAFT_WH_* from process.env
-  for (const [key, value] of Object.entries(process.env)) {
-    if (key.startsWith('CRAFT_WH_') && value !== undefined) {
-      env[key] = value;
+/** Conflict warnings already printed this process (names only), so per-event builds don't spam. */
+const warnedWebhookSecretConflicts = new Set<string>();
+
+/**
+ * The user's webhook secrets from `source` (process.env by default), under both
+ * names: `{ CRAFT_WH_X, MUSKEG_WH_X }` carrying the same value.
+ *
+ * The startup alias layer (`applyMuskegEnvAliases`) normally folds an exported
+ * `MUSKEG_WH_X` into `CRAFT_WH_X` before this runs. When it did not run (tests,
+ * entry points reading raw env) both spellings are still accepted here by
+ * running the SAME `applyMuskegEnvAliases` on a copy of just the WH_ keys, so
+ * precedence is identical: `CRAFT_WH_X` wins when both are non-empty and
+ * differ, an empty `MUSKEG_WH_X` never overrides, and a warning names the
+ * conflicting keys, never the values. Only `*_WH_*` keys are looked at: the
+ * server token and other secrets can never come through here.
+ */
+function collectWebhookSecrets(source: NodeJS.ProcessEnv): Record<string, string> {
+  const candidates: Record<string, string | undefined> = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (value === undefined) continue;
+    if (key.length > CRAFT_WH_PREFIX.length && (key.startsWith(CRAFT_WH_PREFIX) || key.startsWith(MUSKEG_WH_PREFIX))) {
+      candidates[key] = value;
     }
   }
 
+  const { conflicts } = applyMuskegEnvAliases(candidates);
+  const warning = formatMuskegEnvConflictWarning(conflicts);
+  if (warning && !warnedWebhookSecretConflicts.has(warning)) {
+    warnedWebhookSecretConflicts.add(warning);
+    console.warn(warning);
+  }
+
+  const secrets: Record<string, string> = {};
+  for (const [key, value] of Object.entries(candidates)) {
+    if (value === undefined || !key.startsWith(CRAFT_WH_PREFIX)) continue;
+    secrets[key] = value;
+    secrets[MUSKEG_ENV_PREFIX + key.slice(CRAFT_ENV_PREFIX.length)] = value;
+  }
+  return secrets;
+}
+
+/**
+ * Build environment variables for webhook actions: the event's CRAFT_* / MUSKEG_*
+ * variables plus the user's webhook secrets (CRAFT_WH_* and MUSKEG_WH_*, each
+ * available under both names), and nothing else from process.env.
+ *
+ * Users set webhook secrets in their shell profile (either prefix):
+ *   export MUSKEG_WH_SLACK_URL="https://hooks.slack.com/services/T.../B.../xxx"
+ *   export CRAFT_WH_DISCORD_TOKEN="abc123"   # legacy name, still works
+ *
+ * Then reference them in automations.json with either name:
+ *   "url": "${MUSKEG_WH_SLACK_URL}"
+ *   "headers": { "Authorization": "Bearer ${CRAFT_WH_DISCORD_TOKEN}" }
+ *
+ * If both `CRAFT_WH_X` and `MUSKEG_WH_X` are set to different values, `CRAFT_WH_X`
+ * wins (see collectWebhookSecrets).
+ *
+ * @param processEnv environment to read secrets from; process.env unless a test passes one
+ */
+export function buildWebhookEnv(
+  event: AutomationEvent,
+  payload: BaseEventPayload,
+  processEnv: NodeJS.ProcessEnv = process.env,
+): Record<string, string> {
+  const env = buildBaseEventEnv(event, payload);
+  Object.assign(env, collectWebhookSecrets(processEnv));
   return env;
 }
 
@@ -321,13 +403,17 @@ const SCRIPT_ENV_PLATFORM_ESSENTIALS = process.platform === 'win32'
   : ['HOME'];
 
 export interface ScriptEnvOptions {
-  /** Workspace root, exposed as CRAFT_WORKSPACE_PATH */
+  /** Workspace root, exposed as CRAFT_WORKSPACE_PATH and MUSKEG_WORKSPACE_PATH */
   workspaceRootPath: string;
-  /** Page slug when the script refreshes a page (adds CRAFT_PAGE_* vars) */
+  /** Page slug when the script refreshes a page (adds CRAFT_PAGE_* and MUSKEG_PAGE_* vars) */
   page?: string;
 }
 
-/** Platform essentials plus every CRAFT_* var from process.env (see buildScriptEnv). */
+/**
+ * Platform essentials plus every CRAFT_* var from process.env (see buildScriptEnv),
+ * and the user's webhook secrets under both prefixes (CRAFT_WH_* / MUSKEG_WH_*).
+ * Other pass-through CRAFT_* vars (CRAFT_BUN, CRAFT_UV, ...) keep their CRAFT_ name only.
+ */
 function applyPlatformAndCraftEnv(env: Record<string, string>): void {
   for (const key of SCRIPT_ENV_PLATFORM_ESSENTIALS) {
     const value = process.env[key];
@@ -339,19 +425,23 @@ function applyPlatformAndCraftEnv(env: Record<string, string>): void {
       env[key] = value;
     }
   }
-}
 
-/** Craft server secrets are CRAFT_* too, but never reach a script. */
-const SERVER_SECRET_KEYS: ReadonlySet<string> = new Set(SERVER_SECRET_ENV_KEYS_ALL_FORMS);
+  // Webhook secrets exported as MUSKEG_WH_* (alias layer not run) or both; CRAFT_WH_* wins.
+  Object.assign(env, collectWebhookSecrets(process.env));
+}
 
 function applyWorkspaceAndPageEnv(env: Record<string, string>, options: ScriptEnvOptions): void {
   env.CRAFT_WORKSPACE_PATH = options.workspaceRootPath;
+  env.MUSKEG_WORKSPACE_PATH = options.workspaceRootPath;
 
   if (options.page) {
     const pageDir = join(options.workspaceRootPath, 'pages', options.page);
     env.CRAFT_PAGE_SLUG = options.page;
     env.CRAFT_PAGE_DIR = pageDir;
     env.CRAFT_PAGE_DATA_DIR = join(pageDir, 'data');
+    env.MUSKEG_PAGE_SLUG = options.page;
+    env.MUSKEG_PAGE_DIR = pageDir;
+    env.MUSKEG_PAGE_DATA_DIR = join(pageDir, 'data');
   }
 }
 
@@ -379,12 +469,12 @@ export function buildBaseScriptEnv(options: ScriptEnvOptions): Record<string, st
  * - CRAFT_* event context (same base as prompts and webhooks; no shell
  *   escaping — values are argv/env payloads, never interpreted by a shell)
  * - CRAFT_WORKSPACE_PATH and, for page refreshes, CRAFT_PAGE_SLUG /
- *   CRAFT_PAGE_DIR / CRAFT_PAGE_DATA_DIR
+ *   CRAFT_PAGE_DIR / CRAFT_PAGE_DATA_DIR (each also as MUSKEG_*)
  * - a documented minimal set of non-secret platform essentials (HOME etc.)
  *
  * Notably absent: PATH (runtimes are spawned by absolute path), every
  * non-CRAFT credential (ANTHROPIC_API_KEY, GITHUB_TOKEN, ...) and the Craft
- * server secrets (CRAFT_SERVER_TOKEN, CRAFT_WEBUI_PASSWORD, ...).
+ * server secrets (CRAFT_SERVER_TOKEN, CRAFT_WEBUI_PASSWORD, ... and their MUSKEG_ names).
  */
 export function buildScriptEnv(
   event: AutomationEvent,
