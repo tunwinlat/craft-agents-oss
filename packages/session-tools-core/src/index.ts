@@ -340,9 +340,18 @@ export {
   getSessionSafeBlockedToolNames,
   // JSON Schema converter
   getToolDefsAsJsonSchema,
+  assertSessionToolsZodSupport,
   // Argument validation for backends that call handlers directly (Pi, native Codex)
   parseSessionToolArgs,
 } from './tool-defs.ts';
+
+// Zod 4 availability guard (issue #103): call at startup to fail fast on a stale nested zod.
+export {
+  assertZodJsonSchemaSupport,
+  describeResolvedZod,
+  ZodJsonSchemaUnsupportedError,
+  STALE_ZOD_FIX_HINT,
+} from './zod-support.ts';
 
 export type {
   SessionToolExecutionMode,

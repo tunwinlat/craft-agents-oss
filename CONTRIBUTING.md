@@ -25,6 +25,10 @@ Muskeg Hub is a fork of [Craft Agents](https://github.com/craft-ai-agents/craft-
    bun install
    ```
 
+   If `bun.lock` changed a dependency's major version since your last install, run
+   `bun run deps:clean-install` instead (stale nested `node_modules` can shadow the locked
+   version; `bun run deps:check` shows which copies differ).
+
 3. Set up environment variables:
    ```bash
    cp .env.example .env

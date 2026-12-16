@@ -182,6 +182,9 @@ export {
 // Export PowerShell validator root setter (for Electron startup on Windows)
 export { setPowerShellValidatorRoot } from './powershell-validator.ts';
 
+// Startup check for a stale nested zod shadowing Zod 4 in session-tools-core (issue #103).
+export { assertSessionToolsZodSupport } from '@craft-agent/session-tools-core';
+
 // WS2 keep-alive: shared flag resolver + pushable streaming-input utility.
 export {
   resolveKeepBackgroundTasksAlive,

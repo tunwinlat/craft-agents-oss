@@ -48,7 +48,7 @@ import { dirname, isAbsolute, join } from 'node:path'
 import { readFileSync, existsSync } from 'node:fs'
 import { version as packageVersion } from '../package.json'
 import { enableDebug } from '@craft-agent/shared/utils/debug'
-import { setPowerShellValidatorRoot } from '@craft-agent/shared/agent'
+import { setPowerShellValidatorRoot, assertSessionToolsZodSupport } from '@craft-agent/shared/agent'
 import { bootstrapServer, startHealthHttpServer, generateServerToken } from '@craft-agent/server-core/bootstrap'
 import { validateSession, createWebuiHandler, nodeHttpAdapter, prepareNativeCodexConnection, deriveWebuiSessionSecret, parseTrustedProxies, broadTrustedProxyEntries, parseWebuiPublicUrl, webOAuthCallbackUrl } from '@craft-agent/server-core/webui'
 import type { WebuiHandler } from '@craft-agent/server-core/webui'
@@ -167,6 +167,15 @@ if (powerShellValidatorRoot) {
   console.log('[server] PowerShell validator initialized')
 } else {
   console.warn('[server] PowerShell parser resource missing; tool validation may reject PowerShell commands')
+}
+
+// Codex/Pi sessions build their session-tool schemas with Zod 4's z.toJSONSchema. A stale nested
+// node_modules/zod (Zod 3) makes every such session fail at start, so say so once, loudly, at boot.
+// Warn rather than exit: Claude-backed sessions do not need it.
+try {
+  assertSessionToolsZodSupport()
+} catch (err) {
+  console.error(`[server] ${err instanceof Error ? err.message : String(err)}`)
 }
 
 // TLS configuration — when cert + key paths are provided, server listens on wss://

@@ -107,7 +107,10 @@
     "release": "bun run scripts/release.ts",
     "check-version": "bun run scripts/check-version.ts",
     "oss:sync": "bun run scripts/oss-sync.ts",
-    "prepare": "husky"
+    "prepare": "husky",
+    "postinstall": "bun -e \"const f='scripts/check-dep-resolution.ts';if(require('fs').existsSync(f)){const r=Bun.spawnSync(['bun',f,'--postinstall'],{stdio:['inherit','inherit','inherit']});process.exit(r.exitCode)}\"",
+    "deps:check": "bun scripts/check-dep-resolution.ts",
+    "deps:clean-install": "bun scripts/clean-install.ts"
   },
   "devDependencies": {
     "@aws-sdk/client-s3": "^3.947.0",

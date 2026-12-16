@@ -14,6 +14,7 @@
 import { z } from 'zod';
 import type { SessionToolCallOptions, SessionToolContext } from './context.ts';
 import type { ToolResult } from './types.ts';
+import { assertZodJsonSchemaSupport } from './zod-support.ts';
 
 // Handlers
 import { handleSubmitPlan } from './handlers/submit-plan.ts';
@@ -1214,7 +1215,19 @@ export interface JsonSchemaToolDef {
  *   in input mode).
  * - Records drop the redundant `propertyNames: { type: 'string' }` that Zod 4 adds.
  */
+/**
+ * Startup check: throws {@link ZodJsonSchemaUnsupportedError} when the `zod` that THIS package
+ * resolves lacks `toJSONSchema` (stale nested node_modules). Callers in other packages cannot
+ * check their own `zod`, because resolution is per-package.
+ */
+export function assertSessionToolsZodSupport(): void {
+  assertZodJsonSchemaSupport(z);
+}
+
 export function toolInputJsonSchema(schema: z.ZodType): Record<string, unknown> {
+  // Fail with an actionable message (not "z.toJSONSchema is not a function") when a stale
+  // nested node_modules/zod (Zod 3) shadows the Zod 4 from bun.lock. See issue #103.
+  assertSessionToolsZodSupport();
   return z.toJSONSchema(schema, {
     io: 'input',
     target: 'draft-07',
