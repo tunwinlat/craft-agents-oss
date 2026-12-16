@@ -194,6 +194,7 @@ export function createWebApi(options: WebApiOptions): {
     installUpdate: () => Promise.resolve(),
     dismissUpdate: () => Promise.resolve(),
     getDismissedUpdateVersion: () => Promise.resolve(null),
+    setAutoUpdateCheck: () => Promise.resolve(webUpdateInfo(client)),
     onUpdateAvailable: () => () => {},
     onUpdateDownloadProgress: () => () => {},
     // Release notes — serve from server via RPC (same content as Electron)

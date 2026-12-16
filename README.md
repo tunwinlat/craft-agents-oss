@@ -78,7 +78,7 @@ bun run electron:dev     # development mode with hot reload
 
 To build an installer, run `bun run electron:dist:mac`, `electron:dist:win` or `electron:dist:linux`. The output lands under `apps/electron/`.
 
-> **Updates.** The Windows installer and the Linux AppImage check this fork's GitHub Releases shortly after launch and every 6 hours, download a newer version in the background, and ask you to restart. macOS, other Linux packages, unpacked or dev builds, and the Web UI don't update themselves. Set `MUSKEG_DISABLE_UPDATES=1` to turn update checks off. Release process: [docs/releasing.md](docs/releasing.md).
+> **Updates.** The Windows installer and the Linux AppImage check this fork's GitHub Releases shortly after launch and every 6 hours, download a newer version in the background, and ask you to restart. macOS, other Linux packages, unpacked or dev builds, and the Web UI don't update themselves. To stop the automatic checks, turn off **Settings → App → About → Check for updates automatically**; **Check Now** still works. Set `MUSKEG_DISABLE_UPDATES=1` to turn off all update checks, including Check Now. The variable overrides the switch. Release process: [docs/releasing.md](docs/releasing.md).
 
 On first launch:
 
@@ -535,7 +535,7 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 ### Privacy
 
 - **OAuth sign-in.** Providers redirect straight to the desktop app's loopback callback or to your Web UI's own `/api/oauth/callback`. No third-party relay sees your authorization codes or callback URLs.
-- **Update checks.** The Windows installer and the Linux AppImage contact `github.com` and GitHub's release-asset CDN to check for and download updates. GitHub sees your IP address. No account, token or app data is sent. Set `MUSKEG_DISABLE_UPDATES=1` to stop update checks.
+- **Update checks.** The Windows installer and the Linux AppImage contact `github.com` and GitHub's release-asset CDN to check for and download updates. GitHub sees your IP address. No account, token or app data is sent. Turn off **Check for updates automatically** in Settings → App → About to stop the automatic checks, or set `MUSKEG_DISABLE_UPDATES=1` to stop all update checks.
 
 ## License
 

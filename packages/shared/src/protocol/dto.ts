@@ -897,6 +897,15 @@ export interface UpdateInfo {
   lastCheckedAt?: number
   /** True while an update check request is in flight. */
   checking?: boolean
+  /**
+   * The "Check for updates automatically" preference (Settings → About). Absent ⇒ true.
+   * Only automatic checks (launch and periodic) honour it; a manual check always runs.
+   * When `unsupportedReason` is 'disabled' (MUSKEG_DISABLE_UPDATES) the env var wins and
+   * no check of any kind runs, whatever this says.
+   */
+  autoCheckEnabled?: boolean
+  /** The kill-switch env var that is set (e.g. MUSKEG_DISABLE_UPDATES), when unsupportedReason is 'disabled'. */
+  disabledByEnv?: string
 }
 
 // ---------------------------------------------------------------------------

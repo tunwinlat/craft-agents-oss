@@ -38,6 +38,8 @@ interface UseUpdateCheckerResult {
   checkForUpdates: () => Promise<void>
   /** Install the downloaded update and restart */
   installUpdate: () => Promise<void>
+  /** Turn automatic (launch + periodic) checks on or off. Applies at once; reverts on failure. */
+  setAutoCheck: (enabled: boolean) => Promise<void>
 }
 
 // Toast ID for update notification (allows dismiss/update)
@@ -55,6 +57,8 @@ export function useUpdateChecker(): UseUpdateCheckerResult {
   // Bumped on every pushed UpdateInfo so a slower request/response can't overwrite newer state.
   const eventSeqRef = useRef(0)
   const checkPromiseRef = useRef<Promise<void> | null>(null)
+  // Latest setAutoCheck request; an older response or failure never overrides a newer click.
+  const autoCheckSeqRef = useRef(0)
   const installingRef = useRef(false)
 
   // Install the update
@@ -190,6 +194,28 @@ export function useUpdateChecker(): UseUpdateCheckerResult {
     return checkPromiseRef.current
   }, [t, showUpdateToast])
 
+  const setAutoCheck = useCallback(async (enabled: boolean): Promise<void> => {
+    const seq = ++autoCheckSeqRef.current
+    let previous: boolean | undefined
+    setUpdateInfo((prev) => {
+      previous = prev?.autoCheckEnabled
+      return prev ? { ...prev, autoCheckEnabled: enabled } : prev
+    })
+    try {
+      const info = await window.electronAPI.setAutoUpdateCheck(enabled)
+      if (seq !== autoCheckSeqRef.current) return
+      // The main process also broadcasts this state; keep the newest copy.
+      setUpdateInfo((prev) => prev ? { ...prev, autoCheckEnabled: info.autoCheckEnabled ?? enabled } : info)
+    } catch (error) {
+      console.error('[useUpdateChecker] setAutoUpdateCheck failed:', error)
+      if (seq !== autoCheckSeqRef.current) return
+      setUpdateInfo((prev) => prev ? { ...prev, autoCheckEnabled: previous } : prev)
+      toast.error(t('toast.failedToSaveSetting', { setting: t('settings.about.autoCheck') }), {
+        description: error instanceof Error ? error.message : t('toast.unknownError'),
+      })
+    }
+  }, [t])
+
   const status = useMemo(
     () => getUpdateStatus(updateInfo, { checkInFlight, isWeb }),
     [updateInfo, checkInFlight, isWeb],
@@ -206,5 +232,6 @@ export function useUpdateChecker(): UseUpdateCheckerResult {
     downloadProgress: updateInfo?.downloadProgress ?? 0,
     checkForUpdates,
     installUpdate,
+    setAutoCheck,
   }
 }

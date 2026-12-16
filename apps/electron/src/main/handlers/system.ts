@@ -16,6 +16,7 @@ export const GUI_HANDLED_CHANNELS = [
   RPC_CHANNELS.update.INSTALL,
   RPC_CHANNELS.update.DISMISS,
   RPC_CHANNELS.update.GET_DISMISSED,
+  RPC_CHANNELS.update.SET_AUTO_CHECK,
   RPC_CHANNELS.badge.REFRESH,
   RPC_CHANNELS.badge.SET_ICON,
   RPC_CHANNELS.window.GET_FOCUS_STATE,
@@ -67,6 +68,12 @@ export function registerSystemGuiHandlers(server: RpcServer, deps: HandlerDeps):
   server.handle(RPC_CHANNELS.update.GET_DISMISSED, async () => {
     const { getDismissedUpdateVersion } = await import('@craft-agent/shared/config')
     return getDismissedUpdateVersion()
+  })
+
+  server.handle(RPC_CHANNELS.update.SET_AUTO_CHECK, async (_ctx, enabled: unknown) => {
+    if (typeof enabled !== 'boolean') throw new Error('enabled must be a boolean')
+    const { setAutoCheckEnabled } = await import('../auto-update')
+    return setAutoCheckEnabled(enabled)
   })
 
   // App-built deep links ("Open in new window", new-session launchers): the only trusted

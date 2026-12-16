@@ -4,6 +4,8 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 
 ## Features
 
+- **Turn off automatic update checks** — Settings → App → About has a new **Check for updates automatically** switch, on by default. When it's off, Muskeg Hub doesn't look for updates until you choose **Check Now**. `MUSKEG_DISABLE_UPDATES=1` still turns off all update checks, including Check Now, and shows the switch as off. (#76)
+
 ## Improvements
 
 - Desktop sign-in for Google, Microsoft, OAuth API and MCP sources now redirects straight to the app on your own computer (`http://127.0.0.1:{port}/callback`) instead of passing through a third-party relay, so no third party sees the authorization code or state.
