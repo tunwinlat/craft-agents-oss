@@ -48,11 +48,12 @@ info "0 host" "apparmor_restrict_unprivileged_userns=$restrict unprivileged_user
 X=$(mktemp -d)
 ( cd "$X" && "$APPIMG" --appimage-extract >/dev/null 2>&1 )
 ROOT="$X/squashfs-root"
+trap 'rm -rf "$X"' EXIT
 exec_line=$(grep -m1 '^Exec=' "$ROOT"/*.desktop 2>/dev/null)
 cp -f "$ROOT"/*.desktop "$EV/" 2>/dev/null; cp -f "$ROOT/AppRun" "$EV/AppRun.txt" 2>/dev/null
+info "1 chrome-sandbox helper" "$(stat -c '%U:%G %a' "$ROOT/chrome-sandbox")  (not setuid root: an AppImage can't ship one)"
 check "1 .desktop Exec has no --no-sandbox" "$([[ -n "$exec_line" && "$exec_line" != *--no-sandbox* ]] && echo 1 || echo 0)" "$exec_line"
 info "1 stock AppRun probe" "$(grep -n 'unshare\|NO_SANDBOX=(' "$ROOT/AppRun" | head -4)"
-rm -rf "$X"
 
 # ---- 2. does `unshare -Ur true` fail under the restriction?
 for f in "-Ur" "-U" "-Urm"; do
@@ -68,7 +69,8 @@ cmdline_of() { tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null; }
 main_pids() { pgrep -x muskeg-hub | while read -r p; do cmdline_of "$p" | grep -q -- '--type=' || echo "$p"; done; }
 kill_app() {
   pkill -TERM -x muskeg-hub 2>/dev/null; sleep 3
-  pkill -KILL -x muskeg-hub 2>/dev/null; pkill -KILL -f "$(basename "$APPIMG")" 2>/dev/null; sleep 2
+  # Anchored on the AppImage path, so it can't match this script's own command line.
+  pkill -KILL -x muskeg-hub 2>/dev/null; pkill -KILL -f "^$APPIMG" 2>/dev/null; sleep 2
 }
 # sandbox_state <procs-file>: SANDBOXED when the namespace sandbox is on, UNSANDBOXED when children
 # carry --no-sandbox, else UNKNOWN. A sandboxed Chromium forks its helpers from a zygote that lives in
@@ -99,7 +101,7 @@ launch_case() {
   [ "${1:-}" = -- ] && shift; args=("$@")
   local home; home=$(mktemp -d)
   kill_app
-  ( env "${envs[@]}" HOME="$home" CRAFT_IS_PACKAGED=false setsid "$APPIMG" "${args[@]}" > "$EV/$name.log" 2>&1 < /dev/null; echo "exit=$?" > "$EV/$name.exit" ) &
+  ( env "${envs[@]}" HOME="$home" CRAFT_IS_PACKAGED=false setsid "${BIN:-$APPIMG}" "${args[@]}" > "$EV/$name.log" 2>&1 < /dev/null; echo "exit=$?" > "$EV/$name.exit" ) &
   sleep 25
   local alive1=no alive2=no
   [ -n "$(main_pids)" ] && alive1=yes
@@ -123,11 +125,19 @@ if [ "$restrict" = 1 ]; then
   launch_case "3a flagless, restrict=1" -
   launch_case "3b --no-sandbox, restrict=1" - -- --no-sandbox
   launch_case "3c ELECTRON_DISABLE_SANDBOX=1, restrict=1" - ELECTRON_DISABLE_SANDBOX=1
+  # The binary started directly, bypassing AppRun (so nothing injects --no-sandbox): a flagless Chromium.
+  BIN="$ROOT/muskeg-hub" launch_case "3d binary without AppRun, flagless, restrict=1" -
 fi
 
 # ---- 4. with an AppArmor profile for the AppImage (the README's snippet)
-PROFILE_SRC=${PROFILE_SRC:-}
-if [ -n "$PROFILE_SRC" ] && [ -f "$PROFILE_SRC" ]; then
+# The profile under test is the one the README documents: the first code block after the marker comment.
+PROFILE_SRC=""
+if [ -n "${README_FILE:-}" ]; then
+  awk '/apparmor-profile:/ {m=1; next} m && /^```/ { if (inb) exit; inb=1; next } m && inb {print}' "$README_FILE" > "$EV/readme-profile.txt"
+  [ -s "$EV/readme-profile.txt" ] && PROFILE_SRC="$EV/readme-profile.txt"
+  check "4 README documents an AppArmor profile" "$([ -n "$PROFILE_SRC" ] && grep -q '^profile muskeg-hub' "$PROFILE_SRC" && echo 1 || echo 0)" "$(head -c 300 "$EV/readme-profile.txt" | tr '\n' ' ')"
+fi
+if [ -n "$PROFILE_SRC" ]; then
   sed "s#/path/to/Muskeg-Hub-x86_64.AppImage#$APPIMG#" "$PROFILE_SRC" | sudo tee /etc/apparmor.d/muskeg-hub-ci >/dev/null
   if sudo apparmor_parser -r /etc/apparmor.d/muskeg-hub-ci; then
     info "4 profile loaded" "$(sudo aa-status 2>/dev/null | grep -c muskeg-hub-ci) match in aa-status"

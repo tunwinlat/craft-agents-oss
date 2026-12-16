@@ -14,6 +14,7 @@ on:
       - "apps/electron/src/main/linux-sandbox*.ts"
       - "apps/electron/src/main/index.ts"
       - "scripts/release/verify/linux-sandbox.sh"
+      - "README.md"
       - "scripts/install-app.sh"
       - ".github/workflows/linux-sandbox.yml"
   workflow_dispatch:
@@ -80,6 +81,7 @@ jobs:
       - name: Sandbox check
         env:
           MODE: measure
+          README_FILE: README.md
         run: bash scripts/release/verify/linux-sandbox.sh apps/electron/release/Muskeg-Hub-x86_64.AppImage "$RUNNER_TEMP/evidence"
 
       - name: Upload evidence
