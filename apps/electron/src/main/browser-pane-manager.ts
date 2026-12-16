@@ -813,7 +813,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     }
   }
 
-  private findInstanceByPageWebContentsId(senderWebContentsId: number): BrowserInstance | undefined {
+  findInstanceByPageWebContentsId(senderWebContentsId: number): BrowserInstance | undefined {
     for (const instance of this.instances.values()) {
       if (instance.pageWebContentsId === senderWebContentsId) {
         return instance
@@ -2112,12 +2112,16 @@ export class BrowserPaneManager implements IBrowserPaneManager {
    * next turn re-binds" case as well as any future turn of any session in
    * that workspace.
    */
-  private findReusableUnboundInstance(workspaceId: string | null): BrowserInstance | null {
+  private findReusableUnboundInstance(
+    workspaceId: string | null,
+    canReuseManual?: (pane: Pick<BrowserInstanceInfo, 'ownerSessionId' | 'boundSessionId'>) => boolean,
+  ): BrowserInstance | null {
     const candidates = Array.from(this.instances.values()).filter(
       (i) =>
         i.boundSessionId === null &&
         i.ownerType === 'manual' &&
-        (i.workspaceId === null || i.workspaceId === workspaceId),
+        (i.workspaceId === null || i.workspaceId === workspaceId) &&
+        (canReuseManual?.(i) ?? true),
     )
     if (candidates.length === 0) return null
 
@@ -2127,7 +2131,12 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
   createForSession(
     sessionId: string,
-    options?: { show?: boolean; allowReuseManual?: boolean; workspaceId?: string | null },
+    options?: {
+      show?: boolean
+      allowReuseManual?: boolean
+      workspaceId?: string | null
+      canReuseManual?: (pane: Pick<BrowserInstanceInfo, 'ownerSessionId' | 'boundSessionId'>) => boolean
+    },
   ): string {
     const workspaceId = options?.workspaceId ?? null
     const existing = this.getBoundForSession(sessionId)
@@ -2149,7 +2158,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     // can never hijack a window the user opened manually.
     const allowReuseManual = options?.allowReuseManual ?? true
     if (allowReuseManual) {
-      const reusable = this.findReusableUnboundInstance(workspaceId)
+      const reusable = this.findReusableUnboundInstance(workspaceId, options?.canReuseManual)
       if (reusable) {
         this.bindSession(reusable.id, sessionId, { workspaceId })
         if (options?.show) {

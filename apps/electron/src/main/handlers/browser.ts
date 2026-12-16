@@ -1,6 +1,11 @@
 import { RPC_CHANNELS, type BrowserPaneCreateOptions, type BrowserEmptyStateLaunchPayload } from '../../shared/types'
 import type { BrowserScreenshotOptions } from '../browser-pane-manager'
-import { pushTyped, type RpcServer } from '@craft-agent/server-core/transport'
+import { pushTyped, type RequestContext, type RpcServer } from '@craft-agent/server-core/transport'
+import {
+  assertCanSeeSession, canSeeSession, privateLockedError,
+  privateUnlocks as defaultPrivateUnlocks, sessionsLoaded,
+} from '@craft-agent/server-core/sessions'
+import type { BrowserInstanceInfo } from '@craft-agent/shared/protocol'
 import type { HandlerDeps } from './handler-deps'
 
 export const HANDLED_CHANNELS = [
@@ -24,10 +29,33 @@ export const HANDLED_CHANNELS = [
 ] as const
 
 export function registerBrowserHandlers(server: RpcServer, deps: HandlerDeps): void {
-  const { browserPaneManager, platform } = deps
+  const { browserPaneManager, platform, sessionManager, privateUnlocks = defaultPrivateUnlocks } = deps
   if (!browserPaneManager) return
 
-  server.handle(RPC_CHANNELS.browserPane.CREATE, (ctx, input?: string | BrowserPaneCreateOptions) => {
+  type PaneOwnership = Pick<BrowserInstanceInfo, 'ownerSessionId' | 'boundSessionId'>
+  function paneSessionIds(pane: PaneOwnership | undefined): string[] {
+    return Array.from(new Set([pane?.ownerSessionId, pane?.boundSessionId].filter((id): id is string => !!id)))
+  }
+  async function waitForPrivacy(): Promise<void> {
+    if (!await sessionsLoaded(sessionManager)) throw privateLockedError()
+  }
+  function assertPaneVisible(ctx: RequestContext, pane: PaneOwnership | undefined): void {
+    for (const id of paneSessionIds(pane)) {
+      assertCanSeeSession(ctx, sessionManager.getSessionPrivacy(id), privateUnlocks)
+    }
+  }
+  function handlePane<Args extends unknown[]>(
+    channel: string,
+    handler: (id: string, ...args: Args) => unknown,
+  ): void {
+    server.handle(channel, async (ctx, id: string, ...args: Args) => {
+      await waitForPrivacy()
+      assertPaneVisible(ctx, browserPaneManager.getInstance(id))
+      return handler(id, ...args)
+    })
+  }
+
+  server.handle(RPC_CHANNELS.browserPane.CREATE, async (ctx, input?: string | BrowserPaneCreateOptions) => {
     // Stamp the window with the requester's workspace so manual UI-opened
     // tabs stay scoped to the workspace where the user clicked. If
     // ctx.workspaceId is null (no workspace context — e.g. CLI / agent
@@ -35,33 +63,53 @@ export function registerBrowserHandlers(server: RpcServer, deps: HandlerDeps): v
     const workspaceId = ctx.workspaceId ?? null
 
     if (typeof input === 'string') {
+      await waitForPrivacy()
+      assertPaneVisible(ctx, browserPaneManager.getInstance(input))
       return browserPaneManager.createInstance(input, { workspaceId })
     }
 
     if (input?.bindToSessionId) {
-      return browserPaneManager.createForSession(input.bindToSessionId, {
+      await waitForPrivacy()
+      const sessionId = input.bindToSessionId
+      assertCanSeeSession(ctx, sessionManager.getSessionPrivacy(sessionId), privateUnlocks)
+      return browserPaneManager.createForSession(sessionId, {
         show: input.show ?? false,
         workspaceId,
+        // The page can outlive its binding. Reusing it for another session
+        // would replace the private owner and expose the existing page.
+        canReuseManual: (pane) => paneSessionIds(pane).every(
+          id => id === sessionId || !sessionManager.getSessionPrivacy(id)?.isPrivate,
+        ),
       })
     }
 
+    if (input?.id) {
+      await waitForPrivacy()
+      assertPaneVisible(ctx, browserPaneManager.getInstance(input.id))
+    }
     return browserPaneManager.createInstance(input?.id, { show: input?.show, workspaceId })
   })
 
-  server.handle(RPC_CHANNELS.browserPane.DESTROY, (_ctx, id: string) => {
+  handlePane(RPC_CHANNELS.browserPane.DESTROY, (id) => {
     browserPaneManager.destroyInstance(id)
   })
 
-  server.handle(RPC_CHANNELS.browserPane.LIST, () => {
-    // Return all instances. Workspace isolation is enforced renderer-side
+  server.handle(RPC_CHANNELS.browserPane.LIST, async (ctx) => {
+    await waitForPrivacy()
+    // Workspace isolation is enforced renderer-side
     // (filterInstancesForWorkspace), which knows BOTH the local workspace id
     // and the remote-mirror workspace id for the active workspace. A server-
     // side filter on ctx.workspaceId would miss remote-stamped tabs because
     // ctx.workspaceId is always the local id (set by updateClientWorkspace).
-    return browserPaneManager.listInstances()
+    return browserPaneManager.listInstances().filter(pane =>
+      paneSessionIds(pane).every(id => {
+        const ref = sessionManager.getSessionPrivacy(id)
+        return !ref || canSeeSession(ctx, ref, privateUnlocks)
+      }),
+    )
   })
 
-  server.handle(RPC_CHANNELS.browserPane.NAVIGATE, async (_ctx, id: string, url: string) => {
+  handlePane(RPC_CHANNELS.browserPane.NAVIGATE, async (id, url: string) => {
     try {
       return await browserPaneManager.navigate(id, url)
     } catch (err) {
@@ -70,7 +118,7 @@ export function registerBrowserHandlers(server: RpcServer, deps: HandlerDeps): v
     }
   })
 
-  server.handle(RPC_CHANNELS.browserPane.GO_BACK, async (_ctx, id: string) => {
+  handlePane(RPC_CHANNELS.browserPane.GO_BACK, async (id) => {
     try {
       return await browserPaneManager.goBack(id)
     } catch (err) {
@@ -79,7 +127,7 @@ export function registerBrowserHandlers(server: RpcServer, deps: HandlerDeps): v
     }
   })
 
-  server.handle(RPC_CHANNELS.browserPane.GO_FORWARD, async (_ctx, id: string) => {
+  handlePane(RPC_CHANNELS.browserPane.GO_FORWARD, async (id) => {
     try {
       return await browserPaneManager.goForward(id)
     } catch (err) {
@@ -88,19 +136,23 @@ export function registerBrowserHandlers(server: RpcServer, deps: HandlerDeps): v
     }
   })
 
-  server.handle(RPC_CHANNELS.browserPane.RELOAD, (_ctx, id: string) => {
+  handlePane(RPC_CHANNELS.browserPane.RELOAD, (id) => {
     browserPaneManager.reload(id)
   })
 
-  server.handle(RPC_CHANNELS.browserPane.STOP, (_ctx, id: string) => {
+  handlePane(RPC_CHANNELS.browserPane.STOP, (id) => {
     browserPaneManager.stop(id)
   })
 
-  server.handle(RPC_CHANNELS.browserPane.FOCUS, (_ctx, id: string) => {
+  handlePane(RPC_CHANNELS.browserPane.FOCUS, (id) => {
     browserPaneManager.focus(id)
   })
 
   server.handle(RPC_CHANNELS.browserPane.LAUNCH, async (ctx, payload: BrowserEmptyStateLaunchPayload) => {
+    await waitForPrivacy()
+    if (ctx.webContentsId !== null) {
+      assertPaneVisible(ctx, browserPaneManager.findInstanceByPageWebContentsId(ctx.webContentsId))
+    }
     try {
       return await browserPaneManager.handleEmptyStateLaunchFromRenderer(ctx.webContentsId!, payload)
     } catch (err) {
@@ -109,7 +161,7 @@ export function registerBrowserHandlers(server: RpcServer, deps: HandlerDeps): v
     }
   })
 
-  server.handle(RPC_CHANNELS.browserPane.SNAPSHOT, async (_ctx, id: string) => {
+  handlePane(RPC_CHANNELS.browserPane.SNAPSHOT, async (id) => {
     try {
       return await browserPaneManager.getAccessibilitySnapshot(id)
     } catch (err) {
@@ -118,7 +170,7 @@ export function registerBrowserHandlers(server: RpcServer, deps: HandlerDeps): v
     }
   })
 
-  server.handle(RPC_CHANNELS.browserPane.CLICK, async (_ctx, id: string, ref: string) => {
+  handlePane(RPC_CHANNELS.browserPane.CLICK, async (id, ref: string) => {
     try {
       return await browserPaneManager.clickElement(id, ref)
     } catch (err) {
@@ -127,7 +179,7 @@ export function registerBrowserHandlers(server: RpcServer, deps: HandlerDeps): v
     }
   })
 
-  server.handle(RPC_CHANNELS.browserPane.FILL, async (_ctx, id: string, ref: string, value: string) => {
+  handlePane(RPC_CHANNELS.browserPane.FILL, async (id, ref: string, value: string) => {
     try {
       return await browserPaneManager.fillElement(id, ref, value)
     } catch (err) {
@@ -136,7 +188,7 @@ export function registerBrowserHandlers(server: RpcServer, deps: HandlerDeps): v
     }
   })
 
-  server.handle(RPC_CHANNELS.browserPane.SELECT, async (_ctx, id: string, ref: string, value: string) => {
+  handlePane(RPC_CHANNELS.browserPane.SELECT, async (id, ref: string, value: string) => {
     try {
       return await browserPaneManager.selectOption(id, ref, value)
     } catch (err) {
@@ -145,7 +197,7 @@ export function registerBrowserHandlers(server: RpcServer, deps: HandlerDeps): v
     }
   })
 
-  server.handle(RPC_CHANNELS.browserPane.SCREENSHOT, async (_ctx, id: string, options?: BrowserScreenshotOptions) => {
+  handlePane(RPC_CHANNELS.browserPane.SCREENSHOT, async (id, options?: BrowserScreenshotOptions) => {
     try {
       const result = await browserPaneManager.screenshot(id, options)
       return {
@@ -159,7 +211,7 @@ export function registerBrowserHandlers(server: RpcServer, deps: HandlerDeps): v
     }
   })
 
-  server.handle(RPC_CHANNELS.browserPane.EVALUATE, async (_ctx, id: string, expression: string) => {
+  handlePane(RPC_CHANNELS.browserPane.EVALUATE, async (id, expression: string) => {
     try {
       return await browserPaneManager.evaluate(id, expression)
     } catch (err) {
@@ -168,7 +220,7 @@ export function registerBrowserHandlers(server: RpcServer, deps: HandlerDeps): v
     }
   })
 
-  server.handle(RPC_CHANNELS.browserPane.SCROLL, async (_ctx, id: string, direction: string, amount?: number) => {
+  handlePane(RPC_CHANNELS.browserPane.SCROLL, async (id, direction: string, amount?: number) => {
     const validDirections = ['up', 'down', 'left', 'right']
     if (!validDirections.includes(direction)) {
       throw new Error(`Invalid scroll direction: ${direction}`)

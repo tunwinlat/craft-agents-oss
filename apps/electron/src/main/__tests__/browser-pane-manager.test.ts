@@ -768,6 +768,21 @@ describe('BrowserPaneManager', () => {
         expect(manager.listInstances().find((i) => i.id === 'manual-anyworkspace')?.workspaceId).toBe('ws-c')
       })
 
+      it('preserves a previous owner when the requester excludes that pane from reuse', () => {
+        const previous = manager.createForSession('previous-session', { workspaceId: 'workspace' })
+        manager.unbindAllForSession('previous-session')
+        const manual = manager.createInstance('manual', { workspaceId: 'workspace' })
+
+        const reused = manager.createForSession('next-session', {
+          workspaceId: 'workspace',
+          canReuseManual: pane => pane.ownerSessionId !== 'previous-session',
+        })
+
+        expect(reused).toBe(manual)
+        expect(manager.getInstance(previous)?.ownerSessionId).toBe('previous-session')
+        expect(manager.getInstance(previous)?.boundSessionId).toBeNull()
+      })
+
       it('does NOT reuse a workspaceId=null unbound window when allowReuseManual=false', () => {
         // Remote-bridge dispatcher path: every lifecycle call passes
         // allowReuseManual=false so a stale window from before workspace
