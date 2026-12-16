@@ -14,6 +14,8 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 
 ## Bug Fixes
 
+- **Private session file tools** — Agents in regular sessions refuse file operations that reach private sessions. Searches that could include private files ask you to narrow the search. Shell access still depends on the agent's sandbox and permissions. (#52)
+
 - **Electron 45** — The app now runs on Electron 45.7.0 (Chromium 156, Node.js 24) instead of 39.2.7, which closes 12 Electron security advisories, and the updater (electron-updater 6.8.12) handles download redirects and cached update files more strictly. Electron 45 needs macOS 13 or later when you build the macOS app yourself. (#79)
 - The sign-in result page shown in the browser after OAuth now escapes all values and is served with a strict Content Security Policy.
 - Desktop sign-in (sources and ChatGPT) now accepts only the browser callback that matches the sign-in in progress, ignores stray or forged ones, and the ChatGPT sign-in times out instead of waiting forever.

@@ -1285,6 +1285,59 @@ test('craft.rules is repaired at every app-server start', async () => {
   }
 });
 
+test('Private deny folders reach the Codex sandbox and refresh on the next turn', async () => {
+  const privateDir = join(dir, 'workspace', 'sessions', 'private');
+  mkdirSync(privateDir);
+  let folders = [privateDir];
+  const agent = agentFor({ getPrivateToolFolders: async () => folders });
+  agent.setPermissionMode('safe');
+  try {
+    await collectEvents(agent.chat('QUICK'));
+    const started = messages().find(msg => msg.method === 'thread/start');
+    expect(started?.params.config.permissions['craft-explore'].filesystem[realpathSync(privateDir)]).toBe('deny');
+    expect(started?.params.config.permissions['craft-workspace'].filesystem[realpathSync(privateDir)]).toBe('deny');
+    folders = [];
+    await collectEvents(agent.chat('QUICK'));
+    const resumed = messages().find(msg => msg.method === 'thread/resume');
+    expect(resumed?.params.config.permissions['craft-explore'].filesystem[realpathSync(privateDir)]).toBeUndefined();
+    expect(messages().filter(msg => msg.method === 'turn/start')).toHaveLength(2);
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('Private files are refused before Codex command and patch prompts', async () => {
+  const privateDir = join(dir, 'workspace', 'sessions', 'private');
+  const publicFile = join(dir, 'project', 'public.txt');
+  mkdirSync(privateDir);
+  writeFileSync(publicFile, 'synthetic public file');
+  const protectedFile = join(privateDir, 'transcript.txt');
+  writeFileSync(protectedFile, 'synthetic private file');
+  const paths = [protectedFile, join(dir, 'workspace', 'sessions') + '/../sessions/private/transcript.txt'];
+  if (process.platform !== 'win32') {
+    const alias = join(dir, 'project', 'alias');
+    symlinkSync(protectedFile, alias, 'file');
+    paths.push(alias);
+  }
+  let folders = [privateDir];
+  const agent = agentFor({ getPrivateToolFolders: async () => folders });
+  const requests = paths.flatMap(path => [{ command: shellWrap(`cat ${path}`) }, { path }]);
+  agent.setPermissionMode('ask');
+  agent.onPermissionRequest = req => agent.respondToPermission(req.requestId, true);
+  try {
+    await collectEvents(agent.chat('APPROVALS:' + JSON.stringify([...requests, { path: publicFile }])));
+    const approvals = () => messages().filter(m => typeof m.id === 'string' && m.id.startsWith('approve-') && m.result)
+      .map(m => [Number(m.id.slice('approve-'.length)), m.result.decision]).sort((a, b) => Number(a[0]) - Number(b[0]))
+      .map(([, decision]) => decision);
+    expect(approvals()).toEqual([...requests.map(() => 'decline'), 'accept']);
+    folders = [];
+    await collectEvents(agent.chat('APPROVALS:' + JSON.stringify([{ path: protectedFile }])));
+    expect(approvals().filter(decision => decision === 'accept')).toHaveLength(2);
+  } finally {
+    agent.destroy();
+  }
+});
+
 test('Ask prompts show the extra sandbox permissions a command requests', async () => {
   const agent = agentFor();
   liveTurn(agent);
