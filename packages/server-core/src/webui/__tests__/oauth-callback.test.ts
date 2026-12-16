@@ -145,4 +145,78 @@ describe('WebUI /api/oauth/callback', () => {
       flowStore.dispose();
     }
   });
+
+  it('escapes an attacker-supplied error and serves the page with CSP and nosniff', async () => {
+    const flowStore = new OAuthFlowStore();
+    const handler = createWebuiHandler({
+      webuiDir: createTestWebuiDir(),
+      secret: 'test-secret',
+      password: 'test-password',
+      wsProtocol: 'wss',
+      wsPort: 9100,
+      getHealthCheck: () => ({ status: 'ok' }),
+      logger,
+    });
+    handler.setOAuthCallbackDeps({
+      flowStore,
+      credManager: { exchangeAndStore: async () => ({ success: true }) },
+      sessionManager: { completeAuthRequest: async () => {}, completeAuthRequestsForSource: () => [] },
+      pushSourcesChanged: () => {},
+    });
+
+    try {
+      for (const payload of ['<img src=x onerror=alert(1)>', '</script><script>alert(1)</script>', '"\'><svg onload=alert(1)>']) {
+        for (const param of ['error', 'error_description']) {
+          const query = param === 'error'
+            ? `error=${encodeURIComponent(payload)}`
+            : `error=access_denied&error_description=${encodeURIComponent(payload)}`;
+          const response = await handler.fetch(new Request(`http://127.0.0.1/api/oauth/callback?${query}`));
+          const body = await response.text();
+          expect(body).not.toContain(payload);
+          expect(body).not.toMatch(/<(img|svg)\b/i);
+          expect(response.headers.get('content-security-policy')).toContain("default-src 'none'");
+          expect(response.headers.get('content-security-policy')).not.toMatch(/script-src[^;]*unsafe-inline/);
+          expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+          expect(response.headers.get('cache-control')).toBe('no-store');
+        }
+      }
+
+      // The missing-code page gets the same headers
+      const missing = await handler.fetch(new Request('http://127.0.0.1/api/oauth/callback'));
+      expect(missing.status).toBe(400);
+      expect(missing.headers.get('x-content-type-options')).toBe('nosniff');
+    } finally {
+      handler.dispose();
+      flowStore.dispose();
+    }
+  });
+
+  it('logs a provider error on one line (CR/LF stripped)', async () => {
+    const warnings: string[] = [];
+    const flowStore = new OAuthFlowStore();
+    const handler = createWebuiHandler({
+      webuiDir: createTestWebuiDir(),
+      secret: 'test-secret',
+      password: 'test-password',
+      wsProtocol: 'wss',
+      wsPort: 9100,
+      getHealthCheck: () => ({ status: 'ok' }),
+      logger: { ...logger, warn: (msg: string) => warnings.push(msg) },
+    });
+    handler.setOAuthCallbackDeps({
+      flowStore,
+      credManager: { exchangeAndStore: async () => ({ success: true }) },
+      sessionManager: { completeAuthRequest: async () => {}, completeAuthRequestsForSource: () => [] },
+      pushSourcesChanged: () => {},
+    });
+    try {
+      const forged = encodeURIComponent('denied\r\n[webui] forged line');
+      await handler.fetch(new Request(`http://127.0.0.1/api/oauth/callback?error=access_denied&error_description=${forged}`));
+      const line = warnings.find((w) => w.includes('OAuth callback error'));
+      expect(line).toBe('[webui] OAuth callback error: denied [webui] forged line');
+    } finally {
+      handler.dispose();
+      flowStore.dispose();
+    }
+  });
 });

@@ -2,7 +2,7 @@ import { createServer, type Server } from 'http';
 import { URL } from 'url';
 import { randomBytes, createHash } from 'crypto';
 import { openUrl } from '../utils/open-url.ts';
-import { generateCallbackPage } from './callback-page.ts';
+import { CALLBACK_PAGE_HEADERS, generateCallbackPage } from './callback-page.ts';
 import { type OAuthSessionContext, buildOAuthDeeplinkUrl } from './types.ts';
 import type { PreparedOAuthFlow, OAuthExchangeParams, OAuthExchangeResult } from './oauth-flow-types.ts';
 
@@ -361,7 +361,7 @@ export class CraftOAuth {
           const error = url.searchParams.get('error');
 
           if (error) {
-            res.writeHead(400, { 'Content-Type': 'text/html' });
+            res.writeHead(400, CALLBACK_PAGE_HEADERS);
             res.end(generateCallbackPage({
               title: 'Authorization Failed',
               isSuccess: false,
@@ -374,7 +374,7 @@ export class CraftOAuth {
           }
 
           if (state !== expectedState) {
-            res.writeHead(400, { 'Content-Type': 'text/html' });
+            res.writeHead(400, CALLBACK_PAGE_HEADERS);
             res.end(generateCallbackPage({
               title: 'Security Error',
               isSuccess: false,
@@ -387,7 +387,7 @@ export class CraftOAuth {
           }
 
           if (!code) {
-            res.writeHead(400, { 'Content-Type': 'text/html' });
+            res.writeHead(400, CALLBACK_PAGE_HEADERS);
             res.end(generateCallbackPage({
               title: 'Authorization Failed',
               isSuccess: false,
@@ -400,7 +400,7 @@ export class CraftOAuth {
           }
 
           // Success!
-          res.writeHead(200, { 'Content-Type': 'text/html' });
+          res.writeHead(200, CALLBACK_PAGE_HEADERS);
           res.end(generateCallbackPage({
             title: 'Authorization Successful',
             isSuccess: true,
