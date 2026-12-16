@@ -12,9 +12,16 @@
  * This is more stable than the previous hostname-based derivation, which could
  * change with network/DHCP. Legacy credentials are auto-migrated on first load.
  *
+ * Key versions (the label string is part of the PBKDF2 input, so it can never change in place):
+ *   v3 (current): magic "MUSKEG1\0", label 'muskeg-hub-v3'. Every write uses this.
+ *   v2 (migration-only): magic "CRAFT01\0", label 'craft-agent-v2'.
+ *   v1 (migration-only): magic "CRAFT01\0", hostname-based, label 'craft-agent-v1'.
+ * A v2/v1 file that decrypts is re-encrypted as v3 on load, after a one-time backup of the original
+ * bytes next to it (`credentials.enc.legacy-craft-v2.bak` / `-v1.bak`, mode 0600, never overwritten).
+ *
  * File format:
  *   [Header - 64 bytes]
- *   ├── Magic: "CRAFT01\0" (8 bytes)
+ *   ├── Magic: "MUSKEG1\0" (8 bytes; legacy files: "CRAFT01\0")
  *   ├── Flags: uint32 LE (4 bytes) - reserved for future use
  *   ├── Salt: 32 bytes (PBKDF2 salt)
  *   ├── Reserved: 20 bytes
@@ -32,7 +39,10 @@ import {
   createHash,
 } from 'crypto';
 import { execSync } from 'child_process';
-import { existsSync, readFileSync, writeFileSync, mkdirSync, unlinkSync, copyFileSync, chmodSync } from 'fs';
+import {
+  existsSync, readFileSync, mkdirSync, unlinkSync, copyFileSync, chmodSync,
+  openSync, writeSync, fsyncSync, closeSync, renameSync,
+} from 'fs';
 import { hostname, userInfo, homedir } from 'os';
 import { join, dirname } from 'path';
 
@@ -60,7 +70,8 @@ function migrateCredentialsIfNeeded(): void {
 }
 
 // File format constants
-const MAGIC_BYTES = Buffer.from('CRAFT01\0');
+const MAGIC_BYTES = Buffer.from('MUSKEG1\0');
+const LEGACY_MAGIC_BYTES = Buffer.from('CRAFT01\0');
 const HEADER_SIZE = 64;
 const MAGIC_SIZE = 8;
 const FLAGS_SIZE = 4;
@@ -72,14 +83,30 @@ const KEY_SIZE = 32;
 // PBKDF2 iterations (balance security vs startup time)
 const PBKDF2_ITERATIONS = 100000;
 
-/** Magic bytes at the start of credentials.enc. Never change: pinned by a known-answer test. */
+/** Magic bytes of a current (v3) credentials.enc. Never change: pinned by a known-answer test. */
 export const CREDENTIALS_FILE_MAGIC: Buffer = MAGIC_BYTES;
 
+/** Magic bytes of a legacy (v2/v1) file. Migration-only: such files are read, never written. */
+export const LEGACY_CREDENTIALS_FILE_MAGIC: Buffer = LEGACY_MAGIC_BYTES;
+
 /**
- * v2 key: PBKDF2(sha256(machineId || 'craft-agent-v2'), salt).
- * The 'craft-agent-v2' literal is part of every existing user's key: changing it makes
- * credentials.enc undecryptable, and an undecryptable file is deleted. Pinned by
+ * v3 key (current): PBKDF2(sha256(machineId || 'muskeg-hub-v3'), salt).
+ * The 'muskeg-hub-v3' literal is part of every user's key: changing it makes credentials.enc
+ * undecryptable, and an undecryptable file is deleted. Pinned by
  * `__tests__/secure-storage-known-answer.test.ts`.
+ */
+export function deriveCredentialKeyV3(machineId: string, salt: Buffer): Buffer {
+  const stableMachineId = createHash('sha256')
+    .update(machineId)
+    .update('muskeg-hub-v3')
+    .digest();
+  return pbkdf2Sync(stableMachineId, salt, PBKDF2_ITERATIONS, KEY_SIZE, 'sha256');
+}
+
+/**
+ * v2 key (MIGRATION-ONLY, read path for files written before the rename):
+ * PBKDF2(sha256(machineId || 'craft-agent-v2'), salt). The literal is part of every existing
+ * user's key, so it must not change. Pinned by `__tests__/secure-storage-known-answer.test.ts`.
  */
 export function deriveCredentialKeyV2(machineId: string, salt: Buffer): Buffer {
   const stableMachineId = createHash('sha256')
@@ -89,7 +116,7 @@ export function deriveCredentialKeyV2(machineId: string, salt: Buffer): Buffer {
   return pbkdf2Sync(stableMachineId, salt, PBKDF2_ITERATIONS, KEY_SIZE, 'sha256');
 }
 
-/** v1 (legacy, hostname-based) key, kept only to migrate old files. Same pinning rule as v2. */
+/** v1 key (MIGRATION-ONLY, hostname-based), kept only to migrate old files. Same pinning rule as v2. */
 export function deriveCredentialKeyV1(host: string, username: string, home: string, salt: Buffer): Buffer {
   const legacyMachineId = createHash('sha256')
     .update(host)
@@ -105,7 +132,7 @@ export function deriveCredentialKeyV1(host: string, username: string, home: stri
  * This is far more stable than hostname which can change with network/DHCP.
  * Falls back to username + homedir if hardware UUID unavailable.
  */
-function getStableMachineId(): string {
+export function getStableMachineId(): string {
   try {
     if (process.platform === 'darwin') {
       // macOS: IOPlatformUUID - tied to logic board, never changes
@@ -151,6 +178,20 @@ interface CredentialStore {
   };
 }
 
+/** Overrides for tests; production uses the defaults (config dir file, real machine identity). */
+export interface SecureStorageOptions {
+  file?: string;
+  machineId?: string;
+  /** Identity inputs of the v1 (hostname-based) key. */
+  v1Identity?: { host: string; username: string; home: string };
+}
+
+/** Legacy file whose original bytes still need a one-time backup before it is rewritten as v3. */
+interface LegacyOriginal {
+  bytes: Buffer;
+  version: 'v1' | 'v2';
+}
+
 export class SecureStorageBackend implements CredentialBackend {
   readonly name = 'secure-storage';
   readonly priority = 100;
@@ -158,6 +199,12 @@ export class SecureStorageBackend implements CredentialBackend {
   private cachedStore: CredentialStore | null = null;
   private encryptionKey: Buffer | null = null;
   private salt: Buffer | null = null;
+  private legacyOriginal: LegacyOriginal | null = null;
+  private readonly file: string;
+
+  constructor(private readonly options: SecureStorageOptions = {}) {
+    this.file = options.file ?? CREDENTIALS_FILE;
+  }
 
   async isAvailable(): Promise<boolean> {
     // File backend is always available - we can always write to filesystem
@@ -242,13 +289,13 @@ export class SecureStorageBackend implements CredentialBackend {
     // Return cached store if available
     if (this.cachedStore) return this.cachedStore;
 
-    migrateCredentialsIfNeeded();
+    if (!this.options.file) migrateCredentialsIfNeeded();
 
-    if (!existsSync(CREDENTIALS_FILE)) return null;
+    if (!existsSync(this.file)) return null;
 
     let fileData: Buffer;
     try {
-      fileData = readFileSync(CREDENTIALS_FILE);
+      fileData = readFileSync(this.file);
     } catch {
       return null;
     }
@@ -260,44 +307,78 @@ export class SecureStorageBackend implements CredentialBackend {
       return null;
     }
 
-    // Validate magic bytes
-    if (!fileData.subarray(0, MAGIC_SIZE).equals(MAGIC_BYTES)) {
-      this.handleCorruptedFile();
-      return null;
-    }
-
     // Parse header
     // const flags = fileData.readUInt32LE(MAGIC_SIZE); // Reserved for future use
+    const magic = fileData.subarray(0, MAGIC_SIZE);
     const salt = fileData.subarray(MAGIC_SIZE + FLAGS_SIZE, MAGIC_SIZE + FLAGS_SIZE + SALT_SIZE);
-    this.salt = salt;
-
-    // Extract encrypted data
     const encryptedData = fileData.subarray(HEADER_SIZE);
 
-    // Try new stable key first (v2 - hardware UUID based)
-    const newKey = this.getEncryptionKey(salt);
-    let store = this.tryDecrypt(encryptedData, newKey);
-
-    if (store) {
-      this.cachedStore = store;
-      return store;
+    // Current format: MUSKEG1 magic, v3 key.
+    if (magic.equals(MAGIC_BYTES)) {
+      const store = this.tryDecrypt(encryptedData, this.getEncryptionKey(salt));
+      if (store) {
+        this.salt = salt;
+        this.cachedStore = store;
+        return store;
+      }
     }
 
-    // Try legacy key for migration (v1 - included hostname)
-    // This handles credentials encrypted with old key derivation
-    const legacyKey = this.getLegacyEncryptionKey(salt);
-    store = this.tryDecrypt(encryptedData, legacyKey);
-
-    if (store) {
-      // Migration: re-save with new stable key so future loads use hardware UUID
-      this.cachedStore = store;
-      this.saveStoreSync(store);
-      return store;
+    // Legacy format (MIGRATION-ONLY): CRAFT01 magic, v2 key, then v1 key.
+    if (magic.equals(LEGACY_MAGIC_BYTES)) {
+      const machineId = this.options.machineId ?? getStableMachineId();
+      const v1 = this.options.v1Identity ?? { host: hostname(), username: userInfo().username, home: homedir() };
+      const attempts: Array<['v2' | 'v1', Buffer]> = [
+        ['v2', deriveCredentialKeyV2(machineId, salt)],
+        ['v1', deriveCredentialKeyV1(v1.host, v1.username, v1.home, salt)],
+      ];
+      for (const [version, key] of attempts) {
+        const store = this.tryDecrypt(encryptedData, key);
+        if (!store) continue;
+        this.salt = salt;
+        this.cachedStore = store;
+        this.legacyOriginal = { bytes: fileData, version };
+        this.migrateLegacyFile(store);
+        return store;
+      }
     }
 
-    // Both keys failed - file is truly corrupted
+    // Unknown magic, or no key version decrypts it: file is truly corrupted
     this.handleCorruptedFile();
     return null;
+  }
+
+  /**
+   * Re-save a legacy file as v3. saveStoreSync backs up the original bytes first. A failure here
+   * (read-only dir, disk full) must not lose the credentials we just decrypted: keep them in
+   * memory and retry on the next start, because the legacy file is still untouched on disk.
+   */
+  private migrateLegacyFile(store: CredentialStore): void {
+    try {
+      this.saveStoreSync(store);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code ?? 'unknown';
+      console.warn(`[secure-storage] Could not migrate credentials file to the current format (${code}); will retry on next start`);
+    }
+  }
+
+  /**
+   * One-time backup of a legacy file next to it, e.g. `credentials.enc.legacy-craft-v2.bak`.
+   * `wx` makes creation exclusive, so an existing backup is never overwritten.
+   */
+  private backupLegacyOriginal(): void {
+    if (!this.legacyOriginal) return;
+    const { bytes, version } = this.legacyOriginal;
+    try {
+      const fd = openSync(`${this.file}.legacy-craft-${version}.bak`, 'wx', 0o600);
+      try {
+        writeSync(fd, bytes);
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    }
   }
 
   /**
@@ -324,9 +405,10 @@ export class SecureStorageBackend implements CredentialBackend {
   }
 
   private saveStoreSync(store: CredentialStore): void {
+    const dir = dirname(this.file);
     // Ensure directory exists
-    if (!existsSync(CONFIG_DIR)) {
-      mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
+    if (!existsSync(dir)) {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
     }
 
     // Use existing salt or generate new one
@@ -356,34 +438,43 @@ export class SecureStorageBackend implements CredentialBackend {
     // Combine all parts
     const fileData = Buffer.concat([header, iv, authTag, ciphertext]);
 
-    // Write with restrictive permissions (owner read/write only)
-    writeFileSync(CREDENTIALS_FILE, fileData, { mode: 0o600 });
+    // Never replace a legacy file without a backup of its original bytes.
+    this.backupLegacyOriginal();
+
+    // Atomic write: temp file in the same dir (owner read/write only) + fsync + rename, so a crash
+    // or a concurrent reader sees either the old file or the new one, never a torn file.
+    const tmp = `${this.file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+    try {
+      const fd = openSync(tmp, 'wx', 0o600);
+      try {
+        writeSync(fd, fileData);
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+      renameSync(tmp, this.file);
+    } catch (err) {
+      try { unlinkSync(tmp); } catch { /* temp file may not exist */ }
+      throw err;
+    }
+    this.legacyOriginal = null;
     this.cachedStore = store;
   }
 
   private getEncryptionKey(salt: Buffer): Buffer {
     if (this.encryptionKey) return this.encryptionKey;
 
-    // New stable machine ID using hardware UUID (v2)
-    // This is far more stable than hostname which can change with network/DHCP
-    this.encryptionKey = deriveCredentialKeyV2(getStableMachineId(), salt);
+    // v3 key from the hardware UUID, far more stable than a hostname that can change with DHCP
+    this.encryptionKey = deriveCredentialKeyV3(this.options.machineId ?? getStableMachineId(), salt);
 
     return this.encryptionKey;
-  }
-
-  /**
-   * Legacy key derivation for migration from v1 (included hostname).
-   * Used to decrypt credentials from older versions before re-encrypting with stable key.
-   */
-  private getLegacyEncryptionKey(salt: Buffer): Buffer {
-    return deriveCredentialKeyV1(hostname(), userInfo().username, homedir(), salt);
   }
 
   private handleCorruptedFile(): void {
     // Delete corrupted file - user will need to re-enter credentials
     try {
-      if (existsSync(CREDENTIALS_FILE)) {
-        unlinkSync(CREDENTIALS_FILE);
+      if (existsSync(this.file)) {
+        unlinkSync(this.file);
       }
     } catch {
       // Ignore deletion errors
@@ -391,6 +482,7 @@ export class SecureStorageBackend implements CredentialBackend {
     this.cachedStore = null;
     this.encryptionKey = null;
     this.salt = null;
+    this.legacyOriginal = null;
   }
 
   /** Clear cached data (for testing or forced refresh) */
@@ -398,5 +490,6 @@ export class SecureStorageBackend implements CredentialBackend {
     this.cachedStore = null;
     this.encryptionKey = null;
     this.salt = null;
+    this.legacyOriginal = null;
   }
 }
