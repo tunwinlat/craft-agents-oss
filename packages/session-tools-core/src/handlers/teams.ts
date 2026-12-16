@@ -99,6 +99,7 @@ export async function handleCheckDelegations(ctx: SessionToolContext): Promise<T
     const reports = await teams.checkDelegations();
     if (reports.length === 0) return 'You have not delegated anything from this session.';
     const lines = reports.map(r => {
+      if (r.private) return `- Private delegation — ${STATUS_LABEL[r.status]} — session ${r.sessionId}`;
       const state = r.status === 'running' ? (r.working ? 'running (working now)' : 'running (idle — waiting for a reply?)') : STATUS_LABEL[r.status];
       return `- ${r.title} — ${r.profileName} (${r.role}, ${r.teamName}) — ${state}, started ${ago(r.startedAt)}, updated ${ago(r.updatedAt)} — session ${r.sessionId}${r.summary ? `\n  ${r.summary.replace(/\n/g, '\n  ')}` : ''}`;
     });
