@@ -122,6 +122,49 @@ describe('team resolution and lead binding (#24)', () => {
     })
   })
 
+  describe('gaps found in independent verification (#24)', () => {
+    it('a delegated lead (assign_team) keeps its fixed profile binding when the lead changes (no rewrite, no event)', () => {
+      const delegatedLead = session('pi', { delegated: true })
+      expect(turnContext(delegatedLead)).toContain('You lead this team')
+      teams = [{ ...field, lead: 'ecologist' }, data, marketing]
+      turnContext(delegatedLead) // (the re-sent text says "member": reported to the lead, not asserted here)
+      expect(delegatedLead.team).toEqual({ teamSlug: 'field-research', profileId: 'pi' })
+      expect(events.filter(e => e.type === 'session_metadata_changed')).toHaveLength(0)
+    })
+
+    it('a delegated member asking for a fuzzy ref never resolves to itself', async () => {
+      const risk = session('risk', { delegated: true })
+      // "assess" fuzzy-matches the lead's role and the caller's own name; the caller is excluded
+      const started = await fns(risk).delegateToMember({ member: 'assess', task: 't' })
+      expect(started.profileName).toBe('Principal Investigator')
+    })
+
+    it('refs are trimmed and case-insensitive for teams and members', async () => {
+      const chief = session(null)
+      expect((await fns(chief).assignTeam({ team: '  Data  ', task: 't' })).profileName).toBe('Data Lead')
+      const lead = session('pi')
+      expect((await fns(lead).delegateToMember({ member: '  RISK  ', task: 't' })).profileName).toBe('Risk Assessor')
+    })
+
+    it('an empty or blank ref is not found, never "matches everything"', async () => {
+      const chief = session(null)
+      await expect(fns(chief).assignTeam({ team: '   ', task: 't' })).rejects.toThrow('No team matches')
+      const lead = session('pi')
+      await expect(fns(lead).delegateToMember({ member: '', task: 't' })).rejects.toThrow('No member of Field Research matches')
+      expect(created).toHaveLength(0)
+    })
+
+    it('a team without a usable lead is refused by assign_team and handover_to_team (server side of picker agreement)', async () => {
+      teams = [{ ...field, lead: 'gone' }, { ...data, lead: '' }, marketing]
+      const chief = session(null)
+      await expect(fns(chief).assignTeam({ team: 'field-research', task: 't' })).rejects.toThrow('has no lead profile')
+      await expect(fns(chief).assignTeam({ team: 'data', task: 't' })).rejects.toThrow('has no lead profile')
+      await expect(fns(chief).handoverToTeam({ team: 'field-research', task: 't', summary: 's' })).rejects.toThrow('has no lead profile')
+      expect(created).toHaveLength(0)
+      expect((await fns(chief).assignTeam({ team: 'marketing', task: 't' })).profileName).toBe('Marketing Lead')
+    })
+  })
+
   describe('delegate_to_member', () => {
     it('"assess" from the lead resolves to the Risk Assessor, not the lead whose role mentions assessments', async () => {
       const lead = session('pi')
