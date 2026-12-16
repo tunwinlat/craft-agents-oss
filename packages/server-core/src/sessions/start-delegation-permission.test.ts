@@ -137,6 +137,8 @@ describe('startDelegation permission mode (#12)', () => {
   it('handover_to_team ceilings on the invoking member, not on the chief it reports to', async () => {
     const chief = caller('ask')
     const member = caller('safe')
+    // Another team's member: a delegated session can't hand over to its own team (#22)
+    member.team = { teamSlug: 'other-team', profileId: 'x' }
     member.delegation = { kind: 'team', title: 't', task: 't', status: 'running', startedAt: 1, updatedAt: 1 }
     member.parentSessionId = chief.id
     expect((await run(member, 'handover_to_team', 'allow-all')).permissionMode).toBe('safe')

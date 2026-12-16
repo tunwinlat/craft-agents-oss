@@ -136,7 +136,7 @@ import type { TeamsCapability, TeamDelegationReport, TeamDelegationStarted } fro
 import { resolveDelegationPermissionMode } from '@craft-agent/shared/agent'
 import {
   buildAssignmentMessage, buildChiefContext, buildProfileContext, buildReportMessage, delegationTitle, describeTeams,
-  describeResolutionFailure, effectiveProfileId, formatTranscript, isDelegationStalled, leadOf, resolveProfile, resolveTeam, summarize, type SkillRef,
+  describeResolutionFailure, effectiveProfileId, formatTranscript, isDelegationStalled, leadOf, MAX_DELEGATION_DEPTH, MAX_REPORT_ROUNDS, resolveProfile, resolveTeam, summarize, type SkillRef,
 } from './teams-runtime'
 import { planProjectMove, type ProjectChange, type ProjectMoveNode } from './project-move'
 import { runGit } from '../services/git'
@@ -7385,6 +7385,7 @@ export class SessionManager implements ISessionManager {
         // Hidden system-generated messages reach the model but never render as a
         // transcript bubble (e.g. background-task-completion nudge).
         ...(options?.hidden ? { hidden: true } : {}),
+        ...(options?.teamReport ? { teamReport: options.teamReport } : {}),
       }
       managed.messages.push(userMessage)
 
@@ -7466,6 +7467,7 @@ export class SessionManager implements ISessionManager {
         // Hidden system-generated messages reach the model but never render as a
         // transcript bubble (e.g. background-task-completion nudge).
         ...(options?.hidden ? { hidden: true } : {}),
+        ...(options?.teamReport ? { teamReport: options.teamReport } : {}),
       }
       managed.messages.push(userMessage)
 
@@ -9479,6 +9481,7 @@ export class SessionManager implements ISessionManager {
         const team = resolved.value
         const lead = leadOf(team)
         if (!lead) throw new Error(`Team "${team.name}" has no lead profile.`)
+        this.refuseOwnTeam(managed, team, 'assign_team')
         const started = await this.startDelegation(managed, managed, { team, profile: lead, kind: 'team', task, title, permissionMode })
         // Team routing follow-up: this request assigned the team.
         managed.teamRoutingTrace?.assigned.add(team.slug)
@@ -9491,9 +9494,11 @@ export class SessionManager implements ISessionManager {
         // A user-driven session acts as the team's current lead; a delegated one as its fixed profile
         const selfId = effectiveProfileId(team, managed.team, !!managed.delegation) ?? managed.team.profileId
         const resolved = resolveProfile(team, member, { excludeId: selfId })
-        if (!resolved.ok) throw new Error(describeResolutionFailure(resolved, `member of ${team.name}`, member, p => `"${p.id}" (${p.role})`, `Members: ${team.profiles.filter(p => p.id !== selfId).map(p => `"${p.id}" (${p.role})`).join(', ')}`))
+        if (!resolved.ok) throw new Error(describeResolutionFailure(resolved, `member of ${team.name}`, member, p => `"${p.id}" (${p.role})`, `Members: ${team.profiles.filter(p => p.id !== selfId && p.id !== team.lead).map(p => `"${p.id}" (${p.role})`).join(', ')}`))
         const profile = resolved.value
         if (profile.id === selfId) throw new Error('That is your own profile; do the work yourself or pick another member.')
+        // Work goes down the team, never back up to the lead (lead → member → lead → … never ends)
+        if (profile.id === team.lead) throw new Error(`${profile.name} leads this team and assigned your work; you can't delegate back to the lead. Finish the work yourself, or end your turn with a precise question for the lead.`)
         return this.startDelegation(managed, managed, { team, profile, kind: 'member', task, title, permissionMode })
       },
       handoverToTeam: async ({ team: ref, task, summary, title, permissionMode }) => {
@@ -9502,6 +9507,7 @@ export class SessionManager implements ISessionManager {
         const team = resolved.value
         const lead = leadOf(team)
         if (!lead) throw new Error(`Team "${team.name}" has no lead profile.`)
+        this.refuseOwnTeam(managed, team, 'handover_to_team')
         // The next team reports to whoever assigned this one (the chief), else to this session
         const chief = managed.delegation && managed.parentSessionId ? this.sessions.get(managed.parentSessionId) : undefined
         const started = await this.startDelegation(chief ?? managed, managed, { team, profile: lead, kind: 'handover', task, summary, title, permissionMode })
@@ -9556,6 +9562,29 @@ export class SessionManager implements ISessionManager {
     }
   }
 
+  /** A delegated session may not give work to its own team (a team assigning itself never ends). */
+  private refuseOwnTeam(managed: ManagedSession, team: AgentTeam, tool: 'assign_team' | 'handover_to_team'): void {
+    if (managed.delegation && managed.team?.teamSlug === team.slug) {
+      throw new Error(`${tool} can't target your own team ("${team.name}"): you were assigned this work as part of it. Do the work yourself or delegate to a member with delegate_to_member.`)
+    }
+  }
+
+  /**
+   * How deep `session` sits in a delegation chain: 0 for a session the user drives, 1 for what it
+   * delegated to, and so on. Records written before depth was stored are counted from their parents;
+   * a session that isn't itself delegated (a spawned one, say) inherits its parent's depth.
+   */
+  private delegationDepth(session: ManagedSession): number {
+    let depth = 0
+    let current: ManagedSession | undefined = session
+    for (let i = 0; current && i < MAX_DELEGATION_DEPTH + 8; i++) {
+      if (current.delegation?.depth !== undefined) return depth + current.delegation.depth
+      if (current.delegation) depth++
+      current = current.parentSessionId ? this.sessions.get(current.parentSessionId) : undefined
+    }
+    return depth
+  }
+
   /**
    * Start a session acting as `profile`, as a sub-session of `parent`, and give it the task. Its
    * results (and failures) are reported back to `parent` (see onDelegatedTurnEnded). `caller` is the
@@ -9568,6 +9597,10 @@ export class SessionManager implements ISessionManager {
     req: { team: AgentTeam; profile: TeamProfile; kind: SessionDelegation['kind']; task: string; title?: string; summary?: string; permissionMode?: string },
   ): Promise<TeamDelegationStarted> {
     const { team, profile } = req
+    const depth = this.delegationDepth(parent) + 1
+    if (depth > MAX_DELEGATION_DEPTH) {
+      throw new Error(`Delegation is limited to ${MAX_DELEGATION_DEPTH} levels deep and this session is already at level ${depth - 1}. Do this work yourself, or finish with what you have and let your parent decide.`)
+    }
     const callerMode = getPermissionMode(caller.id)
     // Ask-mode bypass only for the exact mode keys the pre-tool-use gate approved; every other
     // spelling is clamped to the caller's mode (#12).
@@ -9590,7 +9623,7 @@ export class SessionManager implements ISessionManager {
     const child = this.sessions.get(created.id)
     if (!child) throw new Error('The team session could not be created.')
     child.team = { teamSlug: team.slug, profileId: profile.id }
-    child.delegation = { kind: req.kind, title, task: req.task, status: 'running', startedAt: now, updatedAt: now }
+    child.delegation = { kind: req.kind, title, task: req.task, status: 'running', startedAt: now, updatedAt: now, depth, rounds: 0 }
     // Work started from a private session stays private
     if (parent.isPrivate) child.isPrivate = true
     this.persistSession(child)
@@ -9800,9 +9833,21 @@ export class SessionManager implements ISessionManager {
       this.clearReportPending(child, report.finishedAt)
       return
     }
+    // Reports that wake the parent are capped per delegation (send_agent_message → child turn → report
+    // → … would never end). Past the cap the report is recorded without a turn and the user is told.
+    const rounds = delegation.rounds ?? 0
+    if (rounds >= MAX_REPORT_ROUNDS) {
+      sessionLog.info(`[teams] ${child.id} ${report.outcome} → recorded for ${parent.id} without a turn (report limit of ${MAX_REPORT_ROUNDS} reached)`)
+      await this.deferTeamReport(parent, message, `${profileName} ${report.outcome} "${report.title}" (session ${child.id}), but this delegation has already woken the session ${MAX_REPORT_ROUNDS} times on its own, so nothing was started automatically. Continue manually: send a message here (the report goes with it), or open that session.`)
+      this.clearReportPending(child, report.finishedAt)
+      return
+    }
     sessionLog.info(`[teams] ${child.id} ${report.outcome} → reporting to ${parent.id}`)
     try {
-      await this.admitMessage(parent.id, message)
+      await this.admitMessage(parent.id, message, undefined, undefined, {
+        teamReport: { fromSessionId: child.id, profileName, role: profile?.role ?? 'team member', teamName: team?.name ?? child.team?.teamSlug ?? 'team', outcome: report.outcome },
+      })
+      if (child.delegation) child.delegation = { ...child.delegation, rounds: rounds + 1 }
       this.clearReportPending(child, report.finishedAt)
     } catch (error) {
       // Not admitted: still pending, re-sent at the next startup

@@ -248,6 +248,20 @@ export interface StoredAttachment {
 }
 
 /**
+ * Who a team report on a message came from. Present on a user-role message the team runtime
+ * injected when delegated work reported back (a delegated session finished, failed or was stopped).
+ * The message is not user-authored and must not render as the user's own text.
+ */
+export interface TeamReportMeta {
+  /** The delegated session that produced the report. */
+  fromSessionId: string;
+  profileName: string;
+  role: string;
+  teamName: string;
+  outcome: 'delivered' | 'failed' | 'stopped';
+}
+
+/**
  * Runtime message type (includes transient fields like isStreaming)
  */
 export interface Message {
@@ -297,6 +311,8 @@ export interface Message {
   // finished background agent's result. Filtered out in groupMessagesByTurn so
   // it never appears as a user/assistant bubble (desktop + viewer).
   hidden?: boolean;
+  /** Set on messages injected by the team runtime when delegated work reports back. Not user-authored. */
+  teamReport?: TeamReportMeta;
   // Turn ID: Correlation ID from the API's message.id, groups all messages in an assistant turn
   turnId?: string;
   // Status type for special status messages (retrying is transient renderer state)
@@ -375,6 +391,8 @@ export interface StoredMessage {
   badges?: ContentBadge[];
   /** Annotations persisted at message level */
   annotations?: AnnotationV1[];
+  /** Set on messages injected by the team runtime when delegated work reports back. Not user-authored. */
+  teamReport?: TeamReportMeta;
   // Turn grouping - critical for TurnCard rendering after reload
   isIntermediate?: boolean;
   turnId?: string;
