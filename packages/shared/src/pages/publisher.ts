@@ -41,6 +41,7 @@ import {
   SharingError,
 } from '../sharing/index.ts';
 import { deletePage, loadPageConfig, setPageShareState } from './storage.ts';
+import { pruneWorkspacePageGroups } from './group-storage.ts';
 import { buildPageShareBundle, PageShareError } from './share-bundle.ts';
 
 /** Default publication API base (upstream; the agents-router forwards /p/* to the Worker) */
@@ -524,7 +525,8 @@ export interface DeletePageOutcome {
  * or refused unpublish throws `PAGE_PUBLIC_COPY_STILL_ONLINE` and nothing is
  * deleted, so the page and its vault token stay as the handle for removing
  * the public copy. A missing vault token still deletes: there is no handle to
- * keep.
+ * keep. After a successful delete the page also leaves its group
+ * (pages/groups.json).
  */
 export async function deletePageWithUnpublish(
   workspaceRootPath: string,
@@ -565,6 +567,15 @@ export async function deletePageWithUnpublish(
       wasShared
         ? `The page was unpublished, but deleting the local folder failed: ${detail}`
         : `Deleting the local page folder failed: ${detail}`,
+    );
+  }
+  // Take the page out of its group. Best effort: every reader ignores ids of
+  // pages that no longer exist, so a failed prune leaves nothing visible.
+  try {
+    pruneWorkspacePageGroups(workspaceRootPath);
+  } catch (error) {
+    options?.log?.(
+      `Pruning page groups after deleting ${pageSlug} failed: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
   return { publicCopyMayRemain };

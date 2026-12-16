@@ -43,6 +43,7 @@
     "./projects/types": "./src/projects/types.ts",
     "./pages": "./src/pages/index.ts",
     "./pages/types": "./src/pages/types.ts",
+    "./pages/groups": "./src/pages/groups.ts",
     "./pages/data-store": "./src/pages/data-store.ts",
     "./pages/claude-artifact": "./src/pages/claude-artifact.ts",
     "./sources": "./src/sources/index.ts",

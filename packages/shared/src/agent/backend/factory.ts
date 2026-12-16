@@ -51,6 +51,7 @@ import type {
   BackendModelFetchCredentials,
   BackendProviderOptions,
   BackendResolutionContext,
+  ConnectionTestResult,
   ProviderDriver,
   ResolvedBackendConfig,
   StoredConnectionValidationResult,
@@ -738,12 +739,14 @@ export async function testBackendConnection(args: {
   provider: AgentProvider;
   apiKey: string;
   model: string;
+  /** `model` is the provider default: a driver may move on to the provider's next preferred models. */
+  allowModelFallback?: boolean;
   baseUrl?: string;
   hostRuntime: BackendHostRuntimeContext;
   timeoutMs?: number;
   allowEmptyApiKey?: boolean;
   connection?: Pick<LlmConnection, 'providerType' | 'piAuthProvider' | 'customEndpoint'>;
-}): Promise<{ success: boolean; error?: string }> {
+}): Promise<ConnectionTestResult> {
   if (args.provider === 'codex' || args.connection?.providerType === 'codex') {
     return { success: false, error: 'Native Codex does not support API key connection tests.' };
   }
@@ -794,6 +797,7 @@ export async function testBackendConnection(args: {
         provider: args.provider,
         apiKey: trimmedKey,
         model: testModel,
+        allowModelFallback: args.allowModelFallback,
         baseUrl: args.baseUrl,
         connection: args.connection,
         hostRuntime: args.hostRuntime,

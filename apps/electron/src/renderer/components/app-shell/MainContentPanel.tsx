@@ -51,7 +51,7 @@ import ProjectInfoPage from '@/pages/ProjectInfoPage'
 import { KanbanBoardContainer } from './kanban/KanbanBoardContainer'
 import { PagesHome } from '../pages/PagesHome'
 import { PageView } from '../pages/PageView'
-import type { ExecutionEntry } from '../automations/types'
+import { canSetAutomationProject, type ExecutionEntry } from '../automations/types'
 import { automationsAtom } from '@/atoms/automations'
 import { SendResourceToWorkspaceDialog, type SendResourceType } from './SendResourceToWorkspaceDialog'
 import { sharedProjectId } from '@/lib/project-move'
@@ -89,6 +89,7 @@ export function MainContentPanel({
     labels,
     onTestAutomation,
     onToggleAutomation,
+    onSetAutomationProject,
     onDuplicateAutomation,
     onDeleteAutomation,
     onReplayAutomation,
@@ -360,6 +361,8 @@ export function MainContentPanel({
               onDuplicate={onDuplicateAutomation ? () => onDuplicateAutomation(automation.id) : undefined}
               onDelete={onDeleteAutomation ? () => onDeleteAutomation(automation.id) : undefined}
               onReplay={onReplayAutomation}
+              projects={projectMenuOptions}
+              onSetProject={onSetAutomationProject && canSetAutomationProject(automation) ? (projectId) => onSetAutomationProject(automation.id, projectId) : undefined}
             />
           </Panel>
         )
