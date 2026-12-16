@@ -9,7 +9,7 @@ Muskeg Hub is a community fork of [Craft Agents](https://github.com/craft-ai-age
 
 "Muskeg Hub" and its logos are trademarks of PocoTech (see [TRADEMARK.md](TRADEMARK.md)). "Craft" and "Craft Agents" are trademarks of their respective owner. Muskeg Hub claims no rights in them and is not affiliated with or endorsed by them. For the original app, releases and support, use the [upstream project](https://github.com/craft-ai-agents/craft-agents-oss).
 
-The name comes from muskeg, the northern Canadian peatland of black spruce, moss and open water. A few internal names still carry the upstream name, such as the `~/.craft-agent` data folder and the `MUSKEG_*` environment variables. See [Names kept from upstream](#names-kept-from-upstream).
+The name comes from muskeg, the northern Canadian peatland of black spruce, moss and open water. A few internal names still carry the upstream name, such as the `~/.craft-agent` data folder and the `CRAFT_*` environment variables (`MUSKEG_*` works as an alias). See [Names kept from upstream](#names-kept-from-upstream).
 
 The current version is 1.0.2. It is based on upstream version 0.16.3, and Muskeg Hub versions are numbered independently from upstream from now on. See [docs/releasing.md](docs/releasing.md) for how releases are made.
 
