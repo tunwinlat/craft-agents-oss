@@ -1,5 +1,5 @@
 import { describe, it, expect, mock, beforeEach, afterEach } from 'bun:test';
-import { getMcpBaseUrl, discoverOAuthMetadata, prepareMcpOAuth, exchangeMcpOAuth, canonicalResourceIdentifier, CraftOAuth } from '../oauth';
+import { getMcpBaseUrl, discoverOAuthMetadata, prepareMcpOAuth, exchangeMcpOAuth, canonicalResourceIdentifier, CraftOAuth, FALLBACK_OAUTH_CLIENT_ID, LEGACY_FALLBACK_OAUTH_CLIENT_ID } from '../oauth';
 
 // ============================================================
 // Unit tests for internal helpers exported only for testing
@@ -1170,10 +1170,64 @@ describe('prepareMcpOAuth', () => {
 
     const result = await prepareMcpOAuth('https://example.com/mcp', { callbackPort: 8914 });
 
-    expect(result.clientId).toBe('craft-agent');
+    expect(result.clientId).toBe('muskeg-hub');
     expect(result.clientSecret).toBeUndefined();
-    expect(result.authUrl).toContain('client_id=craft-agent');
+    expect(new URL(result.authUrl).searchParams.get('client_id')).toBe('muskeg-hub');
     expect(result.provider).toBe('mcp');
+  });
+
+  it('uses muskeg-hub, never the legacy id, when the server has no registration endpoint', async () => {
+    mockFetch.mockImplementation((url: string, options?: RequestInit) => {
+      if (options?.method === 'HEAD') {
+        return Promise.resolve(new Response(null, { status: 200 }));
+      }
+      if (url === 'https://example.com/.well-known/oauth-authorization-server') {
+        return Promise.resolve(new Response(JSON.stringify({
+          authorization_endpoint: 'https://example.com/oauth/authorize',
+          token_endpoint: 'https://example.com/oauth/token',
+        }), { status: 200 }));
+      }
+      return Promise.resolve(new Response('Not Found', { status: 404 }));
+    });
+
+    const result = await prepareMcpOAuth('https://example.com/mcp', { callbackPort: 8914 });
+
+    expect(FALLBACK_OAUTH_CLIENT_ID).toBe('muskeg-hub');
+    expect(LEGACY_FALLBACK_OAUTH_CLIENT_ID).toBe('craft-agent');
+    expect(result.clientId).toBe('muskeg-hub');
+    expect(new URL(result.authUrl).searchParams.get('client_id')).toBe('muskeg-hub');
+  });
+
+  it('stores the client id of a fallback authorization with the exchanged credential', async () => {
+    mockFetch.mockImplementation(() => Promise.resolve(new Response(JSON.stringify({
+      access_token: 'access', refresh_token: 'refresh', expires_in: 3600,
+    }), { status: 200 })));
+
+    const result = await exchangeMcpOAuth({
+      code: 'code',
+      codeVerifier: 'verifier',
+      tokenEndpoint: 'https://example.com/oauth/token',
+      clientId: FALLBACK_OAUTH_CLIENT_ID,
+      redirectUri: 'http://localhost:8914/oauth/callback',
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.oauthClientId).toBe('muskeg-hub');
+  });
+
+  it('does not store a client id when the exchange is refused', async () => {
+    mockFetch.mockImplementation(() => Promise.resolve(new Response('{"error":"invalid_client"}', { status: 401 })));
+
+    const result = await exchangeMcpOAuth({
+      code: 'code',
+      codeVerifier: 'verifier',
+      tokenEndpoint: 'https://example.com/oauth/token',
+      clientId: FALLBACK_OAUTH_CLIENT_ID,
+      redirectUri: 'http://localhost:8914/oauth/callback',
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.oauthClientId).toBeUndefined();
   });
 
   it('keeps the dynamically registered client when registration succeeds', async () => {

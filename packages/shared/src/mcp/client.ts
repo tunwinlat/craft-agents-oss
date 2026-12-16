@@ -98,7 +98,7 @@ export class CraftMcpClient implements PoolClient {
 
   constructor(config: McpClientConfig) {
     this.client = new Client({
-      name: 'craft-agent',
+      name: 'muskeg-hub',
       title: 'Muskeg Hub',
       version: '1.0.0',
     });

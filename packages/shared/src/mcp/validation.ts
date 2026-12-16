@@ -405,7 +405,7 @@ export async function validateStdioMcpConnection(
     });
 
     client = new Client(
-      { name: 'craft-agent-validator', version: '1.0.0' },
+      { name: 'muskeg-hub-validator', version: '1.0.0' },
       { capabilities: {} }
     );
 

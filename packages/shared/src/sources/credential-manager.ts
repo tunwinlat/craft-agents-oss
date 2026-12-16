@@ -28,7 +28,7 @@ import type { ApiCredential } from '@craft-agent/session-tools-core/api-auth';
 import { isMultiHeaderCredential, parseStoredApiCredential } from '@craft-agent/session-tools-core/api-auth';
 import type { CredentialId, StoredCredential } from '../credentials/types.ts';
 import { getCredentialManager } from '../credentials/index.ts';
-import { CraftOAuth, getMcpBaseUrl, prepareMcpOAuth, exchangeMcpOAuth, type OAuthCallbacks, type OAuthTokens } from '../auth/oauth.ts';
+import { CraftOAuth, LEGACY_FALLBACK_OAUTH_CLIENT_ID, getMcpBaseUrl, prepareMcpOAuth, exchangeMcpOAuth, type OAuthCallbacks, type OAuthTokens } from '../auth/oauth.ts';
 import { type OAuthSessionContext } from '../auth/types.ts';
 import { isLoopbackCallbackUrl, loopbackRedirectUri } from '../auth/oauth-redirect.ts';
 import type { PreparedOAuthFlow, OAuthExchangeParams, OAuthExchangeResult, OAuthProvider } from '../auth/oauth-flow-types.ts';
@@ -1236,10 +1236,14 @@ export class SourceCredentialManager {
     source: LoadedSource,
     cred: StoredCredential
   ): Promise<string | null> {
+    // A refresh token can be bound to the client_id it was issued to, so refresh with the
+    // id stored at authorization time: the registered id for dynamic client registration
+    // (DCR), `craft-agent` or `muskeg-hub` for the fallback. Dynamic registration always
+    // yields an id that gets stored, so a credential with none predates id storage and could
+    // only have come from the fallback, which then used the legacy id. The guess is not saved.
+    const clientId = cred.clientId || LEGACY_FALLBACK_OAUTH_CLIENT_ID;
     if (!cred.clientId) {
-      debug(`[SourceCredentialManager] No clientId for MCP token refresh`);
-      this.markSourceNeedsReauth(source, 'Missing clientId for token refresh');
-      return null;
+      debug(`[SourceCredentialManager] No stored clientId for MCP token refresh, using the legacy fallback client id`);
     }
 
     try {
@@ -1258,7 +1262,7 @@ export class SourceCredentialManager {
         }
       );
 
-      const tokens = await oauth.refreshAccessToken(cred.refreshToken!, cred.clientId);
+      const tokens = await oauth.refreshAccessToken(cred.refreshToken!, clientId);
 
       // Update stored credentials
       await this.save(source, {
