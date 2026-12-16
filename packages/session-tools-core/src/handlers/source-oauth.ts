@@ -220,6 +220,18 @@ export GOOGLE_OAUTH_CLIENT_SECRET="YOUR_CLIENT_SECRET"
 // Slack OAuth Trigger
 // ============================================================
 
+/**
+ * What the agent is told when Slack sign-in isn't available (no Slack app in this build).
+ * The `"slack"` provider always means Slack sign-in, so a token source needs another one.
+ */
+export const SLACK_SIGN_IN_UNAVAILABLE_AGENT_TEXT = `Slack sign-in isn't available in this build of Muskeg Hub: it has no built-in Slack app, so no browser sign-in was started.
+
+To connect Slack with a token instead:
+1. Have the user create a Slack app at https://api.slack.com/apps, add the user or bot token scopes this source needs under OAuth & Permissions, and install the app to their workspace.
+2. Change the source's config.json: keep \`"type": "api"\` and \`"baseUrl": "https://slack.com/api"\`, set \`"provider"\` to \`"slack-token"\` (the \`"slack"\` provider always uses Slack sign-in), set \`api.authType\` to \`"bearer"\`, and set \`api.testEndpoint\` to \`{ "method": "GET", "path": "/auth.test" }\`.
+3. Call source_credential_prompt with mode "bearer" so the user can paste the app's User OAuth Token (xoxp-…) or Bot User OAuth Token (xoxb-…), then run source_test.
+4. Slack answers HTTP 200 even for a bad token, so check that a call to /auth.test returns "ok": true.`;
+
 export interface SlackOAuthTriggerArgs {
   sourceSlug: string;
 }
@@ -250,11 +262,15 @@ export async function handleSlackOAuthTrigger(
     );
   }
 
+  const slackSignInAvailable = !ctx.isSlackOAuthConfigured || ctx.isSlackOAuthConfigured();
+
   // Slack OAuth only works with API sources, not MCP
   if (source.type !== 'api') {
     let hint = '';
     if (source.type === 'mcp') {
-      hint = `For Slack integration, use the native Slack API approach (type: "api", provider: "slack") instead of an MCP server. This enables proper OAuth authentication via source_slack_oauth_trigger.`;
+      hint = slackSignInAvailable
+        ? `For Slack integration, use the native Slack API approach (type: "api", provider: "slack") instead of an MCP server. This enables proper OAuth authentication via source_slack_oauth_trigger.`
+        : `Slack sign-in isn't available in this build; use a Slack API source with a bearer token from the user's own Slack app (type: "api", baseUrl: "https://slack.com/api", authType: "bearer").`;
     }
     return errorResponse(
       `source_slack_oauth_trigger only works with API sources (type: "api"), not ${source.type} sources. ${hint}`
@@ -264,6 +280,11 @@ export async function handleSlackOAuthTrigger(
   // A valid or refreshable token needs no sign-in card
   const ready = await reuseOrRefreshToken(ctx, source);
   if (ready) return ready;
+
+  // No Slack app in this build: refuse here so no sign-in card that can't work is shown
+  if (!slackSignInAvailable) {
+    return errorResponse(SLACK_SIGN_IN_UNAVAILABLE_AGENT_TEXT);
+  }
 
   // Determine service from config
   let service: SlackService | undefined;
@@ -333,7 +354,7 @@ export async function handleMicrosoftOAuthTrigger(
       `Microsoft OAuth is not configured for source '${sourceSlug}': this build has no built-in Microsoft app.
 
 Register your own app in the Microsoft Entra admin center (App registrations → New registration):
-- Platform "Mobile and desktop applications" with the redirect URIs https://thecraftagents.com/auth/callback and http://localhost/callback
+- Platform "Mobile and desktop applications" with the redirect URI http://localhost/callback (desktop app). For the web UI, also add https://<web-ui-host>/api/oauth/callback, using the server's CRAFT_WEBUI_PUBLIC_URL as the origin
 - No client secret
 
 Then add its IDs to the source's config.json:

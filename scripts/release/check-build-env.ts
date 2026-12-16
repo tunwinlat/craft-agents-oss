@@ -14,7 +14,7 @@
  * MICROSOFT_OAUTH_CLIENT_ID (a public PKCE client) is allowed.
  *
  * Always (env check), fail when:
- *   - a variable in FORBIDDEN_BUILD_ENV (below) is non-empty; that includes any `*_OAUTH_CLIENT_SECRET`;
+ *   - a variable in FORBIDDEN_BUILD_ENV (packages/session-tools-core/src/runtime/secret-env.ts) is non-empty; that includes any `*_OAUTH_CLIENT_SECRET`;
  *   - MICROSOFT_OAUTH_CLIENT_ID is set but not a GUID (it is inlined verbatim; a `"` would inject code);
  *   - a file in FORBIDDEN_DOTENV exists: the repo-root `.env`, `.env.local`, `.env.production*`, or
  *     any `.env*` in apps/electron or the renderer's Vite root apps/electron/src/renderer
@@ -56,68 +56,25 @@
 import { closeSync, lstatSync, openSync, readdirSync, readSync } from 'fs'
 import { createHash } from 'crypto'
 import { join, relative, resolve, sep } from 'path'
+import {
+  FORBIDDEN_BUILD_ENV,
+  GITHUB_TOKEN_VARS,
+  matchesEnvName,
+  type EnvNameRule,
+} from '../../packages/session-tools-core/src/runtime/secret-env.ts'
 
 /** Repo root, resolved from this file so the cwd doesn't matter. */
 export const REPO_ROOT = resolve(import.meta.dir, '..', '..')
 
-export interface ForbiddenEnvVar {
-  /** Exact name, `PREFIX*` or `*SUFFIX` (case-insensitive: Windows env names are). */
-  name: string
-  why: string
-}
-
-const INLINED_MAIN = 'inlined into main.cjs by scripts/electron-build-main.ts'
-const INLINED_WIN = 'inlined by build-win.ps1/scripts/build/win32.ts and the apps/electron build:main script'
-const SIGNING = 'code signing changes the update contract (docs/releasing.md §8); not used in 1.0.x'
-
 /**
- * Variables that must be empty or unset in a release build's environment. Edit this list to change
- * the policy. MICROSOFT_OAUTH_CLIENT_ID is deliberately absent (public PKCE client, allowed).
+ * The forbidden-variable lists and the name matcher live in session-tools-core's secret-env module,
+ * so the child-process env filters strip the same secrets (one list). Edit them there.
  */
-export const FORBIDDEN_BUILD_ENV: readonly ForbiddenEnvVar[] = [
-  { name: '*_OAUTH_CLIENT_SECRET', why: `OAuth client secrets are never shipped (Slack/Microsoft ${INLINED_MAIN}; Google/Slack ${INLINED_WIN})` },
-  { name: 'GOOGLE_OAUTH_CLIENT_ID', why: `${INLINED_WIN}; owner decision: unset for now` },
-  { name: 'SLACK_OAUTH_CLIENT_ID', why: `${INLINED_MAIN} and ${INLINED_WIN}; owner decision: unset for now` },
-  { name: 'SENTRY_ELECTRON_INGEST_URL', why: `${INLINED_MAIN}; release builds must not report to a Sentry project` },
-  { name: 'CRAFT_DEV_RUNTIME', why: `${INLINED_MAIN}; dev-runtime switch must not ship` },
-  { name: 'MUSKEG_ALLOW_SENTRY', why: 'turns the Sentry-DSN check in the build scripts (scripts/check-bundle-telemetry.ts) into a warning' },
-  { name: 'CRAFT_ALLOW_SENTRY', why: 'legacy alias of MUSKEG_ALLOW_SENTRY' },
-  { name: 'SENTRY_AUTH_TOKEN', why: 'Sentry source-map upload credential (apps/electron/vite.config.ts, plugin disabled); not needed' },
-  { name: 'SENTRY_ORG', why: 'Sentry source-map upload setting (apps/electron/vite.config.ts); no Sentry in release builds' },
-  { name: 'SENTRY_PROJECT', why: 'Sentry source-map upload setting (apps/electron/vite.config.ts); no Sentry in release builds' },
-  { name: 'CSC_LINK', why: `electron-builder signing certificate; ${SIGNING}` },
-  { name: 'CSC_KEY_PASSWORD', why: `electron-builder signing certificate password; ${SIGNING}` },
-  { name: 'WIN_CSC_LINK', why: `electron-builder Windows signing certificate; ${SIGNING}` },
-  { name: 'WIN_CSC_KEY_PASSWORD', why: `electron-builder Windows signing certificate password; ${SIGNING}` },
-  { name: 'CSC_NAME', why: `electron-builder signing identity (build-dmg.sh); ${SIGNING}` },
-  { name: 'AZURE_TENANT_ID', why: `Azure Trusted Signing credential; ${SIGNING}` },
-  { name: 'AZURE_CLIENT_ID', why: `Azure Trusted Signing credential; ${SIGNING}` },
-  { name: 'AZURE_CLIENT_SECRET', why: `Azure Trusted Signing credential; ${SIGNING}` },
-  { name: 'AZURE_CLIENT_CERTIFICATE_PATH', why: `Azure Trusted Signing credential; ${SIGNING}` },
-  { name: 'AZURE_CLIENT_CERTIFICATE_PASSWORD', why: `Azure Trusted Signing credential; ${SIGNING}` },
-  { name: 'AZURE_USERNAME', why: `Azure Trusted Signing credential; ${SIGNING}` },
-  { name: 'AZURE_PASSWORD', why: `Azure Trusted Signing credential; ${SIGNING}` },
-  { name: 'APPLE_*', why: `macOS signing/notarization (APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID, APPLE_SIGNING_IDENTITY, APPLE_API_KEY*: build-dmg.sh, electron-builder); ${SIGNING}` },
-  { name: 'NOTARIZE', why: `turns on macOS notarization (build-dmg.sh, scripts/build/darwin.ts); ${SIGNING}` },
-  { name: 'S3_VERSIONS_BUCKET_*', why: 'upstream S3 upload credentials (scripts/build/common.ts uploadToS3, build-*.sh --upload); releases go to GitHub only' },
-]
-
-/** Only forbidden with --forbid-github-token: the runner may legitimately provide them. */
-export const GITHUB_TOKEN_VARS: readonly ForbiddenEnvVar[] = [
-  { name: 'GH_TOKEN', why: 'electron-builder would use it to publish; builds pass --publish never and need no token' },
-  { name: 'GITHUB_TOKEN', why: 'electron-builder would use it to publish; builds pass --publish never and need no token' },
-]
+export type ForbiddenEnvVar = EnvNameRule
+export { FORBIDDEN_BUILD_ENV, GITHUB_TOKEN_VARS, matchesEnvName }
 
 /** Literal values shorter than this aren't searched for (they would match everywhere). */
 export const MIN_LITERAL_LENGTH = 8
-
-export function matchesEnvName(rule: string, name: string): boolean {
-  const n = name.toUpperCase()
-  const r = rule.toUpperCase()
-  if (r.startsWith('*')) return n.endsWith(r.slice(1))
-  if (r.endsWith('*')) return n.startsWith(r.slice(0, -1))
-  return n === r
-}
 
 export interface SetForbiddenVar {
   name: string

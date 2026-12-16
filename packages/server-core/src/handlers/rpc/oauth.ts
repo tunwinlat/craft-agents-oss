@@ -2,9 +2,10 @@ import { randomUUID } from 'node:crypto'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { getWorkspaceByNameOrId } from '@craft-agent/shared/config'
 import { loadSource, loadWorkspaceSources, getSourceCredentialManager, type LoadedSource } from '@craft-agent/shared/sources'
-import { createPendingFlow, type OAuthFlowWaiter, type PreparedOAuthFlow } from '@craft-agent/shared/auth'
+import { createPendingFlow, SlackSignInUnavailableError, type OAuthFlowWaiter, type PendingOAuthFlow, type PreparedOAuthFlow } from '@craft-agent/shared/auth'
 import { pushTyped, type RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
+import { resolveOAuthCallbackUrl } from './oauth-callback-url'
 import type { IOAuthFlowStore } from '../oauth-flow-store-interface'
 import type { ISessionManager } from '../session-manager-interface'
 
@@ -51,6 +52,11 @@ export async function completeOAuthFlow(opts: {
   if (opts.workspaceId != null) {
     if (flow.workspaceId !== opts.workspaceId) throw new Error('Workspace mismatch')
   }
+
+  // Single use: claim the flow before the async exchange so a second completion with the
+  // same state (a replayed callback) can't start another exchange while this one runs.
+  if (flow.completing) throw new Error('OAuth flow is already being completed')
+  flow.completing = true
 
   let result: { success: boolean; error?: string; email?: string }
   try {
@@ -99,10 +105,56 @@ export async function completeOAuthFlow(opts: {
   return result
 }
 
+/**
+ * Where the provider will send the user back, for a "register this redirect URI" hint:
+ * `redirectUri` is byte-identical to the `redirect_uri` sent to the provider, and
+ * `registerRedirectUri` is true only when the user registers it in their own OAuth app
+ * (not for MCP / OAuth discovery, which register themselves, or built-in clients).
+ */
+export interface OAuthRedirectHint {
+  redirectUri: string
+  registerRedirectUri: boolean
+}
+
+/**
+ * A sign-in that can never start in this build (Slack without a Slack app) fails the card
+ * that asked for it, so the card shows why instead of a button that does nothing.
+ * Other start errors may be transient and leave the card pending for a retry.
+ */
+export async function failAuthRequestIfSignInUnavailable(
+  err: unknown,
+  request: { sourceSlug: string; sessionId?: string; authRequestId?: string },
+  sessionManager: Pick<ISessionManager, 'completeAuthRequest'>,
+): Promise<void> {
+  if (!(err instanceof SlackSignInUnavailableError)) return
+  if (!request.sessionId || !request.authRequestId) return
+  await sessionManager.completeAuthRequest(request.sessionId, {
+    requestId: request.authRequestId,
+    sourceSlug: request.sourceSlug,
+    success: false,
+    error: err.message,
+  }).catch(() => {})
+}
+
 /** What oauth:start answers: a new flow to open in the browser, or the live one to wait on. */
 export type OAuthStartResponse =
-  | { joined: true; flowId: string; expiresInMs: number }
-  | { authUrl: string; state: string; flowId: string; expiresInMs: number }
+  | ({ joined: true; flowId: string; expiresInMs: number } & OAuthRedirectHint)
+  | ({ authUrl: string; state: string; flowId: string; expiresInMs: number } & OAuthRedirectHint)
+
+/** Whether the user registers this flow's redirect URI in an OAuth app of their own. */
+export function userRegistersRedirectUri(flow: Pick<PendingOAuthFlow, 'provider' | 'source'>): boolean {
+  const api = flow.source.config.api
+  switch (flow.provider) {
+    case 'google': return true
+    case 'microsoft': return !!api?.microsoftOAuthClientId
+    case 'generic': return !!api?.oauth
+    default: return false
+  }
+}
+
+function redirectHint(flow: PendingOAuthFlow): OAuthRedirectHint {
+  return { redirectUri: flow.redirectUri, registerRedirectUri: userRegistersRedirectUri(flow) }
+}
 
 /**
  * Start a sign-in for a source, or join the live one: single flight per (workspace, source),
@@ -114,8 +166,10 @@ export function createOAuthFlowStarter(deps: {
   flowStore: IOAuthFlowStore
   prepare: (source: LoadedSource, options: { callbackPort?: number; callbackUrl?: string }) => Promise<PreparedOAuthFlow>
   logger: { info(msg: string): void }
+  /** The Web UI's OAuth callback on its configured public origin; unset when there is none */
+  webCallbackUrl?: string
 }) {
-  const { flowStore, prepare, logger } = deps
+  const { flowStore, prepare, logger, webCallbackUrl } = deps
   // Starts still preparing their flow (MCP discovery is a network round trip), so a second
   // start for the same source waits for that flow instead of racing it with another
   const preparing = new Map<string, Promise<unknown>>()
@@ -133,8 +187,13 @@ export function createOAuthFlowStarter(deps: {
     joinLive?: boolean
     /** Replace the live flow, e.g. after its sign-in window was lost */
     restart?: boolean
+    /** The caller is a Web UI (session-cookie) connection */
+    fromBrowser?: boolean
   }): Promise<OAuthStartResponse> {
     const { workspaceId, clientId, source, sourceSlug, sessionId, authRequestId, restart } = request
+    // Where the provider sends the code: the desktop loopback, or this server's configured
+    // Web UI callback. Refused before anything else when neither applies.
+    const callbackUrl = resolveOAuthCallbackUrl(request.callbackUrl, webCallbackUrl, { fromBrowser: request.fromBrowser })
 
     const key = `${workspaceId}\u0000${sourceSlug}`
     if (request.joinLive && !restart) {
@@ -146,12 +205,12 @@ export function createOAuthFlowStarter(deps: {
       if (live) {
         flowStore.join(live.state, { clientId, sessionId, authRequestId })
         logger.info(`[OAuth] Joined live flow for ${sourceSlug} (flow=${live.flowId}, waiters=${live.waiters.length})`)
-        return { joined: true, flowId: live.flowId, expiresInMs: live.expiresAt - Date.now() }
+        return { joined: true, flowId: live.flowId, expiresInMs: live.expiresAt - Date.now(), ...redirectHint(live) }
       }
     }
 
     const preparation = (async () => {
-      const prepared = await prepare(source, { callbackPort: request.callbackPort, callbackUrl: request.callbackUrl })
+      const prepared = await prepare(source, { callbackPort: request.callbackPort, callbackUrl })
 
       // Starting over ends the live flow; its cards carry over so they complete with the new one
       let waiters: OAuthFlowWaiter[] = []
@@ -188,7 +247,7 @@ export function createOAuthFlowStarter(deps: {
     preparing.set(key, preparation)
     try {
       const { flow, authUrl } = await preparation
-      return { authUrl, state: flow.state, flowId: flow.flowId, expiresInMs: flow.expiresAt - Date.now() }
+      return { authUrl, state: flow.state, flowId: flow.flowId, expiresInMs: flow.expiresAt - Date.now(), ...redirectHint(flow) }
     } finally {
       if (preparing.get(key) === preparation) preparing.delete(key)
     }
@@ -203,6 +262,7 @@ export function registerOAuthHandlers(server: RpcServer, deps: HandlerDeps): voi
     flowStore,
     prepare: (source, options) => credManager.prepareOAuth(source, options),
     logger: log,
+    webCallbackUrl: deps.webOAuthCallbackUrl,
   })
 
   // ── oauth:start ──────────────────────────────────────────────
@@ -231,7 +291,12 @@ export function registerOAuthHandlers(server: RpcServer, deps: HandlerDeps): voi
       throw new Error(`Source not found: ${sourceSlug}`)
     }
 
-    return startOAuthFlow({ ...args, workspaceId: ctx.workspaceId, clientId: ctx.clientId, source })
+    try {
+      return await startOAuthFlow({ ...args, workspaceId: ctx.workspaceId, clientId: ctx.clientId, source, fromBrowser: ctx.authenticatedByCookie === true })
+    } catch (err) {
+      await failAuthRequestIfSignInUnavailable(err, args, deps.sessionManager)
+      throw err
+    }
   })
 
   // ── oauth:complete ───────────────────────────────────────────

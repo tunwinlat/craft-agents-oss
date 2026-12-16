@@ -417,6 +417,7 @@ A few places still use the `CRAFT_*` form:
 | `MUSKEG_WEBUI_SECURE_COOKIE` | automatic | `true` or `false` override for the cookie's `Secure` flag |
 | `MUSKEG_WEBUI_WS_URL` | — | Browser-facing `ws://` or `wss://` URL returned by `/api/config` |
 | `MUSKEG_WEBUI_ALLOWED_ORIGINS` | own origin only | Extra origins allowed to open cookie-authenticated WebSockets |
+| `MUSKEG_WEBUI_PUBLIC_URL` | — | The Web UI's public origin, `https://host[:port]` (`http` only on localhost). Source sign-in from the Web UI redirects to `<origin>/api/oauth/callback`; register that URI in each OAuth app. Origin only: a Web UI under a path prefix isn't supported. Unset: Web UI source sign-in is refused |
 | `MUSKEG_WEBUI_TRUSTED_PROXIES` | none | Proxy IPs or CIDRs whose `X-Forwarded-For` identifies the client for rate limiting |
 | `VITE_CRAFT_WEBUI_SAME_ORIGIN` | unset | Build-time. Set to `true` when the page and WebSocket share one origin |
 
@@ -434,7 +435,21 @@ The Native Codex variables are listed under [Native Codex provider](#native-code
 
 Slack and Microsoft OAuth client IDs are baked into builds from a `.env` file (see [`.env.example`](.env.example)). Google sources use your own OAuth client, configured in the source's `config.json` (`googleOAuthClientId`, `googleOAuthClientSecret`). A Microsoft source can bring its own app registration (`microsoftOAuthClientId`, `microsoftTenantId`).
 
-These flows redirect through the upstream-hosted callback `https://thecraftagents.com/auth/callback`, so register that URI with the provider. For Google, create a **Web application** OAuth client; a Desktop-app client rejects the hosted callback with `redirect_uri_mismatch`. Step-by-step guides are in the upstream docs: [Google](https://thecraftagents.com/docs) and [Microsoft](https://thecraftagents.com/docs/source-guides/microsoft-oauth-setup).
+Providers redirect straight back to Muskeg Hub; nothing goes through a third-party relay. Register these redirect URIs in your OAuth apps:
+
+| Provider | Desktop app | Web UI |
+|---|---|---|
+| Google | A **Desktop app** client needs nothing: sign-in uses `http://127.0.0.1:{port}/callback`, and Google accepts any loopback port. (A **Web application** client needs `http://127.0.0.1:6477/callback`, which works only while port 6477 is free.) | A **Web application** client with `https://<your-host>/api/oauth/callback` |
+| Microsoft | `http://localhost/callback` under **Mobile and desktop applications** (Entra ignores the port) | Also `https://<your-host>/api/oauth/callback` on the same platform |
+| Generic OAuth (`api.oauth` in `config.json`) | `http://localhost:6477/callback` | `https://<your-host>/api/oauth/callback` |
+| MCP and OAuth discovery | Nothing: the redirect URI is sent in dynamic client registration | Nothing |
+| Slack | Not available without a Slack app; see below | `https://<your-host>/api/oauth/callback` |
+
+`{port}` is the first free port from 6477. `https://<your-host>` is the Web UI's public origin, set on the server with `CRAFT_WEBUI_PUBLIC_URL` (alias `MUSKEG_WEBUI_PUBLIC_URL`). It must be `https`, except `http://localhost` for local development. Without it, Web UI sign-in is refused with a message naming the URI to register.
+
+Release builds have no Slack app, so Slack sign-in is unavailable there: connect Slack with a token from your own Slack app instead (the agent sets it up). Dev builds and self-hosted servers with `SLACK_OAUTH_CLIENT_ID`/`SECRET` sign in through the Web UI callback above; desktop Slack sign-in also needs `SLACK_OAUTH_RELAY_URL` (see [`.env.example`](.env.example)), because Slack requires HTTPS redirect URIs.
+
+Step-by-step guides are in the upstream docs: [Google](https://thecraftagents.com/docs) and [Microsoft](https://thecraftagents.com/docs/source-guides/microsoft-oauth-setup). Their redirect URIs are upstream's; use the ones above.
 
 ## Architecture
 
@@ -519,7 +534,7 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ### Privacy
 
-- **OAuth relay.** OAuth sign-in for some providers, such as Slack, Microsoft and Google sources, goes through upstream's relay at `https://thecraftagents.com/auth/callback`. The relay sees your Web UI callback URL, and the authorization code passes through it.
+- **OAuth sign-in.** Providers redirect straight to the desktop app's loopback callback or to your Web UI's own `/api/oauth/callback`. No third-party relay sees your authorization codes or callback URLs.
 - **Update checks.** The Windows installer and the Linux AppImage contact `github.com` and GitHub's release-asset CDN to check for and download updates. GitHub sees your IP address. No account, token or app data is sent. Set `MUSKEG_DISABLE_UPDATES=1` to stop update checks.
 
 ## License

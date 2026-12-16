@@ -24,19 +24,9 @@ import { WsRpcClient, type TransportConnectionState } from '../transport/client'
 import { RoutedClient } from '../transport/routed-client'
 import { buildClientApi } from '../transport/build-api'
 import { CHANNEL_MAP } from '../transport/channel-map'
-import {
-  createSignInRunner,
-  raceDeadline,
-  waitForJoinedOAuthFlow,
-  DEFAULT_OAUTH_FLOW_TTL_MS,
-  SIGN_IN_RESTARTED,
-  SIGN_IN_TIMED_OUT,
-  type OAuthStartResult,
-  type SourceOAuthArgs,
-  type SourceOAuthResult,
-} from '../transport/source-oauth'
+import { createSignInRunner } from '../transport/source-oauth'
+import { runLoopbackChatGptOAuth, runLoopbackSourceOAuth, type LoopbackSignInDeps } from '../transport/loopback-sign-in'
 import { createCallbackServer } from '@craft-agent/shared/auth/callback-server'
-import { CHATGPT_OAUTH_CONFIG } from '@craft-agent/shared/auth/chatgpt-oauth-config'
 import {
   CLIENT_OPEN_EXTERNAL,
   CLIENT_OPEN_PATH,
@@ -279,88 +269,13 @@ client.onConnectionStateChanged((state) => {
 }
 
 // ── performOAuth ─────────────────────────────────────────────────────────
-// Multi-step orchestration: callback server (local) → oauth:start (server) →
-// open browser → wait for callback → oauth:complete (server).
-// Runs client-side because the callback server must receive the redirect.
-// When another window or session is already signing in to the source, oauth:start
-// joins that flow instead: no browser, just wait for it to end.
-async function runSourceOAuth(args: SourceOAuthArgs, signal: AbortSignal): Promise<SourceOAuthResult> {
-  let callbackServer: Awaited<ReturnType<typeof createCallbackServer>> | null = null
-  let flowId: string | undefined
-  let state: string | undefined
-
-  try {
-    // 1. Start local callback server to receive OAuth redirect
-    callbackServer = await createCallbackServer({ appType: 'electron' })
-    const callbackUrl = `${callbackServer.url}/callback`
-
-    // 2. Ask server to prepare the flow (PKCE, auth URL, store in flow store), or join the live one
-    const startResult: OAuthStartResult = await client.invoke('oauth:start', {
-      sourceSlug: args.sourceSlug,
-      callbackUrl,
-      sessionId: args.sessionId,
-      authRequestId: args.authRequestId,
-      joinLive: true,
-      restart: args.restart,
-    })
-    const timeoutMs = startResult.expiresInMs ?? DEFAULT_OAUTH_FLOW_TTL_MS
-    if (startResult.joined) {
-      callbackServer.close()
-      callbackServer = null
-      if (signal.aborted) return SIGN_IN_RESTARTED
-      return await waitForJoinedOAuthFlow((channel, ...rest) => client.invoke(channel, ...rest), startResult.flowId, { timeoutMs, signal })
-    }
-    flowId = startResult.flowId
-    state = startResult.state
-    // Restarted: end this flow (a no-op if the restart already replaced it) so nothing waits on
-    // a flow whose callback server is gone
-    const abandon = () => {
-      client.invoke('oauth:cancel', { flowId, state, error: SIGN_IN_RESTARTED.error }).catch(() => {})
-      return SIGN_IN_RESTARTED
-    }
-    if (signal.aborted) return abandon()
-
-    // 3. Open browser for user consent (local — must open on the user's machine, not remote server)
-    await shell.openExternal(startResult.authUrl)
-
-    // 4. Wait for OAuth provider to redirect to our callback server, but not past the flow's
-    //    lifetime (the server forgets it then) or a restart
-    const callback = await raceDeadline(callbackServer.promise, timeoutMs, signal)
-    if (!callback) {
-      if (signal.aborted) return abandon()
-      await client.invoke('oauth:cancel', { flowId, state, error: SIGN_IN_TIMED_OUT.error })
-      return SIGN_IN_TIMED_OUT
-    }
-
-    // 5. Check for errors from the provider (the reason reaches clients that joined the flow)
-    if (callback.query.error) {
-      const error = callback.query.error_description || callback.query.error
-      await client.invoke('oauth:cancel', { flowId, state, error })
-      return { success: false, error }
-    }
-
-    const code = callback.query.code
-    if (!code) {
-      const error = 'No authorization code received'
-      await client.invoke('oauth:cancel', { flowId, state, error })
-      return { success: false, error }
-    }
-
-    // 6. Send code to server for token exchange + credential storage
-    const result = await client.invoke('oauth:complete', { flowId, code, state })
-    return { success: result.success, error: result.error, email: result.email }
-  } catch (err) {
-    const error = err instanceof Error ? err.message : 'OAuth flow failed'
-    // Clean up server-side flow on error
-    if (flowId && state) {
-      client.invoke('oauth:cancel', { flowId, state, error }).catch(() => {})
-    }
-    return { success: false, error }
-  } finally {
-    callbackServer?.close()
-  }
+// Loopback sign-in flows live in ../transport/loopback-sign-in.ts (tested there).
+const loopbackDeps: LoopbackSignInDeps = {
+  invoke: (channel, ...args) => client.invoke(channel, ...args),
+  openExternal: (url) => shell.openExternal(url),
+  createCallbackServer,
 }
-;(api as any).performOAuth = createSignInRunner(runSourceOAuth)
+;(api as any).performOAuth = createSignInRunner((args, signal) => runLoopbackSourceOAuth(loopbackDeps, args, signal))
 
 // ── startClaudeOAuth ─────────────────────────────────────────────────────
 // Override the channel-map stub: the server now returns authUrl without opening
@@ -386,63 +301,9 @@ async function runSourceOAuth(args: SourceOAuthArgs, signal: AbortSignal): Promi
 }
 
 // ── performChatGptOAuth ──────────────────────────────────────────────────
-// Same shape as performOAuth: callback server (port 1455) → chatgpt:startOAuth →
-// browser → callback → chatgpt:completeOAuth.
 // Overrides the startChatGptOAuth API method so the renderer call is unchanged.
-;(api as any).startChatGptOAuth = async (
-  connectionSlug: string,
-): Promise<{ success: boolean; error?: string }> => {
-  let callbackServer: Awaited<ReturnType<typeof createCallbackServer>> | null = null
-  let flowId: string | undefined
-  let state: string | undefined
-
-  try {
-    // 1. Start callback server on ChatGPT's fixed port with /auth/callback path
-    callbackServer = await createCallbackServer({
-      appType: 'electron',
-      port: CHATGPT_OAUTH_CONFIG.CALLBACK_PORT,
-      callbackPaths: ['/auth/callback'],
-    })
-
-    // 2. Ask server to prepare the flow (PKCE, auth URL, store pending flow)
-    const startResult = await client.invoke('chatgpt:startOAuth', connectionSlug)
-    flowId = startResult.flowId
-    state = startResult.state
-
-    // 3. Open browser for user consent
-    await shell.openExternal(startResult.authUrl)
-
-    // 4. Wait for OpenAI to redirect to our callback server
-    const callback = await callbackServer.promise
-
-    // 5. Check for errors from the provider
-    if (callback.query.error) {
-      const error = callback.query.error_description || callback.query.error
-      await client.invoke('chatgpt:cancelOAuth', { state })
-      return { success: false, error }
-    }
-
-    const code = callback.query.code
-    if (!code) {
-      await client.invoke('chatgpt:cancelOAuth', { state })
-      return { success: false, error: 'No authorization code received' }
-    }
-
-    // 6. Send code to server for token exchange + credential storage
-    const result = await client.invoke('chatgpt:completeOAuth', { flowId, code, state })
-    return { success: result.success, error: result.error }
-  } catch (err) {
-    if (state) {
-      client.invoke('chatgpt:cancelOAuth', { state }).catch(() => {})
-    }
-    return {
-      success: false,
-      error: err instanceof Error ? err.message : 'ChatGPT OAuth flow failed',
-    }
-  } finally {
-    callbackServer?.close()
-  }
-}
+;(api as any).startChatGptOAuth = (connectionSlug: string): Promise<{ success: boolean; error?: string }> =>
+  runLoopbackChatGptOAuth(loopbackDeps, connectionSlug)
 
 // App lifecycle — direct IPC (not WS RPC) since it restarts the server itself
 ;(api as ElectronAPI).relaunchApp = () => ipcRenderer.invoke('app:relaunch')

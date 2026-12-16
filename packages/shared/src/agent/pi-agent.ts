@@ -19,7 +19,7 @@ import type { AgentEvent } from '@craft-agent/core/types';
 import type { FileAttachment } from '../utils/files.ts';
 import { getProxyEnvVars } from '../config/proxy-env.ts';
 import { withStartupManagedAuthEnv } from '../config/llm-connections.ts';
-import { withoutCraftServerSecrets } from '../config/server-secrets.ts';
+import { agentSubprocessEnv } from '../config/child-env.ts';
 
 import type {
   BackendConfig,
@@ -165,18 +165,31 @@ interface PendingEphemeralRequest<T> {
 }
 
 /**
+ * Variables the Pi SDK reads itself that match `*_OAUTH_*`: its Anthropic token fallback, the
+ * managed Claude token (withStartupManagedAuthEnv) and its OAuth host settings. Kept in its env.
+ */
+export const PI_OWN_AUTH_ENV_KEYS: readonly string[] = [
+  'ANTHROPIC_OAUTH_TOKEN',
+  'CLAUDE_CODE_OAUTH_TOKEN',
+  'KIMI_OAUTH_HOST',
+  'KIMI_CODE_OAUTH_HOST',
+  'PI_OAUTH_CALLBACK_HOST',
+];
+
+/**
  * The Pi subprocess's environment. The Pi SDK authenticates from it, and its agent runs shell
  * commands with it, so it never carries a connection's credentials from process.env: the auth
  * variables Craft manages are at their startup values (the user's own). The session's own
  * values (a Bedrock connection's IAM keys) go in after that. Craft server secrets (the RPC token,
- * the Web UI password) are never passed on.
+ * the Web UI password), OAuth client IDs and secrets (`*_OAUTH_*`) and the release build secrets
+ * are never passed on (agentSubprocessEnv); the Pi SDK's own variables (PI_OWN_AUTH_ENV_KEYS) are.
  */
 export function buildPiSubprocessEnv(input: {
   envOverrides?: Record<string, string>;
   awsEnv: Record<string, string>;
   sessionDir?: string;
 }): NodeJS.ProcessEnv {
-  return withoutCraftServerSecrets({
+  return agentSubprocessEnv({
     ...withStartupManagedAuthEnv(process.env),
     ...getProxyEnvVars(),
     ...input.envOverrides,
@@ -185,7 +198,7 @@ export function buildPiSubprocessEnv(input: {
     ...(input.sessionDir ? { CRAFT_SESSION_DIR: input.sessionDir } : {}),
     // Propagate debug mode
     CRAFT_DEBUG: (process.argv.includes('--debug') || process.env.CRAFT_DEBUG === '1') ? '1' : '0',
-  });
+  }, PI_OWN_AUTH_ENV_KEYS);
 }
 
 /**

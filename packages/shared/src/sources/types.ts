@@ -271,8 +271,9 @@ export interface McpSourceConfig {
   clientId?: string;
 
   /**
-   * Route the OAuth redirect through Craft's hosted relay. Defaults to true.
-   * Set false for servers that only accept loopback redirect URIs.
+   * @deprecated Ignored. MCP sign-in never goes through a hosted relay: the desktop
+   * uses its loopback callback and the Web UI its own public callback URL.
+   * Still accepted so existing config.json files validate.
    */
   oauthRelay?: boolean;
 

@@ -61,6 +61,9 @@ export interface PendingOAuthFlow {
   /** Callers that joined this flow instead of starting their own */
   waiters: OAuthFlowWaiter[];
 
+  /** Set once a completion has claimed the flow's code exchange; later completions are refused */
+  completing?: boolean;
+
   createdAt: number;
   expiresAt: number;
 }
