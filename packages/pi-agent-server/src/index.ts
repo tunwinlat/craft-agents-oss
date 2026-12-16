@@ -106,7 +106,7 @@ import { createWebFetchTool } from './tools/web-fetch.ts';
 import { createLiveSearchProvider } from './tools/search/resolve-provider.ts';
 import { createSearchTool } from './tools/search/create-search-tool.ts';
 import { allowCraftMetadataProperties, stripCraftMetadata } from './craft-metadata-schema.ts';
-import { installTextToolCallRecovery } from './text-tool-call-recovery.ts';
+import { installTextToolCallRecovery, selectPrefetchableToolCalls } from './text-tool-call-recovery.ts';
 import {
   createCraftResourceLoader,
   createSystemPromptOverride,
@@ -1343,9 +1343,9 @@ function handleSessionEvent(event: AgentSessionEvent): void {
       // iterates sequentially. Each proxy tool's execute() will hit the cache.
       const content = (msg as { content?: Array<{ type: string; id?: string; name?: string; arguments?: unknown }> }).content;
       if (Array.isArray(content)) {
-        const prefetchableToolCalls = content.filter(
-          (c) => c.type === 'toolCall' && c.name && isPrefetchableTool(c.name),
-        );
+        // Calls recovered from text (id prefix `recovered_`) are never prefetched: prefetch runs
+        // before the permission check, and these calls must take the normal approval path (#56).
+        const prefetchableToolCalls = selectPrefetchableToolCalls(content, isPrefetchableTool);
         if (prefetchableToolCalls.length >= 2) {
           debugLog(`Prefetching ${prefetchableToolCalls.length} parallel ${prefetchableToolCalls[0].name} calls`);
           for (const tc of prefetchableToolCalls) {

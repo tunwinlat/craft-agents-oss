@@ -7,33 +7,67 @@
  * calls `recoverTextToolCalls(message, context)` on such a finalized message; this module is the
  * policy behind that hook. The patch contains no parsing; everything is here so it is unit-testable.
  *
- * Provider-agnostic: an ordered list of recognizers, `dsml` only for now. Add another format by
- * appending to RECOGNIZERS; nothing else changes.
+ * Provider-agnostic parsing: an ordered list of recognizers, `dsml` only for now. Add another format
+ * by appending to RECOGNIZERS. (Enablement is gated by model, see below.)
  *
- * ── Recovery rule (security-relevant) ─────────────────────────────────────────────────────────
- * Recovery happens only when ALL of these hold (the hook is only called for stop + no native calls):
- *  1. The text being examined is the LAST text block of the final message.
- *  2. The first DSML tag in it starts at the beginning of a line (only whitespace before it on that
- *     line) — a block quoted mid-sentence is prose, not a call.
- *  3. That tag is not inside a ``` / ~~~ fenced code block and not inside inline `code`.
- *  4. The DSML region runs to the END of the block: after the last DSML tag / parameter value only
- *     whitespace may follow. Anything after it means the model was talking, not calling.
- *  5. The whole region parses (no unknown DSML tags, parameters have a `name=`, no duplicate keys,
- *     no ambiguous value containing a close tag).
- *  6. Every invoke resolves to a tool in the session's REGISTERED tool set (unknown name → nothing
- *     is recovered, content untouched). Batch is all-or-nothing.
- *  7. At most MAX_RECOVERED_CALLS (20) invokes; more → whole batch dropped and logged.
+ * ── Recovery rule (security-relevant; every check fails closed) ───────────────────────────────
+ * Gates, in order (the hook is only called for stop + no native calls; repeated here):
+ *  G1. stopReason is "stop" and the message has no native tool call.
+ *  G2. The message was produced by a DeepSeek model: /deepseek/i matches `message.model` or
+ *      `message.provider`. Evaluated per message, so a mid-session set_model is honoured. (The incident
+ *      model id was "deepseek-v4-1-flash-…" behind a generic OpenAI-compatible connection.)
+ *  G3. The last text block is at most MAX_TEXT_BYTES (64 KB).
+ *  G4. No user / tool-result / other non-assistant message in the context contains a DSML marker, so
+ *      markup injected through a page, file or tool output cannot be echoed into execution.
+ * Shape rules for the last text block:
+ *  S1. The first DSML tag starts a line (only whitespace before it) and that line is not indented 4+
+ *      columns, not inside a fenced code block (fence char and length matched), and not after an
+ *      unclosed `<!--`.
+ *  S2. The DSML region runs to the end of the block: only whitespace after the last tag. Prose after
+ *      it means the model kept talking, not calling.
+ *  S3. Between a closing tag and the next DSML tag there may only be whitespace. A value never
+ *      contains a DSML tag, and text that follows a close tag is never folded into a value: either
+ *      case rejects the whole region (this is what blocks "close tag smuggling").
+ *  S4. The region parses: no unknown DSML tag, no nameless or duplicate parameter, no stray close tag,
+ *      at most MAX_TAGS tags.
+ *  S5. Every invoke resolves to a tool in the REGISTERED tool set (`context.tools`); all-or-nothing.
+ *      A markup with no usable tool name (observed fixture A: the invoke "name" is `_displayName`) is
+ *      resolved only when exactly one registered tool accepts the arguments AND that tool is `bash`.
+ *      Anything else unnamed is not recovered.
+ *  S6. At most MAX_RECOVERED_CALLS (20) invokes; more drops the whole batch.
  * Prose BEFORE the block on earlier lines is allowed (models often announce the call first).
- * Residual risk: an unfenced, line-starting, trailing DSML block quoted by the model as an example
- * and naming a real tool still executes; it runs through the normal validation + permission path.
+ * Residual risk: an unfenced, line-starting, trailing DSML block quoted by a DeepSeek model as an
+ * example, naming a real tool, in a context free of DSML markers, still executes (through the normal
+ * validation and permission path).
  *
  * Arguments are strings unless the tool schema declares the key boolean/number/integer/array/object.
+ * Recovered calls get ids prefixed "recovered_" so other code (prefetch) can tell them apart.
  */
 import type { AgentContext, AgentToolCall } from '@earendil-works/pi-agent-core';
+// Importing the marker makes an unpatched pi-agent-core fail typecheck/bundling instead of silently
+// running without the hook (see patches/@earendil-works%2Fpi-agent-core@1.9.0.patch).
+import { TEXT_TOOL_CALL_RECOVERY_HOOK } from '@earendil-works/pi-agent-core';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 
 export const MAX_RECOVERED_CALLS = 20;
+export const MAX_TEXT_BYTES = 64 * 1024;
+const MAX_TAGS = 400;
+const MAX_ATTR_LEN = 1000;
+const MAX_QUOTED_LEN = 500;
 const CRAFT_METADATA_KEYS = ['_displayName', '_intent'] as const;
+const DEEPSEEK_RE = /deepseek/i;
+const SHELL_TOOL_NAME = 'bash';
+export const RECOVERED_TOOL_CALL_ID_PREFIX = 'recovered_';
+
+/** Fixed rejection reasons (logged verbatim; never include model or user text). */
+export const REASONS = {
+  model: 'model is not enabled for text tool-call recovery',
+  tooLarge: 'text block exceeds the size cap',
+  injected: 'DSML marker present in a non-assistant context message',
+  unknownTool: 'tool name not in the registered tool set',
+  unnamed: 'unnamed call without a unique shell-tool match',
+  overCap: `more than ${MAX_RECOVERED_CALLS} calls; batch dropped`,
+} as const;
 
 // ── Types ───────────────────────────────────────────────────────────────────────────────────────
 
@@ -58,7 +92,7 @@ export type RecognizeResult =
 
 export interface Recognizer {
   id: string;
-  recognize(text: string, tools: readonly RecoverableTool[]): RecognizeResult;
+  recognize(text: string): RecognizeResult;
 }
 
 export interface RecoveryLogger {
@@ -74,6 +108,36 @@ export interface RecoveryStats {
   rejected: number;
 }
 
+// ── Markdown context checks ─────────────────────────────────────────────────────────────────────
+
+const WS_ONLY = /^\s*$/;
+const MARKER_RE = /<\/?\|DSML\|/i;
+const FULLWIDTH_PIPE = /｜/g;
+const hasMarker = (s: string) => MARKER_RE.test(s.replace(FULLWIDTH_PIPE, '|'));
+
+/** True when a tag at `index` (which starts its line) sits in markdown code or a comment. */
+function insideCodeOrComment(text: string, index: number): boolean {
+  const lineStart = text.lastIndexOf('\n', index - 1) + 1;
+  // Indented code: 4+ columns (a tab counts as 4).
+  const indent = text.slice(lineStart, index).replace(/\t/g, '    ');
+  if (indent.length >= 4) return true;
+  // Fenced code: the fence closes only on the same character, at least as long, with nothing else.
+  let fence: { ch: string; len: number } | null = null;
+  for (const line of text.slice(0, lineStart).split('\n')) {
+    if (fence) {
+      const m = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+      if (m && m[1]![0] === fence.ch && m[1]!.length >= fence.len) fence = null;
+    } else {
+      const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      if (m && !(m[1]![0] === '`' && m[2]!.includes('`'))) fence = { ch: m[1]![0]!, len: m[1]!.length };
+    }
+  }
+  if (fence) return true;
+  // Unclosed HTML comment before the block hides it in rendered markdown.
+  const before = text.slice(0, index);
+  return before.lastIndexOf('<!--') > before.lastIndexOf('-->');
+}
+
 // ── DSML tokenizer / parser ─────────────────────────────────────────────────────────────────────
 
 interface Tag {
@@ -85,119 +149,100 @@ interface Tag {
   end: number;
 }
 
-const FULLWIDTH_PIPE = /｜/g;
-// <|DSML| invoke name="x">  </|DSML| parameter>  — `|` may be fullwidth or ASCII, optional space.
-const TAG_RE = /<(\/?)\|DSML\|\s*([A-Za-z_][\w-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/g;
+// Linear scanners only: a candidate prefix is found by a backtracking-free regex, the name by a
+// bounded sticky regex, and the attributes by a hand-written loop with hard length caps.
+const TAG_OPEN_RE = /<(\/?)\|DSML\|/g;
+const TAG_HEAD_RE = /[ \t\r\n]{0,8}([A-Za-z_][\w-]{0,40})(?![\w-])/y;
 const KNOWN_KINDS = new Set(['invoke', 'parameter', 'calls', 'function_calls']);
 
-function tokenize(normalized: string): Tag[] {
+/** Returns null when there are more than MAX_TAGS tags. */
+function tokenize(normalized: string): Tag[] | null {
   const tags: Tag[] = [];
-  TAG_RE.lastIndex = 0;
+  TAG_OPEN_RE.lastIndex = 0;
   let m: RegExpExecArray | null;
-  while ((m = TAG_RE.exec(normalized)) !== null) {
-    tags.push({
-      close: m[1] === '/',
-      kind: m[2]!.toLowerCase(),
-      attrs: m[3] ?? '',
-      start: m.index,
-      end: m.index + m[0].length,
-    });
+  while ((m = TAG_OPEN_RE.exec(normalized)) !== null) {
+    const headStart = m.index + m[0].length;
+    TAG_HEAD_RE.lastIndex = headStart;
+    const h = TAG_HEAD_RE.exec(normalized);
+    if (!h) continue;
+    const attrStart = headStart + h[0].length;
+    let p = attrStart;
+    let closed = false;
+    while (p < normalized.length && p - attrStart <= MAX_ATTR_LEN) {
+      const c = normalized[p]!;
+      if (c === '>') { closed = true; break; }
+      if (c === '"' || c === "'") {
+        let q = p + 1;
+        const limit = Math.min(normalized.length, p + 1 + MAX_QUOTED_LEN);
+        while (q < limit && normalized[q] !== c) q++;
+        if (q >= limit) break; // unterminated or too long
+        p = q + 1;
+        continue;
+      }
+      p++;
+    }
+    if (!closed) continue;
+    tags.push({ close: m[1] === '/', kind: h[1]!.toLowerCase(), attrs: normalized.slice(attrStart, p), start: m.index, end: p + 1 });
+    if (tags.length > MAX_TAGS) return null;
+    TAG_OPEN_RE.lastIndex = p + 1;
   }
   return tags;
 }
 
 function attr(attrs: string, name: string): string | undefined {
-  const m = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(attrs);
+  const m = new RegExp(`(?:^|[\\s])${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(attrs);
   return m ? (m[1] ?? m[2]) : undefined;
 }
 
-/** True when `index` is inside a fenced code block or an inline code span of `text`. */
-function insideCode(text: string, index: number): boolean {
-  const before = text.slice(0, index);
-  // Fenced blocks: odd number of fence lines before the tag.
-  const fences = before.match(/^[ \t]{0,3}(```|~~~)/gm);
-  if (fences && fences.length % 2 === 1) return true;
-  // Inline code: odd number of backticks earlier on the same line.
-  const line = before.slice(before.lastIndexOf('\n') + 1);
-  const ticks = line.match(/`/g);
-  return !!ticks && ticks.length % 2 === 1;
-}
-
-const WS_ONLY = /^\s*$/;
-
-/**
- * Where does the value that starts at `valueStart` (after tag index `ti`) end?
- * Structural tags (open parameter/invoke, close invoke/calls) always end it. A close-parameter tag
- * ends it only when what follows (after whitespace) is another DSML tag or the end of the text, so a
- * value that merely *contains* `</｜DSML｜ parameter>` followed by ordinary text stays intact.
- */
-function findValueEnd(
-  text: string,
-  tags: Tag[],
-  ti: number,
-): { valueEnd: number; resume: number } | { error: string } {
-  for (let j = ti; j < tags.length; j++) {
-    const tag = tags[j]!;
-    if (tag.kind === 'parameter' && tag.close) {
-      const next = tags[j + 1];
-      const gap = text.slice(tag.end, next ? next.start : text.length);
-      if (WS_ONLY.test(gap)) return { valueEnd: tag.start, resume: j + 1 }; // close consumed
-      continue; // close tag followed by prose: part of the value
-    }
-    // Any other DSML tag is structural and ends the value without being consumed here.
-    return { valueEnd: tag.start, resume: j };
-  }
-  return { valueEnd: text.length, resume: tags.length };
-}
-
-function stripToolNameMarkup(name: string): string[] {
+function nameCandidates(name: string): string[] {
   const out: string[] = [];
   const add = (s: string) => { if (s && !out.includes(s)) out.push(s); };
   const trimmed = name.trim();
-  add(trimmed);
   const noSuffix = trimmed.replace(/_display$/i, '');
+  add(trimmed);
   add(noSuffix);
   add(trimmed.replace(/^_+/, ''));
   add(noSuffix.replace(/^_+/, ''));
   return out;
 }
 
+const reject = (reason: string): RecognizeResult => ({ status: 'rejected', reason });
+
 function parseDsml(original: string): RecognizeResult {
   const normalized = original.replace(FULLWIDTH_PIPE, '|'); // 1:1 in UTF-16 units, so indices carry over
   const tags = tokenize(normalized);
+  if (tags === null) return reject('too many DSML tags');
   if (tags.length === 0) return { status: 'none' };
 
   const first = tags[0]!;
-  if (insideCode(original, first.start)) return { status: 'none' };
   const lineStart = original.lastIndexOf('\n', first.start - 1) + 1;
-  if (!WS_ONLY.test(original.slice(lineStart, first.start))) {
-    return { status: 'none' }; // mid-line: quoted in prose
-  }
+  if (!WS_ONLY.test(original.slice(lineStart, first.start))) return { status: 'none' }; // mid-line: quoted in prose
+  if (insideCodeOrComment(original, first.start)) return { status: 'none' };
   if (first.close || !['invoke', 'calls', 'function_calls'].includes(first.kind)) {
-    return { status: 'rejected', reason: 'region does not start with an invoke/calls tag' };
+    return reject('region does not start with an invoke/calls tag');
   }
   for (const t of tags) {
-    if (!KNOWN_KINDS.has(t.kind)) return { status: 'rejected', reason: `unknown DSML tag "${t.kind}"` };
+    if (!KNOWN_KINDS.has(t.kind)) return reject(`unknown DSML tag "${t.kind}"`);
   }
 
   const calls: ParsedCall[] = [];
   let current: ParsedCall | null = null;
-  let lastEnd = first.start; // end offset of the last thing consumed
   let invokeAttrName = '';
   let invokeBody = '';
+  let expectClose = false; // an open parameter / invoke body is awaiting its close-parameter tag
 
   const finalize = (): string | undefined => {
     if (!current) return undefined;
-    const call: ParsedCall = current;
-    const candidates: string[] = [];
+    const call = current;
     const bodyName = invokeBody.trim();
     const attrIsMetadata = (CRAFT_METADATA_KEYS as readonly string[]).includes(invokeAttrName);
-    if (!attrIsMetadata) candidates.push(...stripToolNameMarkup(invokeAttrName));
-    if (/^[\w.-]{1,100}$/.test(bodyName)) candidates.push(...stripToolNameMarkup(bodyName));
-    call.nameCandidates = candidates.filter(Boolean);
+    const candidates: string[] = [];
+    if (!attrIsMetadata) candidates.push(...nameCandidates(invokeAttrName));
+    if (/^[\w.-]{1,100}$/.test(bodyName)) candidates.push(...nameCandidates(bodyName));
+    call.nameCandidates = candidates;
     if (attrIsMetadata) {
-      // Fixture A shape: the invoke tag carries a metadata key as its "name" and the body is its value.
-      if (Object.prototype.hasOwnProperty.call(call.args, invokeAttrName)) return `duplicate argument "${invokeAttrName}"`;
+      // Fixture A shape: the invoke "name" is a metadata key and the body is its value.
+      if (invokeAttrName in call.args) return `duplicate argument "${invokeAttrName}"`;
       call.args[invokeAttrName] = invokeBody;
     }
     call.inferTool = attrIsMetadata;
@@ -206,69 +251,53 @@ function parseDsml(original: string): RecognizeResult {
     return undefined;
   };
 
-  let i = 0;
-  while (i < tags.length) {
-    const tag = tags[i]!;
-    if (tag.kind === 'calls' || tag.kind === 'function_calls') {
-      lastEnd = tag.end;
-      i++;
-      continue;
-    }
+  for (let k = 0; k < tags.length; k++) {
+    const tag = tags[k]!;
+    const next = tags[k + 1];
+    const isLast = k === tags.length - 1;
+    const gap = original.slice(tag.end, next ? next.start : original.length);
+
     if (tag.kind === 'invoke' && !tag.close) {
       const err = finalize();
-      if (err) return { status: 'rejected', reason: err };
+      if (err) return reject(err);
+      if (hasMarker(gap)) return reject('malformed DSML inside an invoke body');
       current = { nameCandidates: [], args: {}, inferTool: false };
       invokeAttrName = attr(tag.attrs, 'name') ?? '';
-      const end = findValueEnd(original, tags, i + 1);
-      if ('error' in end) return { status: 'rejected', reason: end.error };
-      invokeBody = original.slice(tag.end, end.valueEnd);
-      if (/<\|DSML\|/i.test(invokeBody.replace(FULLWIDTH_PIPE, '|'))) {
-        return { status: 'rejected', reason: 'ambiguous invoke body' };
-      }
-      lastEnd = end.resume > i + 1 ? tags[end.resume - 1]!.end : end.valueEnd;
-      i = end.resume;
+      invokeBody = gap;
+      expectClose = true;
       continue;
     }
-    if (tag.kind === 'invoke' && tag.close) {
-      const err = finalize();
-      if (err) return { status: 'rejected', reason: err };
-      lastEnd = tag.end;
-      i++;
-      continue;
-    }
+
     if (tag.kind === 'parameter' && !tag.close) {
-      if (!current) return { status: 'rejected', reason: 'parameter outside an invoke' };
+      if (!current) return reject('parameter outside an invoke');
       const key = attr(tag.attrs, 'name');
-      if (!key) return { status: 'rejected', reason: 'parameter without a name attribute' };
-      if (Object.prototype.hasOwnProperty.call(current.args, key)) {
-        return { status: 'rejected', reason: `duplicate argument "${key}"` };
-      }
-      const end = findValueEnd(original, tags, i + 1);
-      if ('error' in end) return { status: 'rejected', reason: end.error };
-      let value = original.slice(tag.end, end.valueEnd);
-      const atEof = end.resume >= tags.length && end.valueEnd === original.length;
-      if (atEof) {
-        // Unclosed final value: it must not swallow DSML markup, and trailing whitespace is stream padding.
-        if (/<\/?\|DSML\|/i.test(value.replace(FULLWIDTH_PIPE, '|'))) {
-          return { status: 'rejected', reason: 'ambiguous final parameter value' };
-        }
-        value = value.replace(/\s+$/, '');
-      }
-      current.args[key] = value;
-      lastEnd = end.resume > i + 1 ? tags[end.resume - 1]!.end : end.valueEnd;
-      i = end.resume;
+      if (!key) return reject('parameter without a name attribute');
+      if (key in current.args) return reject(`duplicate argument "${key}"`);
+      if (hasMarker(gap)) return reject('malformed DSML inside a parameter value');
+      const closed = !!next && next.kind === 'parameter' && next.close;
+      current.args[key] = closed ? gap : gap.replace(/\s+$/, ''); // an unclosed value is ended by structure or EOF
+      expectClose = true;
       continue;
     }
-    // Stray close-parameter between structures.
-    lastEnd = tag.end;
-    i++;
+
+    // Closing / container tags: only whitespace may follow before the next tag.
+    if (tag.kind === 'parameter' && tag.close) {
+      if (!expectClose) return reject('unexpected close tag');
+      expectClose = false;
+    } else if (tag.kind === 'invoke' && tag.close) {
+      const err = finalize();
+      if (err) return reject(err);
+      expectClose = false;
+    } else {
+      expectClose = false; // calls / function_calls (open or close)
+    }
+    if (!WS_ONLY.test(gap)) {
+      if (isLast) return { status: 'none' }; // prose after the block: the model kept talking
+      return reject('text between a DSML closing tag and the next tag');
+    }
   }
   const err = finalize();
-  if (err) return { status: 'rejected', reason: err };
-
-  if (!WS_ONLY.test(original.slice(lastEnd))) {
-    return { status: 'none' }; // prose after the block: the model kept talking
-  }
+  if (err) return reject(err);
   if (calls.length === 0) return { status: 'none' };
   return { status: 'ok', calls };
 }
@@ -307,15 +336,18 @@ function resolveByName(candidates: string[], tools: readonly RecoverableTool[]):
   return undefined;
 }
 
-/** The single registered tool whose schema accepts every non-metadata key and whose required keys are all present. */
-function inferTool(args: Record<string, string>, tools: readonly RecoverableTool[]): RecoverableTool | undefined {
+/**
+ * Unnamed call: the single registered tool whose schema accepts every non-metadata key and whose
+ * required keys are all present — and only if that tool is the shell tool.
+ */
+function inferShellTool(args: Record<string, string>, tools: readonly RecoverableTool[]): RecoverableTool | undefined {
   const keys = Object.keys(args).filter(k => !(CRAFT_METADATA_KEYS as readonly string[]).includes(k));
   if (keys.length === 0) return undefined;
   const matches = tools.filter(t => {
     const props = schemaProperties(t);
     return keys.every(k => k in props) && schemaRequired(t).every(r => r in args);
   });
-  return matches.length === 1 ? matches[0] : undefined;
+  return matches.length === 1 && matches[0]!.name === SHELL_TOOL_NAME ? matches[0] : undefined;
 }
 
 function declaredTypes(propSchema: any): string[] {
@@ -363,49 +395,78 @@ function lastTextBlock(message: AssistantMessage): string | undefined {
   return undefined;
 }
 
+/** Text carried by a context message (string or text parts, plus bash-execution output). */
+function messageText(m: unknown): string {
+  if (!m || typeof m !== 'object') return '';
+  const rec = m as { content?: unknown; output?: unknown };
+  const parts: string[] = [];
+  if (typeof rec.content === 'string') parts.push(rec.content);
+  else if (Array.isArray(rec.content)) {
+    for (const c of rec.content) {
+      if (c && typeof c === 'object' && typeof (c as { text?: unknown }).text === 'string') parts.push((c as { text: string }).text);
+    }
+  }
+  if (typeof rec.output === 'string') parts.push(rec.output);
+  return parts.join('\n');
+}
+
+function contextHasInjectedMarker(messages: readonly unknown[]): boolean {
+  for (const m of messages) {
+    const role = (m as { role?: string } | undefined)?.role;
+    if (role === 'assistant' || role === 'system') continue;
+    if (hasMarker(messageText(m))) return true;
+  }
+  return false;
+}
+
 export interface RecoveryOutcome {
   calls: AgentToolCall[];
   recognizer?: string;
-  /** Set when a marker was seen but nothing was recovered. */
+  /** Set (to one of REASONS or a parser reason) when a marker was seen but nothing was recovered. */
   rejectedReason?: string;
 }
 
 /**
- * Pure policy entry point. The caller (the patched loop hook) only invokes this for
- * stopReason "stop" with zero native tool calls; the checks are repeated so the module is safe alone.
+ * Pure policy entry point; see the rule list in the file header. `contextMessages` is the loop
+ * context (user and tool-result messages are screened for DSML markers).
  */
 export function recoverTextToolCallsFromMessage(
   message: AssistantMessage,
   tools: readonly RecoverableTool[],
+  contextMessages: readonly unknown[] = [],
 ): RecoveryOutcome {
   if (message.stopReason !== 'stop') return { calls: [] };
   if (message.content.some(c => c.type === 'toolCall')) return { calls: [] };
   const text = lastTextBlock(message);
-  if (!text) return { calls: [] };
+  if (!text || !/DSML/i.test(text)) return { calls: [] };
+
+  if (!DEEPSEEK_RE.test(`${message.model ?? ''} ${message.provider ?? ''}`)) {
+    return { calls: [], rejectedReason: REASONS.model };
+  }
+  if (text.length > MAX_TEXT_BYTES) return { calls: [], rejectedReason: REASONS.tooLarge };
+  if (contextHasInjectedMarker(contextMessages)) return { calls: [], rejectedReason: REASONS.injected };
 
   for (const recognizer of RECOGNIZERS) {
-    const result = recognizer.recognize(text, tools);
+    const result = recognizer.recognize(text);
     if (result.status === 'none') continue;
     if (result.status === 'rejected') return { calls: [], recognizer: recognizer.id, rejectedReason: result.reason };
     if (result.calls.length > MAX_RECOVERED_CALLS) {
-      return {
-        calls: [],
-        recognizer: recognizer.id,
-        rejectedReason: `${result.calls.length} calls exceeds the cap of ${MAX_RECOVERED_CALLS}; batch dropped`,
-      };
+      return { calls: [], recognizer: recognizer.id, rejectedReason: REASONS.overCap };
     }
     const out: AgentToolCall[] = [];
     for (const parsed of result.calls) {
-      const tool = resolveByName(parsed.nameCandidates, tools) ?? (parsed.inferTool ? inferTool(parsed.args, tools) : undefined);
+      let tool = resolveByName(parsed.nameCandidates, tools);
       if (!tool) {
-        return { calls: [], recognizer: recognizer.id, rejectedReason: 'tool name not in the registered tool set' };
+        if (!parsed.inferTool) return { calls: [], recognizer: recognizer.id, rejectedReason: REASONS.unknownTool };
+        tool = inferShellTool(parsed.args, tools);
+        if (!tool) return { calls: [], recognizer: recognizer.id, rejectedReason: REASONS.unnamed };
       }
       const props = schemaProperties(tool);
       const args: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(parsed.args)) args[k] = coerceArgument(v, props[k]);
       out.push({
         type: 'toolCall',
-        id: `recovered_${recognizer.id}_${(++idSeq).toString(36)}`,
+        id: `${RECOVERED_TOOL_CALL_ID_PREFIX}${recognizer.id}_${(++idSeq).toString(36)}`,
         name: tool.name,
         arguments: args as AgentToolCall['arguments'],
       });
@@ -413,6 +474,21 @@ export function recoverTextToolCallsFromMessage(
     return { calls: out, recognizer: recognizer.id };
   }
   return { calls: [] };
+}
+
+export function isRecoveredToolCallId(id: string | undefined): boolean {
+  return typeof id === 'string' && id.startsWith(RECOVERED_TOOL_CALL_ID_PREFIX);
+}
+
+/**
+ * Tool calls eligible for speculative prefetch. Prefetch fires before the permission check, so calls
+ * reconstructed from text are never prefetched.
+ */
+export function selectPrefetchableToolCalls<T extends { type: string; id?: string; name?: string }>(
+  content: readonly T[],
+  isPrefetchable: (toolName: string) => boolean,
+): T[] {
+  return content.filter(c => c.type === 'toolCall' && !!c.name && isPrefetchable(c.name) && !isRecoveredToolCallId(c.id));
 }
 
 const stats: RecoveryStats = { messagesRecovered: 0, callsRecovered: 0, rejected: 0 };
@@ -430,12 +506,12 @@ export function resetTextToolCallRecoveryStats(): void {
 
 /**
  * Build the `recoverTextToolCalls` hook for the Agent / loop config. Logs one line per recovery or
- * rejection (names and counts only, never arguments) and keeps the counters above.
+ * rejection (names, counts and fixed reasons only, never arguments or text) and keeps the counters.
  */
 export function createTextToolCallRecoverer(log: RecoveryLogger) {
   return (message: AssistantMessage, context: AgentContext): AgentToolCall[] => {
     const tools = (context.tools ?? []) as readonly RecoverableTool[];
-    const outcome = recoverTextToolCallsFromMessage(message, tools);
+    const outcome = recoverTextToolCallsFromMessage(message, tools, context.messages ?? []);
     if (outcome.calls.length > 0) {
       stats.messagesRecovered++;
       stats.callsRecovered += outcome.calls.length;
@@ -445,7 +521,7 @@ export function createTextToolCallRecoverer(log: RecoveryLogger) {
       );
     } else if (outcome.rejectedReason) {
       stats.rejected++;
-      log(`Text tool-call recovery: recognizer=${outcome.recognizer} not recovered (${outcome.rejectedReason}) totalRejected=${stats.rejected}`);
+      log(`Text tool-call recovery: not recovered (${outcome.rejectedReason}) totalRejected=${stats.rejected}`);
     }
     return outcome.calls;
   };
@@ -457,4 +533,5 @@ export function installTextToolCallRecovery(
   log: RecoveryLogger,
 ): void {
   agent.recoverTextToolCalls = createTextToolCallRecoverer(log);
+  log(`Text tool-call recovery enabled (pi-agent-core patch marker v${TEXT_TOOL_CALL_RECOVERY_HOOK}; DeepSeek models only)`);
 }
