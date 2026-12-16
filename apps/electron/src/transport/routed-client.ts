@@ -59,6 +59,8 @@ export class RoutedClient implements RpcClient {
    * arguments with the remote ID so the server can resolve the workspace.
    */
   private workspaceIdMapping: { localId: string; remoteId: string } | null = null
+  private privateUnlockConnections = new Map<string, { client: WsRpcClient; workspaceId: string }>()
+  private retiredWorkspaceClients = new WeakSet<WsRpcClient>()
 
   constructor(
     private readonly localClient: WsRpcClient,
@@ -103,6 +105,13 @@ export class RoutedClient implements RpcClient {
     // Keep that lock off the new remote connection and clear any local grant.
     const locksOtherWorkspace = channel === RPC_CHANNELS.workspace.PRIVATE_LOCK && this.workspaceIdMapping &&
       args[0] !== this.workspaceIdMapping.localId
+    if (channel === RPC_CHANNELS.workspace.PRIVATE_LOCK && typeof args[0] === 'string') {
+      const grant = this.privateUnlockConnections.get(args[0])
+      if (grant) {
+        await this.lockPrivateGrant(args[0], grant)
+        return
+      }
+    }
     const isLocal = locksOtherWorkspace || isLocalOnly(channel)
     const target = isLocal ? this.localClient : this.workspaceClient
 
@@ -124,12 +133,36 @@ export class RoutedClient implements RpcClient {
 
     const result = await target.invoke(channel, ...translatedArgs)
 
+    if (channel === RPC_CHANNELS.workspace.PRIVATE_UNLOCK && result?.ok === true &&
+        typeof args[0] === 'string' && typeof translatedArgs[0] === 'string' &&
+        !this.retiredWorkspaceClients.has(target)) {
+      this.privateUnlockConnections.set(args[0], { client: target, workspaceId: translatedArgs[0] })
+    }
+
     // Intercept SWITCH_WORKSPACE response to swap workspace client
     if (channel === RPC_CHANNELS.window.SWITCH_WORKSPACE) {
       this.handleWorkspaceSwitch(result as WorkspaceSwitchResult)
     }
 
     return result
+  }
+
+  private async lockPrivateGrant(
+    localWorkspaceId: string,
+    grant: { client: WsRpcClient; workspaceId: string },
+  ): Promise<void> {
+    if (!this.retiredWorkspaceClients.has(grant.client)) {
+      try {
+        await grant.client.invoke(RPC_CHANNELS.workspace.PRIVATE_LOCK, grant.workspaceId)
+      } catch (error) {
+        // Closing a replaced mirror can reject this in-flight request. That
+        // exact client has been destroyed and cannot resume its unlock.
+        if (!this.retiredWorkspaceClients.has(grant.client)) throw error
+      }
+    }
+    if (this.privateUnlockConnections.get(localWorkspaceId) === grant) {
+      this.privateUnlockConnections.delete(localWorkspaceId)
+    }
   }
 
   on(channel: string, callback: (...args: any[]) => void): () => void {
@@ -232,6 +265,7 @@ export class RoutedClient implements RpcClient {
     // Destroy old client (unless it's the local client or same as new)
     if (old !== this.localClient && old !== newClient) {
       old.destroy()
+      this.retiredWorkspaceClients.add(old)
     }
 
     // Emit synthetic stale reconnect once the new client connects.

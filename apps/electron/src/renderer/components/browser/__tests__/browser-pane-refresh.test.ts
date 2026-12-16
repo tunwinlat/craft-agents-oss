@@ -2,6 +2,7 @@ import { expect, it, mock } from 'bun:test'
 import { createStore } from 'jotai'
 import type { BrowserInstanceInfo } from '@craft-agent/shared/protocol'
 import { createBrowserPaneRefresh } from '../browser-pane-refresh'
+import { retryPrivateLock } from '../../../lib/private-lock-retry'
 import {
   acknowledgePrivateLockAtom, captureBrowserPanePublication, pendingPrivateLocksAtom, privateUnlockedWorkspacesAtom,
 } from '../../../atoms/private-sessions'
@@ -82,6 +83,43 @@ it('does not let an earlier lock acknowledgement release a newer relock', () => 
   expect(captureBrowserPanePublication(store.get)()).toBe(false)
   store.set(acknowledgePrivateLockAtom, second)
   expect(captureBrowserPanePublication(store.get)()).toBe(true)
+})
+
+it('keeps failed relocks pending and recovers only when a targeted retry acknowledges', async () => {
+  const store = createStore()
+  const workspace = 'fixture-workspace'
+  store.set(privateUnlockedWorkspacesAtom, new Set([workspace]))
+  store.set(privateUnlockedWorkspacesAtom, new Set())
+  const request = store.get(pendingPrivateLocksAtom).get(workspace)!
+  const failure = Promise.withResolvers<unknown>()
+  const retryStarted = Promise.withResolvers<void>()
+  const acknowledgement = Promise.withResolvers<void>()
+  const released = Promise.withResolvers<void>()
+  const lock = mock(async () => {
+    retryStarted.resolve()
+    await acknowledgement.promise
+  }).mockRejectedValueOnce(new Error('fixture disconnected'))
+  const stop = retryPrivateLock({
+    lock,
+    isPending: () => store.get(pendingPrivateLocksAtom).get(workspace) === request,
+    onAcknowledged: () => {
+      store.set(acknowledgePrivateLockAtom, request)
+      released.resolve()
+    },
+    onFailure: failure.resolve,
+    delayMs: 0,
+  })
+
+  await failure.promise
+  expect(captureBrowserPanePublication(store.get)()).toBe(false)
+  await retryStarted.promise
+  expect(lock).toHaveBeenCalledTimes(2)
+  expect(captureBrowserPanePublication(store.get)()).toBe(false)
+
+  acknowledgement.resolve()
+  await released.promise
+  expect(captureBrowserPanePublication(store.get)()).toBe(true)
+  stop()
 })
 
 it('discards invalidated metadata and reconciles once the pending refresh settles', async () => {

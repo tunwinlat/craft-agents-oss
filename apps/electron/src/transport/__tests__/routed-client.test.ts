@@ -95,6 +95,36 @@ describe('RoutedClient', () => {
       expect(mirror.invoke).toHaveBeenCalledWith(RPC_CHANNELS.workspace.PRIVATE_LOCK, 'local-workspace')
     })
 
+    it('acknowledges a failed mirror lock after its owning client is retired without locking the replacement', async () => {
+      const local = stubClient({
+        invoke: mock(async () => ({
+          workspaceId: 'new-mirror',
+          remoteServer: { url: 'wss://other.example.com', token: 'fixture', remoteWorkspaceId: 'new-remote' },
+        })),
+      })
+      const original = stubClient({
+        invoke: mock(async (channel: string) => {
+          if (channel === RPC_CHANNELS.workspace.PRIVATE_LOCK) throw new Error('fixture disconnected')
+          return { ok: true }
+        }),
+      })
+      const replacement = stubClient({ invoke: mock(async () => ({ ok: true })) })
+      const routed = new RoutedClient(local, original)
+      routed.setWorkspaceMapping('old-mirror', 'old-remote')
+      routed.setClientFactory(() => replacement)
+
+      await routed.invoke(RPC_CHANNELS.workspace.PRIVATE_UNLOCK, 'old-mirror', '123456')
+      await expect(routed.invoke(RPC_CHANNELS.workspace.PRIVATE_LOCK, 'old-mirror')).rejects.toThrow('fixture disconnected')
+      expect(original.invoke).toHaveBeenCalledWith(RPC_CHANNELS.workspace.PRIVATE_LOCK, 'old-remote')
+      await routed.invoke(SWITCH_CHANNEL)
+      expect(original.destroy).toHaveBeenCalledTimes(1)
+      await routed.invoke(RPC_CHANNELS.workspace.PRIVATE_UNLOCK, 'new-mirror', '123456')
+      await expect(routed.invoke(RPC_CHANNELS.workspace.PRIVATE_LOCK, 'old-mirror')).resolves.toBeUndefined()
+      expect(original.invoke).toHaveBeenCalledTimes(2)
+      expect(replacement.invoke).toHaveBeenCalledTimes(1)
+      expect(replacement.invoke).toHaveBeenCalledWith(RPC_CHANNELS.workspace.PRIVATE_UNLOCK, 'new-remote', '123456')
+    })
+
     it('routes LOCAL_ONLY listeners to localClient', () => {
       const local = stubClient()
       const workspace = stubClient()

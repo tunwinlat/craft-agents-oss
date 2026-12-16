@@ -95,6 +95,7 @@ import { useSetAtom } from "jotai"
 import type { Session, Workspace, FileAttachment, PermissionRequest, LoadedSource, LoadedSkill, PermissionMode, SourceFilter, AutomationFilter } from "../../../shared/types"
 import { sessionMetaMapAtom, sendToWorkspaceAtom, type SessionMeta } from "@/atoms/sessions"
 import { acknowledgePrivateLockAtom, pendingPrivateLocksAtom, privateEnabledWorkspacesAtom, privateListVisibleAtom, privatePinPromptAtom, privateUnlockedWorkspacesAtom } from "@/atoms/private-sessions"
+import { retryPrivateLock } from "@/lib/private-lock-retry"
 import { privateArrivalAction, privateEnabledFor, shouldRelockPrivate, type LoadedPrivateEnabled } from "@/lib/private-navigation"
 import { compactLayoutAtom } from "@/atoms/layout"
 import { PrivatePinDialog } from "@/components/private/PrivatePinDialog"
@@ -1635,21 +1636,30 @@ function AppShellContent({
   const redactLockedPrivateSessions = useSetAtom(redactLockedPrivateSessionsAtom)
   const pendingPrivateLocks = useAtomValue(pendingPrivateLocksAtom)
   const acknowledgePrivateLock = useSetAtom(acknowledgePrivateLockAtom)
-  const requestedPrivateLocks = useRef(new WeakSet<object>())
+  const requestedPrivateLocks = useRef(new Map<object, () => void>())
+  useEffect(() => () => {
+    for (const cancel of requestedPrivateLocks.current.values()) cancel()
+    requestedPrivateLocks.current.clear()
+  }, [])
   useEffect(() => {
+    const pending = new Set<object>(pendingPrivateLocks.values())
+    for (const [request, cancel] of requestedPrivateLocks.current) {
+      if (pending.has(request)) continue
+      cancel()
+      requestedPrivateLocks.current.delete(request)
+    }
     const relocked = [...pendingPrivateLocks.values()].filter(request => !requestedPrivateLocks.current.has(request))
     if (relocked.length === 0) return
     redactLockedPrivateSessions()
     // Loaded images of private sessions must not stay in memory either (#101)
     clearFileLoaderCaches()
     for (const request of relocked) {
-      if (store.get(pendingPrivateLocksAtom).get(request.workspaceId) !== request) continue
-      requestedPrivateLocks.current.add(request)
-      window.electronAPI.lockPrivateSessions(request.workspaceId)
-        .then(() => acknowledgePrivateLock(request))
-        .catch((error: unknown) => {
-          console.error('[AppShell] Failed to lock Private sessions on the server:', error)
-        })
+      requestedPrivateLocks.current.set(request, retryPrivateLock({
+        lock: () => window.electronAPI.lockPrivateSessions(request.workspaceId),
+        isPending: () => store.get(pendingPrivateLocksAtom).get(request.workspaceId) === request,
+        onAcknowledged: () => acknowledgePrivateLock(request),
+        onFailure: (error) => console.error('[AppShell] Failed to lock Private sessions on the server, retrying:', error),
+      }))
     }
   }, [pendingPrivateLocks, acknowledgePrivateLock, redactLockedPrivateSessions, store])
 
