@@ -1,0 +1,137 @@
+diff --git a/dist/agent-loop.js b/dist/agent-loop.js
+index cf5c4200c557dc8aac150c0903e21f64e24ccea1..dfa4e3613be8f0a7c245f65b9ad4a13f4bcc598f 100644
+--- a/dist/agent-loop.js
++++ b/dist/agent-loop.js
+@@ -313,6 +313,7 @@ async function streamAssistantResponse(context, config, signal, emit, streamFunc
+             case "done":
+             case "error": {
+                 const finalMessage = await result();
++                recoverTextToolCallsInMessage(finalMessage, context, config);
+                 if (addedPartial) {
+                     context.messages[context.messages.length - 1] = finalMessage;
+                 }
+@@ -328,6 +329,7 @@ async function streamAssistantResponse(context, config, signal, emit, streamFunc
+         }
+     }
+     const finalMessage = await result();
++    recoverTextToolCallsInMessage(finalMessage, context, config);
+     if (addedPartial) {
+         context.messages[context.messages.length - 1] = finalMessage;
+     }
+@@ -338,6 +340,36 @@ async function streamAssistantResponse(context, config, signal, emit, streamFunc
+     await emit({ type: "message_end", message: finalMessage });
+     return finalMessage;
+ }
++/**
++ * craft-local: text tool-call recovery v1 (muskeg-hub #56).
++ * Some models emit their tool-call syntax as literal text and finish with "stop" and no native tool calls,
++ * so the turn would end on raw markup. When `config.recoverTextToolCalls` is set, ask it for calls to run.
++ * Runs on the finalized message before `message_end` so that listeners and session persistence see the
++ * recovered calls together with the tool results that follow. Only for a clean "stop" with zero native
++ * tool calls; never for "length", "error" or "aborted". Recovered calls are appended after the original
++ * content (the text stays) and run through the normal executeToolCalls path (validation, beforeToolCall...).
++ * The stop reason becomes "toolUse", as for a native tool-call turn; rawStopReason keeps the provider value.
++ */
++function recoverTextToolCallsInMessage(message, context, config) {
++    if (!config.recoverTextToolCalls)
++        return;
++    if (message.stopReason !== "stop")
++        return;
++    if (message.content.some((c) => c.type === "toolCall"))
++        return;
++    let recovered;
++    try {
++        recovered = config.recoverTextToolCalls(message, context);
++    }
++    catch {
++        // A faulty recognizer must never break the turn: leave the message untouched.
++        return;
++    }
++    if (!Array.isArray(recovered) || recovered.length === 0)
++        return;
++    message.content = [...message.content, ...recovered];
++    message.stopReason = "toolUse";
++}
+ /**
+  * Fail all tool calls from an assistant message that was truncated by the
+  * output token limit. Streamed tool-call arguments are finalized with a
+diff --git a/dist/agent.d.ts b/dist/agent.d.ts
+index 0147d05470d36019e0db0bf236fa0046f384a9a3..0fe4d80e640144ba735ef27baec577a257599a74 100644
+--- a/dist/agent.d.ts
++++ b/dist/agent.d.ts
+@@ -1,5 +1,5 @@
+ import { type ClientIdentity, type ImageContent, type Message, type SimpleStreamOptions, type ThinkingBudgets, type Transport } from "@earendil-works/pi-ai";
+-import type { AfterToolCallContext, AfterToolCallResult, AgentEvent, AgentLoopTurnUpdate, AgentMessage, AgentState, BeforeToolCallContext, BeforeToolCallResult, FinishTurn, PrepareNextTurnContext, PrepareRequest, QueueMode, StreamFn, ToolExecutionMode } from "./types.ts";
++import type { AfterToolCallContext, AfterToolCallResult, AgentEvent, AgentLoopTurnUpdate, AgentMessage, AgentState, BeforeToolCallContext, BeforeToolCallResult, FinishTurn, PrepareNextTurnContext, PrepareRequest, QueueMode, RecoverTextToolCalls, StreamFn, ToolExecutionMode } from "./types.ts";
+ export type { QueueMode } from "./types.ts";
+ /** Initial state for {@link Agent}. `systemPrompt` and `tools` become the leading system message unless `messages` already starts with one. */
+ export type AgentInitialState = Partial<Omit<AgentState, "pendingToolCalls" | "isStreaming" | "streamingMessage" | "errorMessage">>;
+@@ -16,6 +16,8 @@ export interface AgentOptions {
+     beforeToolCall?: (context: BeforeToolCallContext, signal?: AbortSignal) => Promise<BeforeToolCallResult | undefined>;
+     afterToolCall?: (context: AfterToolCallContext, signal?: AbortSignal) => Promise<AfterToolCallResult | undefined>;
+     finishTurn?: FinishTurn;
++    /** craft-local: recover tool calls a model emitted as literal text; see agent-loop.js. */
++    recoverTextToolCalls?: RecoverTextToolCalls;
+     prepareRequest?: PrepareRequest;
+     prepareNextTurn?: (signal?: AbortSignal) => Promise<AgentLoopTurnUpdate | undefined> | AgentLoopTurnUpdate | undefined;
+     prepareNextTurnWithContext?: (context: PrepareNextTurnContext, signal?: AbortSignal) => Promise<AgentLoopTurnUpdate | undefined> | AgentLoopTurnUpdate | undefined;
+@@ -53,6 +55,8 @@ export declare class Agent {
+     beforeToolCall?: (context: BeforeToolCallContext, signal?: AbortSignal) => Promise<BeforeToolCallResult | undefined>;
+     afterToolCall?: (context: AfterToolCallContext, signal?: AbortSignal) => Promise<AfterToolCallResult | undefined>;
+     finishTurn?: FinishTurn;
++    /** craft-local: recover tool calls a model emitted as literal text; see agent-loop.js. */
++    recoverTextToolCalls?: RecoverTextToolCalls;
+     prepareRequest?: PrepareRequest;
+     prepareNextTurn?: (signal?: AbortSignal) => Promise<AgentLoopTurnUpdate | undefined> | AgentLoopTurnUpdate | undefined;
+     prepareNextTurnWithContext?: (context: PrepareNextTurnContext, signal?: AbortSignal) => Promise<AgentLoopTurnUpdate | undefined> | AgentLoopTurnUpdate | undefined;
+diff --git a/dist/agent.js b/dist/agent.js
+index e34d91afe7aa539ffff9f886352b02f23a1a51ea..67efd66678213910c8fa8e1a3cac3f4a339e0972 100644
+--- a/dist/agent.js
++++ b/dist/agent.js
+@@ -105,6 +105,7 @@ export class Agent {
+     beforeToolCall;
+     afterToolCall;
+     finishTurn;
++    recoverTextToolCalls;
+     prepareRequest;
+     prepareNextTurn;
+     prepareNextTurnWithContext;
+@@ -135,6 +136,7 @@ export class Agent {
+         this.beforeToolCall = runtimeOptions.beforeToolCall;
+         this.afterToolCall = runtimeOptions.afterToolCall;
+         this.finishTurn = runtimeOptions.finishTurn;
++        this.recoverTextToolCalls = runtimeOptions.recoverTextToolCalls;
+         this.prepareRequest = runtimeOptions.prepareRequest;
+         this.prepareNextTurn = runtimeOptions.prepareNextTurn;
+         this.prepareNextTurnWithContext = runtimeOptions.prepareNextTurnWithContext;
+@@ -320,6 +322,7 @@ export class Agent {
+             beforeToolCall: this.beforeToolCall,
+             afterToolCall: this.afterToolCall,
+             finishTurn: this.finishTurn,
++            recoverTextToolCalls: this.recoverTextToolCalls,
+             prepareRequest: this.prepareRequest,
+             prepareNextTurn: this.prepareNextTurnWithContext || this.prepareNextTurn
+                 ? async (context) => {
+diff --git a/dist/types.d.ts b/dist/types.d.ts
+index 755596931fb25f42b9921af432a39e2bbd9dabb6..08c53720d96f2896b96d1b0cd57fa2a7bf4bb27a 100644
+--- a/dist/types.d.ts
++++ b/dist/types.d.ts
+@@ -223,6 +223,12 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
+      * hard exits.
+      */
+     finishTurn?: FinishTurn;
++    /**
++     * craft-local: called on a finalized assistant message with `stopReason: "stop"` and no native tool calls.
++     * Returns tool calls to append to the message (it then runs them like native calls and the stop reason becomes
++     * "toolUse"), or an empty array to leave it untouched. Must not throw; a throw is treated as an empty array.
++     */
++    recoverTextToolCalls?: RecoverTextToolCalls;
+     /**
+      * Called immediately before every conversational provider request, including the first.
+      * Pending messages have already been appended. The returned context, model, and thinking level
+@@ -501,3 +507,5 @@ export type AgentEvent = {
+ };
+ export {};
+ //# sourceMappingURL=types.d.ts.map
++/** craft-local: see AgentLoopConfig.recoverTextToolCalls. */
++export type RecoverTextToolCalls = (message: AssistantMessage, context: AgentContext) => AgentToolCall[];
