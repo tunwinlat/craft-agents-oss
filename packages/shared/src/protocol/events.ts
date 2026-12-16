@@ -8,7 +8,7 @@ import type { LoadedSource } from '../sources/types'
 import type { LoadedSkill } from '../skills/types'
 import type { AgentTeam } from '../teams/types'
 import type { LoadedProject } from '../projects/types'
-import type { LoadedPage } from '../pages/types'
+import type { LoadedPage, PageGroup } from '../pages/types'
 import type { PrWatchSessionState } from './pr-watch'
 import { RPC_CHANNELS } from './channels'
 import type {
@@ -35,6 +35,7 @@ export interface BroadcastEventMap {
   [RPC_CHANNELS.teams.CHANGED]: [workspaceId: string, teams: AgentTeam[]]
   [RPC_CHANNELS.projects.CHANGED]: [workspaceId: string, projects: LoadedProject[]]
   [RPC_CHANNELS.pages.CHANGED]: [workspaceId: string, pages: LoadedPage[]]
+  [RPC_CHANNELS.pages.GROUPS_CHANGED]: [workspaceId: string, groups: PageGroup[]]
   // PR watcher: to the subscribing client only
   [RPC_CHANNELS.prWatch.CHANGED]: [sessionId: string, state: PrWatchSessionState]
   [RPC_CHANNELS.tasks.GENERATED]: [workspaceId: string, result: TaskGenerateResult]

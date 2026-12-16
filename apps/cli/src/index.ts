@@ -1972,7 +1972,7 @@ Examples:
   muskeg-cli run --workspace-dir .github/agents --source craft-public "Read the doc"
   muskeg-cli run --provider openai --model gpt-4o "Summarize this repo"
   OPENAI_API_KEY=sk-... muskeg-cli run --provider openai "Hello"
-  GOOGLE_API_KEY=... muskeg-cli run --provider google --model gemini-2.0-flash "Hello"
+  GOOGLE_API_KEY=... muskeg-cli run --provider google --model gemini-3.8-flash "Hello"
   DEEPSEEK_API_KEY=sk-... muskeg-cli run --provider deepseek --model deepseek-flash "Hello"
   echo "Analyze this code" | muskeg-cli run
   muskeg-cli ping
