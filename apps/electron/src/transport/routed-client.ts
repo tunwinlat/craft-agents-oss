@@ -10,6 +10,7 @@
  *   listeners are re-subscribed transparently (make-before-break)
  */
 
+import { randomUUID } from 'node:crypto'
 import type { WsRpcClient, TransportConnectionState } from './client'
 import type { RpcClient } from '@craft-agent/server-core/transport'
 import type { RemoteServerConfig } from '@craft-agent/core/types'
@@ -32,6 +33,13 @@ export interface WorkspaceSwitchResult {
 
 /** Factory to create a new WsRpcClient for a remote workspace. */
 export type WorkspaceClientFactory = (remoteServer: RemoteServerConfig) => WsRpcClient
+
+interface PrivateUnlockGrant {
+  id: string
+  client: WsRpcClient
+  localWorkspaceId: string
+  workspaceId: string
+}
 
 // ---------------------------------------------------------------------------
 // RoutedClient
@@ -59,7 +67,8 @@ export class RoutedClient implements RpcClient {
    * arguments with the remote ID so the server can resolve the workspace.
    */
   private workspaceIdMapping: { localId: string; remoteId: string } | null = null
-  private privateUnlockConnections = new Map<string, { client: WsRpcClient; workspaceId: string }>()
+  private privateUnlockConnections = new Map<string, PrivateUnlockGrant>()
+  private privateUnlockGrants = new Map<string, PrivateUnlockGrant>()
   private retiredWorkspaceClients = new WeakSet<WsRpcClient>()
 
   constructor(
@@ -106,9 +115,14 @@ export class RoutedClient implements RpcClient {
     const locksOtherWorkspace = channel === RPC_CHANNELS.workspace.PRIVATE_LOCK && this.workspaceIdMapping &&
       args[0] !== this.workspaceIdMapping.localId
     if (channel === RPC_CHANNELS.workspace.PRIVATE_LOCK && typeof args[0] === 'string') {
+      if (typeof args[1] === 'string') {
+        const grant = this.privateUnlockGrants.get(args[1])
+        if (grant?.localWorkspaceId === args[0]) await this.lockPrivateGrant(grant)
+        return
+      }
       const grant = this.privateUnlockConnections.get(args[0])
       if (grant) {
-        await this.lockPrivateGrant(args[0], grant)
+        await this.lockPrivateGrant(grant)
         return
       }
     }
@@ -134,9 +148,21 @@ export class RoutedClient implements RpcClient {
     const result = await target.invoke(channel, ...translatedArgs)
 
     if (channel === RPC_CHANNELS.workspace.PRIVATE_UNLOCK && result?.ok === true &&
-        typeof args[0] === 'string' && typeof translatedArgs[0] === 'string' &&
-        !this.retiredWorkspaceClients.has(target)) {
-      this.privateUnlockConnections.set(args[0], { client: target, workspaceId: translatedArgs[0] })
+        typeof args[0] === 'string' && typeof translatedArgs[0] === 'string') {
+      if (this.retiredWorkspaceClients.has(target)) throw new Error('Workspace connection changed during Private unlock')
+      const previous = this.privateUnlockConnections.get(args[0])
+      if (previous?.client === target && previous.workspaceId === translatedArgs[0]) {
+        this.privateUnlockGrants.delete(previous.id)
+      }
+      const grant = {
+        id: randomUUID(),
+        client: target,
+        localWorkspaceId: args[0],
+        workspaceId: translatedArgs[0],
+      }
+      this.privateUnlockConnections.set(args[0], grant)
+      this.privateUnlockGrants.set(grant.id, grant)
+      return { ...result, lockGrantId: grant.id }
     }
 
     // Intercept SWITCH_WORKSPACE response to swap workspace client
@@ -147,10 +173,7 @@ export class RoutedClient implements RpcClient {
     return result
   }
 
-  private async lockPrivateGrant(
-    localWorkspaceId: string,
-    grant: { client: WsRpcClient; workspaceId: string },
-  ): Promise<void> {
+  private async lockPrivateGrant(grant: PrivateUnlockGrant): Promise<void> {
     if (!this.retiredWorkspaceClients.has(grant.client)) {
       try {
         await grant.client.invoke(RPC_CHANNELS.workspace.PRIVATE_LOCK, grant.workspaceId)
@@ -160,8 +183,9 @@ export class RoutedClient implements RpcClient {
         if (!this.retiredWorkspaceClients.has(grant.client)) throw error
       }
     }
-    if (this.privateUnlockConnections.get(localWorkspaceId) === grant) {
-      this.privateUnlockConnections.delete(localWorkspaceId)
+    this.privateUnlockGrants.delete(grant.id)
+    if (this.privateUnlockConnections.get(grant.localWorkspaceId) === grant) {
+      this.privateUnlockConnections.delete(grant.localWorkspaceId)
     }
   }
 
@@ -266,6 +290,9 @@ export class RoutedClient implements RpcClient {
     if (old !== this.localClient && old !== newClient) {
       old.destroy()
       this.retiredWorkspaceClients.add(old)
+      for (const [id, grant] of this.privateUnlockGrants) {
+        if (grant.client === old) this.privateUnlockGrants.delete(id)
+      }
     }
 
     // Emit synthetic stale reconnect once the new client connects.

@@ -14,9 +14,19 @@ import { setBrowserInstancesAtom } from './browser-pane'
  */
 const unlockedWorkspacesAtom = atom<ReadonlySet<string>>(new Set<string>())
 
-type PrivateLockRequest = { workspaceId: string }
+type PrivateLockRequest = { workspaceId: string; lockGrantId?: string }
 const pendingLocksAtom = atom<ReadonlyMap<string, PrivateLockRequest>>(new Map())
 export const pendingPrivateLocksAtom = atom(get => get(pendingLocksAtom))
+const privateGrantIdsAtom = atom<ReadonlyMap<string, string>>(new Map())
+const unlockAttemptsAtom = atom<ReadonlySet<object>>(new Set())
+export const pendingPrivateUnlockAttemptsAtom = atom(get => get(unlockAttemptsAtom))
+
+export const setPrivateUnlockAttemptAtom = atom(null, (get, set, attempt: object, pending: boolean) => {
+  const attempts = new Set(get(unlockAttemptsAtom))
+  if (pending) attempts.add(attempt)
+  else attempts.delete(attempt)
+  set(unlockAttemptsAtom, attempts)
+})
 
 export const privateUnlockedWorkspacesAtom = atom(
   get => get(unlockedWorkspacesAtom),
@@ -29,13 +39,26 @@ export const privateUnlockedWorkspacesAtom = atom(
     if (relocked.length || superseded.length) {
       const requests = new Map(pending)
       for (const id of superseded) requests.delete(id)
-      for (const id of relocked) requests.set(id, { workspaceId: id })
+      const grants = new Map(get(privateGrantIdsAtom))
+      for (const id of relocked) {
+        requests.set(id, { workspaceId: id, lockGrantId: grants.get(id) })
+        grants.delete(id)
+      }
+      set(privateGrantIdsAtom, grants)
       set(pendingLocksAtom, requests)
     }
     if (relocked.length) set(setBrowserInstancesAtom, [])
     set(unlockedWorkspacesAtom, next)
   },
 )
+
+export const acceptPrivateUnlockAtom = atom(null, (get, set, workspaceId: string, lockGrantId?: string) => {
+  const grants = new Map(get(privateGrantIdsAtom))
+  if (lockGrantId) grants.set(workspaceId, lockGrantId)
+  else grants.delete(workspaceId)
+  set(privateGrantIdsAtom, grants)
+  set(privateUnlockedWorkspacesAtom, previous => new Set(previous).add(workspaceId))
+})
 
 export const acknowledgePrivateLockAtom = atom(null, (get, set, request: PrivateLockRequest) => {
   const pending = get(pendingLocksAtom)
@@ -48,8 +71,10 @@ export const acknowledgePrivateLockAtom = atom(null, (get, set, request: Private
 /** Read synchronously so an old response can't publish between an atom write and React cleanup. */
 export function captureBrowserPanePublication(get: ReturnType<typeof createStore>['get']): () => boolean {
   const pending = get(pendingPrivateLocksAtom)
+  const attempts = get(pendingPrivateUnlockAttemptsAtom)
   const unlocked = get(privateUnlockedWorkspacesAtom)
   return () => pending.size === 0 && pending === get(pendingPrivateLocksAtom) &&
+    attempts.size === 0 && attempts === get(pendingPrivateUnlockAttemptsAtom) &&
     unlocked === get(privateUnlockedWorkspacesAtom)
 }
 

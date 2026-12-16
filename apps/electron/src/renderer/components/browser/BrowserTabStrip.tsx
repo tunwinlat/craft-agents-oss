@@ -28,7 +28,9 @@ import {
   removeBrowserInstanceAtom,
 } from '@/atoms/browser-pane'
 import { useAppShellContext } from '@/context/AppShellContext'
-import { captureBrowserPanePublication, pendingPrivateLocksAtom, privateUnlockedWorkspacesAtom } from '@/atoms/private-sessions'
+import {
+  captureBrowserPanePublication, pendingPrivateLocksAtom, pendingPrivateUnlockAttemptsAtom, privateUnlockedWorkspacesAtom,
+} from '@/atoms/private-sessions'
 import { browserPaneSessionIds, isRemoteBrowserOwner, parseRemoteBrowserOwner } from '@craft-agent/shared/protocol'
 import { BrowserTabBadge } from './BrowserTabBadge'
 import { createBrowserPaneRefresh } from './browser-pane-refresh'
@@ -62,6 +64,7 @@ export function BrowserTabStrip({
   const remoteWorkspaceId = activeWorkspace?.remoteServer?.remoteWorkspaceId ?? null
   const privateUnlocked = useAtomValue(privateUnlockedWorkspacesAtom)
   const pendingPrivateLocks = useAtomValue(pendingPrivateLocksAtom)
+  const pendingPrivateUnlockAttempts = useAtomValue(pendingPrivateUnlockAttemptsAtom)
   const store = useStore()
   const allInstances = useAtomValue(browserInstancesAtom)
   const instances = useMemo(
@@ -157,7 +160,7 @@ export function BrowserTabStrip({
       cleanupInteracted()
       cleanupTransport?.()
     }
-  }, [instancesOverride, activeWorkspaceId, remoteWorkspaceId, privateUnlocked, pendingPrivateLocks, store,
+  }, [instancesOverride, activeWorkspaceId, remoteWorkspaceId, privateUnlocked, pendingPrivateLocks, pendingPrivateUnlockAttempts, store,
     updateInstance, removeInstance, setActiveInstanceId, setInstances])
 
   useEffect(() => {

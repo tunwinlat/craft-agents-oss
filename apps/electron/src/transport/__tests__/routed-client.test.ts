@@ -3,8 +3,14 @@
  */
 
 import { describe, it, expect, mock } from 'bun:test'
+import { createStore } from 'jotai'
 import { RoutedClient } from '../routed-client'
 import type { WsRpcClient, TransportConnectionState } from '../client'
+import {
+  acceptPrivateUnlockAtom, acknowledgePrivateLockAtom, captureBrowserPanePublication,
+  pendingPrivateLocksAtom, privateUnlockedWorkspacesAtom, setPrivateUnlockAttemptAtom,
+} from '../../renderer/atoms/private-sessions'
+import { retryPrivateLock } from '../../renderer/lib/private-lock-retry'
 
 // ---------------------------------------------------------------------------
 // Minimal WsRpcClient stub
@@ -123,6 +129,68 @@ describe('RoutedClient', () => {
       expect(original.invoke).toHaveBeenCalledTimes(2)
       expect(replacement.invoke).toHaveBeenCalledTimes(1)
       expect(replacement.invoke).toHaveBeenCalledWith(RPC_CHANNELS.workspace.PRIVATE_UNLOCK, 'new-remote', '123456')
+    })
+
+    it('does not apply an old relock to a fresh PIN grant when revisiting the same mirror before the UI receives success', async () => {
+      const workspace = 'mirror-entry'
+      const config = { url: 'wss://example.com', token: 'fixture', remoteWorkspaceId: 'remote-workspace' }
+      const local = stubClient({
+        invoke: mock(async (_channel: string, id: string) => ({ workspaceId: id, remoteServer: id === workspace ? config : null })),
+      })
+      const original = stubClient({
+        invoke: mock(async (channel: string) => {
+          if (channel === RPC_CHANNELS.workspace.PRIVATE_LOCK) throw new Error('fixture disconnected')
+          return { ok: true }
+        }),
+      })
+      const replacement = stubClient({ invoke: mock(async () => ({ ok: true })) })
+      const routed = new RoutedClient(local, original)
+      routed.setWorkspaceMapping(workspace, config.remoteWorkspaceId)
+      routed.setClientFactory(() => replacement)
+
+      const store = createStore()
+      const first = await routed.invoke(RPC_CHANNELS.workspace.PRIVATE_UNLOCK, workspace, '123456')
+      store.set(acceptPrivateUnlockAtom, workspace, first.lockGrantId)
+      store.set(privateUnlockedWorkspacesAtom, new Set())
+      const request = store.get(pendingPrivateLocksAtom).get(workspace)!
+      const rejected = Promise.withResolvers<unknown>()
+      const allowRetry = Promise.withResolvers<void>()
+      const settled = Promise.withResolvers<void>()
+      const lock = mock(async () => {
+        await allowRetry.promise
+        await routed.invoke(RPC_CHANNELS.workspace.PRIVATE_LOCK, workspace, request.lockGrantId)
+      }).mockImplementationOnce(() => routed.invoke(RPC_CHANNELS.workspace.PRIVATE_LOCK, workspace, request.lockGrantId))
+      const stop = retryPrivateLock({
+        lock,
+        isPending: () => store.get(pendingPrivateLocksAtom).get(workspace) === request,
+        onAcknowledged: () => {
+          store.set(acknowledgePrivateLockAtom, request)
+          settled.resolve()
+        },
+        onFailure: rejected.resolve,
+        delayMs: 0,
+      })
+
+      await rejected.promise
+      await routed.invoke(SWITCH_CHANNEL, 'local-workspace')
+      await routed.invoke(SWITCH_CHANNEL, workspace)
+      const pinAttempt = {}
+      store.set(setPrivateUnlockAttemptAtom, pinAttempt, true)
+      const fresh = await routed.invoke(RPC_CHANNELS.workspace.PRIVATE_UNLOCK, workspace, '123456')
+      expect(fresh.lockGrantId).not.toBe(first.lockGrantId)
+
+      allowRetry.resolve()
+      await settled.promise
+      expect(original.destroy).toHaveBeenCalledTimes(1)
+      expect(store.get(pendingPrivateLocksAtom).size).toBe(0)
+      expect(replacement.invoke).toHaveBeenCalledTimes(1)
+      expect(replacement.invoke).toHaveBeenCalledWith(RPC_CHANNELS.workspace.PRIVATE_UNLOCK, config.remoteWorkspaceId, '123456')
+      expect(captureBrowserPanePublication(store.get)()).toBe(false)
+
+      store.set(acceptPrivateUnlockAtom, workspace, fresh.lockGrantId)
+      store.set(setPrivateUnlockAttemptAtom, pinAttempt, false)
+      expect(captureBrowserPanePublication(store.get)()).toBe(true)
+      stop()
     })
 
     it('routes LOCAL_ONLY listeners to localClient', () => {

@@ -1,9 +1,11 @@
 import * as React from 'react'
+import { useSetAtom } from 'jotai'
 import { Lock } from 'lucide-react'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { useRegisterModal } from '@/context/ModalContext'
 import { cn } from '@/lib/utils'
+import { setPrivateUnlockAttemptAtom } from '@/atoms/private-sessions'
 
 export type PrivatePinMode = 'unlock' | 'set' | 'change' | 'disable'
 
@@ -13,7 +15,7 @@ interface PrivatePinDialogProps {
   workspaceId: string
   mode: PrivatePinMode
   /** Called after the server accepted the PIN(s); close the dialog here. */
-  onSuccess: (result: { moved?: number }) => void
+  onSuccess: (result: { moved?: number; lockGrantId?: string }) => void
 }
 
 type Step = 'current' | 'new' | 'confirm'
@@ -42,6 +44,7 @@ function describe(mode: PrivatePinMode): string {
 
 /** Six-digit PIN entry for Private sessions (unlock, set, change, turn off). */
 export function PrivatePinDialog({ open, onOpenChange, workspaceId, mode, onSuccess }: PrivatePinDialogProps) {
+  const setUnlockAttempt = useSetAtom(setPrivateUnlockAttemptAtom)
   const { title, steps } = COPY[mode]
   const [stepIndex, setStepIndex] = React.useState(0)
   const [value, setValue] = React.useState('')
@@ -87,6 +90,8 @@ export function PrivatePinDialog({ open, onOpenChange, workspaceId, mode, onSucc
     }
     setBusy(true)
     setError(null)
+    const unlockAttempt = mode === 'unlock' ? {} : null
+    if (unlockAttempt) setUnlockAttempt(unlockAttempt, true)
     try {
       const api = window.electronAPI
       const result =
@@ -96,7 +101,10 @@ export function PrivatePinDialog({ open, onOpenChange, workspaceId, mode, onSucc
         : await api.changePrivateSessionsPin(workspaceId, next.current!, next.new!)
       if (result.ok) {
         // The parent closes the dialog (so its cancel handling doesn't run on success)
-        onSuccess({ moved: (result as { moved?: number }).moved })
+        onSuccess({
+          moved: (result as { moved?: number }).moved,
+          lockGrantId: 'lockGrantId' in result && typeof result.lockGrantId === 'string' ? result.lockGrantId : undefined,
+        })
         return
       }
       setError(result.retryAfterMs
@@ -110,9 +118,10 @@ export function PrivatePinDialog({ open, onOpenChange, workspaceId, mode, onSucc
       setError(err instanceof Error ? err.message : String(err))
       setValue('')
     } finally {
+      if (unlockAttempt) setUnlockAttempt(unlockAttempt, false)
       setBusy(false)
     }
-  }, [busy, entries, step, stepIndex, steps, mode, workspaceId, onSuccess])
+  }, [busy, entries, step, stepIndex, steps, mode, workspaceId, onSuccess, setUnlockAttempt])
 
   const onChange = (raw: string) => {
     const digits = raw.replace(/\D/g, '').slice(0, 6)
