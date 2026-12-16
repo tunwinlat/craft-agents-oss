@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import type { AgentTeam, TeamProfile } from '@craft-agent/shared/teams/types'
 import {
   buildAssignmentMessage, buildChiefContext, buildProfileContext, buildReportMessage, delegationTitle, describeTeams,
-  formatTranscript, isDelegationStalled, resolveProfile, resolveTeam, STALL_GRACE_MS,
+  effectiveProfileId, formatTranscript, isDelegationStalled, resolveProfile, resolveTeam, STALL_GRACE_MS,
 } from './teams-runtime'
 
 const profile = (id: string, role: string, extra: Partial<TeamProfile> = {}): TeamProfile => ({
@@ -19,15 +19,100 @@ const team: AgentTeam = {
   ],
 }
 
+const val = <T>(r: { ok: boolean; value?: T }) => (r.ok ? r.value : undefined)
+
 describe('resolving teams and profiles', () => {
-  it('matches slugs, names and roles loosely', () => {
-    expect(resolveTeam([team], 'cyber-security')?.slug).toBe('cyber-security')
-    expect(resolveTeam([team], 'Cyber Security')?.slug).toBe('cyber-security')
-    expect(resolveTeam([team], 'cyber')?.slug).toBe('cyber-security')
-    expect(resolveTeam([team], 'marketing')).toBeUndefined()
-    expect(resolveProfile(team, 'pentester')?.id).toBe('pentester')
-    expect(resolveProfile(team, 'Threat Analyst')?.id).toBe('analyst')
-    expect(resolveProfile(team, 'penetration')?.id).toBe('pentester')
+  it('matches slugs, names and roles, then a unique substring', () => {
+    expect(val(resolveTeam([team], 'cyber-security'))?.slug).toBe('cyber-security')
+    expect(val(resolveTeam([team], 'Cyber Security'))?.slug).toBe('cyber-security')
+    expect(val(resolveTeam([team], 'cyber'))?.slug).toBe('cyber-security')
+    expect(resolveTeam([team], 'marketing')).toEqual({ ok: false, reason: 'not_found', candidates: [] })
+    expect(val(resolveProfile(team, 'pentester'))?.id).toBe('pentester')
+    expect(val(resolveProfile(team, 'PENTESTER'))?.id).toBe('pentester')
+    expect(val(resolveProfile(team, 'Threat Analyst'))?.id).toBe('analyst')
+    expect(val(resolveProfile(team, 'penetration'))?.id).toBe('pentester')
+  })
+
+  const t = (slug: string, name: string): AgentTeam => ({ ...team, slug, name, lead: 'lead' })
+
+  it('never picks one of several teams on a substring; lists the candidates', () => {
+    const teams = [t('data', 'Data'), t('marketing', 'Marketing'), t('ops', 'Operations')]
+    const res = resolveTeam(teams, 'a')
+    expect(res.ok).toBe(false)
+    if (!res.ok) {
+      expect(res.reason).toBe('ambiguous')
+      expect(res.candidates.map(c => c.slug)).toEqual(['data', 'marketing', 'ops'])
+    }
+  })
+
+  it('has no reverse match: a ref that merely contains a team name is not that team', () => {
+    expect(resolveTeam([t('data', 'Data')], 'please ask the data team').ok).toBe(false)
+  })
+
+  it('prefers an exact slug/name over substring matches in other teams', () => {
+    const teams = [t('data-science', 'Data Science'), t('data', 'Data')]
+    expect(val(resolveTeam(teams, 'data'))?.slug).toBe('data')
+    expect(val(resolveTeam(teams, 'DATA'))?.slug).toBe('data')
+    expect(resolveTeam(teams, 'dat')).toMatchObject({ ok: false, reason: 'ambiguous' })
+  })
+
+  it('resolves profiles exactly by id, then name, then role before any substring', () => {
+    const tm: AgentTeam = { ...team, profiles: [
+      profile('lead', 'Security Lead'),
+      profile('reviewer', 'Code Reviewer', { name: 'Rev' }),
+      profile('rev', 'Release Engineer'),
+      profile('qa', 'Reviewer', { name: 'Quality' }),
+    ] }
+    expect(val(resolveProfile(tm, 'rev'))?.id).toBe('rev') // id beats name "Rev" of another profile
+    expect(val(resolveProfile(tm, 'Quality'))?.id).toBe('qa') // exact name
+    expect(val(resolveProfile(tm, 'reviewer'))?.id).toBe('reviewer') // exact id beats the exact role "Reviewer"
+    expect(val(resolveProfile(tm, 'Release Engineer'))?.id).toBe('rev') // exact role
+  })
+
+  it('reports an ambiguous substring with its candidates instead of guessing', () => {
+    const res = resolveProfile(team, 'e')
+    expect(res.ok).toBe(false)
+    if (!res.ok) {
+      expect(res.reason).toBe('ambiguous')
+      expect(res.candidates.length).toBeGreaterThan(1)
+    }
+    expect(resolveProfile(team, 'nobody')).toMatchObject({ ok: false, reason: 'not_found' })
+    expect(resolveProfile(team, '  ')).toMatchObject({ ok: false, reason: 'not_found' })
+  })
+
+  describe('the caller is excluded before fuzzy matching (#24)', () => {
+    const assess: AgentTeam = {
+      ...team, lead: 'lead', profiles: [
+        profile('lead', 'Coordinates the work and plans assessments', { name: 'Team Lead' }),
+        { ...profile('risk', 'Risk analysis'), name: 'Risk Assessor' },
+        profile('writer', 'Technical writer'),
+      ],
+    }
+
+    it('"assess" resolves to the member, not the lead whose role mentions assessments', () => {
+      expect(val(resolveProfile(assess, 'assess', { excludeId: 'lead' }))?.id).toBe('risk')
+    })
+
+    it('without the exclusion the same ref is ambiguous (lead and member both match)', () => {
+      expect(resolveProfile(assess, 'assess')).toMatchObject({ ok: false, reason: 'ambiguous' })
+    })
+
+    it('an exact ref to the caller still resolves to it, so the caller can refuse', () => {
+      expect(val(resolveProfile(assess, 'lead', { excludeId: 'lead' }))?.id).toBe('lead')
+      expect(val(resolveProfile(assess, 'Team Lead', { excludeId: 'lead' }))?.id).toBe('lead')
+    })
+
+    it('a fuzzy ref that only matches the caller is not found', () => {
+      expect(resolveProfile(assess, 'coordinates', { excludeId: 'lead' })).toMatchObject({ ok: false, reason: 'not_found' })
+    })
+  })
+
+  it('effectiveProfileId: user-driven sessions follow the current lead, delegated ones keep theirs', () => {
+    const binding = { profileId: 'pentester' }
+    expect(effectiveProfileId(team, binding, false)).toBe('lead')
+    expect(effectiveProfileId(team, binding, true)).toBe('pentester')
+    expect(effectiveProfileId({ ...team, lead: 'analyst' }, binding, false)).toBe('analyst')
+    expect(effectiveProfileId({ ...team, lead: 'gone' }, binding, false)).toBeUndefined()
   })
 })
 

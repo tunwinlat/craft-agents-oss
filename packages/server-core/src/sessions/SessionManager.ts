@@ -136,7 +136,7 @@ import type { TeamsCapability, TeamDelegationReport, TeamDelegationStarted } fro
 import { resolveDelegationPermissionMode } from '@craft-agent/shared/agent'
 import {
   buildAssignmentMessage, buildChiefContext, buildProfileContext, buildReportMessage, delegationTitle, describeTeams,
-  formatTranscript, isDelegationStalled, leadOf, resolveProfile, resolveTeam, summarize, type SkillRef,
+  describeResolutionFailure, effectiveProfileId, formatTranscript, isDelegationStalled, leadOf, resolveProfile, resolveTeam, summarize, type SkillRef,
 } from './teams-runtime'
 import { planProjectMove, type ProjectChange, type ProjectMoveNode } from './project-move'
 import { runGit } from '../services/git'
@@ -9426,8 +9426,14 @@ export class SessionManager implements ISessionManager {
     let context: string | null = null
     if (managed.team) {
       const team = teams.find(t => t.slug === managed.team!.teamSlug)
-      const profile = team?.profiles.find(p => p.id === managed.team!.profileId)
+      const profileId = team ? effectiveProfileId(team, managed.team, !!managed.delegation) : undefined
+      const profile = team?.profiles.find(p => p.id === profileId)
       if (team && profile) {
+        // A user-driven team chat follows the team's current lead: keep the binding (and the UI) in step
+        if (managed.team.profileId !== profile.id) {
+          managed.team = { teamSlug: managed.team.teamSlug, profileId: profile.id }
+          this.sendEvent({ type: 'session_metadata_changed', sessionId: managed.id, changes: { team: managed.team } }, managed.workspace.id)
+        }
         const parent = managed.delegation && managed.parentSessionId ? this.sessions.get(managed.parentSessionId) : undefined
         context = buildProfileContext({
           team,
@@ -9468,8 +9474,9 @@ export class SessionManager implements ISessionManager {
       setupInfo: async () => JSON.stringify(getTeamSetupInfo(root()), null, 2),
       validate: async (team) => validateTeam(root(), team),
       assignTeam: async ({ team: ref, task, title, permissionMode }) => {
-        const team = resolveTeam(this.loadTeamsSafe(root()), ref)
-        if (!team) throw new Error(`No team matches "${ref}". Use list_teams to see the teams.`)
+        const resolved = resolveTeam(this.loadTeamsSafe(root()), ref)
+        if (!resolved.ok) throw new Error(describeResolutionFailure(resolved, 'team', ref, t => `"${t.slug}" (${t.name})`, 'Use list_teams to see the teams.'))
+        const team = resolved.value
         const lead = leadOf(team)
         if (!lead) throw new Error(`Team "${team.name}" has no lead profile.`)
         const started = await this.startDelegation(managed, managed, { team, profile: lead, kind: 'team', task, title, permissionMode })
@@ -9481,14 +9488,18 @@ export class SessionManager implements ISessionManager {
         if (!managed.team) throw new Error('delegate_to_member is for team sessions. Use assign_team to give work to a team.')
         const team = this.loadTeamsSafe(root()).find(t => t.slug === managed.team!.teamSlug)
         if (!team) throw new Error(`This session's team "${managed.team.teamSlug}" no longer exists.`)
-        const profile = resolveProfile(team, member)
-        if (!profile) throw new Error(`No member of ${team.name} matches "${member}". Members: ${team.profiles.filter(p => p.id !== managed.team!.profileId).map(p => `"${p.id}" (${p.role})`).join(', ')}`)
-        if (profile.id === managed.team.profileId) throw new Error('That is your own profile; do the work yourself or pick another member.')
+        // A user-driven session acts as the team's current lead; a delegated one as its fixed profile
+        const selfId = effectiveProfileId(team, managed.team, !!managed.delegation) ?? managed.team.profileId
+        const resolved = resolveProfile(team, member, { excludeId: selfId })
+        if (!resolved.ok) throw new Error(describeResolutionFailure(resolved, `member of ${team.name}`, member, p => `"${p.id}" (${p.role})`, `Members: ${team.profiles.filter(p => p.id !== selfId).map(p => `"${p.id}" (${p.role})`).join(', ')}`))
+        const profile = resolved.value
+        if (profile.id === selfId) throw new Error('That is your own profile; do the work yourself or pick another member.')
         return this.startDelegation(managed, managed, { team, profile, kind: 'member', task, title, permissionMode })
       },
       handoverToTeam: async ({ team: ref, task, summary, title, permissionMode }) => {
-        const team = resolveTeam(this.loadTeamsSafe(root()), ref)
-        if (!team) throw new Error(`No team matches "${ref}". Use list_teams to see the teams.`)
+        const resolved = resolveTeam(this.loadTeamsSafe(root()), ref)
+        if (!resolved.ok) throw new Error(describeResolutionFailure(resolved, 'team', ref, t => `"${t.slug}" (${t.name})`, 'Use list_teams to see the teams.'))
+        const team = resolved.value
         const lead = leadOf(team)
         if (!lead) throw new Error(`Team "${team.name}" has no lead profile.`)
         // The next team reports to whoever assigned this one (the chief), else to this session
@@ -9520,7 +9531,7 @@ export class SessionManager implements ISessionManager {
           this.stopDelegatedDescendants(managed.id, handedOver, handedOver)
           // The chief learns of the handover with the new team's report: recorded now, no turn
           const fromTeam = managed.team ? this.loadTeamsSafe(root()).find(t => t.slug === managed.team!.teamSlug) : undefined
-          const fromProfile = fromTeam?.profiles.find(p => p.id === managed.team!.profileId)
+          const fromProfile = fromTeam?.profiles.find(p => p.id === effectiveProfileId(fromTeam, managed.team!, !!managed.delegation))
           const from = fromProfile ? `${fromProfile.name} (${fromProfile.role}, ${fromTeam!.name})` : `Session "${managed.name ?? managed.id}"`
           const notice = [
             `[Team update — handed over] ${from} handed the work you assigned over to ${started.teamName}: ${started.profileName} is now working on "${delegationTitle(title, task)}" in session ${started.sessionId}.`,
@@ -9593,7 +9604,7 @@ export class SessionManager implements ISessionManager {
       from: {
         sessionId: parent.id,
         name: caller.name ?? caller.id,
-        role: callerProfile?.profiles.find(p => p.id === caller.team!.profileId)?.role,
+        role: callerProfile?.profiles.find(p => p.id === effectiveProfileId(callerProfile, caller.team!, !!caller.delegation))?.role,
         teamName: callerProfile?.name,
       },
       task: req.task,
