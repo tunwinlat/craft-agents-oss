@@ -696,7 +696,8 @@ export function NavigationProvider({
 
       switch (parsed.name) {
         case 'new-session': {
-          const createOptions: import('../../shared/types').CreateSessionOptions = {}
+          const isPrivate = parsed.params.private === 'true'
+          const createOptions: import('../../shared/types').CreateSessionOptions = isPrivate ? { isPrivate } : {}
           if (parsed.params.mode) {
             const parsedMode = parsePermissionMode(parsed.params.mode)
             if (parsedMode) {
@@ -740,13 +741,6 @@ export function NavigationProvider({
           if (parsed.params.label) {
             await window.electronAPI.sessionCommand(session.id, { type: 'setLabels', labels: [parsed.params.label] })
           }
-          // Started from the (unlocked) Private list: the new session is private too
-          const isPrivate = parsed.params.private === 'true'
-          if (isPrivate) {
-            updateSessionMeta(session.id, { isPrivate: true })
-            await window.electronAPI.sessionCommand(session.id, { type: 'setPrivate', isPrivate: true })
-          }
-
           // Determine navigation filter
           const filter: import('../../shared/types').SessionFilter =
             isPrivate ? { kind: 'private' } :

@@ -32,6 +32,9 @@ import {
   saveTaskSpec,
   loadTaskSpec,
   listTaskSlugs,
+  isTaskPrivate,
+  SLUG_RE,
+  setTaskPrivate,
   buildGeneratorPrompt,
   buildRepairPrompt,
   listRunIds,
@@ -43,12 +46,12 @@ import {
   MAX_REPAIR_ATTEMPTS_CAP,
 } from '@craft-agent/shared/tasks'
 import { createLogger } from '@craft-agent/shared/utils'
-import { pushTyped, type RpcServer } from '@craft-agent/server-core/transport'
+import { pushTyped, type RequestContext, type RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
 import type { ISessionManager } from '../session-manager-interface'
 import { TaskRunner, createTaskFromSpec, finishTaskOrchestrator } from '../../tasks'
 import { buildTaskVerdictDecider } from '../../decisions/task-verdict'
-import { assertCanSeeSession, privateUnlocks as defaultPrivateUnlocks } from '../../sessions/private-access'
+import { assertCanSeeSession, canSeeSession, privateLockedError, sessionsLoaded, privateUnlocks as defaultPrivateUnlocks } from '../../sessions/private-access'
 import { buildNodeOutcomeClassifier } from '../../decisions/turn-outcome'
 import { buildRepairScopePicker } from '../../decisions/task-repairs'
 
@@ -162,6 +165,30 @@ export function registerTasksHandlers(server: RpcServer, deps: HandlerDeps): voi
     return ws
   }
 
+  const privateUnlocks = deps.privateUnlocks ?? defaultPrivateUnlocks
+
+  async function guardTask(ctx: RequestContext, workspaceId: string, slug: string, runId?: string) {
+    // Both values are storage path components, including on resume and historical result reads.
+    if (!SLUG_RE.test(slug) || (runId !== undefined && !/^[a-zA-Z0-9_-]+$/.test(runId))) {
+      throw new Error('Invalid task slug or run id')
+    }
+    if (!await sessionsLoaded(deps.sessionManager)) throw privateLockedError()
+    const ws = workspaceOrThrow(workspaceId)
+    const isPrivate = isTaskPrivate(ws.rootPath, slug) || deps.sessionManager.getSessions(ws.id)
+      .some(session => session.taskSlug === slug && !session.parentSessionId && session.isPrivate)
+    assertCanSeeSession(ctx, { workspaceId: ws.id, isPrivate }, privateUnlocks)
+    return { ws, isPrivate }
+  }
+
+  function guardTaskOrchestrator(ctx: RequestContext, workspaceId: string, slug: string, isPrivate: boolean, id?: string) {
+    const orchestrator = id ? deps.sessionManager.getSessionSnapshot(id) : null
+    if (orchestrator && orchestrator.workspaceId !== workspaceId) throw new Error('Task session belongs to a different workspace')
+    assertCanSeeSession(ctx, orchestrator, privateUnlocks)
+    if ((isPrivate || orchestrator?.isPrivate) && (!orchestrator?.isPrivate || orchestrator.taskSlug !== slug)) {
+      throw new Error('A private task must run on its own private orchestrator')
+    }
+  }
+
   function runnerFor(workspaceId: string): TaskRunner {
     let runner = runners.get(workspaceId)
     if (!runner) {
@@ -192,16 +219,19 @@ export function registerTasksHandlers(server: RpcServer, deps: HandlerDeps): voi
   // tasks:create — write task.yaml + create the orchestrator parent session.
   server.handle(RPC_CHANNELS.tasks.CREATE, async (ctx, workspaceId: string, req: TaskCreateRequest): Promise<TaskCreateResult> => {
     const ws = workspaceOrThrow(workspaceId)
-    // Binding an existing session renames and drives it: a private one needs Private unlocked
-    if (req?.attachToExistingSession) {
-      assertCanSeeSession(ctx, deps.sessionManager.getSessionSnapshot(req.attachToExistingSession), deps.privateUnlocks ?? defaultPrivateUnlocks)
-    }
     const parsed = parseTaskYaml(req.yaml)
     const validation = toValidationDto(parsed)
     if (!parsed.valid || !parsed.spec) {
       return { slug: '', orchestratorSessionId: '', validation }
     }
     const spec = parsed.spec
+    const { isPrivate } = await guardTask(ctx, ws.id, spec.id)
+    const targetId = req.attachToExistingSession ?? req.orchestratorSessionId
+    const target = targetId ? deps.sessionManager.getSessionSnapshot(targetId) : null
+    if (target && target.workspaceId !== ws.id) throw new Error('Task session belongs to a different workspace')
+    assertCanSeeSession(ctx, target, privateUnlocks)
+    if (isPrivate && target && !target.isPrivate) throw new Error('A private task needs a private orchestrator')
+    if (target?.isPrivate) setTaskPrivate(ws.rootPath, spec.id, true)
     saveTaskSpec(ws.rootPath, spec)
 
     // Single choke point for ALL orchestrator paths (attach / adopt / fresh): apply the reserved
@@ -368,7 +398,9 @@ export function registerTasksHandlers(server: RpcServer, deps: HandlerDeps): voi
   })
 
   // tasks:run — start a run.
-  server.handle(RPC_CHANNELS.tasks.RUN, async (_ctx, workspaceId: string, req: TaskRunRequest) => {
+  server.handle(RPC_CHANNELS.tasks.RUN, async (ctx, workspaceId: string, req: TaskRunRequest) => {
+    const { ws, isPrivate } = await guardTask(ctx, workspaceId, req.slug, req.runId)
+    guardTaskOrchestrator(ctx, ws.id, req.slug, isPrivate, req.orchestratorSessionId)
     return runnerFor(workspaceId).run(req.slug, {
       runId: req.runId,
       orchestratorSessionId: req.orchestratorSessionId,
@@ -376,21 +408,28 @@ export function registerTasksHandlers(server: RpcServer, deps: HandlerDeps): voi
     })
   })
 
-  server.handle(RPC_CHANNELS.tasks.PAUSE, async (_ctx, workspaceId: string, slug: string, runId: string) => {
+  server.handle(RPC_CHANNELS.tasks.PAUSE, async (ctx, workspaceId: string, slug: string, runId: string) => {
+    await guardTask(ctx, workspaceId, slug, runId)
     runnerFor(workspaceId).pause(slug, runId)
   })
 
-  server.handle(RPC_CHANNELS.tasks.RESUME, async (_ctx, workspaceId: string, slug: string, runId: string) => {
-    runnerFor(workspaceId).resume(slug, runId)
+  server.handle(RPC_CHANNELS.tasks.RESUME, async (ctx, workspaceId: string, slug: string, runId: string) => {
+    const { ws, isPrivate } = await guardTask(ctx, workspaceId, slug, runId)
+    const runner = runnerFor(workspaceId)
+    const active = runner.getRunState(slug, runId)
+    const started = active ? undefined : readRunLog(ws.rootPath, slug, runId).find(entry => entry.kind === 'run-started')
+    guardTaskOrchestrator(ctx, ws.id, slug, isPrivate, active?.orchestratorSessionId ?? started?.orchestratorSessionId)
+    runner.resume(slug, runId)
   })
 
-  server.handle(RPC_CHANNELS.tasks.STOP, async (_ctx, workspaceId: string, slug: string, runId: string) => {
+  server.handle(RPC_CHANNELS.tasks.STOP, async (ctx, workspaceId: string, slug: string, runId: string) => {
+    await guardTask(ctx, workspaceId, slug, runId)
     await runnerFor(workspaceId).stop(slug, runId)
   })
 
   // tasks:get — spec + (optional) active run-state.
-  server.handle(RPC_CHANNELS.tasks.GET, async (_ctx, workspaceId: string, slug: string, runId?: string): Promise<TaskGetResult> => {
-    const ws = workspaceOrThrow(workspaceId)
+  server.handle(RPC_CHANNELS.tasks.GET, async (ctx, workspaceId: string, slug: string, runId?: string): Promise<TaskGetResult> => {
+    const { ws } = await guardTask(ctx, workspaceId, slug, runId)
     const loaded = loadTaskSpec(ws.rootPath, slug)
     if (!loaded) {
       return {
@@ -404,15 +443,22 @@ export function registerTasksHandlers(server: RpcServer, deps: HandlerDeps): voi
   })
 
   // tasks:list — slugs with a task.yaml.
-  server.handle(RPC_CHANNELS.tasks.LIST, async (_ctx, workspaceId: string): Promise<string[]> => {
-    return listTaskSlugs(workspaceOrThrow(workspaceId).rootPath)
+  server.handle(RPC_CHANNELS.tasks.LIST, async (ctx, workspaceId: string): Promise<string[]> => {
+    if (!await sessionsLoaded(deps.sessionManager)) throw privateLockedError()
+    const ws = workspaceOrThrow(workspaceId)
+    const slugs = listTaskSlugs(ws.rootPath)
+    if (canSeeSession(ctx, { workspaceId: ws.id, isPrivate: true }, privateUnlocks)) return slugs
+    const privateSlugs = new Set(deps.sessionManager.getSessions(ws.id)
+      .filter(session => session.isPrivate && !session.parentSessionId).map(session => session.taskSlug))
+    return slugs.filter(slug => !privateSlugs.has(slug) && !isTaskPrivate(ws.rootPath, slug))
   })
 
   // tasks:getResults — storage-backed read of a run's outcome (verdict + per-node output).
   // Reads the durable artifacts (run-log.jsonl, nodes/<id>.json, per-run spec.json snapshot), so it
   // works after restart and without an active in-memory run — unlike tasks:get's run snapshot.
-  server.handle(RPC_CHANNELS.tasks.GET_RESULTS, async (_ctx, workspaceId: string, slug: string, runId?: string): Promise<TaskResultsDto> => {
-    const root = workspaceOrThrow(workspaceId).rootPath
+  server.handle(RPC_CHANNELS.tasks.GET_RESULTS, async (ctx, workspaceId: string, slug: string, runId?: string): Promise<TaskResultsDto> => {
+    const { ws } = await guardTask(ctx, workspaceId, slug, runId)
+    const root = ws.rootPath
     const runIds = listRunIds(root, slug)
     const chosen = runId ?? runIds.at(-1) ?? null
     if (!chosen) return { slug, runId: null, runIds, nodes: [] }

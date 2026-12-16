@@ -9,12 +9,12 @@
  * The run log is the durability substrate: replaying it re-derives scheduling
  * decisions and reuses recorded node outputs (it never re-runs a node body).
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, appendFileSync } from 'fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, appendFileSync, rmSync } from 'fs';
 import { join } from 'path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { atomicWriteFileSync, stripBom } from '../utils/files.ts';
 import { validateTaskInput } from './validate.ts';
-import { TaskSpecSchema, type TaskSpec } from './schema.ts';
+import { SLUG_RE, TaskSpecSchema, type TaskSpec } from './schema.ts';
 import type { NodeOutput } from './refs.ts';
 import type { ValidationResult } from '../config/validators.ts';
 
@@ -69,6 +69,34 @@ export function taskYamlPath(workspaceRoot: string, slug: string): string {
 }
 export function runDir(workspaceRoot: string, slug: string, runId: string): string {
   return join(taskDir(workspaceRoot, slug), RUNS_DIR, runId);
+}
+
+function taskPrivacyPath(workspaceRoot: string, slug: string): string {
+  return join(taskDir(workspaceRoot, slug), '.private')
+}
+
+/** Keep protection on task artifacts even after their orchestrator is deleted. */
+export function isTaskPrivate(workspaceRoot: string, slug: string): boolean {
+  return SLUG_RE.test(slug) && existsSync(taskPrivacyPath(workspaceRoot, slug))
+}
+
+export function listPrivateTaskSlugs(workspaceRoot: string): string[] {
+  const root = tasksRoot(workspaceRoot)
+  if (!existsSync(root)) return []
+  return readdirSync(root, { withFileTypes: true })
+    .filter(dir => dir.isDirectory() && isTaskPrivate(workspaceRoot, dir.name))
+    .map(dir => dir.name)
+}
+
+export function setTaskPrivate(workspaceRoot: string, slug: string, isPrivate: boolean): void {
+  if (!SLUG_RE.test(slug)) throw new Error('Invalid task slug')
+  const marker = taskPrivacyPath(workspaceRoot, slug)
+  if (isPrivate) {
+    ensureDir(taskDir(workspaceRoot, slug))
+    atomicWriteFileSync(marker, '')
+  } else {
+    rmSync(marker, { force: true })
+  }
 }
 
 function ensureDir(dir: string): void {

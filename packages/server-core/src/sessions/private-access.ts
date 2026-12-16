@@ -26,6 +26,7 @@ import { realpathSync } from 'node:fs'
 import { join, normalize, sep } from 'node:path'
 import { CodedError, type Session } from '@craft-agent/shared/protocol'
 import { getWorkspaces } from '@craft-agent/shared/config'
+import { isTaskPrivate, listPrivateTaskSlugs, taskDir, tasksRoot } from '@craft-agent/shared/tasks'
 
 /** How long an unlock lasts without use. Sliding: refreshed whenever the connection reaches a private session. */
 export const PRIVATE_UNLOCK_TTL_MS = 30 * 60_000
@@ -341,8 +342,16 @@ export async function lockedFoldersFor(
   source: PrivateSessionSource,
   store: PrivateUnlockStore = privateUnlocks,
 ): Promise<string[]> {
-  if (await sessionsLoaded(source)) return lockedPrivateSessionFolders(viewer, source.getSessions(), store)
-  return failClosedFolders()
+  if (!await sessionsLoaded(source)) return failClosedFolders()
+  const folders = lockedPrivateSessionFolders(viewer, source.getSessions(), store)
+  for (const workspace of getWorkspaces()) {
+    if (store.isUnlocked(viewer.clientId, workspace.id)) continue
+    for (const slug of listPrivateTaskSlugs(workspace.rootPath)) {
+      const folder = taskDir(workspace.rootPath, slug)
+      folders.push(canonical(folder), foldPath(folder))
+    }
+  }
+  return folders
 }
 
 /** Every workspace's whole sessions folder: what a viewer may not read from while the session map is unknown. */
@@ -350,7 +359,8 @@ function failClosedFolders(): string[] {
   const folders: string[] = []
   for (const workspace of getWorkspaces()) {
     const sessionsDir = join(workspace.rootPath, 'sessions')
-    folders.push(canonical(sessionsDir), foldPath(sessionsDir))
+    const tasksDir = tasksRoot(workspace.rootPath)
+    folders.push(canonical(sessionsDir), foldPath(sessionsDir), canonical(tasksDir), foldPath(tasksDir))
   }
   return folders
 }
@@ -405,6 +415,22 @@ export async function assertPathReadable(
   const folders = loaded ? lockedPrivateSessionFolders(viewer, sessions, store) : failClosedFolders()
   const target = canonical(path)
   if (folders.length > 0 && isInsideAnyFolder(target, folders)) throw privateLockedError()
+  // Task artifacts are stored beside sessions, including after the orchestrator is deleted.
+  // Ordinary attachment and image reads do not scan workspace task directories.
+  const lexical = foldPath(path)
+  const taskSegment = `${sep}tasks${sep}`
+  if (loaded && (lexical.includes(taskSegment) || target.includes(taskSegment))) {
+    for (const workspace of getWorkspaces()) {
+      const tasks = tasksRoot(workspace.rootPath)
+      for (const [candidate, root] of [[lexical, foldPath(tasks)], [target, canonical(tasks)]] as const) {
+        if (!candidate.startsWith(root + sep)) continue
+        const slug = candidate.slice(root.length + 1).split(sep, 1)[0]!
+        if (isTaskPrivate(workspace.rootPath, slug)) {
+          assertCanSeeSession(viewer, { workspaceId: workspace.id, isPrivate: true }, store)
+        }
+      }
+    }
+  }
   // Nothing to slide unless this connection has a live unlock somewhere
   if (!loaded || !store.hasLiveUnlock(viewer.clientId)) return
   for (const workspaceId of unlockedWorkspacesContaining(viewer, path, target, sessions, store)) {

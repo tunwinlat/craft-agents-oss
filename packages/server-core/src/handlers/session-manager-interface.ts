@@ -70,7 +70,7 @@ export interface ISessionManager {
   createSession(
     workspaceId: string,
     options?: CreateSessionOptions,
-    internal?: { emitCreatedEvent?: boolean },
+    internal?: { emitCreatedEvent?: boolean; privacySourceSessionId?: string },
   ): Promise<Session>
   /** Announce a session to the workspace's clients (`session_created`), except `exclude` (a client id). */
   notifySessionCreated(workspaceId: string, sessionId: string, options?: { exclude?: string }): void
@@ -109,7 +109,7 @@ export interface ISessionManager {
   setSessionPermissionMode(sessionId: string, mode: PermissionMode): void
   setSessionThinkingLevel(sessionId: string, level: ThinkingLevel): void
   setSessionCodingMode(sessionId: string, enabled: boolean): void
-  setSessionPrivate(sessionId: string, isPrivate: boolean): Promise<void>
+  setSessionPrivate(sessionId: string, isPrivate: boolean, authorizeRelease?: (id: string) => void): Promise<void>
   /** Agent Teams: bind the session to a team's lead (null = chief). Before the first message only. */
   setSessionTeam(sessionId: string, teamSlug: string | null): Promise<import('@craft-agent/shared/protocol').Session>
   clearPrivateSessions(workspaceId: string): Promise<number>

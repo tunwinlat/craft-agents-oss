@@ -4,7 +4,7 @@
  * task.yaml + orchestrator parent session + reserved TASK label + spec sources.
  * Never starts a run — running is tasks:run / TaskRunner.
  */
-import { saveTaskSpec, type TaskSpec } from '@craft-agent/shared/tasks'
+import { saveTaskSpec, setTaskPrivate, type TaskSpec } from '@craft-agent/shared/tasks'
 import { createLogger } from '@craft-agent/shared/utils'
 import type { ISessionManager } from '../handlers/session-manager-interface'
 
@@ -72,8 +72,10 @@ export async function createTaskFromSpec(
   workspaceId: string,
   workspaceRoot: string,
   spec: TaskSpec,
-  opts?: { save?: boolean },
+  opts?: { save?: boolean; sourceSessionId?: string },
 ): Promise<CreateTaskFromSpecResult> {
+  const source = opts?.sourceSessionId ? sessionManager.getSessionSnapshot(opts.sourceSessionId) : null
+  if (source?.isPrivate) setTaskPrivate(workspaceRoot, spec.id, true)
   if (opts?.save !== false) saveTaskSpec(workspaceRoot, spec)
 
   const orchestrator = await sessionManager.createSession(workspaceId, {
@@ -89,7 +91,7 @@ export async function createTaskFromSpec(
     ...(spec.defaults?.llmConnection ? { llmConnection: spec.defaults.llmConnection } : {}),
     // Persisted task autonomy also seeds the orchestrator session (children read it via the runner).
     ...(spec.defaults?.permissionMode ? { permissionMode: spec.defaults.permissionMode } : {}),
-  })
+  }, opts?.sourceSessionId ? { privacySourceSessionId: opts.sourceSessionId } : undefined)
   const setup = await finishTaskOrchestrator(sessionManager, orchestrator.id, spec)
   return { slug: spec.id, orchestratorSessionId: orchestrator.id, ...setup }
 }
