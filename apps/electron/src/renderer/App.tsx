@@ -36,7 +36,7 @@ import { navigate, routes } from './lib/navigate'
 import { attachmentFromContentRef, toDraftRef } from './lib/drafts'
 import { stripMarkdown } from './utils/text'
 import { coerceInputText } from './lib/input-text'
-import { getSessionsToRefreshAfterStaleReconnect } from './lib/reconnect-recovery'
+import { getSessionsToRefreshAfterStaleReconnect, refreshSessionWithRetry, type SessionRefreshResult } from './lib/reconnect-recovery'
 import { formatSessionLoadFailure, shouldTreatSessionLoadFailureAsTransportFallback } from './lib/session-load'
 import { createKeyedBatcher } from './lib/project-move'
 import { extractWorkspaceSlugFromPath } from '@craft-agent/shared/utils/workspace-slug'
@@ -62,7 +62,8 @@ import {
   type SessionMeta,
   type BackgroundTask,
 } from '@/atoms/sessions'
-import { isPrivateLockedError, isPrivateUnlockedFor, privateUnlockedWorkspacesAtom } from '@/atoms/private-sessions'
+import { isPrivateLockedError, isPrivateUnlockedFor, privateUnlockedWorkspacesAtom, withoutWorkspaces } from '@/atoms/private-sessions'
+import { fileDataUrlLoader, rethrowReportingPrivateLock, setPrivateLockedFileHandler } from '@/lib/file-loaders'
 import { sourcesAtom } from '@/atoms/sources'
 import { skillsAtom } from '@/atoms/skills'
 import {
@@ -473,6 +474,16 @@ export default function App() {
   }, [store])
   const privateUnlockedWorkspaces = useAtomValue(privateUnlockedWorkspacesAtom)
   const windowPrivateUnlocked = isPrivateUnlockedFor(privateUnlockedWorkspaces, windowWorkspaceId)
+  // A file read (an image in a private session) was refused with PRIVATE_LOCKED: this connection's
+  // unlock expired or was lost on the server. Lock Private here too, so the locked view and PIN
+  // prompt replace broken images instead of an error nobody can act on (#101).
+  useEffect(() => {
+    setPrivateLockedFileHandler(() => {
+      const workspaceId = store.get(windowWorkspaceIdAtom)
+      if (workspaceId) store.set(privateUnlockedWorkspacesAtom, prev => withoutWorkspaces(prev, [workspaceId]))
+    })
+    return () => setPrivateLockedFileHandler(null)
+  }, [store])
   useEffect(() => {
     if (!sessionsLoaded || !windowWorkspaceId) return
     void refreshPendingPermissions('load')
@@ -586,7 +597,7 @@ export default function App() {
     })
   }, [])
 
-  const refreshSessionFromServer = useCallback(async (sessionId: string): Promise<'refreshed' | 'preserved_stale_messages' | 'failed'> => {
+  const refreshSessionFromServer = useCallback(async (sessionId: string): Promise<SessionRefreshResult> => {
     try {
       const fresh = await window.electronAPI.getSessionMessages(sessionId)
       if (!fresh) return 'failed'
@@ -604,8 +615,11 @@ export default function App() {
       return preservedStaleMessages ? 'preserved_stale_messages' : 'refreshed'
     } catch (err) {
       // Private and locked for this connection: show the locked view rather than retrying (#14)
-      if (isPrivateLockedError(err)) store.set(markSessionPrivateLockedAtom, sessionId)
-      else console.error(`[App] Failed to refresh session ${sessionId}:`, err)
+      if (isPrivateLockedError(err)) {
+        store.set(markSessionPrivateLockedAtom, sessionId)
+        return 'private_locked'
+      }
+      console.error(`[App] Failed to refresh session ${sessionId}:`, err)
       return 'failed'
     }
   }, [clearStreamingState, replaceLoadedSession, syncSessionOptionsFromSession, reconcilePermissionModeState, store])
@@ -1267,27 +1281,36 @@ export default function App() {
 
       // Refresh full message content only for the active session plus any
       // session still marked processing after the metadata refresh.
+      // A private session comes back PRIVATE_LOCKED here when the reconnect gave this window a new
+      // connection id (the server's unlock was for the old one): that locks Private in the window,
+      // which shows the PIN prompt. It is not retried and not force-reloaded (#101).
+      let activeSessionPrivateLocked = false
       for (const sessionId of refreshIds) {
-        let refreshResult = await refreshSessionFromServer(sessionId)
-        if (refreshResult !== 'refreshed') {
-          // Server may need time to restart session subprocess after reconnect,
-          // or it may still be lazily loading session messages.
-          for (const delay of [2000, 4000]) {
-            console.warn(`[App] Retrying session refresh for ${sessionId} after ${delay}ms (${refreshResult})`)
-            await new Promise(r => setTimeout(r, delay))
-            refreshResult = await refreshSessionFromServer(sessionId)
-            if (refreshResult === 'refreshed') break
-          }
-        }
+        const refreshResult = await refreshSessionWithRetry(
+          () => refreshSessionFromServer(sessionId),
+          {
+            onRetry: (delay, previous) => {
+              // Server may need time to restart session subprocess after reconnect,
+              // or it may still be lazily loading session messages.
+              console.warn(`[App] Retrying session refresh for ${sessionId} after ${delay}ms (${previous})`)
+            },
+          },
+        )
+        if (refreshResult === 'private_locked' && sessionId === sessionSelection.selected) activeSessionPrivateLocked = true
       }
 
       // Final fallback: if the active session is still empty, force a reload
       // even when the session is already marked loaded.
-      if (sessionSelection.selected) {
+      if (sessionSelection.selected && !activeSessionPrivateLocked) {
         const session = store.get(sessionAtomFamily(sessionSelection.selected))
         if (session && (!session.messages || session.messages.length === 0)) {
           console.warn('[App] Active session still has no messages after stale reconnect refresh — forcing message reload')
-          await store.set(forceSessionMessagesReloadAtom, sessionSelection.selected)
+          try {
+            await store.set(forceSessionMessagesReloadAtom, sessionSelection.selected)
+          } catch (error) {
+            // loadSessionMessages already locked Private for PRIVATE_LOCKED
+            if (!isPrivateLockedError(error)) console.error('[App] Forced message reload after stale reconnect failed:', error)
+          }
         } else if (session) {
           console.info(`[App] Stale reconnect recovery complete — active session has ${session.messages?.length ?? 0} messages`)
         }
@@ -1857,9 +1880,9 @@ export default function App() {
         })
       }
     },
-    readFile: (path) => window.electronAPI.readFile(path),
-    readFileDataUrl: (path) => window.electronAPI.readFileDataUrl(path),
-    readFileBinary: (path) => window.electronAPI.readFileBinary(path),
+    readFile: (path) => window.electronAPI.readFile(path).catch(rethrowReportingPrivateLock),
+    readFileDataUrl: (path) => fileDataUrlLoader.load(path),
+    readFileBinary: (path) => window.electronAPI.readFileBinary(path).catch(rethrowReportingPrivateLock),
     // The Web UI can't open or reveal local files, so its file links keep the direct preview.
     fileLinkMenu: !isWebUI,
   })
@@ -2095,11 +2118,12 @@ export default function App() {
     // Used by overlay header badges (when already viewing a file, "Open" should launch editor).
     onOpenFileExternal: linkInterceptor.openFileExternal,
     // Read file contents as UTF-8 string (used by datatable/spreadsheet/html-preview src fields)
-    onReadFile: (path: string) => window.electronAPI.readFile(path),
+    onReadFile: (path: string) => window.electronAPI.readFile(path).catch(rethrowReportingPrivateLock),
     // Read file as data URL (used by image-preview blocks)
-    onReadFileDataUrl: (path: string) => window.electronAPI.readFileDataUrl(path),
+    // Cached, deduped and limited to a few reads at a time; PRIVATE_LOCKED locks Private here (#101)
+    onReadFileDataUrl: (path: string) => fileDataUrlLoader.load(path),
     // Read file as binary Uint8Array (used by PDF preview blocks)
-    onReadFileBinary: (path: string) => window.electronAPI.readFileBinary(path),
+    onReadFileBinary: (path: string) => window.electronAPI.readFileBinary(path).catch(rethrowReportingPrivateLock),
     // Reveal a file in the system file manager (Finder on macOS, Explorer on Windows, etc.)
     onRevealInFinder: (path: string) => {
       window.electronAPI.showInFolder(path).catch(() => {})

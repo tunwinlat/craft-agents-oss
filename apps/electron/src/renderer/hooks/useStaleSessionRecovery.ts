@@ -16,6 +16,7 @@
 import { useCallback, useEffect, useRef } from 'react'
 import { getDefaultStore } from 'jotai'
 import { sessionMetaMapAtom } from '@/atoms/sessions'
+import type { SessionRefreshResult } from '@/lib/reconnect-recovery'
 
 type JotaiStore = ReturnType<typeof getDefaultStore>
 
@@ -24,7 +25,7 @@ const CHECK_INTERVAL_MS = 30_000   // Check every 30s
 
 interface UseStaleSessionRecoveryOptions {
   store: JotaiStore
-  refreshSessionFromServer: (sessionId: string) => Promise<'refreshed' | 'preserved_stale_messages' | 'failed'>
+  refreshSessionFromServer: (sessionId: string) => Promise<SessionRefreshResult>
 }
 
 /**
@@ -79,8 +80,10 @@ export function useStaleSessionRecovery({
         refreshingSessionIds.current.add(sessionId)
         try {
           const refreshed = await refreshSessionFromServer(sessionId)
-          if (refreshed === 'refreshed') {
-            // Remove from tracking after a true fresh reload.
+          if (refreshed === 'refreshed' || refreshed === 'private_locked') {
+            // Remove from tracking after a true fresh reload. A locked private session can't be
+            // refreshed until the PIN is entered: start its 2-minute window over instead of
+            // asking (and being refused) every 30 s (#101).
             lastEventTimestamps.current.delete(sessionId)
           }
         } catch (err) {
