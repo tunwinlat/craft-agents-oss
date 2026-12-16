@@ -4,7 +4,7 @@
 
 We take security seriously. If you discover a security vulnerability in Muskeg Hub, please report it responsibly.
 
-Muskeg Hub is maintained by PocoTech and the Muskeg Hub maintainers on a best-effort basis.
+Muskeg Hub is maintained by PoCo Technologies Canada Ltd. and the Muskeg Hub maintainers on a best-effort basis.
 
 ### How to Report
 

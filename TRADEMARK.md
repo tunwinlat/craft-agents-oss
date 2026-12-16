@@ -6,7 +6,7 @@ The Muskeg Hub source code is licensed under the Apache License 2.0 (see [LICENS
 
 ## Trademarks
 
-The following are trademarks of PocoTech:
+The following are trademarks of PoCo Technologies Canada Ltd. ("PoCo Technologies"), Coquitlam, British Columbia, Canada (https://pocotech.ca):
 
 - **Muskeg Hub** (word mark)
 - The Muskeg Hub logos, mark and icons: the SVG sources in [`apps/electron/resources/brand/`](apps/electron/resources/brand/) and every icon derived from them
@@ -56,15 +56,15 @@ You may not:
 - Use "Muskeg Hub" as the name of your product or company
 - Use the Muskeg Hub logo as your application icon
 - Suggest that your fork or build is the official version
-- Imply that PocoTech or the Muskeg Hub maintainers endorse your product
+- Imply that PoCo Technologies or the Muskeg Hub maintainers endorse your product
 
 ### Create Confusion
 
 You may not use the marks in any way that:
 
-- Suggests your product is created by or affiliated with PocoTech
+- Suggests your product is created by or affiliated with PoCo Technologies
 - Could cause confusion between your product and Muskeg Hub
-- Disparages PocoTech or the Muskeg Hub project
+- Disparages PoCo Technologies or the Muskeg Hub project
 
 ## Branding Locations
 

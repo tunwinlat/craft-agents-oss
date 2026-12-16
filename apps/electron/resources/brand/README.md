@@ -2,7 +2,7 @@
 
 These SVG files are the sources for every Muskeg Hub logo and icon in the repository. Edit them here, then regenerate the derived files (see [Regenerating derived assets](#regenerating-derived-assets)). Don't edit the PNG, ICNS, ICO or TIFF files by hand.
 
-These marks are original and are trademarks of PocoTech. See [`TRADEMARK.md`](../../../../TRADEMARK.md).
+These marks are original and are trademarks of PoCo Technologies Canada Ltd. See [`TRADEMARK.md`](../../../../TRADEMARK.md).
 
 ## The mark
 

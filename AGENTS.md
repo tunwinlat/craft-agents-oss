@@ -109,7 +109,7 @@ mocks don't leak into other files; `bun run test` handles that. Run them individ
 ## Branding
 
 This repo is **Muskeg Hub**, a fork of Craft Agents. [`TRADEMARK.md`](TRADEMARK.md) is Muskeg Hub's
-own policy: "Muskeg Hub" and its logos and icons are trademarks of **PocoTech**. The code is
+own policy: "Muskeg Hub" and its logos and icons are trademarks of **PoCo Technologies Canada Ltd.** The code is
 Apache-2.0, which grants no trademark rights. The fork has already:
 
 - dropped "Craft" from its name,
@@ -117,11 +117,12 @@ Apache-2.0, which grants no trademark rights. The fork has already:
 - taken its own bundle identifier, and
 - dropped `craft.do` references unless they connect to official Craft services.
 
-**Ownership rule.** The trademark owner and the copyright holder for the fork's own changes is
-**PocoTech**. Use exactly "PocoTech" (no legal suffix) until the maintainers supply the full legal
-name, and don't invent entity details. Trademark questions go to compliance@pocotech.ca. Don't
-describe the fork's marks as belonging to Craft Docs Ltd., and don't claim rights in "Craft" or
-"Craft Agents".
+**Ownership rule.** The trademarks and the copyright in the fork's own changes belong to
+**PoCo Technologies Canada Ltd.** (Coquitlam, British Columbia, Canada; https://pocotech.ca). Use that
+full name in copyright, trademark-owner and author fields. The short form "PoCo Technologies" is
+fine only after the full name is defined in the same document. Trademark and conduct questions go
+to compliance@pocotech.ca, general contact to info@pocotech.ca. Don't describe the fork's marks as
+belonging to Craft Docs Ltd., and don't claim rights in "Craft" or "Craft Agents".
 
 ### Renamed
 

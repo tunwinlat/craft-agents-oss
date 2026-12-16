@@ -7,7 +7,7 @@
 
 Muskeg Hub is a community fork of [Craft Agents](https://github.com/craft-ai-agents/craft-agents-oss), licensed under Apache 2.0. It is an open source agent desktop app, headless server, Web UI and CLI. It tracks upstream and adds a native Codex provider, image and video generation, agent teams, private session lists and a set of security fixes.
 
-"Muskeg Hub" and its logos are trademarks of PocoTech (see [TRADEMARK.md](TRADEMARK.md)). "Craft" and "Craft Agents" are trademarks of their respective owner. Muskeg Hub claims no rights in them and is not affiliated with or endorsed by them. For the original app, releases and support, use the [upstream project](https://github.com/craft-ai-agents/craft-agents-oss).
+"Muskeg Hub" and its logos are trademarks of PoCo Technologies Canada Ltd. (see [TRADEMARK.md](TRADEMARK.md)). "Craft" and "Craft Agents" are trademarks of their respective owner. Muskeg Hub claims no rights in them and is not affiliated with or endorsed by them. For the original app, releases and support, use the [upstream project](https://github.com/craft-ai-agents/craft-agents-oss).
 
 The name comes from muskeg, the northern Canadian peatland of black spruce, moss and open water. A few internal names still carry the upstream name, such as the `~/.craft-agent` data folder and the `CRAFT_*` environment variables (`MUSKEG_*` works as an alias). See [Names kept from upstream](#names-kept-from-upstream).
 
@@ -580,10 +580,10 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## License
 
-This project is licensed under the [Apache License 2.0](LICENSE), and the [NOTICE](NOTICE) file applies. The original work is copyright Craft Docs Ltd. The fork's changes are copyright PocoTech and are released under the same license.
+This project is licensed under the [Apache License 2.0](LICENSE), and the [NOTICE](NOTICE) file applies. The original work is copyright Craft Docs Ltd. The fork's changes are copyright PoCo Technologies Canada Ltd. and are released under the same license.
 
 This project uses the [Claude Agent SDK](https://www.npmjs.com/package/@anthropic-ai/claude-agent-sdk), which is subject to [Anthropic's Commercial Terms of Service](https://www.anthropic.com/legal/commercial-terms).
 
 ### Trademark
 
-"Muskeg Hub" and the Muskeg Hub logos are trademarks of PocoTech. The Apache 2.0 license covers the code and grants no trademark rights. See [TRADEMARK.md](TRADEMARK.md) for what forks and redistributors may and may not do.
+"Muskeg Hub" and the Muskeg Hub logos are trademarks of PoCo Technologies Canada Ltd. The Apache 2.0 license covers the code and grants no trademark rights. See [TRADEMARK.md](TRADEMARK.md) for what forks and redistributors may and may not do.
