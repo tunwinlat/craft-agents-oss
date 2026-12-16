@@ -14,6 +14,7 @@ import { sanitizeFilename, validateFilePath, getWorkspaceAllowedDirs } from '@cr
 import { MarkItDown } from 'markitdown-js'
 import type { RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
+import { recordPublicUpload } from './public-attachments'
 import { requestClientOpenFileDialog } from '@craft-agent/server-core/transport'
 import {
   assertCanSeeSession,
@@ -481,7 +482,10 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
         }
       }
 
-      if (publicOnly) authorizePublicAttachment()
+      if (publicOnly) {
+        authorizePublicAttachment()
+        recordPublicUpload(deps.sessionManager, ctx.clientId, sessionId, id, filesToCleanup, message => deps.platform.logger.warn(message))
+      }
 
       // Return StoredAttachment metadata
       // Include wasResized flag so UI can show notification

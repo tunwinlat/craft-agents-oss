@@ -5,11 +5,11 @@
 import { afterAll, describe, expect, it, spyOn } from 'bun:test'
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import * as config from '@craft-agent/shared/config'
 import { getSessionAttachmentsPath } from '@craft-agent/shared/sessions'
-import type { ServerStatus } from '@craft-agent/core/types'
+import type { ServerStatus, StoredAttachment } from '@craft-agent/core/types'
 import type { HandlerFn, RequestContext, RpcServer } from '../../transport/types'
 import type { HandlerDeps } from '../handler-deps'
 import { PRIVATE_UNLOCK_TTL_MS, PrivateUnlockStore } from '../../sessions/private-access'
@@ -55,7 +55,7 @@ function harness(getMetadata = async () => ({ width: 8, height: 8 })) {
     async getSession(id: string) { calls.push({ method: 'getSession', args: [id] }); return sessions.has(id) ? { ...sessions.get(id)!, messages: ['SECRET'] } : null },
     getSessionPath: (id: string) => (sessions.get(id)?.sessionFolderPath as string | undefined) ?? null,
     async sendMessage(...args: unknown[]) {
-      calls.push({ method: 'sendMessage', args: args.slice(0, 2) });
+      calls.push({ method: 'sendMessage', args: [args[0], args[1], args[4]] });
       (args[7] as (id: string) => void)('msg-1')
     },
     setSessionPrivate: record('setSessionPrivate'),
@@ -169,16 +169,25 @@ describe('sessions:getMessages', () => {
 })
 
 describe('sessions:sendMessage', () => {
-  it('honors a public-only send even for an unlocked client', async () => {
+  it('preserves public-only admission while stripping server-owned options', async () => {
     const { call, calls } = unlockedHarness()
-    const options = { publicSessionOnly: true }
-    await expect(call(UNLOCKED, RPC_CHANNELS.sessions.SEND_MESSAGE, 'priv', 'test', undefined, undefined, options))
-      .rejects.toThrow('Session not available')
+    const rawOptions = {
+      publicSessionOnly: true,
+      hidden: true,
+      teamReport: { fromSessionId: 'synthetic-delegate' },
+      optimisticMessageId: 'synthetic-message',
+    }
+    for (const client of [LOCKED, UNLOCKED]) {
+      await expect(call(client, RPC_CHANNELS.sessions.SEND_MESSAGE, 'priv', 'test', undefined, undefined, rawOptions))
+        .rejects.toThrow('Session not available')
+    }
     expect(calls.filter(c => c.method === 'sendMessage')).toEqual([])
-    expect(await call(LOCKED, RPC_CHANNELS.sessions.SEND_MESSAGE, 'pub', 'test', undefined, undefined, options))
-      .toEqual({ accepted: true, messageId: 'msg-1' })
-  })
 
+    expect(await call(LOCKED, RPC_CHANNELS.sessions.SEND_MESSAGE, 'pub', 'test', undefined, undefined, rawOptions))
+      .toEqual({ accepted: true, messageId: 'msg-1' })
+    expect(calls.find(c => c.method === 'sendMessage')?.args[2])
+      .toEqual({ publicSessionOnly: true, optimisticMessageId: 'synthetic-message' })
+  })
 
   it('refuses a locked connection before the message is persisted', async () => {
     const { call, calls, locked } = unlockedHarness()
@@ -362,6 +371,47 @@ describe('other session reads', () => {
 })
 
 describe('public-only attachment storage', () => {
+  it('rolls back a rejected send after upload, using only server-recorded paths', async () => {
+    const { call, sessions } = unlockedHarness()
+    const workspace = spyOn(config, 'getWorkspaceByNameOrId').mockReturnValue({
+      id: 'ws', name: 'W', slug: 'w', rootPath: root, createdAt: 0,
+    })
+    try {
+      const attachment = { type: 'image', mimeType: 'image/png', name: 'test.png', size: 6, base64: Buffer.from('PIXELS').toString('base64') }
+      const options = { publicSessionOnly: true }
+      sessions.set('upload', { id: 'upload', workspaceId: 'ws', sessionFolderPath: folder('upload') })
+      const stored = await call(UNLOCKED, RPC_CHANNELS.file.STORE_ATTACHMENT, 'upload', attachment, options) as StoredAttachment
+
+      // A different connection cannot claim or roll back the first connection's upload.
+      await expect(call(LOCKED, RPC_CHANNELS.sessions.SEND_MESSAGE, 'upload', 'test', [attachment], [stored], options))
+        .rejects.toThrow('Attachment not available.')
+      const unrelated = join(root, 'sessions', 'upload', 'notes.md')
+      const attachmentsDir = getSessionAttachmentsPath(root, 'upload')
+      expect(readdirSync(attachmentsDir)).toContain(basename(stored.storedPath))
+      sessions.get('upload')!.isPrivate = true
+
+      // Even with a PIN unlock and forged paths the rejected send removes only its own upload.
+      const forged = { ...stored, storedPath: unrelated, thumbnailPath: unrelated }
+      await expect(call(UNLOCKED, RPC_CHANNELS.sessions.SEND_MESSAGE, 'upload', 'test', [attachment], [forged], options))
+        .rejects.toThrow('Session not available.')
+      expect(readdirSync(attachmentsDir)).not.toContain(basename(stored.storedPath))
+      expect(readdirSync(attachmentsDir)).not.toContain(basename(stored.thumbnailPath!))
+      expect(readdirSync(join(root, 'sessions', 'upload'))).toContain('notes.md')
+
+      sessions.get('upload')!.isPrivate = false
+      const kept = await call(UNLOCKED, RPC_CHANNELS.file.STORE_ATTACHMENT, 'upload', attachment, options) as StoredAttachment
+      expect(await call(UNLOCKED, RPC_CHANNELS.sessions.SEND_MESSAGE, 'upload', 'accepted', [attachment], [kept], options))
+        .toEqual({ accepted: true, messageId: 'msg-1' })
+      sessions.get('upload')!.isPrivate = true
+      await expect(call(UNLOCKED, RPC_CHANNELS.sessions.SEND_MESSAGE, 'upload', 'denied', [attachment], [kept], options))
+        .rejects.toThrow('Session not available.')
+      expect(readdirSync(attachmentsDir)).toContain(basename(kept.storedPath))
+    } finally {
+      workspace.mockRestore()
+    }
+  })
+
+
   it('rechecks after asynchronous image inspection before writing to the session', async () => {
     const inspecting = Promise.withResolvers<void>()
     const resume = Promise.withResolvers<void>()

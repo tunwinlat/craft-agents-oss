@@ -184,7 +184,7 @@ describe('MessagingGateway button-press access gate', () => {
 
   it('stops a split response when its binding is removed during the first send', async () => {
     const { adapter, gateway } = await makeHarness({
-      workspaceConfig: { enabled: true, platforms: { telegram: { accessMode: 'open' } } },
+      workspaceConfig: { enabled: true, platforms: { telegram: { enabled: true, accessMode: 'open' } } },
     })
     const store = gateway.getBindingStore()
     const binding = store.bind('ws-test', 'sess-A', 'telegram', 'chat-1', undefined, { responseMode: 'final_only' })
@@ -210,7 +210,7 @@ describe('MessagingGateway button-press access gate', () => {
 
   it('stops an attached plan and its fallback after Private revokes the binding', async () => {
     const { adapter, gateway, sessionManager } = await makeHarness({
-      workspaceConfig: { enabled: true, platforms: { telegram: { accessMode: 'open' } } },
+      workspaceConfig: { enabled: true, platforms: { telegram: { enabled: true, accessMode: 'open' } } },
     })
     const store = gateway.getBindingStore()
     store.bind('ws-test', 'sess-A', 'telegram', 'chat-1', undefined, { approvalChannel: 'chat' })
