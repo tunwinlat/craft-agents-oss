@@ -75,5 +75,12 @@ describe('electron-builder packaging identity', () => {
     expect(raw).not.toContain('lukilabs')
     expect(raw).not.toContain('thecraftagents.com')
     expect(raw).not.toContain('support@craft.do')
+    expect(raw).not.toContain('Craft Docs')
+  })
+
+  it('names PocoTech as the copyright holder and package maintainer', () => {
+    expect(builder.copyright).toBe('Copyright © 2026 PocoTech')
+    expect(builder.linux.maintainer).toBe('PocoTech <noreply@pocotech.ca>')
+    expect(pkg.author.name).toBe('PocoTech')
   })
 })
