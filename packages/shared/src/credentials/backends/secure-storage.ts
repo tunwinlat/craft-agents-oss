@@ -207,7 +207,8 @@ export class SecureStorageBackend implements CredentialBackend {
   readonly priority = 100;
 
   private cachedStore: CredentialStore | null = null;
-  private encryptionKey: Buffer | null = null;
+  /** v3 key with the salt it was derived for: a file with another salt needs another key. */
+  private keyCache: { salt: Buffer; key: Buffer } | null = null;
   private salt: Buffer | null = null;
   private legacyOriginal: LegacyOriginal | null = null;
   private machineId: string | null = null;
@@ -441,6 +442,8 @@ export class SecureStorageBackend implements CredentialBackend {
     }
     try {
       copyFileSync(tmp, target, constants.COPYFILE_EXCL);
+      const fd = openSync(target, 'r+');
+      try { fsyncSync(fd); } finally { closeSync(fd); }
       if (!sameBytes(target)) throw Object.assign(new Error('backup copy differs'), { code: 'EVERIFY' });
     } catch (err) {
       // Only a file this call created may be removed; EEXIST means the target is someone else's.
@@ -587,12 +590,13 @@ export class SecureStorageBackend implements CredentialBackend {
   }
 
   private getEncryptionKey(salt: Buffer): Buffer {
-    if (this.encryptionKey) return this.encryptionKey;
+    if (this.keyCache?.salt.equals(salt)) return this.keyCache.key;
 
     // v3 key from the hardware UUID, far more stable than a hostname that can change with DHCP
-    this.encryptionKey = deriveCredentialKeyV3(this.getMachineId(), salt);
+    const key = deriveCredentialKeyV3(this.getMachineId(), salt);
+    this.keyCache = { salt: Buffer.from(salt), key };
 
-    return this.encryptionKey;
+    return key;
   }
 
   /**
@@ -607,6 +611,9 @@ export class SecureStorageBackend implements CredentialBackend {
       this.quarantineCorruptedFile(file, reason);
       return null;
     }
+    // Forget everything derived from the file we just read before reading the new one.
+    this.keyCache = null;
+    this.salt = null;
     return retry ? this.loadStoreSync(false) : null;
   }
 
@@ -619,7 +626,7 @@ export class SecureStorageBackend implements CredentialBackend {
    */
   private quarantineCorruptedFile(file: string, reason: CorruptReason): void {
     this.cachedStore = null;
-    this.encryptionKey = null;
+    this.keyCache = null;
     this.salt = null;
     try {
       const stamp = new Date().toISOString().replace(/:/g, '-');
@@ -635,7 +642,7 @@ export class SecureStorageBackend implements CredentialBackend {
   /** Clear cached data (for testing or forced refresh) */
   clearCache(): void {
     this.cachedStore = null;
-    this.encryptionKey = null;
+    this.keyCache = null;
     this.salt = null;
     this.legacyOriginal = null;
   }

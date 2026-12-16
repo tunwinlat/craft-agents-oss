@@ -420,6 +420,25 @@ describe('credentials.enc legacy migration', () => {
       expect(warn).not.toHaveBeenCalled()
     })
 
+    it('reloading a replaced v3 file with a different salt derives a new key (no quarantine of the good file)', async () => {
+      // Unreadable v3 file (another machine); the key for its salt gets cached while decrypting it.
+      writeFileSync(file, buildFile(CREDENTIALS_FILE_MAGIC, (s) => deriveCredentialKeyV3('other-machine', s)), { mode: 0o600 })
+      const good = buildFile(CREDENTIALS_FILE_MAGIC, (s) => deriveCredentialKeyV3(MACHINE_ID, s)) // fresh random salt
+      let swapped = false
+      const backend = open({
+        machineId: () => {
+          if (!swapped) { swapped = true; writeFileSync(`${file}.swap`, good, { mode: 0o600 }); fs.renameSync(`${file}.swap`, file) }
+          return MACHINE_ID
+        },
+      })
+
+      expect((await backend.get(ID))?.value).toBe(SECRET)
+
+      expect(readFileSync(file).equals(good)).toBe(true)
+      expect(names()).toEqual(['credentials.enc'])
+      expect(warn).not.toHaveBeenCalled()
+    })
+
     it('after quarantine the next write starts a fresh v3 file', async () => {
       writeFileSync(file, randomBytes(50), { mode: 0o600 })
       const backend = open()
