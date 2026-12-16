@@ -171,7 +171,7 @@ What you must know about grants:
 
 ### Running a host script (script grants)
 
-A `script` grant lets a **local** page run a workspace-relative script on the host machine — the highest-privilege action a page can take. It reuses the same runner as scheduled refreshes: **argv spawn (never a shell)**, path confined to the workspace (symlink-aware), a minimal environment of `MUSKEG_*` variables (no `PATH`, no API keys or OAuth tokens), and a 60s default timeout (15min max).
+A `script` grant lets a **local** page run a workspace-relative script on the host machine — the highest-privilege action a page can take. It reuses the same runner as scheduled refreshes: **argv spawn (never a shell)**, path confined to the workspace (symlink-aware), a minimal environment (the `MUSKEG_PAGE_*` / `MUSKEG_WORKSPACE_PATH` variables, your webhook secrets and your own `CRAFT_*` exports, as listed under [Scheduled refresh](#scheduled-refresh); no `PATH`, no API keys or OAuth tokens), and a 60s default timeout (15min max).
 
 ```js
 // Descriptor requested via grant-request:
