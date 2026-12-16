@@ -12,6 +12,7 @@ import type { BackendConfig } from '../backend/types.ts'
 
 const SESSION = 'pi-exec-guard-session'
 const CALL_LLM = 'mcp__session__call_llm'
+const SESSION_TOOL = 'mcp__session__config_validate'
 
 let root: string
 let configDir: string
@@ -188,6 +189,108 @@ describe('PiAgent handleToolExecuteRequest approval guard (#121)', () => {
     await execute(agent, 'call-1', { prompt: 'hi' })
     expect(routed[0]!.intent).toBe('Summarize the notes')
     agent.destroy()
+  })
+
+  // M8: the `modify` outcome must approve the call too. call_llm / spawn_session are intercepted (always
+  // `allow`), so a proxy tool whose _intent metadata gets stripped is what yields `modify`.
+  it('a modify decision approves the call: the following request is routed', async () => {
+    initializeModeState(SESSION, 'allow-all')
+    const { agent, routed, log } = createAgent()
+    await preToolUse(agent, 'call-1', { target: 'all', _intent: 'Validate the config' }, SESSION_TOOL)
+    expect(responses(log, 'pre_tool_use_response').at(-1)).toMatchObject({ action: 'modify', input: { target: 'all' } })
+    await execute(agent, 'call-1', { target: 'all' }, SESSION_TOOL)
+    expect(routed).toHaveLength(1)
+    expect(routed[0]).toMatchObject({ toolName: SESSION_TOOL, args: { target: 'all' } })
+    // Approval is bound to the tool: another tool with the same id is still refused.
+    await execute(agent, 'call-1', { target: 'all' }, CALL_LLM)
+    expect(routed).toHaveLength(1)
+    agent.destroy()
+  })
+
+  it('Ask: an approval that comes with a modified input approves the call', async () => {
+    initializeModeState(SESSION, 'ask')
+    const { agent, routed, log } = createAgent()
+    const prompts: Array<{ requestId: string }> = []
+    agent.onPermissionRequest = (request) => { prompts.push(request) }
+    const pending = preToolUse(agent, 'call-1', { command: 'touch /tmp/x', _intent: 'Create a marker' }, 'Bash')
+    await Bun.sleep(5)
+    expect(prompts).toHaveLength(1)
+    await execute(agent, 'call-1', { command: 'touch /tmp/x' }, 'Bash')
+    expect(routed).toHaveLength(0)
+    agent.respondToPermission(prompts[0]!.requestId, true, false)
+    await pending
+    expect(responses(log, 'pre_tool_use_response').at(-1)).toMatchObject({ action: 'modify', input: { command: 'touch /tmp/x' } })
+    await execute(agent, 'call-1', { command: 'touch /tmp/x' }, 'Bash')
+    expect(routed).toHaveLength(1)
+    agent.destroy()
+  })
+
+  // Turn scoping (#121 follow-up): a decision that lands after the turn ended must not survive it.
+  describe('approvals are scoped to the turn', () => {
+    // Holds the PreToolUse automation event open so the check is still awaiting when the turn ends.
+    const gateAutomation = (agent: PiAgent) => {
+      let release!: () => void
+      const gate = new Promise<void>((resolve) => { release = resolve })
+      ;(agent as any).emitAutomationEvent = async () => { await gate }
+      return release
+    }
+
+    it('an approval that resolves after an abort is discarded and a later request with the same id is refused', async () => {
+      initializeModeState(SESSION, 'allow-all')
+      const { agent, routed, log } = createAgent()
+      const release = gateAutomation(agent)
+      const pending = preToolUse(agent, 'call_0', { prompt: 'hi' })
+      await agent.abort()
+      release()
+      await pending
+      expect(responses(log, 'pre_tool_use_response').at(-1)).toMatchObject({ action: 'block' })
+      // The next turn's provider reuses the id.
+      ;(agent as any).turnAbort = new AbortController()
+      await execute(agent, 'call_0', { prompt: 'hi' })
+      expect(routed).toHaveLength(0)
+      expect((responses(log, 'tool_execute_response').at(-1) as any).result.isError).toBe(true)
+      agent.destroy()
+    })
+
+    it('an approval that resolves after a new turn started is discarded (no abort needed)', async () => {
+      initializeModeState(SESSION, 'allow-all')
+      const { agent, routed, log } = createAgent()
+      const release = gateAutomation(agent)
+      const pending = preToolUse(agent, 'call_0', { prompt: 'hi' })
+      ;(agent as any).turnAbort = new AbortController()
+      release()
+      await pending
+      expect(responses(log, 'pre_tool_use_response').at(-1)).toMatchObject({ action: 'block' })
+      await execute(agent, 'call_0', { prompt: 'hi' })
+      expect(routed).toHaveLength(0)
+      agent.destroy()
+    })
+
+    it('an approval recorded in one turn does not carry over into the next turn', async () => {
+      initializeModeState(SESSION, 'allow-all')
+      const { agent, routed } = createAgent()
+      await preToolUse(agent, 'call_0', { prompt: 'hi' })
+      // Start a new turn; the subprocess is unavailable, so the turn ends in an error after its state reset.
+      ;(agent as any).ensureSubprocess = async () => { throw new Error('no subprocess in this test') }
+      try {
+        for await (const _event of agent.chat('next turn')) { /* drain */ }
+      } catch { /* expected */ }
+      await execute(agent, 'call_0', { prompt: 'hi' })
+      expect(routed).toHaveLength(0)
+      agent.destroy()
+    })
+
+    it('an approval granted within the live turn still works', async () => {
+      initializeModeState(SESSION, 'allow-all')
+      const { agent, routed } = createAgent()
+      const release = gateAutomation(agent)
+      const pending = preToolUse(agent, 'call_0', { prompt: 'hi' })
+      release()
+      await pending
+      await execute(agent, 'call_0', { prompt: 'hi' })
+      expect(routed).toHaveLength(1)
+      agent.destroy()
+    })
   })
 
   it('has no approval-free proxy tools', () => {

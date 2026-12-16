@@ -1416,6 +1416,18 @@ export class PiAgent extends BaseAgent {
       if (reason) this.send({ type: 'pre_tool_use_response', requestId, action: 'block', reason });
       return !!reason;
     };
+    // Record the approval only if this turn is still the live one (fail-closed): an abort or a new
+    // turn while the check was awaiting means the decision belongs to a turn that is gone, and a
+    // surviving approval could match a reused provider id (e.g. `call_0`) in a later turn.
+    const approve = (): boolean => {
+      if (turnSignal.aborted || turnSignal !== this.turnAbort.signal) {
+        this.debug(`PreToolUse approval for ${toolName} (${toolCallId ?? 'no toolCallId'}) discarded: turn ended while awaiting`);
+        this.send({ type: 'pre_tool_use_response', requestId, action: 'block', reason: 'The turn ended before the permission check completed.' });
+        return false;
+      }
+      this.recordPreToolUseApproval(toolCallId, toolName);
+      return true;
+    };
     if (await blockPrivate()) return;
     let checkResult = runPreToolUseChecks(buildCheckInput());
 
@@ -1473,12 +1485,12 @@ export class PiAgent extends BaseAgent {
 
     switch (checkResult.type) {
       case 'allow':
-        this.recordPreToolUseApproval(toolCallId, toolName);
+        if (!approve()) return;
         this.send({ type: 'pre_tool_use_response', requestId, action: 'allow' });
         return;
 
       case 'modify':
-        this.recordPreToolUseApproval(toolCallId, toolName);
+        if (!approve()) return;
         this.send({ type: 'pre_tool_use_response', requestId, action: 'modify', input: checkResult.input });
         return;
 
@@ -1500,7 +1512,7 @@ export class PiAgent extends BaseAgent {
       case 'call_llm_intercept':
       case 'spawn_session_intercept':
         // These tools are proxy tools handled via tool_execute_request — just allow
-        this.recordPreToolUseApproval(toolCallId, toolName);
+        if (!approve()) return;
         this.send({ type: 'pre_tool_use_response', requestId, action: 'allow' });
         return;
 
@@ -1554,7 +1566,7 @@ export class PiAgent extends BaseAgent {
         }
 
         if (await blockPrivate(checkResult.modifiedInput ?? input)) return;
-        this.recordPreToolUseApproval(toolCallId, toolName);
+        if (!approve()) return;
         if (checkResult.modifiedInput) {
           this.send({ type: 'pre_tool_use_response', requestId, action: 'modify', input: checkResult.modifiedInput });
         } else {
@@ -2216,6 +2228,8 @@ export class PiAgent extends BaseAgent {
     this.agentRunActive = false;
     this.abortReason = undefined;
     this.turnAbort = new AbortController();
+    // Approvals and bridged metadata never carry over into a new turn (#121).
+    this.preToolMetadataByCallId.clear();
     this.eventQueue.reset();
     this.adapter.startTurn();
 
