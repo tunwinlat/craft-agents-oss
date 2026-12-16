@@ -154,6 +154,8 @@ export interface Session {
 
 export interface CreateSessionOptions {
   name?: string
+  /** Create the session in Private before it is persisted or announced. */
+  isPrivate?: boolean
   permissionMode?: PermissionMode
   /**
    * Reasoning/thinking level override. When set, takes precedence over workspace

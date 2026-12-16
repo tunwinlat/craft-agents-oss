@@ -5,7 +5,7 @@ import type { ISessionManager, IBrowserPaneManager, ExecutePromptAutomationInput
 import { RemoteBrowserPaneManager } from './RemoteBrowserPaneManager'
 import { validateFilePath, getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
 import { createScopedLogger, CONSOLE_LOGGER, type PlatformServices, type Logger } from '@craft-agent/server-core/runtime'
-import { basename, dirname, join } from 'path'
+import { basename, dirname, join, resolve } from 'path'
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'fs'
 import { readFile, writeFile, mkdir } from 'fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
@@ -77,7 +77,7 @@ import {
   pickSessionFields,
 } from '@craft-agent/shared/sessions'
 import { serializeHeaderCredential, loadWorkspaceSources, loadAllSources, getSourcesBySlugs, isSourceUsable, type LoadedSource, type McpServerConfig, getSourcesNeedingAuth, getSourceCredentialManager, TokenRefreshManager } from '@craft-agent/shared/sources'
-import { buildTaskSessionContext, listTaskSlugs, loadTaskSpec, parseTaskSpec, taskSubtasks, taskYamlPath, uniqueTaskSlug, type TaskSpec } from '@craft-agent/shared/tasks'
+import { buildTaskSessionContext, isTaskPrivate, listPrivateTaskSlugs, listTaskSlugs, loadTaskSpec, parseTaskSpec, setTaskPrivate, taskDir, taskSubtasks, taskYamlPath, uniqueTaskSlug, type TaskSpec } from '@craft-agent/shared/tasks'
 import type { SessionTaskInfo } from '@craft-agent/session-tools-core'
 import { createTaskFromSpec, resolveCreateTaskProjectId } from '../tasks'
 import { buildPagesToolCallbacks } from '../pages/tool-callbacks'
@@ -1442,6 +1442,8 @@ export function canSteerTextPayload(
 
 export class SessionManager implements ISessionManager {
   private sessions: Map<string, ManagedSession> = new Map()
+  private pendingPrivateWrites = new WeakSet<ManagedSession>()
+  private pendingAgentTaskSlugs = new Map<string, Set<string>>()
   /** Recently deleted private sessions → workspace id (bounded), see getSessionPrivacy. */
   private deletedPrivateSessions: Map<string, string> = new Map()
   /** Test seam for HANDOFF_SUMMARY_WAIT_MS. */
@@ -2033,6 +2035,7 @@ export class SessionManager implements ISessionManager {
     managed.turnTaskContext = null
     if (!managed.taskSlug || managed.parentSessionId) return null
     const workspaceRoot = managed.workspace.rootPath
+    if (!managed.isPrivate && isTaskPrivate(workspaceRoot, managed.taskSlug)) return null
     let spec: TaskSpec | undefined
     try {
       spec = loadTaskSpec(workspaceRoot, managed.taskSlug)?.spec
@@ -2058,6 +2061,7 @@ export class SessionManager implements ISessionManager {
     const slug = session.taskSlug
     if (!slug) return undefined
     const workspaceRoot = session.workspace.rootPath
+    if (!session.isPrivate && isTaskPrivate(workspaceRoot, slug)) return undefined
     let spec: TaskSpec | undefined
     try {
       spec = loadTaskSpec(workspaceRoot, slug)?.spec
@@ -3571,7 +3575,11 @@ export class SessionManager implements ISessionManager {
     // announced to the renderer (see notifySessionCreated). Callers that announce it themselves
     // pass `{ emitCreatedEvent: false }`: the `sessions:create` RPC tells every client but the
     // caller, which adds the session from the return value.
-    internal?: { emitCreatedEvent?: boolean },
+    internal?: {
+      emitCreatedEvent?: boolean
+      privacySourceSessionId?: string
+      preparePublication?: (isPrivate: boolean) => void
+    },
   ): Promise<Session> {
     const workspace = getWorkspaceByNameOrId(workspaceId)
     if (!workspace) {
@@ -3878,6 +3886,16 @@ export class SessionManager implements ISessionManager {
       })
     }
 
+    const privacySources = [options?.parentSessionId, options?.branchFromSessionId, internal?.privacySourceSessionId]
+    const inheritsPrivacy = () => privacySources.some(id => {
+      const source = id ? this.getSessionPrivacy(id) : null
+      return source?.isPrivate === true && source.workspaceId === workspace.id
+    })
+    const isPrivate = options?.isPrivate === true || inheritsPrivacy() || validatedBranch?.sourceSession.isPrivate === true
+      || (!!options?.taskSlug && isTaskPrivate(workspaceRootPath, options.taskSlug))
+    if (isPrivate && !loadWorkspaceConfig(workspaceRootPath)?.privateSessions) {
+      throw new Error('Private sessions are not enabled for this workspace. Turn them on in Workspace settings.')
+    }
     const initialPermissionMode = defaultPermissionMode
     // Use storage layer to create and persist the session
     const storedSession = await createStoredSession(workspaceRootPath, {
@@ -3885,6 +3903,7 @@ export class SessionManager implements ISessionManager {
       permissionMode: initialPermissionMode,
       workingDirectory: resolvedWorkingDir,
       hidden: options?.hidden,
+      isPrivate: isPrivate || undefined,
       sessionStatus: options?.sessionStatus,
       // Automations, spawn_session and task flows hand in labels unvalidated: store them canonical
       labels: this.canonicalLabels(workspaceRootPath, options?.labels),
@@ -3903,6 +3922,14 @@ export class SessionManager implements ISessionManager {
       // pin every ordinary session to the defaults as of its creation time.
       enabledSourceSlugs: options?.enabledSourceSlugs,
     })
+
+    if (isPrivate || internal?.preparePublication) {
+      const header = readSessionHeader(getSessionFilePath(workspaceRootPath, storedSession.id))
+      if (!header || (isPrivate && header.isPrivate !== true)) {
+        deleteStoredSession(workspaceRootPath, storedSession.id)
+        throw new Error('Could not persist the new session before publication')
+      }
+    }
 
     // Branch: copy messages from source session up to and including the branch point
     if (validatedBranch) {
@@ -4047,6 +4074,29 @@ export class SessionManager implements ISessionManager {
       }
     }
 
+    // A source can move into Private while the initial save or branch copy is in flight.
+    // Recheck before publishing the new session through the runtime map or the event stream.
+    const inheritedDuringSave = !managed.isPrivate && inheritsPrivacy()
+    try {
+      if (inheritedDuringSave) {
+        managed.isPrivate = true
+        await sessionPersistenceQueue.patchHeader(workspaceRootPath, managed.id, () => ({ isPrivate: true }))
+        if (readSessionHeader(getSessionFilePath(workspaceRootPath, managed.id))?.isPrivate !== true) {
+          throw new Error('Could not persist the inherited session privacy')
+        }
+      }
+      if (managed.isPrivate && !loadWorkspaceConfig(workspaceRootPath)?.privateSessions) {
+        throw new Error('Private sessions are no longer enabled for this workspace')
+      }
+      if (internal?.preparePublication) {
+        internal.preparePublication(managed.isPrivate === true)
+      } else if (managed.isPrivate && managed.taskSlug && !managed.parentSessionId) {
+        setTaskPrivate(workspaceRootPath, managed.taskSlug, true)
+      }
+    } catch (error) {
+      deleteStoredSession(workspaceRootPath, storedSession.id)
+      throw error
+    }
     // Initialize mode-manager state immediately to avoid UI/enforcement races
     // before the agent instance is lazily created.
     setPermissionMode(storedSession.id, managed.permissionMode ?? 'ask', { changedBy: 'restore' })
@@ -5372,7 +5422,10 @@ export class SessionManager implements ISessionManager {
           const projectId = resolveCreateTaskProjectId(input.projectId, managed.projectId)
           // Slug is derived from the title and must never overwrite an existing task
           // (unlike the TaskEditor, where re-saving the same slug is the edit flow).
-          const slug = uniqueTaskSlug(input.title, new Set(listTaskSlugs(ws.rootPath)))
+          const pending = this.pendingAgentTaskSlugs.get(ws.id) ?? new Set<string>()
+          const slug = uniqueTaskSlug(input.title, new Set([
+            ...listTaskSlugs(ws.rootPath), ...listPrivateTaskSlugs(ws.rootPath), ...pending,
+          ]))
 
           // Fail-soft reference checks: unknown slugs warn, they don't block creation
           // (matching the finish() philosophy in the tasks:create handler).
@@ -5409,8 +5462,15 @@ export class SessionManager implements ISessionManager {
             throw new Error(`Invalid task spec: ${parsed.error.issues.map(i => i.message).join('; ')}`)
           }
 
-          const created = await createTaskFromSpec(this, ws.id, ws.rootPath, parsed.data)
-          return { ...created, warnings: [...warnings, ...created.warnings] }
+          pending.add(slug)
+          this.pendingAgentTaskSlugs.set(ws.id, pending)
+          try {
+            const created = await createTaskFromSpec(this, ws.id, ws.rootPath, parsed.data, { sourceSessionId: managed.id })
+            return { ...created, warnings: [...warnings, ...created.warnings] }
+          } finally {
+            pending.delete(slug)
+            if (!pending.size) this.pendingAgentTaskSlugs.delete(ws.id)
+          }
         },
         // project_memory_append — one O_APPEND write per note, so sessions sharing a
         // project never drop each other's notes (rewriting MEMORY.md from a
@@ -8953,11 +9013,12 @@ export class SessionManager implements ISessionManager {
       if (parentItem) {
         itemId = parentItem
       } else {
-        itemId = ensureTaskItemLabel(rootPath, parent.name || 'task').itemId
+        itemId = ensureTaskItemLabel(rootPath, parent.isPrivate ? 'task' : parent.name || 'task').itemId
         await this.setSessionLabels(parent.id, withItemEntry(parent.labels, itemId))
       }
     } else {
-      itemId = ensureTaskItemLabel(rootPath, managed.name || 'task').itemId
+      // Task label names are workspace-visible, including while Private is locked.
+      itemId = ensureTaskItemLabel(rootPath, managed.isPrivate ? 'task' : managed.name || 'task').itemId
     }
 
     await this.setSessionLabels(sessionId, withItemEntry(managed.labels, itemId))
@@ -9332,22 +9393,64 @@ export class SessionManager implements ISessionManager {
     }
   }
 
-  /**
-   * Move a session into the workspace's Private list, or back. Moving in needs Private sessions
-   * enabled for the workspace; neither direction needs the PIN (the PIN guards viewing).
-   */
-  async setSessionPrivate(sessionId: string, isPrivate: boolean): Promise<void> {
-    const managed = this.sessions.get(sessionId)
-    if (!managed) throw new Error(`Session ${sessionId} not found`)
-    if (isPrivate && !loadWorkspaceConfig(managed.workspace.rootPath)?.privateSessions) {
+  /** Move a session and its descendants together within their workspace. */
+  async setSessionPrivate(sessionId: string, isPrivate: boolean, authorizeRelease?: (id: string) => void): Promise<void> {
+    const root = this.sessions.get(sessionId)
+    if (!root) throw new Error(`Session ${sessionId} not found`)
+    if (isPrivate && !loadWorkspaceConfig(root.workspace.rootPath)?.privateSessions) {
       throw new Error('Private sessions are not enabled for this workspace. Turn them on in Workspace settings.')
     }
-    if (!!managed.isPrivate === isPrivate) return
-    managed.isPrivate = isPrivate || undefined
-    this.persistSession(managed)
-    await this.flushSession(managed.id)
-    this.sendEvent({ type: 'session_metadata_changed', sessionId, changes: { isPrivate } }, managed.workspace.id)
-    sessionLog.info(`Session ${sessionId}: ${isPrivate ? 'moved to Private' : 'moved out of Private'}`)
+
+    const children = new Map<string, ManagedSession[]>()
+    for (const session of this.sessions.values()) {
+      if (session.workspace.id !== root.workspace.id || !session.parentSessionId) continue
+      const siblings = children.get(session.parentSessionId) ?? []
+      siblings.push(session)
+      children.set(session.parentSessionId, siblings)
+    }
+
+    const family = new Set([root])
+    for (const session of family) {
+      for (const child of children.get(session.id) ?? []) family.add(child)
+    }
+    const changed = [...family].filter(session =>
+      !!session.isPrivate !== isPrivate || this.pendingPrivateWrites.has(session),
+    )
+    if (!isPrivate) {
+      // A public root may contain an independently private descendant. Check the entire
+      // transition before changing anything, including when the root itself is already public.
+      for (const session of changed) authorizeRelease?.(session.id)
+    }
+
+    // Every viewer must see the new privacy state for the whole family before any I/O yields.
+    for (const session of changed) {
+      if (isPrivate && session.taskSlug && !session.parentSessionId) {
+        setTaskPrivate(root.workspace.rootPath, session.taskSlug, true)
+      }
+    }
+    for (const session of changed) {
+      session.isPrivate = isPrivate || undefined
+      this.pendingPrivateWrites.add(session)
+      this.setMetadataWriteGuard(session)
+    }
+    const written = await mapWithConcurrency(changed, PROJECT_MOVE_WRITE_CONCURRENCY, async (session) => {
+      await sessionPersistenceQueue.patchHeader(session.workspace.rootPath, session.id, () => ({
+        isPrivate: session.isPrivate,
+      }))
+      // Another move may have completed while this write was queued.
+      if (this.sessions.get(session.id) !== session || !!session.isPrivate !== isPrivate) return true
+      const header = readSessionHeader(getSessionFilePath(session.workspace.rootPath, session.id))
+      if (!header || !!header.isPrivate !== isPrivate) return false
+      if (!isPrivate && session.taskSlug && !session.parentSessionId
+        && ![...this.sessions.values()].some(other => other.workspace.id === session.workspace.id
+          && other.taskSlug === session.taskSlug && !other.parentSessionId && other.isPrivate)) {
+        setTaskPrivate(session.workspace.rootPath, session.taskSlug, false)
+      }
+      this.pendingPrivateWrites.delete(session)
+      this.sendEvent({ type: 'session_metadata_changed', sessionId: session.id, changes: { isPrivate } }, session.workspace.id)
+      return true
+    })
+    if (written.includes(false)) throw new Error('Could not persist privacy for the whole session family. Retry the move.')
   }
 
   // ============================================
@@ -9683,6 +9786,16 @@ export class SessionManager implements ISessionManager {
     const connection = profile.llmConnection ? getLlmConnection(profile.llmConnection) : null
     const title = delegationTitle(req.title, req.task)
     const now = Date.now()
+    const handoverPrivacy = caller.id === parent.id ? undefined : {
+      privacySourceSessionId: caller.id,
+      preparePublication: (isPrivate: boolean) => {
+        // A handover's final report is written to the chief's own conversation.
+        if (isPrivate && !parent.isPrivate) {
+          throw new Error('A private session cannot hand over work that reports to a public session.')
+        }
+      },
+    }
+    handoverPrivacy?.preparePublication(caller.isPrivate === true)
     const created = await this.createSession(parent.workspace.id, {
       name: `${profile.name}: ${title}`,
       ...(connection ? { llmConnection: connection.slug } : {}),
@@ -9693,16 +9806,17 @@ export class SessionManager implements ISessionManager {
       workingDirectory: parent.workingDirectory,
       parentSessionId: parent.id,
       unattended: !isAttendedSession(parent) || undefined,
-    })
+    }, handoverPrivacy)
     const child = this.sessions.get(created.id)
     if (!child) throw new Error('The team session could not be created.')
     child.team = { teamSlug: team.slug, profileId: profile.id }
-    child.delegation = { kind: req.kind, title, task: req.task, status: 'running', startedAt: now, updatedAt: now, depth, rounds: 0, ...(req.handoverChain ? { handoverChain: req.handoverChain } : {}) }
-    // Work started from a private session stays private
-    if (parent.isPrivate) child.isPrivate = true
+    child.delegation = {
+      kind: req.kind, title, task: req.task, status: 'running', startedAt: now, updatedAt: now,
+      depth, rounds: 0, ...(req.handoverChain ? { handoverChain: req.handoverChain } : {}),
+    }
     this.persistSession(child)
     this.sendEvent({ type: 'session_metadata_changed', sessionId: child.id, changes: {
-      team: child.team, delegation: child.delegation, ...(child.isPrivate ? { isPrivate: true } : {}),
+      team: child.team, delegation: child.delegation,
     } }, child.workspace.id)
 
     const callerProfile = caller.team ? this.loadTeamsSafe(caller.workspace.rootPath).find(t => t.slug === caller.team!.teamSlug) : undefined
@@ -10206,13 +10320,15 @@ export class SessionManager implements ISessionManager {
 
   /** Private sessions were turned off for a workspace: move its private sessions back. */
   async clearPrivateSessions(workspaceId: string): Promise<number> {
-    let moved = 0
-    for (const managed of this.sessions.values()) {
-      if (managed.workspace.id !== workspaceId || !managed.isPrivate) continue
-      await this.setSessionPrivate(managed.id, false)
-      moved++
+    const privateSessions = [...this.sessions.values()].filter(session => session.workspace.id === workspaceId && session.isPrivate)
+    for (const session of privateSessions) {
+      if (session.isPrivate) await this.setSessionPrivate(session.id, false)
     }
-    return moved
+    const workspace = getWorkspaceByNameOrId(workspaceId)
+    if (workspace) {
+      for (const slug of listPrivateTaskSlugs(workspace.rootPath)) setTaskPrivate(workspace.rootPath, slug, false)
+    }
+    return privateSessions.length
   }
 
   /** The chat's media picker: per role, the models set up and the current choice. */
@@ -10291,7 +10407,7 @@ export class SessionManager implements ISessionManager {
       enabledSourceSlugs: managed.enabledSourceSlugs,
       projectId: managed.projectId,
       codingMode,
-    })
+    }, { privacySourceSessionId: managed.id })
 
     const created = this.sessions.get(session.id)
     if (created) {
@@ -10407,6 +10523,13 @@ export class SessionManager implements ISessionManager {
     if (!managed) return
     managed.prMonitors = { ...(managed.prMonitors ?? {}), [prId]: { ...(managed.prMonitors?.[prId] ?? {}), lastFixAt: at, lastFixSignature: signature } }
     this.persistSession(managed)
+  }
+
+  /** Marked task artifacts also remain protected after an orchestrator is removed. */
+  getPrivateTaskToolFolders(allowedWorkspaceId?: string): string[] {
+    return getWorkspaces()
+      .filter(workspace => workspace.id !== allowedWorkspaceId)
+      .flatMap(workspace => listPrivateTaskSlugs(workspace.rootPath).map(slug => resolve(taskDir(workspace.rootPath, slug))))
   }
 
   /** A session's metadata without loading its messages (cheap, unlike getSession). */

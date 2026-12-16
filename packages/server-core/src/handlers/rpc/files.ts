@@ -603,13 +603,15 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
     const resolved = resolve(dirPath)
     await guardPath(ctx, resolved)
 
-    // Read entries, filter to directories
+    // A task directory's name is derived from its title, so omit locked entries too.
+    const lockedFolders = await lockedFoldersFor(ctx, deps.sessionManager, privateUnlocks)
     const raw = await readdir(resolved, { withFileTypes: true })
 
     const entries: Array<{ name: string; path: string; isSymlink: boolean }> = []
     for (const entry of raw) {
       const fullPath = join(resolved, entry.name)
       const isSymlink = entry.isSymbolicLink()
+      if (lockedFolders.length && isInsideAnyFolder(canonicalPath(fullPath), lockedFolders)) continue
 
       if (entry.isDirectory()) {
         entries.push({ name: entry.name, path: fullPath, isSymlink: false })

@@ -62,7 +62,11 @@ function harness() {
     archiveSession: record('archiveSession'),
     refreshTitle: record('refreshTitle'),
     async continueSessionInNewSession(...args: unknown[]) { calls.push({ method: 'continueSessionInNewSession', args }); return { sessionId: 'continued' } },
-    async createSession(workspaceId: string, options: unknown) { calls.push({ method: 'createSession', args: [workspaceId, options] }); return { id: 'branch', workspaceId, messages: ['SECRET copy'] } },
+    async createSession(workspaceId: string, options?: { isPrivate?: boolean; branchFromSessionId?: string }) {
+      calls.push({ method: 'createSession', args: [workspaceId, options] })
+      const isPrivate = options?.isPrivate || sessions.get(options?.branchFromSessionId ?? '')?.isPrivate
+      return { id: 'branch', workspaceId, isPrivate, messages: ['SECRET copy'] }
+    },
     notifySessionCreated: record('notifySessionCreated'),
     async deleteSession(id: string) { calls.push({ method: 'deleteSession', args: [id] }) },
     renameSession: record('renameSession'),
@@ -176,10 +180,10 @@ describe('sessions:command', () => {
     await locked(call(LOCKED, RPC_CHANNELS.sessions.COMMAND, 'priv', { type: 'setPrivate', isPrivate: false }))
     expect(calls).toEqual([])
     await call(UNLOCKED, RPC_CHANNELS.sessions.COMMAND, 'priv', { type: 'setPrivate', isPrivate: false })
-    expect(calls).toEqual([{ method: 'setSessionPrivate', args: ['priv', false] }])
+    expect(calls).toEqual([{ method: 'setSessionPrivate', args: ['priv', false, expect.any(Function)] }])
     // Moving a non-private session into Private needs no unlock
     await call(LOCKED, RPC_CHANNELS.sessions.COMMAND, 'pub', { type: 'setPrivate', isPrivate: true })
-    expect(calls[1]).toEqual({ method: 'setSessionPrivate', args: ['pub', true] })
+    expect(calls[1]).toEqual({ method: 'setSessionPrivate', args: ['pub', true, undefined] })
   })
 
   it('share and updateShare need an unlocked connection; revokeShare and archive do not', async () => {
@@ -214,20 +218,11 @@ describe('copies of a private session', () => {
     expect(calls).toEqual([])
     const created = await call(UNLOCKED, RPC_CHANNELS.sessions.CREATE, 'ws', branch) as Record<string, unknown>
     expect(created.isPrivate).toBe(true)
-    // Moved into Private before any other client is told it exists
-    expect(calls.map(c => c.method)).toEqual(['createSession', 'setSessionPrivate', 'notifySessionCreated'])
-    expect(calls[1]!.args).toEqual(['branch', true])
+    expect(calls.map(c => c.method)).toEqual(['createSession', 'notifySessionCreated'])
     // A branch of a non-private session is left alone
     calls.length = 0
     await call(LOCKED, RPC_CHANNELS.sessions.CREATE, 'ws', { branchFromSessionId: 'pub', branchFromMessageId: 'm1' })
     expect(calls.map(c => c.method)).toEqual(['createSession', 'notifySessionCreated'])
-  })
-
-  it('deletes the copy if it cannot be kept in Private', async () => {
-    // setSessionPrivate fails (e.g. Private turned off meanwhile)
-    const failing = harnessWithFailingSetPrivate()
-    await expect(failing.call(UNLOCKED, RPC_CHANNELS.sessions.CREATE, 'ws', { branchFromSessionId: 'priv', branchFromMessageId: 'm1' })).rejects.toThrow('not enabled')
-    expect(failing.calls.map(c => c.method)).toEqual(['createSession', 'deleteSession'])
   })
 
   it('continueInNewSession of a private session needs it unlocked and keeps the continuation in Private', async () => {
@@ -235,33 +230,9 @@ describe('copies of a private session', () => {
     await locked(call(LOCKED, RPC_CHANNELS.sessions.COMMAND, 'priv', { type: 'continueInNewSession' }))
     expect(calls).toEqual([])
     expect(await call(UNLOCKED, RPC_CHANNELS.sessions.COMMAND, 'priv', { type: 'continueInNewSession' })).toEqual({ sessionId: 'continued' })
-    expect(calls.map(c => c.method)).toEqual(['continueSessionInNewSession', 'setSessionPrivate'])
-    expect(calls[1]!.args).toEqual(['continued', true])
+    expect(calls.map(c => c.method)).toEqual(['continueSessionInNewSession'])
   })
 })
-
-function harnessWithFailingSetPrivate() {
-  const handlers = new Map<string, HandlerFn>()
-  const server: RpcServer = {
-    handle(channel, handler) { handlers.set(channel, handler) },
-    push() {}, async invokeClient() { return undefined }, hasClientCapability() { return false }, findClientsWithCapability() { return [] },
-  }
-  const store = new PrivateUnlockStore()
-  store.unlock(UNLOCKED, 'ws')
-  const calls: Array<{ method: string; args: unknown[] }> = []
-  const sessionManager = {
-    getSessionSnapshot: (id: string) => (id === 'priv' ? { id, workspaceId: 'ws', isPrivate: true } : null),
-    async createSession() { calls.push({ method: 'createSession', args: [] }); return { id: 'branch', workspaceId: 'ws', messages: [] } },
-    async setSessionPrivate() { throw new Error('Private sessions are not enabled for this workspace.') },
-    async deleteSession(id: string) { calls.push({ method: 'deleteSession', args: [id] }) },
-    notifySessionCreated() { calls.push({ method: 'notifySessionCreated', args: [] }) },
-  }
-  const log = { info() {}, warn() {}, error() {}, debug() {} }
-  registerSessionsHandlers(server, { sessionManager, platform: { logger: log }, privateUnlocks: store } as unknown as HandlerDeps)
-  const call = (clientId: string, channel: string, ...args: unknown[]) =>
-    Promise.resolve().then(() => handlers.get(channel)!({ clientId, workspaceId: 'ws', webContentsId: null }, ...args))
-  return { call, calls }
-}
 
 describe('other session reads', () => {
   it('notes, files, export, plan, background output and permission replies need an unlocked connection', async () => {

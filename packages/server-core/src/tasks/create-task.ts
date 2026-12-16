@@ -4,7 +4,8 @@
  * task.yaml + orchestrator parent session + reserved TASK label + spec sources.
  * Never starts a run — running is tasks:run / TaskRunner.
  */
-import { saveTaskSpec, type TaskSpec } from '@craft-agent/shared/tasks'
+import { existsSync } from 'node:fs'
+import { isTaskPrivate, saveTaskSpec, setTaskPrivate, taskYamlPath, type TaskSpec } from '@craft-agent/shared/tasks'
 import { createLogger } from '@craft-agent/shared/utils'
 import type { ISessionManager } from '../handlers/session-manager-interface'
 
@@ -72,9 +73,9 @@ export async function createTaskFromSpec(
   workspaceId: string,
   workspaceRoot: string,
   spec: TaskSpec,
-  opts?: { save?: boolean },
+  opts?: { save?: boolean; sourceSessionId?: string },
 ): Promise<CreateTaskFromSpecResult> {
-  if (opts?.save !== false) saveTaskSpec(workspaceRoot, spec)
+  if (!opts?.sourceSessionId && opts?.save !== false) saveTaskSpec(workspaceRoot, spec)
 
   const orchestrator = await sessionManager.createSession(workspaceId, {
     name: spec.title,
@@ -89,7 +90,19 @@ export async function createTaskFromSpec(
     ...(spec.defaults?.llmConnection ? { llmConnection: spec.defaults.llmConnection } : {}),
     // Persisted task autonomy also seeds the orchestrator session (children read it via the runner).
     ...(spec.defaults?.permissionMode ? { permissionMode: spec.defaults.permissionMode } : {}),
-  })
+  }, opts?.sourceSessionId ? {
+    privacySourceSessionId: opts.sourceSessionId,
+    preparePublication: (isPrivate) => {
+      // An editor can claim this slug while the orchestrator is being saved.
+      if (existsSync(taskYamlPath(workspaceRoot, spec.id)) || isTaskPrivate(workspaceRoot, spec.id)) {
+        throw new Error('Task already exists. Retry creation to allocate a new slug.')
+      }
+      // This runs synchronously after the orchestrator's final privacy check and before
+      // it enters the session list or emits its first event.
+      if (isPrivate) setTaskPrivate(workspaceRoot, spec.id, true)
+      if (opts.save !== false) saveTaskSpec(workspaceRoot, spec)
+    },
+  } : undefined)
   const setup = await finishTaskOrchestrator(sessionManager, orchestrator.id, spec)
   return { slug: spec.id, orchestratorSessionId: orchestrator.id, ...setup }
 }

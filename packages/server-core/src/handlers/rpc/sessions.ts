@@ -3,6 +3,7 @@ import { join } from 'path'
 import { RPC_CHANNELS, type FileAttachment, type SendMessageOptions, type SessionEvent, type SessionSearchOptions } from '@craft-agent/shared/protocol'
 import type { StoredAttachment } from '@craft-agent/core/types'
 import { getWorkspaceByNameOrId } from '@craft-agent/shared/config'
+import { isTaskPrivate } from '@craft-agent/shared/tasks'
 import { perf } from '@craft-agent/shared/utils'
 import { isValidThinkingLevel, THINKING_LEVEL_IDS } from '@craft-agent/shared/agent/thinking-levels'
 import { isPermissionMode, PERMISSION_MODE_ORDER } from '@craft-agent/shared/agent/modes'
@@ -176,20 +177,6 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
   /** PRIVATE_LOCKED unless this connection may see the session (no-op for a non-private or unknown one). */
   const guardSession = (ctx: { clientId: string }, sessionId: string) =>
     assertCanSeeSession(ctx, sessionManager.getSessionSnapshot(sessionId), privateUnlocks)
-  /**
-   * Move a session made from a private one (branch, continuation) into Private. If that fails the
-   * copy is deleted rather than left readable outside the PIN.
-   */
-  const keepInPrivate = async (newSessionId: string) => {
-    try {
-      await sessionManager.setSessionPrivate(newSessionId, true)
-    } catch (error) {
-      log.error(`Could not keep session ${newSessionId} in Private; deleting it`, error)
-      await sessionManager.deleteSession(newSessionId).catch(() => {})
-      throw error
-    }
-  }
-
   // Get all sessions for the calling window's workspace
   // Waits for initialization to complete so sessions are never returned empty during startup
   server.handle(RPC_CHANNELS.sessions.GET, async (ctx) => {
@@ -284,23 +271,23 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
   // Create a new session
   server.handle(RPC_CHANNELS.sessions.CREATE, async (ctx, workspaceId: string, options?: import('@craft-agent/shared/protocol').CreateSessionOptions) => {
     const end = perf.start('rpc.createSession', { workspaceId })
-    // A branch copies its source's messages: branching a private session needs it unlocked, and
-    // the branch stays in Private (otherwise it would be a readable copy outside the PIN)
-    const branchSource = typeof options?.branchFromSessionId === 'string' && options.branchFromSessionId
-      ? sessionManager.getSessionSnapshot(options.branchFromSessionId)
-      : null
-    assertCanSeeSession(ctx, branchSource, privateUnlocks)
-    let session = await sessionManager.createSession(workspaceId, options, { emitCreatedEvent: false })
-    if (branchSource?.isPrivate === true) {
-      await keepInPrivate(session.id)
-      session = { ...session, isPrivate: true }
+    await sessionManager.waitForSessionsLoaded()
+    if (options?.isPrivate === true || typeof options?.taskSlug === 'string') {
+      const workspace = getWorkspaceByNameOrId(workspaceId)
+      if (options.isPrivate === true || (workspace && options.taskSlug && isTaskPrivate(workspace.rootPath, options.taskSlug))) {
+        assertCanSeeSession(ctx, { workspaceId: workspace?.id ?? workspaceId, isPrivate: true }, privateUnlocks)
+      }
     }
+    for (const sourceId of [options?.parentSessionId, options?.branchFromSessionId]) {
+      if (typeof sourceId === 'string' && sourceId) guardSession(ctx, sourceId)
+    }
+    const session = await sessionManager.createSession(workspaceId, options, { emitCreatedEvent: false })
     // The caller adds the session from this return value (App.tsx handleCreateSession), so it skips
     // the announcement and its hydrate round-trip; every other client of the workspace (another
     // window, Crafty, another device on this server) needs it to list the session.
     sessionManager.notifySessionCreated(workspaceId, session.id, { exclude: ctx.clientId })
     end()
-    return session
+    return sessionForViewer(ctx, session, privateUnlocks)
   })
 
   // One completion outside any session (Crafty's Rewrite and Translate): nothing is stored. A client
@@ -475,7 +462,7 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
         return sessionManager.setSessionTeam(sessionId, typeof command.teamSlug === 'string' && command.teamSlug ? command.teamSlug : null)
       case 'setPrivate':
         if (typeof command.isPrivate !== 'boolean') throw new Error('setPrivate expects isPrivate: boolean')
-        return sessionManager.setSessionPrivate(sessionId, command.isPrivate)
+        return sessionManager.setSessionPrivate(sessionId, command.isPrivate, command.isPrivate ? undefined : id => guardSession(ctx, id))
       case 'getMediaChoices':
         return sessionManager.getSessionMediaChoices(sessionId)
       case 'setMediaModel':
@@ -485,12 +472,8 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
           throw new Error(`Invalid coding mode value: ${String(command.enabled)}. Expected a boolean`)
         }
         return sessionManager.setSessionCodingMode(sessionId, command.enabled)
-      case 'continueInNewSession': {
-        // The continuation gets a summary of this conversation: a private session's stays in Private
-        const result = await sessionManager.continueSessionInNewSession(sessionId, command.codingMode === true)
-        if (sessionManager.getSessionSnapshot(sessionId)?.isPrivate === true) await keepInPrivate(result.sessionId)
-        return result
-      }
+      case 'continueInNewSession':
+        return sessionManager.continueSessionInNewSession(sessionId, command.codingMode === true)
       case 'updateWorkingDirectory':
         return sessionManager.updateWorkingDirectory(sessionId, command.dir)
       case 'setSources':
