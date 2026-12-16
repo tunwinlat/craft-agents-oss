@@ -46,6 +46,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      # Read-only: every installed package matches bun.lock (a stale nested zod fails; see #103).
+      - name: Dependency resolution check
+        run: bun run deps:check
+
       - name: Run validation suite
         run: bun run validate:ci
 

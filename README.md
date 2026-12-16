@@ -69,6 +69,15 @@ cd muskeg-hub
 bun install
 ```
 
+**After pulling changes that bump a dependency's major version** (for example the zod 3 to 4 upgrade), do a clean install. `bun install` on an existing checkout does not remove nested `node_modules` left behind by the old dependency tree, and a stale nested copy can shadow the version in `bun.lock`. For example, a leftover `packages/session-tools-core/node_modules/zod` (Zod 3) made every Codex and Pi session fail at start with `z.toJSONSchema is not a function`.
+
+```bash
+bun run deps:check          # read-only: lists installed packages that differ from bun.lock
+bun run deps:clean-install  # removes node_modules/, packages/*/node_modules and apps/*/node_modules, then bun install --frozen-lockfile
+```
+
+`bun install` runs `deps:check` as its postinstall step: a stale `zod` fails the install with the fix above, other drift is only a warning. Set `SKIP_DEP_RESOLUTION_CHECK=1` to skip it. On a server, restart the service after a clean install so the old module leaves memory (the server also logs `[server] session-tools-core needs Zod 4 ...` at boot when it detects this).
+
 ### Desktop app (Electron)
 
 ```bash
