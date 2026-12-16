@@ -1,6 +1,6 @@
 # Muskeg Hub Electron App
 
-The primary desktop interface for Muskeg Hub (a fork of Craft Agents), built with Electron + React. Provides a multi-session inbox with chat interface for interacting with Claude via workspaces.
+The primary desktop interface for Muskeg Hub, built with Electron + React. Provides a multi-session inbox with chat interface for interacting with Claude via workspaces.
 
 ## Quick Start
 
@@ -240,8 +240,8 @@ muskeghub://action/new-chat
 muskeghub://workspace/{id}/allSessions/session/abc123
 ```
 
-The app doesn't register the pre-rebrand `craftagents://` scheme with the OS, because upstream
-Craft Agents owns it. Legacy links that reach the app another way (old session content, in-app
+The app doesn't register the pre-rebrand `craftagents://` scheme with the OS, because the
+upstream project owns it. Legacy links that reach the app another way (old session content, in-app
 links) are still parsed as an alias.
 
 See `CLAUDE.md` for complete route reference.

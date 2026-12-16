@@ -20,7 +20,7 @@ When a user wants to add a new source, follow this conversational setup process 
 3. A skill doesn't replace the checks that keep a source safe: still trigger the right auth flow, write the Explore mode `permissions.json` (step 4) and run `source_test` (step 6).
 4. If no skill matches, continue; there is no need to mention the check to the user.
 
-**b) A specialized source guide.** Check the upstream Craft Agents product documentation (Muskeg Hub is based on Craft Agents) at https://thecraftagents.com/docs for a service-specific setup guide (fetch pages with your web tools, e.g. search for "{service} source setup").
+**b) A specialized source guide.** Check the upstream docs (Muskeg Hub is a fork of the upstream project) at https://thecraftagents.com/docs for a service-specific setup guide (fetch pages with your web tools, e.g. search for "{service} source setup").
 
 **Available guides:** GitHub, Linear, Slack, Gmail, Google Calendar, Google Drive, Google Docs, Google Sheets, Outlook, Microsoft Calendar, Teams, SharePoint, Craft, Filesystem, Brave Search, Memory
 

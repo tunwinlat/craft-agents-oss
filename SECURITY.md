@@ -4,7 +4,7 @@
 
 We take security seriously. If you discover a security vulnerability in Muskeg Hub, please report it responsibly.
 
-Muskeg Hub is a community fork of Craft Agents and is maintained on a best-effort basis. It is not supported by Craft Docs Ltd.
+Muskeg Hub is maintained by PocoTech and the Muskeg Hub maintainers on a best-effort basis.
 
 ### How to Report
 
@@ -12,7 +12,7 @@ Muskeg Hub is a community fork of Craft Agents and is maintained on a best-effor
 
 Instead, report it privately through GitHub: open the repository's **Security** tab and choose **Report a vulnerability**, or go to https://github.com/tunwinlat/muskeg-hub/security/advisories/new.
 
-If the vulnerability is also in upstream Craft Agents, report it to the upstream project as well, following [its security policy](https://github.com/craft-ai-agents/craft-agents-oss/blob/main/SECURITY.md).
+If the vulnerability is in code Muskeg Hub inherits from its upstream project, [Craft Agents](https://github.com/craft-ai-agents/craft-agents-oss), report it to the upstream project as well, following [its security policy](https://github.com/craft-ai-agents/craft-agents-oss/blob/main/SECURITY.md).
 
 Include the following information:
 - Description of the vulnerability
@@ -31,7 +31,7 @@ This policy applies to:
 - The Muskeg Hub desktop app, headless server, Web UI and CLI built from this repository
 - The `@craft-agent/*` packages as they exist in this repository
 
-The official Craft Agents app and its services are out of scope here. Report issues in them to the upstream project.
+The upstream project's own app and services are out of scope here. Report issues in them to the upstream project.
 
 ### Out of Scope
 

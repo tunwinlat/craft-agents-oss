@@ -19,7 +19,7 @@ Releases live at <https://github.com/tunwinlat/muskeg-hub/releases>.
 ## 1. Versions and tags
 
 - Version format: `X.Y.Z` (semver, no prerelease suffix for now). The first release is `1.0.1`.
-  Muskeg Hub versions are independent of upstream Craft Agents versions.
+  Muskeg Hub versions are independent of upstream versions.
 - Tag format: `vX.Y.Z` (for example `v1.0.1`), on the commit that is released. electron-updater
   expects the `v` prefix (electron-builder's GitHub default, `vPrefixedTagName`).
 - The tag must equal the package version (`release:check` enforces it), and the release's
@@ -616,7 +616,7 @@ separate app, orphan downloaded updates or break the install scripts.
 
 Why the package name is pinned with `extraMetadata.name`: without it electron-builder uses the
 workspace name `@craft-agent/electron`, which becomes `@craft-agentelectron` for both the install
-dir and the cache dir. Those are the same paths an upstream Craft Agents install uses, so the two
+dir and the cache dir. Those are the same paths an upstream install uses, so the two
 apps would overwrite each other's files.
 
 Uninstall vs update on Windows: `nsis.deleteAppDataOnUninstall: true` removes

@@ -1,7 +1,7 @@
 # CLAUDE.md — `@craft-agent/shared`
 
 ## Purpose
-Core business logic package for Craft Agent:
+Core business logic package for Muskeg Hub:
 - Agent backends and session-scoped tools
 - Sources, credentials, sessions, and config
 - Permission modes and validation

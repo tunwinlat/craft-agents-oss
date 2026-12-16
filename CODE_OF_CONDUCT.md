@@ -17,7 +17,7 @@ We expect all participants to:
 
 Instances of unacceptable behavior may be reported privately to the maintainers of this fork at
 [compliance@pocotech.ca](mailto:compliance@pocotech.ca). Please do not report them to the upstream
-Craft Agents project.
+project.
 
 All complaints will be reviewed and investigated promptly and fairly.
 
