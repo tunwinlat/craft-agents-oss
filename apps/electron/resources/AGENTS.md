@@ -20,6 +20,10 @@ This folder contains assets that are bundled with the Electron app and synced to
 | `release-notes/` | `~/.craft-agent/release-notes/` | Always overwrite on launch |
 | `config-defaults.json` | `~/.craft-agent/config-defaults.json` | Always overwrite on launch |
 
+## Renaming or Removing a Doc
+
+Sync only writes files; it never deletes. A renamed doc therefore leaves its old file on every existing install. When you `git mv` a doc, add the old and new names to `LEGACY_DOC_REDIRECTS` in `packages/shared/src/docs/index.ts`: sync then overwrites the old path with a short pointer to the new file. Update every reference to the old name (other docs, `DOC_REFS`, the system prompt). `packages/shared/src/docs/__tests__/docs-sync.test.ts` fails on a dangling link or a leftover reference to the old name.
+
 ## Why Sync on Every Launch?
 
 - Ensures users always have the latest defaults/docs when the app updates

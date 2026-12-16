@@ -554,7 +554,7 @@ export function buildDesignFeedbackMessage(input: DesignFeedbackInput): DesignFe
     ...(targets.length ? ['', targets.join('\n\n')] : []),
     `</${FEEDBACK_TAG}>`,
     '',
-    `Update the Craft Page "${fenced(page.name)}" (slug: ${page.slug}) from my design feedback below. Read the page with get_page first, change only what the feedback asks for, and save it with update_page. This is about how the page looks and reads: work in index.html, keep its scripts, data and approved actions as they are unless a comment asks otherwise, and do not look into how the app renders pages. Where a comment is open-ended, make one clear change instead of asking, and say what you chose. A quoted text that is not in index.html is rendered from the page data: change the template that renders it.`,
+    `Update the Muskeg Hub Page "${fenced(page.name)}" (slug: ${page.slug}) from my design feedback below. Read the page with get_page first, change only what the feedback asks for, and save it with update_page. This is about how the page looks and reads: work in index.html, keep its scripts, data and approved actions as they are unless a comment asks otherwise, and do not look into how the app renders pages. Where a comment is open-ended, make one clear change instead of asking, and say what you chose. A quoted text that is not in index.html is rendered from the page data: change the template that renders it.`,
     '',
     '',
   ].join('\n')
