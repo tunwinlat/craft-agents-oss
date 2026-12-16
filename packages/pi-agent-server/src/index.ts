@@ -43,7 +43,7 @@ import type {
 } from '@earendil-works/pi-coding-agent';
 
 // Pi AI types
-import { InMemoryCredentialStore, InMemoryModelsStore } from '@earendil-works/pi-ai';
+import { InMemoryCredentialStore, InMemoryModelsStore, validateToolArguments } from '@earendil-works/pi-ai';
 import type { TextContent as PiTextContent } from '@earendil-works/pi-ai';
 
 // Pre-register the Bedrock provider module so the Pi SDK doesn't attempt a
@@ -107,6 +107,7 @@ import { createLiveSearchProvider } from './tools/search/resolve-provider.ts';
 import { createSearchTool } from './tools/search/create-search-tool.ts';
 import { allowCraftMetadataProperties, stripCraftMetadata } from './craft-metadata-schema.ts';
 import { installTextToolCallRecovery, selectPrefetchableToolCalls } from './text-tool-call-recovery.ts';
+import { ToolPrefetcher, approveToolInput } from './tool-prefetch.ts';
 import {
   createCraftResourceLoader,
   createSystemPromptOverride,
@@ -323,11 +324,32 @@ const pendingSessionToolCalls = new Map<string, { toolName: string; arguments: R
 let proxyToolDefs: ProxyToolDef[] = [];
 
 // Speculative prefetch for read-only tools (enables parallel execution despite Pi SDK's sequential loop).
-// When the LLM emits multiple call_llm tool calls in a single message, we fire all requests
-// to the main process in parallel on message_end (before executeToolCalls iterates sequentially).
-// Each proxy tool's execute() then hits the cache instead of sending a new request.
+// When the LLM emits multiple call_llm tool calls in a single message, we start them all on
+// message_end (before executeToolCalls iterates sequentially). Each call first passes the
+// pre-tool-use approval (protected reads, mode, Ask prompt, modify, PreToolUse automation); only
+// an approved call's tool_execute_request is sent, with the approved input (#121). The tool
+// wrapper and the proxy tool's execute() then consume that approval and result instead of
+// asking again. See tool-prefetch.ts.
 const PREFETCHABLE_TOOLS = new Set(['call_llm']);
-const prefetchCache = new Map<string, Promise<{ content: string; isError: boolean }>>();
+const prefetcher = new ToolPrefetcher({
+  decide: (toolName, input, toolCallId) => requestPreToolUseDecision(toolName, input, toolCallId),
+  execute: (toolName, toolCallId, args) => sendToolExecuteRequest(`prefetch-${toolCallId}`, toolName, toolCallId, args),
+  prepareArgs: (call) => {
+    // The arguments the SDK will hand to the tool: validated against the registered schema, so
+    // the approved input is exactly what the wrapper sees. Invalid calls are not prefetched.
+    const def = proxyToolDefs.find(d => d.name === call.name);
+    if (!def) return null;
+    const validated = validateToolArguments(
+      { parameters: allowCraftMetadataProperties(def.inputSchema) } as never,
+      call as never,
+    );
+    return validated && typeof validated === 'object' && !Array.isArray(validated)
+      ? { ...(validated as Record<string, unknown>) }
+      : null;
+  },
+  strip: (input) => stripCraftMetadata(input),
+  log: (message) => debugLog(message),
+});
 
 function isPrefetchableTool(toolName: string): boolean {
   const stripped = toolName.replace(/^(mcp__session__|session__)/, '');
@@ -845,11 +867,11 @@ async function ensureSession(): Promise<AgentSession> {
  * Returns the (potentially modified) input if approved, throws if blocked.
  * All permission checking, transforms, and source activation happen in the main process.
  */
-async function requestPreToolUseApproval(
+async function requestPreToolUseDecision(
   sdkToolName: string,
   input: Record<string, unknown>,
   toolCallId?: string,
-): Promise<Record<string, unknown>> {
+): Promise<{ action: string; input?: Record<string, unknown>; reason?: string }> {
   const requestId = `pi-ptu-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
   send({
@@ -860,15 +882,37 @@ async function requestPreToolUseApproval(
     input,
   });
 
-  const response = await new Promise<{ action: string; input?: Record<string, unknown>; reason?: string }>((resolve) => {
+  return new Promise<{ action: string; input?: Record<string, unknown>; reason?: string }>((resolve) => {
     pendingPreToolUse.set(requestId, { resolve });
   });
+}
+
+async function requestPreToolUseApproval(
+  sdkToolName: string,
+  input: Record<string, unknown>,
+  toolCallId?: string,
+): Promise<Record<string, unknown>> {
+  const response = await requestPreToolUseDecision(sdkToolName, input, toolCallId);
 
   if (response.action === 'block') {
     throw new Error(response.reason || `Tool "${sdkToolName}" is not allowed`);
   }
 
   return response.action === 'modify' && response.input ? response.input : input;
+}
+
+/** Ask the main process to execute a proxy tool; the caller must already hold an approval for it. */
+function sendToolExecuteRequest(
+  requestId: string,
+  toolName: string,
+  toolCallId: string,
+  args: Record<string, unknown>,
+): Promise<{ content: string; isError: boolean }> {
+  const result = new Promise<{ content: string; isError: boolean }>((resolve) => {
+    pendingToolExecutions.set(requestId, { resolve });
+  });
+  send({ type: 'tool_execute_request', requestId, toolName, toolCallId, args });
+  return result;
 }
 
 function wrapToolsWithHooks(tools: ToolDefinition<any, any>[]): ToolDefinition<any, any>[] {
@@ -898,8 +942,10 @@ function wrapSingleTool(tool: ToolDefinition<any, any>): ToolDefinition<any, any
       inputObj = { ...inputObj, file_path: inputObj.path };
     }
 
-    // Send to main process for permission checking + transforms
-    inputObj = await requestPreToolUseApproval(sdkToolName, inputObj, toolCallId);
+    // A prefetched call (parallel call_llm) already has an approval in flight: wait on that one
+    // instead of asking again. Otherwise ask the main process for permission checking + transforms.
+    inputObj = await approveToolInput(prefetcher, toolCallId, inputObj, () =>
+      requestPreToolUseApproval(sdkToolName, inputObj, toolCallId));
 
     // Metadata is for Craft UI only. Keep a final defensive strip here so the
     // upstream Pi tool implementation always receives clean executable args,
@@ -1003,15 +1049,12 @@ function buildProxyTools(): ToolDefinition<any, any>[] {
       toolCallId: string,
       params: any,
     ): Promise<AgentToolResult<any>> => {
-      // Check speculative prefetch cache first (parallel call_llm optimization).
-      // If this tool was prefetched on message_end, the request is already in-flight —
-      // just await the result instead of sending a duplicate request.
-      const prefetched = prefetchCache.get(toolCallId);
+      // A call prefetched on message_end was approved by the tool wrapper (which awaited the
+      // prefetch's approval) and its request is already in flight (or finished): take its result.
+      const prefetched = prefetcher.consumeResult(toolCallId);
       if (prefetched) {
-        prefetchCache.delete(toolCallId);
         debugLog(`Prefetch cache hit for ${def.name} (toolCallId: ${toolCallId})`);
-        const result = await prefetched;
-        return proxyToolResult(result);
+        return proxyToolResult(await prefetched);
       }
 
       const inputObj = params as Record<string, unknown>;
@@ -1020,19 +1063,12 @@ function buildProxyTools(): ToolDefinition<any, any>[] {
       const approvedInput = await requestPreToolUseApproval(def.name, inputObj, toolCallId);
 
       // Execute via main process
-      const requestId = `proxy-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-
-      send({
-        type: 'tool_execute_request',
-        requestId,
-        toolName: def.name,
+      const result = await sendToolExecuteRequest(
+        `proxy-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        def.name,
         toolCallId,
-        args: approvedInput,
-      });
-
-      const result = await new Promise<{ content: string; isError: boolean }>((resolve) => {
-        pendingToolExecutions.set(requestId, { resolve });
-      });
+        approvedInput,
+      );
 
       return proxyToolResult(result);
     },
@@ -1338,30 +1374,18 @@ function handleSessionEvent(event: AgentSessionEvent): void {
         });
       }
 
-      // Speculative prefetch: if the assistant message contains 2+ prefetchable tool calls,
-      // fire all requests to the main process in parallel NOW, before executeToolCalls
-      // iterates sequentially. Each proxy tool's execute() will hit the cache.
+      // Speculative prefetch: if the assistant message contains 2+ prefetchable tool calls, start
+      // them all now, before executeToolCalls iterates sequentially. Each call is approved first
+      // (concurrently) and only then executed with the approved input (#121).
       const content = (msg as { content?: Array<{ type: string; id?: string; name?: string; arguments?: unknown }> }).content;
       if (Array.isArray(content)) {
-        // Calls recovered from text (id prefix `recovered_`) are never prefetched: prefetch runs
-        // before the permission check, and these calls must take the normal approval path (#56).
+        // Calls recovered from text (id prefix `recovered_`) are still not prefetched: they take the
+        // normal approval path (#56). Prefetch is approval-gated now, so this is no longer a
+        // safety requirement; it keeps those calls on the sequential path they were designed for.
         const prefetchableToolCalls = selectPrefetchableToolCalls(content, isPrefetchableTool);
         if (prefetchableToolCalls.length >= 2) {
           debugLog(`Prefetching ${prefetchableToolCalls.length} parallel ${prefetchableToolCalls[0].name} calls`);
-          for (const tc of prefetchableToolCalls) {
-            const requestId = `prefetch-${tc.id}`;
-            const promise = new Promise<{ content: string; isError: boolean }>((resolve) => {
-              pendingToolExecutions.set(requestId, { resolve });
-            });
-            send({
-              type: 'tool_execute_request',
-              requestId,
-              toolName: tc.name!,
-              toolCallId: tc.id,
-              args: (tc.arguments ?? {}) as Record<string, unknown>,
-            });
-            prefetchCache.set(tc.id!, promise);
-          }
+          prefetcher.start(prefetchableToolCalls);
         }
       }
     }
@@ -1388,6 +1412,8 @@ function handleSessionEvent(event: AgentSessionEvent): void {
   }
 
   if (event.type === 'tool_execution_end') {
+    // Never leaves a prefetch entry behind (e.g. the SDK skipped the call after an abort)
+    prefetcher.discard(event.toolCallId);
     const pending = pendingSessionToolCalls.get(event.toolCallId);
     if (pending) {
       pendingSessionToolCalls.delete(event.toolCallId);
@@ -1617,8 +1643,9 @@ async function handleAbort(): Promise<void> {
   }
   pendingPreToolUse.clear();
 
-  // Clear speculative prefetch cache — in-flight prefetches will resolve but never be consumed
-  prefetchCache.clear();
+  // Clear speculative prefetch entries (their approvals were just blocked above, so nothing starts
+  // afterwards); in-flight prefetches resolve but are never consumed
+  prefetcher.clear();
 }
 
 async function handleMiniCompletion(msg: Extract<InboundMessage, { type: 'mini_completion' }>): Promise<void> {
