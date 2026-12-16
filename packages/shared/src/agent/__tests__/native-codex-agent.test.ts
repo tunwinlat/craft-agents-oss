@@ -31,7 +31,7 @@ const BUNDLED_PERMISSIONS = join(import.meta.dir, '../../../../../apps/electron/
 
 // A minimal stand-in for `codex app-server`: logs every client message to $CODEX_HOME/log.jsonl.
 const FAKE_SERVER = String.raw`
-import { appendFileSync, existsSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 const log = value => appendFileSync(process.env.CODEX_HOME + '/log.jsonl', JSON.stringify(value) + '\n');
 const send = value => process.stdout.write(JSON.stringify(value) + '\n');
@@ -39,7 +39,9 @@ const THREAD = '${THREAD}', TURN = '${TURN}', FORK = '${FORK}', GONE = '${GONE}'
 // Behavior switches: files in $CODEX_HOME.
 const flag = name => existsSync(process.env.CODEX_HOME + '/' + name);
 let pendingTool, approvalsLeft = 0;
-log({ argv: process.argv.slice(2), pid: process.pid, env: Object.keys(process.env).sort(), tmpdir: process.env.TMPDIR, cwd: process.cwd() });
+// Like Codex, the sign-in is read from $CODEX_HOME/auth.json once, at start (null: signed out).
+const authFile = process.env.CODEX_HOME + '/auth.json';
+log({ argv: process.argv.slice(2), pid: process.pid, env: Object.keys(process.env).sort(), tmpdir: process.env.TMPDIR, cwd: process.cwd(), auth: existsSync(authFile) ? readFileSync(authFile, 'utf8') : null });
 const done = () => send({ method: 'turn/completed', params: { threadId: THREAD, turn: { id: TURN, status: 'completed' } } });
 createInterface({ input: process.stdin }).on('line', line => {
   const msg = JSON.parse(line);
@@ -1846,6 +1848,42 @@ test('#20: a sign-in change closes an idle app-server; the next message starts a
     await collectEvents(agent.chat('QUICK'));
     expect(clientStarts().length).toBe(2);
     expect(messages().filter(m => m.method === 'thread/resume').at(-1)!.params).toMatchObject({ threadId: THREAD });
+  } finally {
+    agent.destroy();
+  }
+});
+
+test('#20: after sign-in with another account, or sign-out, the next message runs on an app-server that loaded the new state', async () => {
+  const auth = join(profile, 'auth.json');
+  const account = (start: Record<string, any>) => start.auth === null ? null : JSON.parse(start.auth).account;
+  /** The last turn/start went to the newest app-server (it comes after that server's start in the log). */
+  const lastTurnAfterLastStart = () => {
+    const log = messages();
+    return log.findLastIndex(m => m.method === 'turn/start') > log.findLastIndex(m => Array.isArray(m.argv));
+  };
+  writeFileSync(auth, JSON.stringify({ account: 'account-a' }));
+  const agent = agentFor();
+  agent.setPermissionMode('ask');
+  try {
+    await collectEvents(agent.chat('QUICK'));
+    expect(clientStarts().map(account)).toEqual(['account-a']);
+
+    // The account service completes a sign-in with another account (a throwaway app-server writes
+    // auth.json), then releases every live session (SessionManager.releaseNativeCodexClients).
+    writeFileSync(auth, JSON.stringify({ account: 'account-b' }));
+    await agent.releaseClientForAuthChange();
+    await collectEvents(agent.chat('QUICK'));
+    expect(clientStarts().map(account)).toEqual(['account-a', 'account-b']);
+    expect(lastTurnAfterLastStart()).toBe(true);
+
+    // Sign-out: auth.json is gone and the session is released again. The next message's app-server
+    // starts with no sign-in; nothing from the session's earlier runtimes is reused.
+    rmSync(auth);
+    await agent.releaseClientForAuthChange();
+    await collectEvents(agent.chat('QUICK'));
+    expect(clientStarts().map(account)).toEqual(['account-a', 'account-b', null]);
+    expect(lastTurnAfterLastStart()).toBe(true);
+    expect(existsSync(auth)).toBe(false);
   } finally {
     agent.destroy();
   }

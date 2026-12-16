@@ -1,7 +1,20 @@
 import { afterEach, describe, expect, it } from 'bun:test';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { FORBIDDEN_BUILD_ENV } from '@craft-agent/session-tools-core/secret-env';
 import { buildClaudeSubprocessEnv, CLAUDE_AUTH_ENV_KEYS } from '../options.ts';
+
+/** OAuth client credentials and every release build secret (issue #72), as concrete names. */
+const INHERITED_SECRETS = [
+  'GOOGLE_OAUTH_CLIENT_ID',
+  'GOOGLE_OAUTH_CLIENT_SECRET',
+  'SLACK_OAUTH_CLIENT_ID',
+  'SLACK_OAUTH_CLIENT_SECRET',
+  'MICROSOFT_OAUTH_CLIENT_ID',
+  'MICROSOFT_OAUTH_CLIENT_SECRET',
+  'CODEX_HOME',
+  ...FORBIDDEN_BUILD_ENV.filter((r) => r.secret && !r.userCredential).map((r) => r.name.replace(/^\*/, 'ACME').replace(/\*$/, 'ACME')),
+];
 
 const original = {
   CLAUDE_CODE_ENABLE_TODO_TOOLS: process.env.CLAUDE_CODE_ENABLE_TODO_TOOLS,
@@ -19,6 +32,7 @@ const original = {
   CRAFT_SERVER_TOKEN: process.env.CRAFT_SERVER_TOKEN,
   CRAFT_WEBUI_PASSWORD: process.env.CRAFT_WEBUI_PASSWORD,
   CRAFT_WEBUI_SESSION_SECRET: process.env.CRAFT_WEBUI_SESSION_SECRET,
+  ...Object.fromEntries(INHERITED_SECRETS.map((key) => [key, process.env[key]])),
 };
 
 afterEach(() => {
@@ -29,6 +43,24 @@ afterEach(() => {
 });
 
 describe('buildClaudeSubprocessEnv', () => {
+  it('never passes on OAuth client credentials or release build secrets; keeps its own OAuth token', () => {
+    for (const key of INHERITED_SECRETS) process.env[key] = `value-of-${key}`;
+    process.env.CLAUDE_CODE_OAUTH_TOKEN = 'users-own-claude-token';
+
+    const inherited = buildClaudeSubprocessEnv();
+    const withConnection = buildClaudeSubprocessEnv(
+      { GOOGLE_OAUTH_CLIENT_SECRET: 'from-an-override' },
+      { CLAUDE_CODE_OAUTH_TOKEN: 'connection-token' },
+    );
+    for (const env of [inherited, withConnection]) {
+      for (const key of INHERITED_SECRETS) expect(env[key]).toBeUndefined();
+      expect(env.PATH).toBe(process.env.PATH);
+      expect(env.HOME).toBe(process.env.HOME);
+    }
+    expect(inherited.CLAUDE_CODE_OAUTH_TOKEN).toBe('users-own-claude-token');
+    expect(withConnection.CLAUDE_CODE_OAUTH_TOKEN).toBe('connection-token');
+  });
+
   // The CLI's Bash tool runs with this environment.
   it('never passes on Craft server secrets', () => {
     process.env.CRAFT_SERVER_TOKEN = 'server-token';
