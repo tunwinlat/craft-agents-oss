@@ -408,6 +408,8 @@ export async function startGoogleOAuth(
     const appType = options.appType || 'electron';
     const deeplinkUrl = buildOAuthDeeplinkUrl(options.sessionContext);
     const callbackServer = await createCallbackServer({ appType, deeplinkUrl });
+    // Only the callback carrying this state is accepted (forged ones don't end the wait)
+    callbackServer.expectState(state);
     const redirectUri = `${callbackServer.url}/callback`;
 
     // Build authorization URL

@@ -34,9 +34,15 @@ describe('electron-builder packaging identity', () => {
     expect(builder.dmg.artifactName).toBe('Muskeg-Hub-${arch}.dmg')
   })
 
-  it('registers muskeghub:// and keeps craftagents:// as a legacy alias', () => {
+  it('registers only muskeghub://, never the upstream craftagents:// scheme', () => {
+    // craftagents:// belongs to upstream Craft Agents; registering it (Info.plist, .desktop
+    // MimeType) made whichever app was installed or launched last receive its links.
     const schemes = (builder.protocols as Array<{ schemes: string[] }>).flatMap((p) => p.schemes)
-    expect(schemes).toEqual(expect.arrayContaining(['muskeghub', 'craftagents']))
+    expect(schemes).toEqual(['muskeghub'])
+    for (const section of [builder.mac, builder.win, builder.linux, builder.nsis]) {
+      expect(section?.protocols).toBeUndefined()
+    }
+    expect(builder.linux.mimeTypes ?? []).not.toContain('x-scheme-handler/craftagents')
   })
 
   it('names the Linux executable, desktop file and WM class consistently', () => {

@@ -144,7 +144,9 @@ export function PageView({ pageSlug }: PageViewProps) {
   const [confirmingDelete, setConfirmingDelete] = React.useState(false)
   const [shareOpen, setShareOpen] = React.useState(false)
   const [grantsOpen, setGrantsOpen] = React.useState(false)
-  const { sharingEnabled } = usePageShareCapabilities()
+  // Publishing is opt-in (#71): the Share button stays visible while it is off so the dialog can
+  // explain why and link to Settings; it is hidden only when the feature is unavailable.
+  const { sharingEnabled, available: sharingAvailable } = usePageShareCapabilities()
   const { projects } = useProjects(activeWorkspaceId)
   // Claude artifacts need a claude.ai account; the server picks the connection by the same rule.
   // Desktop only: in the Web UI the server's Claude account would publish, not the viewer's.
@@ -333,7 +335,7 @@ export function PageView({ pageSlug }: PageViewProps) {
               </span>
             </Button>
           )}
-          {(sharingEnabled || config.share) && (
+          {(sharingAvailable || config.share) && (
             <Button
               type="button"
               variant="ghost"

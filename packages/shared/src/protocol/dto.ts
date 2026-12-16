@@ -841,6 +841,8 @@ export interface ShareResult {
   success: boolean
   url?: string
   error?: string
+  /** Set when the server refused the upload because sharing is off (Settings → App → Sharing) */
+  code?: 'SHARING_DISABLED' | 'SHARING_UNAVAILABLE' | 'SHARING_CONSENT_REQUIRED'
 }
 
 export interface RefreshTitleResult {
@@ -897,6 +899,15 @@ export interface UpdateInfo {
   lastCheckedAt?: number
   /** True while an update check request is in flight. */
   checking?: boolean
+  /**
+   * The "Check for updates automatically" preference (Settings → About). Absent ⇒ true.
+   * Only automatic checks (launch and periodic) honour it; a manual check always runs.
+   * When `unsupportedReason` is 'disabled' (MUSKEG_DISABLE_UPDATES) the env var wins and
+   * no check of any kind runs, whatever this says.
+   */
+  autoCheckEnabled?: boolean
+  /** The kill-switch env var that is set (e.g. MUSKEG_DISABLE_UPDATES), when unsupportedReason is 'disabled'. */
+  disabledByEnv?: string
 }
 
 // ---------------------------------------------------------------------------

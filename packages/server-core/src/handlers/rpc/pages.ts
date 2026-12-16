@@ -362,9 +362,10 @@ export function registerPagesHandlers(server: RpcServer, deps: HandlerDeps): voi
   })
 
   // ------------------------------------------------------------------
-  // Sharing (Cloudflare publication) — server-evaluated feature flag.
-  // Publish/password are gated; unpublish never is, so disabling the flag
-  // cannot strand a published page.
+  // Sharing (Cloudflare publication) — server-evaluated opt-in.
+  // Publish/password are refused by PagePublisher unless the user turned
+  // Pages publishing on in Settings and confirmed the destination host;
+  // unpublish never is, so turning sharing off cannot strand a published page.
   // ------------------------------------------------------------------
 
   async function buildPublisher() {
@@ -377,8 +378,15 @@ export function registerPagesHandlers(server: RpcServer, deps: HandlerDeps): voi
 
   // Whether the renderer may offer publish/update UI (unpublish is always allowed)
   server.handle(RPC_CHANNELS.pages.GET_SHARE_CAPABILITIES, async () => {
-    const { isPagesSharingEnabled } = await import('@craft-agent/shared/feature-flags')
-    return { sharingEnabled: isPagesSharingEnabled() }
+    const { getShareKindStatus } = await import('@craft-agent/shared/sharing')
+    const status = getShareKindStatus('pages')
+    return {
+      sharingEnabled: status.enabled,
+      available: status.available,
+      host: status.host,
+      isUpstream: status.isUpstream,
+      reason: status.reason,
+    }
   })
 
   // What would `includeData` publish, and does any of it look like a secret?

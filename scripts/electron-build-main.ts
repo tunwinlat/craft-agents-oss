@@ -216,6 +216,9 @@ async function buildWhatsAppWorker(): Promise<void> {
       "--external:link-preview-js",
       "--external:qrcode-terminal",
       "--external:jimp",
+      // Baileys' optional thumbnail backend, loaded with a guarded `require('sharp')`. sharp
+      // >= 0.35 requires its native binaries by static path, which esbuild can't bundle.
+      "--external:sharp",
     ],
     cwd: ROOT_DIR,
     stdout: "inherit",

@@ -132,6 +132,14 @@ export interface StoredCredential {
   /** Service account email (for identification) */
   serviceAccountEmail?: string;
   // Full service account JSON is stored in the `value` field
+
+  // --- Pages publication (page_publish_token) ---
+
+  /**
+   * Publication API base the token belongs to. Unpublish/republish send the
+   * token only there (the copy in page.json is agent-editable, this one isn't).
+   */
+  apiBaseUrl?: string;
 }
 
 // Using "::" as delimiter instead of "/" because server names and API names

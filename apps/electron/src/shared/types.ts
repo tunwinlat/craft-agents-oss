@@ -422,6 +422,8 @@ export interface ElectronAPI {
   installUpdate(): Promise<void>
   dismissUpdate(version: string): Promise<void>
   getDismissedUpdateVersion(): Promise<string | null>
+  /** Turn automatic (launch + periodic) update checks on or off; returns the new state. */
+  setAutoUpdateCheck(enabled: boolean): Promise<UpdateInfo>
   onUpdateAvailable(callback: (info: UpdateInfo) => void): () => void
   onUpdateDownloadProgress(callback: (progress: number) => void): () => void
 
@@ -457,7 +459,7 @@ export interface ElectronAPI {
   onMenuToggleFocusMode(callback: () => void): () => void
   onMenuToggleSidebar(callback: () => void): () => void
 
-  // Deep link navigation listener (for external craftagents:// URLs)
+  // Deep link navigation listener (for external muskeghub:// URLs)
   onDeepLinkNavigate(callback: (nav: DeepLinkNavigation) => void): () => void
 
   // Auth
@@ -816,7 +818,21 @@ export interface ElectronAPI {
   releasePageLease(workspaceId: string, leaseId: string): Promise<void>
   executePageAction(workspaceId: string, request: import('@craft-agent/shared/pages/types').PageActionRequest): Promise<import('@craft-agent/shared/pages/types').PageActionResult>
   cancelPageAction(workspaceId: string, requestId: string): Promise<boolean>
-  getPageShareCapabilities(): Promise<{ sharingEnabled: boolean }>
+  getPageShareCapabilities(): Promise<{
+    sharingEnabled: boolean
+    available?: boolean
+    host?: string | null
+    isUpstream?: boolean
+    reason?: import('@craft-agent/shared/sharing/policy').SharingBlockReason
+  }>
+  /** Session sharing / Pages publishing opt-in, evaluated by the workspace server (#71) */
+  getSharingStatus(): Promise<import('@craft-agent/shared/sharing/policy').SharingStatus>
+  /** Turning a kind on needs the destination host the user confirmed */
+  setSharingEnabled(
+    kind: import('@craft-agent/shared/sharing/policy').ShareKind,
+    enabled: boolean,
+    acknowledgedHost?: string,
+  ): Promise<import('@craft-agent/shared/sharing/policy').SharingStatus>
   /** What `includeData` would publish + key paths that look credential-bearing (warn-only). */
   getPageShareDataScan(workspaceId: string, pageSlug: string): Promise<{ snapshotBytes: number | null; secretCandidates: string[] }>
   publishPage(workspaceId: string, pageSlug: string, options: { includeData: boolean; password?: string; viewOnlyAcknowledged?: boolean }): Promise<import('@craft-agent/shared/pages/types').PageConfig>

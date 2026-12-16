@@ -127,6 +127,28 @@ describe('parseDeepLink schemes', () => {
     }
   })
 
+  it('rejects a legacy craftagents:// link with an unexpected host exactly like muskeghub://', async () => {
+    const bad = ['evil', 'evil/action/new-session?send=true', 'workspace', 'workspace/', 'file/etc/passwd', '']
+    const sent: unknown[] = []
+    const sink: EventSink = (...args) => { sent.push(args) }
+    const windowManager = {} as unknown as WindowManager
+    for (const rest of bad) {
+      for (const scheme of ['craftagents', 'muskeghub']) {
+        expect(parseDeepLink(`${scheme}://${rest}`)).toBeNull()
+        expect(await handleDeepLink(`${scheme}://${rest}`, windowManager, sink)).toEqual({
+          success: false,
+          error: 'Invalid deep link URL',
+        })
+      }
+    }
+    expect(sent).toEqual([])
+  })
+
+  it('parses an unknown legacy action exactly like muskeghub:// (the renderer refuses both)', () => {
+    const rest = 'action/format-disk?target=%2F'
+    expect(parseDeepLink(`craftagents://${rest}`)).toEqual(parseDeepLink(`muskeghub://${rest}`))
+  })
+
   it('accepts scheme case-insensitively', () => {
     expect(parseDeepLink('MuskegHub://settings')).toEqual(expect.objectContaining({ view: 'settings' }))
   })
@@ -203,6 +225,26 @@ describe('handleDeepLink trust gate', () => {
     expect((sent[0]?.[2] as { trusted: boolean; actionParams: Record<string, string> })).toEqual(
       expect.objectContaining({ trusted: false, actionParams: { input: 'hi', name: 'n' } }),
     )
+  })
+
+  it('treats a legacy craftagents:// link from the OS exactly like muskeghub:// (untrusted, params stripped)', async () => {
+    // OS launches (open-url, second-instance argv, cold start) call handleDeepLink with no options.
+    const results: unknown[] = []
+    for (const scheme of ['craftagents', 'muskeghub']) {
+      const { windowManager, sink, sent } = setup()
+      await handleDeepLink(`${scheme}://action/new-chat?input=hi&send=1&mode=allow-all&workdir=%2F&systemPrompt=x`, windowManager, sink, () => 'client-1')
+      expect(sent[0]?.[2]).toEqual({ view: undefined, action: 'new-chat', actionParams: { input: 'hi' }, trusted: false })
+      results.push(sent[0]?.[2])
+    }
+    expect(results[0]).toEqual(results[1])
+  })
+
+  it('does not treat a URL that merely mentions auth-callback as an OAuth callback', async () => {
+    const { windowManager, sink, sent } = setup()
+    for (const url of ['craftagents://evil/auth-callback', 'muskeghub://evil?next=auth-callback', 'https://auth-callback/']) {
+      expect(await handleDeepLink(url, windowManager, sink)).toEqual({ success: false, error: 'Invalid deep link URL' })
+    }
+    expect(sent).toEqual([])
   })
 
   it('drops action links entirely in view-only mode (browser pane web content)', async () => {

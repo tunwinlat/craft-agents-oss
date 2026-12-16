@@ -59,10 +59,17 @@ Bun workspaces (`packages/*`, `apps/*`), TypeScript throughout.
 | Doc-tool smoke tests | `bun run test:doc-tools` (Python) |
 | Local validation | `bun run validate:dev` |
 | What CI runs | `bun run validate:ci` |
+| Every test file, one process each (also run by CI) | `bash scripts/ci/run-tests.sh` |
 | Electron build / dev | `bun run electron:build`, `bun run electron:dev` |
 | Web UI build / dev | `bun run webui:build`, `bun run webui:dev` |
 | Headless server | `bun run server:dev`, `bun run server:build` |
 | Pi subprocess build | `bun run server:build:subprocess` |
+
+CI runs every test file in its own process via `scripts/ci/run-tests.sh`, so a new `*.test.ts(x)` or
+`*.isolated.ts` file is picked up without editing the workflow. Files that already fail on `main` are
+listed with a reason in `scripts/ci/known-failing-tests.txt` (tracking issue #88); don't add to it to get
+a new failure past CI, and remove an entry when you fix its file (the runner fails if a listed file passes).
+Run it locally with a scrubbed environment, because inherited `CRAFT_*` variables change results.
 
 `*.isolated.ts` tests (mostly ones using `mock.module`) must run in their own process so their
 mocks don't leak into other files; `bun run test` handles that. Run them individually with `bun test path/to/file.isolated.ts`.
@@ -116,7 +123,7 @@ requires a fork to:
 | Product name | **Muskeg Hub**: two words, title case. Use "Muskeg" alone only where space is tight. The agent also calls itself Muskeg Hub. |
 | Bundle ID, Windows AppUserModelID | `ca.pocotech.muskeg-hub` (`ca.pocotech.muskeg_hub` where an ID can't contain hyphens) |
 | Linux executable and desktop entry | `muskeg-hub`, `muskeg-hub.desktop` |
-| Deep links | `muskeghub://`. `craftagents://` is still handled as a legacy alias. |
+| Deep links | `muskeghub://`, the only scheme registered with the OS. `craftagents://` belongs to upstream Craft Agents: never register it. Links that reach the app internally are still parsed as a legacy alias, and the app releases a `craftagents` registration left by 1.0.0/1.0.1. Generate `muskeghub://` links only. |
 | CLI | `muskeg-cli`. `craft-cli` stays as an alias. |
 | Environment variables | Every `CRAFT_*` variable can also be set as `MUSKEG_*`. If both are set, `CRAFT_*` wins and a warning is logged. Code keeps reading `CRAFT_*`. |
 | Logos and icons | SVG sources in `apps/electron/resources/brand/`. Regenerate every derived icon with `apps/electron/resources/generate-icons.sh`. |
@@ -128,8 +135,8 @@ requires a fork to:
 
 - **Attribution and legal text.** This covers `LICENSE`, `NOTICE`, `TRADEMARK.md`, "fork of Craft Agents" lines and copyright notes. These are factual statements, and the license requires them.
 - **Official Craft services.** Craft docs MCP and source integrations, Craft OAuth and `craft.do` APIs keep their names, because they name the real Craft product.
-- **Publishing and sharing.** Pages publishing, share links, `apps/viewer` and their endpoints are unchanged for now.
-- **Upstream services the fork still uses.** For example, the OAuth relay at `thecraftagents.com/auth/...`.
+- **Publishing and sharing.** Pages publishing, share links, `apps/viewer` and their endpoints still default to upstream's service. Both are off until the user opts in, and the consent dialog names the upstream host (#71). Self-hosters override the endpoints with `CRAFT_SESSION_SHARE_URL` / `CRAFT_PAGES_SHARE_API_URL`.
+- **Upstream services the fork still uses.** For example, the upstream docs at `thecraftagents.com/docs`. Sign-in doesn't use upstream's OAuth relay: providers redirect to the desktop app's loopback callback or to the Web UI's own `/api/oauth/callback`.
 - **Internal names.** These include the `@craft-agent/*` package scopes, file and component names, identifiers and `CRAFT_*` in code. Also kept are the `~/.craft-agent` data folder, keychain and credential service names, log paths and test fixtures. For example, `CraftAgentsLogo.tsx` keeps its name but renders the Muskeg Hub mark. Renaming internal names would break existing user data and cause conflicts on every upstream merge, and users never see them.
 - **History.** Past release notes and changelogs stay as written.
 

@@ -265,6 +265,36 @@ describe('WsRpcServer cookie-auth Origin enforcement', () => {
     expect(sameOrigin.connected).toBe(true)
   })
 
+  it('tells handlers whether the client authenticated by cookie (Web UI) or token', async () => {
+    const { url, host } = await start()
+    server!.handle('test:auth-kind', async (ctx) => ctx.authenticatedByCookie)
+
+    const ask = (opts: { headers?: Record<string, string>; token?: string }) => new Promise<unknown>((resolve, reject) => {
+      const ws = new WebSocket(url, { headers: opts.headers })
+      const timer = setTimeout(() => { ws.terminate(); reject(new Error('timeout')) }, 5_000)
+      ws.on('open', () => ws.send(JSON.stringify({
+        id: crypto.randomUUID(), type: 'handshake', protocolVersion: PROTOCOL_VERSION,
+        ...(opts.token ? { token: opts.token } : {}),
+      })))
+      ws.on('message', (data) => {
+        const msg = JSON.parse(data.toString())
+        if (msg.type === 'handshake_ack') {
+          ws.send(JSON.stringify({ id: crypto.randomUUID(), type: 'request', channel: 'test:auth-kind' }))
+        } else if (msg.type === 'response') {
+          clearTimeout(timer)
+          resolve(msg.result)
+          ws.close()
+        }
+      })
+      ws.on('error', reject)
+    })
+
+    expect(await ask({ headers: { Cookie: GOOD_COOKIE, Origin: `http://${host}` } })).toBe(true)
+    expect(await ask({ token: TEST_TOKEN })).toBe(false)
+    // A valid token wins over a cookie on the same connection
+    expect(await ask({ token: TEST_TOKEN, headers: { Cookie: GOOD_COOKIE, Origin: `http://${host}` } })).toBe(false)
+  })
+
   it('does not require an Origin for bearer-token clients', async () => {
     const { url } = await start()
     expect((await attempt(url, { token: TEST_TOKEN })).connected).toBe(true)
