@@ -121,19 +121,29 @@ export function createCachedLoader(
           inFlight.delete(key)
           running -= 1
         }
+        // Nothing below may skip settle()/resolve()/reject()/pump(): a throw would leak the slot
+        // and the key and the load would never settle (with 2 slots, two throws stall the loader).
         request.then(
           (value) => {
-            if (startedIn === generation) store(key, value)
+            try {
+              if (startedIn === generation) store(key, value)
+            } catch (error) {
+              console.warn('[cached-loader] Could not cache a loaded value:', error)
+            }
             settle()
             resolve(value)
             pump()
           },
           (error: unknown) => {
+            settle()
             if (isPrivateLockedError(error)) {
               clear()
-              options.onPrivateLocked?.()
+              try {
+                options.onPrivateLocked?.()
+              } catch (handlerError) {
+                console.error('[cached-loader] onPrivateLocked handler threw:', handlerError)
+              }
             }
-            settle()
             reject(error)
             pump()
           },
