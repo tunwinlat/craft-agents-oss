@@ -9553,9 +9553,9 @@ export class SessionManager implements ISessionManager {
           // The chief learns of the handover with the new team's report: recorded now, no turn
           const fromTeam = managed.team ? this.loadTeamsSafe(root()).find(t => t.slug === managed.team!.teamSlug) : undefined
           const fromProfile = fromTeam?.profiles.find(p => p.id === effectiveProfileId(fromTeam, managed.team!, !!managed.delegation))
-          const from = fromProfile ? `${fromProfile.name} (${fromProfile.role}, ${fromTeam!.name})` : `Session "${safeTitle(managed.name ?? managed.id)}"`
+          const from = fromProfile ? `${fromProfile.name} (${fromProfile.role}, ${fromTeam!.name})` : `Session ${managed.id}`
           const notice = [
-            `[Team update — handed over] ${from} handed the work you assigned over to ${started.teamName}: ${started.profileName} is now working on "${safeTitle(delegationTitle(title, task))}" in session ${started.sessionId}.`,
+            `[Team update — handed over] ${from} handed the work you assigned over to ${started.teamName}: ${started.profileName} is now working on the handed-over task in session ${started.sessionId}.`,
             'Its result will be reported here like any assignment of yours; nothing to do until then.',
           ].join('\n')
           this.deferTeamReport(chief, notice, `${from} handed the work over to ${started.teamName} (session ${started.sessionId}). Its result will be reported here.`)
@@ -9578,20 +9578,35 @@ export class SessionManager implements ISessionManager {
   }
 
   /**
-   * A delegated session may only message sessions it delegated to (its descendants). A message to its
-   * parent or anyone else would arrive as a plain user turn, without the report envelope, badge or
-   * round cap; what it has to say goes in its final reply, which is reported automatically (#21, #22).
+   * Whether `session`, or an ancestor (by `parentSessionId`), is delegated work. Sessions that work
+   * spawns (spawn_session) belong to the lineage too. The walk is bounded like delegationDepth; a
+   * chain too long to follow counts as delegated (fail closed).
    */
-  private assertMayMessageSession(sender: ManagedSession, targetId: string): void {
-    if (!sender.delegation) return
-    let current = this.sessions.get(targetId)
+  private inDelegatedLineage(session: ManagedSession): boolean {
+    let current: ManagedSession | undefined = session
     for (let i = 0; current && i < MAX_DELEGATION_DEPTH + 8; i++) {
-      if (current.parentSessionId === sender.id && current.delegation) return
+      if (current.delegation) return true
       current = current.parentSessionId ? this.sessions.get(current.parentSessionId) : undefined
     }
+    return !!current
+  }
+
+  /**
+   * A session that is part of delegated work (it, or an ancestor, was delegated) may only message
+   * sessions below it. A message to its parent chain or anyone else would arrive as a plain user turn,
+   * without the report envelope, badge or round cap; what it has to say goes in its final reply, which
+   * is reported automatically. Permanent for the session, so spawning a helper is no way around it (#21, #22).
+   */
+  private assertMayMessageSession(sender: ManagedSession, targetId: string): void {
+    if (!this.inDelegatedLineage(sender)) return
+    let current = this.sessions.get(targetId)
     // An unknown target falls through to deliverAgentMessage's own "not found"
-    if (!this.sessions.has(targetId)) return
-    throw new Error("Delegated sessions can't message their parent or other sessions; put it in your final reply, which is reported automatically. You can message the sessions you delegated to.")
+    if (!current) return
+    for (let i = 0; current && i < MAX_DELEGATION_DEPTH + 8; i++) {
+      if (current.parentSessionId === sender.id) return
+      current = current.parentSessionId ? this.sessions.get(current.parentSessionId) : undefined
+    }
+    throw new Error("A session that is part of delegated work can't message its parent chain or other sessions, and this doesn't change for the rest of the session. Put what you need to say in your final reply, which is reported automatically. You can message the sessions you started.")
   }
 
   /** The send_agent_message tool: who may be messaged is checked first (assertMayMessageSession), then deliverAgentMessage. */
@@ -9746,7 +9761,7 @@ export class SessionManager implements ISessionManager {
         // The child's own words (its reply or failure reason): enveloped like a report
         ...(child.delegation.summary ? { summary: envelopeUntrusted({
           from: `${profile?.name ?? child.team?.profileId ?? 'Team member'} (${profile?.role ?? ''}, ${team?.name ?? child.team?.teamSlug ?? ''})`,
-          session: child.id, outcome: child.delegation.status,
+          session: child.id, outcome: child.delegation.status, title: safeTitle(child.delegation.title),
         }, neutralizeReportText(child.delegation.summary)) } : {}),
       })
     }
@@ -9899,7 +9914,7 @@ export class SessionManager implements ISessionManager {
     const deferral = this.reportDeferral(parent) ?? report.deferReason
     if (deferral) {
       sessionLog.info(`[teams] ${child.id} ${report.outcome} → recorded for ${parent.id} without a turn (${deferral})`)
-      await this.deferTeamReport(parent, message, `${profileName} ${report.outcome} "${safeTitle(report.title)}" (session ${child.id}). Not acted on because ${deferral}; it goes with this session's next message.`)
+      await this.deferTeamReport(parent, message, `${profileName} ${report.outcome} its task (session ${child.id}). Not acted on because ${deferral}; it goes with this session's next message.`)
       this.clearReportPending(child, report.finishedAt)
       return
     }
@@ -9908,7 +9923,7 @@ export class SessionManager implements ISessionManager {
     const rounds = delegation.rounds ?? 0
     if (rounds >= MAX_REPORT_ROUNDS) {
       sessionLog.info(`[teams] ${child.id} ${report.outcome} → recorded for ${parent.id} without a turn (report limit of ${MAX_REPORT_ROUNDS} reached)`)
-      await this.deferTeamReport(parent, message, `${profileName} ${report.outcome} "${safeTitle(report.title)}" (session ${child.id}), but this delegation has already woken the session ${MAX_REPORT_ROUNDS} times on its own, so nothing was started automatically. Continue manually: send a message here (the report goes with it), or open that session.`)
+      await this.deferTeamReport(parent, message, `${profileName} ${report.outcome} its task (session ${child.id}), but this delegation has already woken the session ${MAX_REPORT_ROUNDS} times on its own, so nothing was started automatically. Continue manually: send a message here (the report goes with it), or open that session.`)
       this.clearReportPending(child, report.finishedAt)
       return
     }
