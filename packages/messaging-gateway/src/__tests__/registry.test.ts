@@ -152,6 +152,18 @@ describe('MessagingGatewayRegistry.bindAutomationSession', () => {
   })
 
 
+  it('refuses a private session before creating a forum topic', async () => {
+    const h = makeRegistry()
+    await pairSupergroup(h)
+    const { adapter, createCalls } = makeFakeTelegramAdapter()
+    injectAdapter(h, adapter)
+
+    expect(await h.registry.bindAutomationSession({
+      workspaceId: h.workspaceId, sessionId: 'private-session', topicName: 'Synthetic private title',
+    })).toEqual({ ok: false, reason: 'session-unavailable' })
+    expect(createCalls).toEqual([])
+  })
+
   it('returns invalid-name for empty / whitespace / overlong topic names', async () => {
     const h = makeRegistry()
     await pairSupergroup(h)

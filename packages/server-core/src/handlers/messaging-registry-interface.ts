@@ -150,7 +150,7 @@ export interface IMessagingGatewayRegistry {
     | { ok: true; chatId: string; threadId: number; reused: boolean }
     | {
         ok: false
-        reason: 'invalid-name' | 'no-supergroup' | 'no-adapter' | 'topic-create-failed'
+        reason: 'session-unavailable' | 'invalid-name' | 'no-supergroup' | 'no-adapter' | 'topic-create-failed'
         error?: string
       }
   >

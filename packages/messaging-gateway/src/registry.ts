@@ -512,14 +512,7 @@ export class MessagingGatewayRegistry implements IMessagingGatewayRegistry {
     workspaceId: string
     sessionId: string
     topicName: string
-  }): Promise<
-    | { ok: true; chatId: string; threadId: number; reused: boolean }
-    | {
-        ok: false
-        reason: 'session-unavailable' | 'invalid-name' | 'no-supergroup' | 'no-adapter' | 'topic-create-failed'
-        error?: string
-      }
-  > {
+  }): ReturnType<IMessagingGatewayRegistry['bindAutomationSession']> {
     if (!getMessagingSession(this.opts.sessionManager, args.workspaceId, args.sessionId)) {
       return { ok: false, reason: 'session-unavailable' }
     }
