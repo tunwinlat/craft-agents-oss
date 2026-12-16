@@ -6,6 +6,8 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 
 ## Improvements
 
+- Desktop sign-in for Google, Microsoft, OAuth API and MCP sources now redirects straight to the app on your own computer (`http://127.0.0.1:{port}/callback`) instead of passing through a third-party relay, so no third party sees the authorization code or state.
+
 ## Bug Fixes
 
 - The sign-in result page shown in the browser after OAuth now escapes all values and is served with a strict Content Security Policy.
@@ -14,3 +16,5 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 - Updated dependencies with known security vulnerabilities to patched versions: sharp 0.35.6 (libvips, libheif and librsvg fixes), tar 8, zod 4.6, KaTeX 0.18 and glob (removed, it was unused).
 
 ## Breaking Changes
+
+- Desktop: if a source signs in with your own OAuth app (Google, Microsoft or an OAuth API config) and that app only lists `https://thecraftagents.com/auth/callback`, register the loopback redirect instead: nothing for a Google *Desktop app* client (recommended), `http://127.0.0.1:6477/callback` for a Google *Web application* client, `http://localhost/callback` under *Mobile and desktop applications* for Microsoft, and `http://localhost:6477/callback` for an `api.oauth` config. MCP sources register themselves.

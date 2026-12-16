@@ -133,6 +133,57 @@ describe('oauth:start single flight', () => {
   })
 })
 
+describe('oauth:start callback URL check', () => {
+  /** A starter that records the callback URL handed to the provider preparation. */
+  function recording() {
+    const flowStore = new OAuthFlowStore()
+    stores.push(flowStore)
+    const seen: Array<string | undefined> = []
+    const start = createOAuthFlowStarter({
+      flowStore,
+      logger,
+      prepare: async (_source, options) => {
+        seen.push(options.callbackUrl)
+        return {
+          authUrl: 'https://accounts.example.com/auth',
+          state: `state-${seen.length}`,
+          codeVerifier: 'verifier',
+          tokenEndpoint: 'https://oauth2.example.com/token',
+          clientId: 'oauth-client',
+          redirectUri: options.callbackUrl ?? '',
+          provider: 'google',
+        }
+      },
+    })
+    return { start, seen }
+  }
+
+  it('passes the desktop loopback callback through', async () => {
+    const { start, seen } = recording()
+    for (const callbackUrl of ['http://localhost:6477/callback', 'http://127.0.0.1:6478/callback', 'http://[::1]:6479/callback']) {
+      await start(request({ callbackUrl, sourceSlug: callbackUrl, joinLive: false }))
+    }
+    expect(seen).toEqual(['http://localhost:6477/callback', 'http://127.0.0.1:6478/callback', 'http://[::1]:6479/callback'])
+  })
+
+  it('refuses callback URLs that are not the desktop loopback (or the web UI https callback)', async () => {
+    const { start, seen } = recording()
+    for (const callbackUrl of [
+      'http://127.0.0.1.evil.example:80/callback',
+      'http://evil.example/callback',
+      'http://192.168.1.1:6477/callback',
+      'http://localhost:6477/elsewhere',
+      'http://localhost/callback',
+      'javascript:alert(1)',
+      'not a url',
+      'https://user:pass@webui.example.com/api/oauth/callback',
+    ]) {
+      await expect(start(request({ callbackUrl, joinLive: false }))).rejects.toThrow('Invalid OAuth callback URL')
+    }
+    expect(seen).toEqual([])
+  })
+})
+
 describe('completeOAuthFlow', () => {
   function completionHarness(exchange: () => Promise<{ success: boolean; error?: string; email?: string }>) {
     const { flowStore, start } = harness()
