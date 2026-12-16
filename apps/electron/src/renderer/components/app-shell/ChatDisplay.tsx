@@ -70,6 +70,7 @@ import { MemoizedMessageBubble } from "./chat-display/MessageBubble"
 import { ProcessingIndicator } from "./chat-display/ProcessingIndicator"
 import { ScrollOnMount } from "./chat-display/ScrollOnMount"
 import { TurnFrame } from "./chat-display/TurnFrame"
+import { canRetryError, isTeamReport } from "./chat-display/team-report"
 import { NewChatSuggestions } from "./chat-display/NewChatSuggestions"
 import { TaskBriefState } from "./chat-display/TaskBrief"
 import { newChatSuggestionMentions, newChatSuggestionMessage, pickNewChatSuggestions, pickCustomSuggestions, type NewChatSuggestion } from "./chat-display/new-chat-suggestions"
@@ -1234,7 +1235,8 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     // `restore_input` effect (App.tsx) and would otherwise double up here.
     if (!silent) {
       const lastUserMsg = [...session.messages].reverse().find(m => m.role === 'user' && !m.isQueued)
-      const restoredText = coerceInputText(lastUserMsg?.content)
+      // A team report that started this turn isn't the user's prompt: nothing to put back (#21)
+      const restoredText = lastUserMsg && isTeamReport(lastUserMsg) ? '' : coerceInputText(lastUserMsg?.content)
       if (restoredText) {
         onInputChange?.(appendRestoredInput(inputValue, restoredText))
       }
@@ -1561,7 +1563,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                             onOpenFile={onOpenFile}
                             onOpenUrl={onOpenUrl}
                             sessionId={session?.id}
-                            onRetry={turn.message.role === 'error' ? () => {
+                            onRetry={turn.message.role === 'error' && canRetryError(session?.messages, turn.message.id) ? () => {
                               const msgs = session?.messages
                               if (!msgs) return
                               const errorIdx = msgs.findIndex(m => m.id === turn.message.id)
