@@ -11,6 +11,9 @@ on:
   pull_request:
     paths:
       - "apps/electron/electron-builder.yml"
+      - "apps/electron/scripts/build-linux.sh"
+      - "package.json"
+      - "bun.lock"
       - "apps/electron/src/main/linux-sandbox*.ts"
       - "apps/electron/src/main/index.ts"
       - "scripts/release/verify/linux-sandbox.sh"

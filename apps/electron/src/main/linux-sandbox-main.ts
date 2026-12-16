@@ -37,12 +37,15 @@ function probeUnshare(): UsernsProbe {
  * exists. On Linux AppImage only; everywhere else it returns true immediately.
  */
 export function runLinuxSandboxPreflight(): boolean {
-  if (process.platform !== 'linux' || !process.env.APPIMAGE) return true
+  // Packaged Linux builds only: dev and source runs are never asked. No `APPIMAGE` test: an extracted
+  // AppImage run through its AppRun (the libfuse2 workaround) has none but gets the same injected flag.
+  if (process.platform !== 'linux' || !app.isPackaged) return true
 
   const userDataDir = app.getPath('userData')
   const facts = gatherHostFacts({
     platform: process.platform,
-    args: process.argv.slice(1),
+    isPackaged: app.isPackaged,
+    hasNoSandboxSwitch: app.commandLine.hasSwitch('no-sandbox'),
     env: process.env,
     readFile: readFileOrNull,
     exists: existsSync,
@@ -68,7 +71,9 @@ export function runLinuxSandboxPreflight(): boolean {
     writeMarker: () => {
       try {
         mkdirSync(userDataDir, { recursive: true })
-        writeFileSync(join(userDataDir, MARKER_FILE), 'Muskeg Hub starts without the Chromium sandbox on hosts that block it. Delete this file to be asked again.\n')
+        const path = join(userDataDir, MARKER_FILE)
+        writeFileSync(path, 'Muskeg Hub starts without the Chromium sandbox on hosts that block it. Delete this file to be asked again.\n')
+        mainLog.info(`Saved the "always continue without the sandbox" choice at ${path}`)
       } catch (err) {
         mainLog.warn('Could not save the "always continue without the sandbox" choice:', err)
       }

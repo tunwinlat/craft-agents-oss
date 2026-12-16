@@ -728,6 +728,8 @@ It asserts:
   Quit-only test hook (`MUSKEG_TEST_SANDBOX_DIALOG=quit`) it exits with code 1 and says why on stderr;
 - the opt-ins start the app without a dialog: `ELECTRON_DISABLE_SANDBOX=1` (through AppRun, and with
   the binary started directly, where Electron honours it before any JS) and the saved "always" marker;
+- an extracted AppImage run through its `AppRun` (no `APPIMAGE` set, the libfuse2 workaround) is asked
+  the same way: the preflight runs for every packaged Linux build, not only a mounted AppImage;
 - a launch without AppRun and without the flag aborts with Chromium's SUID-sandbox FATAL before any
   JS runs (recorded; there is nothing for the app to do on that path);
 - the AppArmor profile in the README (the first code block after its `apparmor-profile:` comment) is

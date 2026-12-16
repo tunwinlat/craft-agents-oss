@@ -119,7 +119,9 @@ profile muskeg-hub /path/to/Muskeg-Hub-x86_64.AppImage flags=(unconfined) {
 }
 ```
 
-**2. Run without the sandbox (you accept the risk).** Set `ELECTRON_DISABLE_SANDBOX=1` in the environment that starts the app, for example `Exec=env ELECTRON_DISABLE_SANDBOX=1 /path/to/Muskeg-Hub-x86_64.AppImage %U` in a launcher. In-app updates keep it, because they restart the app with the same environment. Choosing **Always** in the dialog does the same through a marker file, `~/.config/Muskeg Hub/allow-no-sandbox`; delete the file to be asked again. A `--no-sandbox` flag on its own doesn't skip the dialog on a blocked host: the AppImage launcher adds that flag by itself there.
+The profile lets whatever file sits at that path create user namespaces. Keep the AppImage in a folder only you can write to, not `/tmp` or a shared directory. A root-owned location such as `/opt` is stricter, but then in-app updates can't replace the file.
+
+**2. Run without the sandbox (you accept the risk).** Set `ELECTRON_DISABLE_SANDBOX=1` in the environment that starts the app, for example `Exec=env ELECTRON_DISABLE_SANDBOX=1 /path/to/Muskeg-Hub-x86_64.AppImage %U` in a launcher. In-app updates keep it, because they restart the app with the same environment. Choosing **Always** in the dialog does the same through a marker file, `~/.config/Muskeg Hub/allow-no-sandbox`; delete the file to be asked again. Any value of `ELECTRON_DISABLE_SANDBOX` turns the sandbox off, including `0` or an empty one, and child processes the app starts inherit it. The marker lives in the app's user-data folder, which is `~/.config/Craft Agents` on installs from before the rebrand and moves with `XDG_CONFIG_HOME`; the app's log line prints its full path. A `--no-sandbox` flag on its own doesn't skip the dialog on a blocked host: the AppImage launcher adds that flag by itself there.
 
 Not recommended: `sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0` lifts the restriction for every program on the machine.
 

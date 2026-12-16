@@ -155,6 +155,9 @@ if [ "$restrict" = 1 ]; then
   BIN="$ROOT/muskeg-hub" launch_case "3e restricted, binary, ELECTRON_DISABLE_SANDBOX=1" "alive=yes state=UNSANDBOXED" ELECTRON_DISABLE_SANDBOX=1
   # Without AppRun nothing injects the flag: Chromium aborts before any JS (nothing for the app to do).
   BIN="$ROOT/muskeg-hub" launch_case "3f restricted, binary without AppRun, flagless" "alive=no state=NO-PROCESS"
+  # An extracted AppImage run through its AppRun (the libfuse2 workaround) has no APPIMAGE set but gets the same
+  # injected flag: the app asks all the same.
+  BIN="$ROOT/AppRun" launch_case "3g restricted, extracted AppImage through its AppRun, flagless" "alive=yes dialog=yes"
   grep -q "SUID sandbox" "$EV/3f_restricted__binary_without_AppRun__flagless.log" 2>/dev/null \
     && info "3f Chromium's own failure" "$(grep -m1 'SUID sandbox' "$EV/3f_restricted__binary_without_AppRun__flagless.log" | cut -c1-160)"
 

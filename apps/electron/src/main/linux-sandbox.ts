@@ -41,19 +41,27 @@ export type UsernsProbe = 'ok' | 'fail' | 'unknown'
 
 export interface HostFacts {
   platform: NodeJS.Platform
-  /** Running from a mounted AppImage (`APPIMAGE` set). */
-  isAppImage: boolean
-  /** `process.argv.slice(1)`. */
-  args: readonly string[]
+  /**
+   * A packaged Linux build (`app.isPackaged`): the AppImage, and an extracted one run through its AppRun,
+   * which has no `APPIMAGE` set but gets the same injected flag. Dev and source runs are not packaged.
+   */
+  isPackaged: boolean
+  /**
+   * Chromium's sandbox is disabled on the command line: `app.commandLine.hasSwitch('no-sandbox')`, which
+   * also covers `--no-sandbox=1` and `-no-sandbox`, not only the exact string.
+   */
+  noSandboxSwitch: boolean
   env: Readonly<Record<string, string | undefined>>
   /** Value of kernel.apparmor_restrict_unprivileged_userns: '1', '0', or null when the sysctl is absent. */
   restrictUserns: string | null
   /** Name of the AppArmor profile this process is confined by; null when unconfined or not applicable. */
   appArmorProfile: string | null
-  /** `unshare -Ur true`: the probe electron-builder's AppRun uses. */
+  /** `unshare -Ur true`: the probe electron-builder's AppRun uses. 'unknown': no `unshare`, or it timed out. */
   usernsProbe: UsernsProbe
   /** The "always" marker exists. */
   markerPresent: boolean
+  /** Full path of the marker file (in the user data directory, which can differ per install). */
+  markerPath: string
 }
 
 export type SandboxDecision =
@@ -63,24 +71,26 @@ export type SandboxDecision =
 
 /**
  * True when Chromium's namespace sandbox can't be expected to work on this host: AppArmor restricts user
- * namespaces and this process is not under a profile that allows them, or the AppRun probe fails.
+ * namespaces and this process is not under a profile that allows them, or the AppRun probe didn't pass.
+ * A probe that couldn't run ('unknown': no `unshare`, or a timeout) counts as not passing: AppRun's own
+ * probe exits 127 without `unshare` and injects the flag, so the app is unsandboxed on such a host.
  */
 export function namespaceSandboxUnavailable(f: HostFacts): boolean {
   const restricted = f.restrictUserns === '1' && f.appArmorProfile === null
-  return restricted || f.usernsProbe === 'fail'
+  return restricted || f.usernsProbe !== 'ok'
 }
 
 export function evaluateSandbox(f: HostFacts): SandboxDecision {
-  if (f.platform !== 'linux' || !f.isAppImage) return { action: 'proceed', reason: 'not a Linux AppImage', unsandboxed: false }
+  if (f.platform !== 'linux' || !f.isPackaged) return { action: 'proceed', reason: 'not a packaged Linux build', unsandboxed: false }
 
   const optedInByEnv = f.env[ENV_ELECTRON_DISABLE_SANDBOX] !== undefined
-  const hasFlag = f.args.includes(NO_SANDBOX_FLAG)
+  const hasFlag = f.noSandboxSwitch
 
   if (!hasFlag && !optedInByEnv) return { action: 'proceed', reason: 'sandbox enabled', unsandboxed: false }
 
   // The sandbox is off (the flag, or Electron's own switch).
   if (optedInByEnv) return { action: 'proceed', reason: `${ENV_ELECTRON_DISABLE_SANDBOX} is set`, unsandboxed: true }
-  if (f.markerPresent) return { action: 'proceed', reason: 'the "always continue without the sandbox" choice is saved', unsandboxed: true }
+  if (f.markerPresent) return { action: 'proceed', reason: `the "always continue without the sandbox" choice is saved (${f.markerPath})`, unsandboxed: true }
   if (namespaceSandboxUnavailable(f)) return { action: 'prompt' }
   // The namespace sandbox could run here, so the flag was the user's own choice.
   return { action: 'proceed', reason: `${NO_SANDBOX_FLAG} passed on a host that allows the sandbox`, unsandboxed: true }
@@ -91,7 +101,10 @@ export function evaluateSandbox(f: HostFacts): SandboxDecision {
 
 export interface FactsIO {
   platform: NodeJS.Platform
-  args: readonly string[]
+  /** `app.isPackaged`. */
+  isPackaged: boolean
+  /** `app.commandLine.hasSwitch('no-sandbox')`. */
+  hasNoSandboxSwitch: boolean
   env: Readonly<Record<string, string | undefined>>
   /** File contents, or null when it can't be read. */
   readFile(path: string): string | null
@@ -120,17 +133,19 @@ export function gatherHostFacts(io: FactsIO): HostFacts {
       if (profileRaw !== null) break
     }
   }
-  const isAppImage = isLinux && !!io.env.APPIMAGE
+  const isPackaged = isLinux && io.isPackaged
+  const markerPath = `${io.userDataDir}/${MARKER_FILE}`
   return {
     platform: io.platform,
-    isAppImage,
-    args: io.args,
+    isPackaged,
+    noSandboxSwitch: io.hasNoSandboxSwitch,
     env: io.env,
     restrictUserns: restrictRaw === null ? null : restrictRaw.trim(),
     appArmorProfile: parseAppArmorProfile(profileRaw),
-    // Only probe when it can change the decision: the sandbox is off through the flag.
-    usernsProbe: isAppImage && io.args.includes(NO_SANDBOX_FLAG) ? io.probeUnshare() : 'unknown',
-    markerPresent: isAppImage && io.exists(`${io.userDataDir}/${MARKER_FILE}`),
+    // Only probe when it can change the decision: the sandbox is off through the switch.
+    usernsProbe: isPackaged && io.hasNoSandboxSwitch ? io.probeUnshare() : 'unknown',
+    markerPresent: isPackaged && io.exists(markerPath),
+    markerPath,
   }
 }
 
