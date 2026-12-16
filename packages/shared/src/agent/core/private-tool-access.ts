@@ -2,6 +2,7 @@ import { opendir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { expandPath } from '../../utils/paths.ts';
 import type { CoreBackendConfig } from '../backend/types.ts';
 import { createPathCache, resolvePhysical } from './physical-path.ts';
 import type { PermissionMode } from '../mode-types.ts';
@@ -51,11 +52,21 @@ function toolPaths(raw: string, pi: boolean, read: boolean): string[] {
   if (path === '~' || path.startsWith('~/') || (process.platform === 'win32' && path.startsWith('~\\'))) {
     path = homedir() + path.slice(1);
   }
-  if (!pi || !read) return [path];
-  // The SDK may try the decomposed and curly-quote forms if the literal filename is absent.
-  const nfd = path.normalize('NFD');
-  const curly = (value: string) => value.replaceAll("'", '\u2019');
-  return [...new Set([path, path.replace(/ (AM|PM)\./g, '\u202f$1.'), nfd, curly(path), curly(nfd)])];
+  // The shared pre-tool pipeline can rewrite an original tilde-prefixed argument.
+  const paths = new Set([path]);
+  if (raw.startsWith('~')) paths.add(expandPath(raw));
+  if (pi && read) {
+    // Pi may try decomposed and curly-quote forms if the literal filename is absent.
+    const curly = (value: string) => value.replaceAll("'", '\u2019');
+    for (const candidate of [...paths]) {
+      const nfd = candidate.normalize('NFD');
+      paths.add(candidate.replace(/ (AM|PM)\./g, '\u202f$1.'));
+      paths.add(nfd);
+      paths.add(curly(candidate));
+      paths.add(curly(nfd));
+    }
+  }
+  return [...paths];
 }
 
 /**
@@ -149,14 +160,15 @@ export async function privateToolDenial(
       return;
     }
     const raw = typeof input.path === 'string' && input.path ? input.path : '.';
-    const path = toolPaths(raw, pi, false)[0]!;
-    if (check(path).blocked) return PRIVATE_TOOL_DENIED;
+    const paths = toolPaths(raw, pi, false);
+    if (paths.some(path => check(path).blocked)) return PRIVATE_TOOL_DENIED;
     // Claude Glob accepts path expressions as patterns. Keep them anchored to the checked scope.
     if (toolName === 'Glob' && typeof input.pattern === 'string' &&
         (isAbsolute(input.pattern) || /^(?:~|file:)|(?:^|[\\/,{])\.\.(?:$|[\\/,}])/.test(input.pattern))) {
       return NARROW_SEARCH;
     }
-    if (await searchMayIncludePrivate([path, resolve(cwd, path)], check, !LIST_TOOLS.has(toolName))) return NARROW_SEARCH;
+    const starts = paths.flatMap(path => [path, resolve(cwd, path)]);
+    if (await searchMayIncludePrivate(starts, check, !LIST_TOOLS.has(toolName))) return NARROW_SEARCH;
     // Classification can change while walking a project. Ask for a retry instead of using a stale list.
     const current = await getFolders();
     if (current.length !== folders.length || current.some((folder, i) => folder !== folders[i])) return CHECK_FAILED;

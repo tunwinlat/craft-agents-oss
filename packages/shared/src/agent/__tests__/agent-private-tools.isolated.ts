@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeEach, expect, mock, test } from 'bun:test';
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Options } from '@anthropic-ai/claude-agent-sdk';
 const configDir = mkdtempSync(join(tmpdir(), 'agent-private-config-'));
@@ -152,5 +152,25 @@ test.skipIf(process.platform === 'win32')('Claude and Pi file checks account for
     expect(await check('Grep', { path: alias, pattern: 'synthetic' }, pi)).toContain('Private session files');
     expect(await check(pi ? 'Find' : 'Glob', { path: project, pattern: '**/*.txt' }, pi)).toContain('private session files');
     expect(await check('Grep', { path: join(root, 'sessions', 'private-public'), pattern: 'public' }, pi)).toBeUndefined();
+  }
+});
+
+test.skipIf(process.platform === 'win32')('file authorization checks the path written by the shared input transform', async () => {
+  const { expandToolPaths } = await import('../core/pre-tool-use.ts');
+  const { privateToolDenial } = await import('../core/private-tool-access.ts');
+  const originalCwd = process.cwd();
+  process.chdir(root);
+  try {
+    const expandedHome = join(root, '~', homedir());
+    mkdirSync(dirname(expandedHome), { recursive: true });
+    symlinkSync(root, expandedHome, 'dir');
+    const input = { file_path: '~${HOME}/sessions/private/transcript.txt' };
+    expect(expandToolPaths('Read', input).input.file_path).toBe(join(expandedHome, 'sessions', 'private', 'transcript.txt'));
+    const denial = await privateToolDenial(async () => [privateDir], {
+      toolName: 'Read', input, cwd: project, sessionDir: project, mode: 'allow-all',
+    });
+    expect(denial).toContain('Private session files');
+  } finally {
+    process.chdir(originalCwd);
   }
 });
