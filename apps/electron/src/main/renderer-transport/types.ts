@@ -28,6 +28,8 @@ export interface TransportHandle {
 export interface FrameLike {
   /** null for the top-level frame */
   parent: unknown | null
+  /** The URL the frame currently shows. */
+  url?: string
   processId?: number
   routingId?: number
 }

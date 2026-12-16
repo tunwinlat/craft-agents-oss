@@ -12,7 +12,7 @@ import { IpcTransportClient, type IpcRendererLike } from '../../../preload/ipc-t
 import { createTransport, loopbackWebSocket } from '../create-transport'
 import type { CapabilityDeps } from '../capabilities'
 import { RendererTransportManager } from '../manager'
-import { FakeIpcMain, FakeWebContents, eventFrom, silentLog } from './fakes'
+import { FakeIpcMain, FakeWebContents, eventFrom, isTestAppUrl, silentLog } from './fakes'
 
 const TOKEN = 'integration-test-token-with-enough-entropy'
 const REQUEST = RPC_CHANNELS.sessions.GET
@@ -47,8 +47,8 @@ async function until(condition: () => boolean, ms = 3000) {
 describe('renderer transport against a real server', () => {
   let server: WsRpcServer | null = null
   let manager: RendererTransportManager | null = null
-  afterEach(() => {
-    manager?.dispose()
+  afterEach(async () => {
+    await manager?.dispose()
     manager = null
     server?.close()
     server = null
@@ -78,6 +78,7 @@ describe('renderer transport against a real server', () => {
     manager = new RendererTransportManager({
       ipcMain,
       isOwnedWebContents: () => true,
+      isAppUrl: isTestAppUrl,
       createTransport: (wc) => createTransport(wc.id, {
         env: {},
         getLocalServer: () => ({ port: server!.port, token: TOKEN }),

@@ -2825,11 +2825,12 @@ export class BrowserPaneManager implements IBrowserPaneManager {
    *
    * `this.getInstance(id)` returns the full instance, which has non-cloneable
    * Electron native references (`window: BrowserWindow`, `pageView: BrowserView`,
-   * `toolbarView`, ...). When we ship the result back over the `__browser:invoke`
-   * IPC channel, Electron's structured-clone serializer throws
+   * `toolbarView`, ...). When we ship the result back to a remote agent through the
+   * browser capability (`dispatchCapability`, serialized for the WebSocket transport),
+   * the native references can't be cloned and the request fails with
    * "An object could not be cloned" — see the user-reported bug on the remote
    * bridge path. Always pass the live instance through this helper before
-   * returning over IPC.
+   * returning it.
    */
   private toSnapshot(instance: BrowserInstance): BrowserInstanceSnapshot {
     return {

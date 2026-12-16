@@ -240,7 +240,7 @@ let moduleSink: EventSink | null = null
 let moduleClientResolver: ((webContentsId: number) => string | undefined) | null = null
 let craftyController: CraftyController | null = null
 // Transport hosts for the sandboxed renderers (one per window), and the embedded server's address
-// they connect to. The token never leaves this process: renderers only get the host's IPC.
+// they connect to. The hosts' init and state messages carry no token: renderers only get the host's IPC.
 let rendererTransport: RendererTransportManager | null = null
 let localServerAccess: { port: number; token: string } | null = null
 
@@ -284,6 +284,11 @@ let pendingDeepLink: string | null = null
 // Apply network proxy settings early (Node-level only — Electron sessions require app.whenReady)
 import { applyConfiguredProxySettings } from './network-proxy'
 void applyConfiguredProxySettings()
+
+// Main-process TLS (wss:// from the windows' transport hosts, fetches) should trust the OS's
+// certificate authorities like Chromium does. Feature-detected; logs and carries on if unavailable.
+import { mergeSystemCertificates } from './system-ca'
+mergeSystemCertificates(undefined, mainLog)
 
 // Accept self-signed / untrusted certificates when connecting to a user-configured remote server.
 // Only bypasses cert validation for the exact CRAFT_SERVER_URL origin — all other connections
@@ -1268,7 +1273,7 @@ async function performQuitCleanup(): Promise<void> {
   craftyController?.dispose()
 
   // Close the windows' server connections
-  rendererTransport?.dispose()
+  await rendererTransport?.dispose()
 
   // Clean up browser pane instances
   if (browserPaneManager) {

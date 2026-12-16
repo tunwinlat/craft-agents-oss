@@ -6,10 +6,15 @@ const created: Array<{ options: any }> = []
 
 function fakeWebContents() {
   let nextId = 100
+  const listeners: Record<string, Array<(...args: any[]) => void>> = {}
+  const windowOpen: { handler: ((details: { url: string }) => { action: string }) | null } = { handler: null }
   return {
     id: nextId++,
-    on: () => {}, once: () => {}, send: () => {}, isDestroyed: () => false,
-    setWindowOpenHandler: () => {}, setZoomFactor: () => {},
+    on: (event: string, listener: (...args: any[]) => void) => { (listeners[event] ??= []).push(listener) },
+    once: () => {}, send: () => {}, isDestroyed: () => false,
+    listeners,
+    setWindowOpenHandler: (handler: (details: { url: string }) => { action: string }) => { windowOpen.handler = handler },
+    windowOpen, setZoomFactor: () => {},
     session: { addWordToSpellCheckerDictionary: () => {} },
   }
 }
@@ -93,5 +98,39 @@ describe('renderer web preferences', () => {
     expectSandboxed(prefs)
     expect(prefs.spellcheck).toBe(false)
     expect(created[0].options.transparent).toBe(true)
+  })
+
+  it('the Crafty window has the same navigation guards as the main windows', () => {
+    const opened: Array<[string, string]> = []
+    const controller = Object.create(CraftyController.prototype) as { createWindow(): { webContents: any }; deps: unknown }
+    controller.deps = { windowManager: { openExternalFromRenderer: (url: string, context: string) => { opened.push([url, context]) } } }
+    const window = controller.createWindow()
+    const contents = window.webContents
+
+    // window.open is denied and the URL goes out through the safe path
+    expect(contents.windowOpen.handler!({ url: 'https://example.com/' })).toEqual({ action: 'deny' })
+    expect(opened).toEqual([['https://example.com/', 'crafty-window-open']])
+
+    // navigating away is blocked and handled the same way; the app's own page may load
+    const navigate = (url: string) => {
+      const event = { prevented: false, preventDefault() { this.prevented = true } }
+      for (const listener of contents.listeners['will-navigate']) listener(event, url)
+      return event.prevented
+    }
+    expect(navigate('https://evil.example/')).toBe(true)
+    expect(opened[1]).toEqual(['https://evil.example/', 'crafty-will-navigate'])
+  })
+
+  it('the main window denies window.open and blocks navigation away from the app', () => {
+    const manager = new WindowManager()
+    const opened: Array<[string, string]> = []
+    ;(manager as any).openExternalFromRenderer = (url: string, context: string) => { opened.push([url, context]) }
+    const window = manager.createWindow({ workspaceId: 'my-workspace' }) as any
+    const contents = window.webContents
+    expect(contents.windowOpen.handler({ url: 'https://example.com/' })).toEqual({ action: 'deny' })
+    const event = { prevented: false, preventDefault() { this.prevented = true } }
+    for (const listener of contents.listeners['will-navigate']) listener(event, 'https://evil.example/')
+    expect(event.prevented).toBe(true)
+    expect(opened).toEqual([['https://example.com/', 'window-open'], ['https://evil.example/', 'will-navigate']])
   })
 })

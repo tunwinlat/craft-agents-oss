@@ -127,7 +127,7 @@ describe('markdown and link-interceptor paths never use the trusted channel', ()
   it('links navigated inside the app window (markdown middle-click, window.open, <a href>) are untrusted', () => {
     // Static check: WindowManager needs a full BrowserWindow to exercise directly.
     const source = readFileSync(join(repo, 'apps/electron/src/main/window-manager.ts'), 'utf8')
-    const start = source.indexOf('private openExternalFromRenderer(')
+    const start = source.indexOf('  openExternalFromRenderer(url: string')
     const end = source.indexOf('\n  }\n', start)
     const body = source.slice(start, end)
     expect(start).toBeGreaterThan(-1)

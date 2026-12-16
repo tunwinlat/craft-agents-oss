@@ -7,6 +7,7 @@ import { BrowserWindow, dialog, ipcMain, shell, webContents as electronWebConten
 import type { MessageBoxOptions, OpenDialogOptions } from 'electron'
 import { getWorkspaceByNameOrId } from '@craft-agent/shared/config'
 import { mainLog } from '../logger'
+import { isRendererAppUrl } from '../renderer-url'
 import type { WindowManager } from '../window-manager'
 import type { CraftyController } from '../crafty/controller'
 import type { BrowserPaneManager } from '../browser-pane-manager'
@@ -70,6 +71,7 @@ export function initRendererTransport(options: RendererTransportOptions): Render
 
   const manager = new RendererTransportManager({
     ipcMain,
+    isAppUrl: (url) => isRendererAppUrl(url),
     isOwnedWebContents: (id) => {
       const window = options.getWindowManager()?.getWindowByWebContentsId(id)
       if (window && !window.isDestroyed()) return true

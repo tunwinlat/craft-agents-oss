@@ -5,7 +5,7 @@ import { AUTHORIZE_REMOTE_BROWSER } from '../../../shared/remote-browser'
 import { createTransport, type CreateTransportDeps } from '../create-transport'
 import type { CapabilityDeps } from '../capabilities'
 import { RENDERER_RPC } from '../../../shared/renderer-transport'
-import { FakeClient, FakeWebContents, eventFrom, silentLog, FakeIpcMain } from './fakes'
+import { FakeClient, FakeWebContents, eventFrom, isTestAppUrl, silentLog, FakeIpcMain } from './fakes'
 import { RendererTransportManager } from '../manager'
 
 class FakeWs extends FakeClient {
@@ -38,6 +38,8 @@ describe('createTransport: thin client', () => {
     expect(made[0].url).toBe('wss://server.example.com')
     expect(made[0].options).toMatchObject({ token: 'remote-token', workspaceId: 'ws-env', webContentsId: 5, mode: 'remote', autoReconnect: true })
     expect(made[0].options.clientCapabilities).toEqual([...LOCAL_CLIENT_CAPABILITIES])
+    // A self-signed / private-CA server the user configured keeps working (as with the renderer's old socket)
+    expect(made[0].options.tlsRejectUnauthorized).toBe(false)
     expect(made[0].connected).toBe(1)
     expect(made[0].capabilities.has(CLIENT_OPEN_EXTERNAL)).toBe(true)
     expect(made[0].capabilities.has(CLIENT_BROWSER_INVOKE)).toBe(true)
@@ -121,6 +123,7 @@ describe('tokens stay in main', () => {
     const manager = new RendererTransportManager({
       ipcMain,
       isOwnedWebContents: () => true,
+      isAppUrl: isTestAppUrl,
       createTransport: (wc) => createTransport(wc.id, deps),
       openExternal: async () => {},
       vcredist: () => ({ missing: false }),
@@ -133,6 +136,6 @@ describe('tokens stay in main', () => {
     const json = JSON.stringify(reply)
     expect(json).not.toContain('local-secret-token')
     expect(json).not.toContain('remote-secret-token')
-    manager.dispose()
+    void manager.dispose()
   })
 })

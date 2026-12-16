@@ -53,7 +53,6 @@ function isLoopbackWs(url: string): boolean {
  */
 export function loopbackWebSocket(url: string): WebSocket | undefined {
   if (!isLoopbackWs(url)) return undefined
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { WebSocket: NodeWebSocket } = require('ws') as typeof import('ws')
   return new NodeWebSocket(url) as unknown as WebSocket
 }
@@ -91,6 +90,10 @@ export function createTransport(webContentsId: number, deps: CreateTransportDeps
       autoReconnect: true,
       mode: 'remote',
       clientCapabilities: [...LOCAL_CLIENT_CAPABILITIES],
+      // The user configured this exact server. A self-signed or private-CA certificate has always
+      // been accepted for it: the renderer's socket relied on main's `certificate-error` handler
+      // for CRAFT_SERVER_URL (index.ts), which no longer applies now that the socket is in main.
+      tlsRejectUnauthorized: false,
     })
     registerBaseCapabilities(wsClient, webContentsId, deps.capabilities)
     registerRemoteBrowserInvoke(wsClient, serverUrl, undefined, deps.capabilities)

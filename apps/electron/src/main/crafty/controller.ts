@@ -19,6 +19,8 @@ import type { SessionManager } from '@craft-agent/server-core/sessions'
 import { mainLog } from '../logger'
 import type { WindowManager } from '../window-manager'
 import { buildRendererWebPreferences } from '../renderer-web-preferences'
+import { installNavigationGuards } from '../navigation-guards'
+import { isRendererAppUrl } from '../renderer-url'
 import type { InputEvent } from '../../crafty-native/protocol'
 import {
   CRAFTY_SHORTCUT,
@@ -642,6 +644,12 @@ export class CraftyController {
     window.setIgnoreMouseEvents(true, { forward: true })
     window.webContents.on('before-input-event', (event, input) => {
       if (input.type === 'keyDown' && input.meta && !META_KEYS_ALLOWED.has(input.key.toLowerCase())) event.preventDefault()
+    })
+    // Same rule as the main windows: this page may not navigate away or open windows; such URLs
+    // go through the safe external-URL path (a deep link has no target window here and is refused)
+    installNavigationGuards(window.webContents, {
+      isAppUrl: (url) => isRendererAppUrl(url),
+      openExternal: (url, context) => this.deps.windowManager.openExternalFromRenderer(url, `crafty-${context}`),
     })
     window.webContents.on('did-start-loading', () => this.events.dropWaiter())
     window.webContents.on('render-process-gone', (_event, details) => {

@@ -8,7 +8,6 @@
  */
 
 import { createCallbackServer } from '@craft-agent/shared/auth/callback-server'
-import { classifyExternalUrl, formatBlockedUrlError } from '@craft-agent/shared/utils/url-safety'
 import { createSignInRunner, type SourceOAuthArgs, type SourceOAuthResult } from '../../transport/source-oauth'
 import {
   runLoopbackChatGptOAuth,
@@ -50,12 +49,31 @@ export function parseSourceOAuthArgs(raw: unknown): SourceOAuthArgs {
   }
 }
 
-/** Only web URLs and app deep links go to the browser: the auth URL comes from a server. */
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]'])
+
+/**
+ * A sign-in URL comes from a server (possibly a remote one), so it must be a real web page:
+ * https, or http to this machine (a provider or self-hosted IdP on loopback). Nothing else a
+ * server could name (custom schemes, mailto:, file:, Windows handlers) is opened.
+ */
+export function assertOAuthUrl(url: unknown): string {
+  if (typeof url !== 'string') throw new Error('Sign-in URL is not valid')
+  let parsed: URL
+  try {
+    parsed = new URL(url.trim())
+  } catch {
+    throw new Error('Sign-in URL is not valid')
+  }
+  const loopbackHttp = parsed.protocol === 'http:' && LOOPBACK_HOSTS.has(parsed.hostname)
+  if (parsed.protocol !== 'https:' && !loopbackHttp) {
+    throw new Error(`Sign-in URL must use https (got ${parsed.protocol})`)
+  }
+  return parsed.href
+}
+
 export function guardedOpenExternal(openExternal: (url: string) => Promise<void>): (url: string) => Promise<void> {
   return async (url) => {
-    const classification = classifyExternalUrl(url)
-    if (classification.kind === 'dangerous') throw new Error(formatBlockedUrlError(classification))
-    await openExternal(url)
+    await openExternal(assertOAuthUrl(url))
   }
 }
 

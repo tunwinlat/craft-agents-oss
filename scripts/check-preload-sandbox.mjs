@@ -19,9 +19,23 @@ import { pathToFileURL } from 'node:url'
 /** Modules a sandboxed preload may require (Electron's sandbox polyfills). */
 export const SANDBOX_ALLOWED_REQUIRES = ['electron', 'events', 'timers', 'url']
 
+/** True when `pattern` matches on a line outside a comment (bundles keep their source comments). */
+function hasCodeMatch(source, pattern) {
+  for (const line of source.split('\n')) {
+    const match = pattern.exec(line)
+    if (!match) continue
+    const trimmed = line.trimStart()
+    if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) continue
+    if (line.slice(0, match.index).includes('//')) continue
+    return true
+  }
+  return false
+}
+
 /**
  * Every module the bundle would `require` that a sandboxed preload cannot load.
- * Dynamic requires (non-literal argument) count: they cannot be checked.
+ * Dynamic requires (non-literal argument), `import()` and `require.resolve` count too: they
+ * cannot be checked, or cannot run in a sandboxed preload.
  */
 export function findDisallowedRequires(source) {
   const disallowed = new Set()
@@ -33,6 +47,9 @@ export function findDisallowedRequires(source) {
   }
   const dynamic = /\b(?:__)?require\s*\(\s*(?!["'`])[^\s)]/
   if (dynamic.test(source)) disallowed.add('<dynamic require>')
+  // `import()` is a module load too (a sandboxed preload cannot do it), and so is require.resolve
+  if (hasCodeMatch(source, /(?<![\w$.])import\s*\(/)) disallowed.add('<dynamic import()>')
+  if (/\brequire\s*\.\s*resolve\b/.test(source)) disallowed.add('<require.resolve>')
   return [...disallowed].sort()
 }
 

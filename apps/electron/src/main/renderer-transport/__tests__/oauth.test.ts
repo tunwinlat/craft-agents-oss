@@ -32,15 +32,30 @@ describe('parseSourceOAuthArgs', () => {
   })
 })
 
-describe('guardedOpenExternal', () => {
-  it('refuses a server-supplied auth URL with a dangerous scheme', async () => {
+describe('guardedOpenExternal (sign-in URLs)', () => {
+  it('opens https, and http only on this machine', async () => {
     const open = mock(async (_url: string) => {})
     const guarded = guardedOpenExternal(open)
-    await expect(guarded('javascript:alert(1)')).rejects.toThrow()
-    await expect(guarded('file:///etc/passwd')).rejects.toThrow()
+    await guarded('https://accounts.example.com/authorize?x=1')
+    await guarded('http://127.0.0.1:8080/authorize')
+    await guarded('http://localhost/authorize')
+    await guarded('http://[::1]:3000/authorize')
+    expect(open).toHaveBeenCalledTimes(4)
+    expect(open).toHaveBeenCalledWith('https://accounts.example.com/authorize?x=1')
+  })
+
+  it('refuses everything else a server might name', async () => {
+    const open = mock(async (_url: string) => {})
+    const guarded = guardedOpenExternal(open)
+    for (const url of [
+      'http://accounts.example.com/authorize', 'http://127.0.0.1.example.com/', 'http://10.0.0.5/',
+      'javascript:alert(1)', 'file:///etc/passwd', 'data:text/html,x', 'mailto:a@example.com',
+      'ms-msdt:/id PCWDiagnostic', 'search-ms:query=x&crumb=location:\\\\evil.example\\s', 'smb://evil.example/share',
+      'ms-officecmd:{}', 'obsidian://open', 'muskeghub://settings', 'ftp://example.com/', 'not a url', '', 5 as never,
+    ]) {
+      await expect(guarded(url)).rejects.toThrow()
+    }
     expect(open).not.toHaveBeenCalled()
-    await guarded('https://accounts.example.com/authorize')
-    expect(open).toHaveBeenCalledWith('https://accounts.example.com/authorize')
   })
 })
 

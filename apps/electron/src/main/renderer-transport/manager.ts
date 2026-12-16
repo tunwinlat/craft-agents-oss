@@ -20,6 +20,8 @@ export interface RendererTransportManagerDeps {
   ipcMain: IpcMainLike
   /** True for the webContents of a main window or the Crafty window. */
   isOwnedWebContents(webContentsId: number): boolean
+  /** True for the app's own renderer pages (see `main/renderer-url.ts`). */
+  isAppUrl(url: string): boolean
   /** Build the connection for a window. May throw (bad configuration, no local server). */
   createTransport(webContents: WebContentsLike): TransportHandle
   openExternal(url: string): Promise<void>
@@ -88,12 +90,13 @@ export class RendererTransportManager {
       this.runOAuth(event, hostId, host => host.oauth.startClaude()))
   }
 
-  /** Close every host (app quit). */
-  dispose(): void {
-    for (const host of [...this.hosts.values()]) host.dispose()
+  /** Close every host (app quit). Resolves once their connections are closed. */
+  async dispose(): Promise<void> {
+    const closing = [...this.hosts.values()].map(host => host.dispose())
     this.hosts.clear()
     for (const unwatch of [...this.watched.values()]) unwatch()
     this.watched.clear()
+    await Promise.all(closing)
   }
 
   /** For tests and diagnostics. */
@@ -104,7 +107,7 @@ export class RendererTransportManager {
   // ── handlers ──────────────────────────────────────────────────────────
 
   private handleInit(event: IpcEventLike): RendererTransportInit | RendererTransportInitFailure {
-    const check = validateRendererSender(event, this.deps.isOwnedWebContents)
+    const check = validateRendererSender(event, this.deps.isOwnedWebContents, this.deps.isAppUrl)
     if (!check.ok) {
       this.deps.log.warn(`[renderer-transport] Refused init: ${check.reason}`)
       return { ok: false, error: 'Untrusted IPC sender' }
@@ -153,7 +156,7 @@ export class RendererTransportManager {
 
   /** The host this message is for, 'untrusted' if the sender is refused, null if the id is stale. */
   private hostFor(event: IpcEventLike, hostId: unknown): RendererTransportHost | 'untrusted' | null {
-    const check = validateRendererSender(event, this.deps.isOwnedWebContents)
+    const check = validateRendererSender(event, this.deps.isOwnedWebContents, this.deps.isAppUrl)
     if (!check.ok) {
       this.deps.log.warn(`[renderer-transport] Refused message: ${check.reason}`)
       return 'untrusted'
@@ -168,7 +171,9 @@ export class RendererTransportManager {
     const host = this.hosts.get(webContentsId)
     if (!host) return
     this.hosts.delete(webContentsId)
-    host.dispose()
+    // Not awaited: the page is gone or being replaced. The old connection closes once any
+    // running sign-in has sent its cancel.
+    void host.dispose()
   }
 
   /** End the host with its webContents (once per webContents, however often it re-inits). */

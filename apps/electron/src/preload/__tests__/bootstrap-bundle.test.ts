@@ -75,6 +75,15 @@ describe('bootstrap preload bundle', () => {
     expect(SANDBOX_ALLOWED_REQUIRES).toContain('electron')
   })
 
+  it('the output check flags dynamic import() and require.resolve, but not mentions in comments', () => {
+    expect(findDisallowedRequires('const m = await import("node:fs")')).toEqual(['<dynamic import()>'])
+    expect(findDisallowedRequires('import (x)')).toEqual(['<dynamic import()>'])
+    expect(findDisallowedRequires('const p = require.resolve("x")')).toEqual(['<require.resolve>'])
+    expect(findDisallowedRequires('const p = require . resolve ("x")')).toEqual(['<require.resolve>'])
+    expect(findDisallowedRequires('// an inline `import()` of an ESM path\n/**\n * uses import() too\n */\nconst ok = 1')).toEqual([])
+    expect(findDisallowedRequires('const a = obj.import(1); const b = reimport(2); const c = 1 // import(x)')).toEqual([])
+  })
+
   it('the old Node-based preload would have failed the check (regression guard)', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'preload-bundle-'))
     try {

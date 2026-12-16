@@ -6,7 +6,8 @@
  * The preload of a sandboxed window has no Node, so it can't hold the WebSocket
  * clients, the loopback OAuth listener or `shell`. Main owns all of that, one
  * "transport host" per webContents, and the preload talks to it over the IPC
- * channels below. The server token never crosses this boundary.
+ * channels below. The messages defined here (init, state, events) carry no token. (Other
+ * parts of the app can still hand the renderer a token, e.g. the server status.)
  *
  * This file must stay free of runtime imports (the preload bundles it).
  */

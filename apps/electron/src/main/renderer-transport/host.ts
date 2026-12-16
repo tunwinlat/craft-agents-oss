@@ -25,7 +25,12 @@ export interface HostOptions {
   log: TransportLogger
   /** Override in tests. */
   createOAuth?: (deps: Parameters<typeof createHostOAuth>[0]) => HostOAuth
+  /** How long dispose() lets a running sign-in send its cancel before the connection is closed. */
+  cancelGraceMs?: number
 }
+
+/** A sign-in cancel is one request to a server on this machine or a remote one: a second is plenty. */
+const DEFAULT_CANCEL_GRACE_MS = 1000
 
 export class RendererTransportHost {
   readonly id: string = randomUUID()
@@ -39,6 +44,10 @@ export class RendererTransportHost {
   private readonly subscriptions = new Map<string, () => void>()
   private readonly cleanups: Array<() => void> = []
   private readonly abort = new AbortController()
+  private readonly cancelGraceMs: number
+  /** Sign-in flows, and the requests they make, that dispose() waits for. */
+  private readonly oauthInFlight = new Set<Promise<unknown>>()
+  private disposal: Promise<void> | null = null
   private lastUnavailable = ''
   private disposed = false
   /** Nothing is pushed until the preload has the host id (`initInfo()` is its reply). */
@@ -50,13 +59,19 @@ export class RendererTransportHost {
     this.handle = options.handle
     this.log = options.log
     this.vcredist = options.vcredist
+    this.cancelGraceMs = options.cancelGraceMs ?? DEFAULT_CANCEL_GRACE_MS
 
     const client = this.handle.client
-    this.oauth = (options.createOAuth ?? createHostOAuth)({
-      invoke: (channel, ...args) => client.invoke(channel, ...args),
+    const flows = (options.createOAuth ?? createHostOAuth)({
+      invoke: (channel, ...args) => this.trackOAuth(client.invoke(channel, ...args)),
       openExternal: options.openExternal,
       signal: this.abort.signal,
     })
+    this.oauth = {
+      performSource: (args) => this.trackOAuth(flows.performSource(args)),
+      startChatGpt: (slug) => this.trackOAuth(flows.startChatGpt(slug)),
+      startClaude: () => this.trackOAuth(flows.startClaude()),
+    }
 
     // Mirror connection state (and what the server lacks) into the preload, and log remote
     // transitions where the terminal and main.log can see them.
@@ -123,8 +138,14 @@ export class RendererTransportHost {
     return [...this.subscriptions.keys()]
   }
 
-  dispose(): void {
-    if (this.disposed) return
+  /**
+   * Stop everything for this window. Subscriptions and listeners go at once and running sign-ins
+   * are told to stop, but the connection stays open until they have sent their cancel to the server
+   * (at most `cancelGraceMs`): destroying the client first would make those requests fail and leave
+   * the server holding the flow until it expires.
+   */
+  dispose(): Promise<void> {
+    if (this.disposal) return this.disposal
     this.disposed = true
     this.abort.abort()
     for (const off of this.subscriptions.values()) {
@@ -134,9 +155,38 @@ export class RendererTransportHost {
     for (const cleanup of this.cleanups.splice(0)) {
       try { cleanup() } catch { /* already gone */ }
     }
+
+    if (this.oauthInFlight.size === 0) {
+      this.destroyConnection()
+      this.disposal = Promise.resolve()
+      return this.disposal
+    }
+    this.disposal = (async () => {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      await Promise.race([
+        (async () => {
+          // A flow that is stopping starts its cancel on the way out, so look again until quiet
+          while (this.oauthInFlight.size > 0) await Promise.allSettled([...this.oauthInFlight])
+        })(),
+        new Promise<void>(resolve => { timer = setTimeout(resolve, this.cancelGraceMs) }),
+      ])
+      clearTimeout(timer)
+      this.destroyConnection()
+    })()
+    return this.disposal
+  }
+
+  private destroyConnection(): void {
     try { this.handle.destroy() } catch (err) {
       this.log.warn('[renderer-transport] Error while closing a connection', err)
     }
+  }
+
+  private trackOAuth<T>(promise: Promise<T>): Promise<T> {
+    this.oauthInFlight.add(promise)
+    const done = () => { this.oauthInFlight.delete(promise) }
+    promise.then(done, done)
+    return promise
   }
 
   // ── internals ─────────────────────────────────────────────────────────

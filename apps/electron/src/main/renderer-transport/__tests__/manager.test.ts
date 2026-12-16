@@ -2,9 +2,10 @@ import { describe, expect, it } from 'bun:test'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { RENDERER_RPC, type RendererRpcReply, type RendererTransportInit } from '../../../shared/renderer-transport'
 import { RPC_INVOKE_CHANNELS, RPC_LISTEN_CHANNELS } from '../channel-allowlist'
+import { isRendererAppUrl } from '../../renderer-url'
 import { RendererTransportManager } from '../manager'
 import { validateRendererSender } from '../sender-validation'
-import { FakeClient, FakeIpcMain, FakeWebContents, connectedState, eventFrom, fakeHandle, silentLog } from './fakes'
+import { FakeClient, FakeIpcMain, FakeWebContents, connectedState, eventFrom, fakeHandle, isTestAppUrl, silentLog } from './fakes'
 
 const INVOKE = RPC_CHANNELS.sessions.GET
 const LISTEN = '__transport:reconnected'
@@ -17,6 +18,7 @@ function setup(opts: { owned?: number[]; failCreate?: (wc: FakeWebContents) => E
   const manager = new RendererTransportManager({
     ipcMain,
     isOwnedWebContents: (id) => owned.has(id),
+    isAppUrl: isTestAppUrl,
     createTransport: (wc) => {
       const failure = opts.failCreate?.(wc as FakeWebContents)
       if (failure) throw failure
@@ -47,30 +49,78 @@ describe('validateRendererSender', () => {
 
   it('accepts the top-level frame of an owned webContents', () => {
     const wc = new FakeWebContents(1)
-    expect(validateRendererSender(eventFrom(wc), owned).ok).toBe(true)
+    expect(validateRendererSender(eventFrom(wc), owned, isTestAppUrl).ok).toBe(true)
   })
 
   it('refuses a webContents the app did not create as a window', () => {
     const foreign = new FakeWebContents(99)
-    expect(validateRendererSender(eventFrom(foreign), owned)).toEqual({ ok: false, reason: 'sender is not an app window' })
+    expect(validateRendererSender(eventFrom(foreign), owned, isTestAppUrl)).toEqual({ ok: false, reason: 'sender is not an app window' })
   })
 
   it('refuses a child frame (an iframe inside an owned window)', () => {
     const wc = new FakeWebContents(1)
-    expect(validateRendererSender(eventFrom(wc, { subFrame: true }), owned)).toEqual({ ok: false, reason: 'sender is a sub-frame' })
+    expect(validateRendererSender(eventFrom(wc, { subFrame: true }), owned, isTestAppUrl)).toEqual({ ok: false, reason: 'sender is a sub-frame' })
   })
 
   it('refuses a missing frame and a destroyed sender', () => {
     const wc = new FakeWebContents(1)
-    expect(validateRendererSender(eventFrom(wc, { noFrame: true }), owned).ok).toBe(false)
+    expect(validateRendererSender(eventFrom(wc, { noFrame: true }), owned, isTestAppUrl).ok).toBe(false)
     wc.destroyedFlag = true
-    expect(validateRendererSender(eventFrom(wc), owned).ok).toBe(false)
+    expect(validateRendererSender(eventFrom(wc), owned, isTestAppUrl).ok).toBe(false)
   })
 
   it('refuses a top-level-looking frame that is not the webContents main frame', () => {
     const wc = new FakeWebContents(1)
     const event = { sender: wc, senderFrame: { parent: null, processId: 7, routingId: 9 } }
-    expect(validateRendererSender(event, owned)).toEqual({ ok: false, reason: 'sender is not the main frame' })
+    expect(validateRendererSender(event, owned, isTestAppUrl)).toEqual({ ok: false, reason: 'sender is not the main frame' })
+  })
+})
+
+describe('validateRendererSender: page URL', () => {
+  const owned = () => true
+  const withUrl = (url: string | undefined) => {
+    const wc = new FakeWebContents(1)
+    wc.mainFrame.url = url
+    return eventFrom(wc)
+  }
+
+  it('accepts the packaged app shell, including crafty.html and a query string', () => {
+    for (const url of [
+      'file:///path/to/dist/renderer/index.html',
+      'file:///path/to/dist/renderer/index.html?workspaceId=my-workspace&focused=true',
+      'file:///path/to/dist/renderer/crafty.html',
+    ]) expect(validateRendererSender(withUrl(url), owned, isTestAppUrl).ok).toBe(true)
+  })
+
+  it('accepts the Vite dev origin in dev, and only in dev', () => {
+    const dev = (url: string) => isRendererAppUrl(url, { devServerUrl: 'http://localhost:5173', rendererRoot: '/path/to/dist/renderer' })
+    expect(validateRendererSender(withUrl('http://localhost:5173/?workspaceId=my-workspace'), owned, dev).ok).toBe(true)
+    expect(validateRendererSender(withUrl('http://localhost:5173/crafty.html'), owned, dev).ok).toBe(true)
+    expect(validateRendererSender(withUrl('http://localhost:5174/'), owned, dev).ok).toBe(false)
+    // Without a dev server configured the same URL is not an app page
+    expect(validateRendererSender(withUrl('http://localhost:5173/'), owned, isTestAppUrl).ok).toBe(false)
+  })
+
+  it('refuses a top frame that navigated to another site', () => {
+    for (const url of [
+      'https://evil.example/', 'https://evil.example/path/to/dist/renderer/index.html', 'http://localhost:5173/',
+      'about:blank', 'data:text/html,hi', 'blob:https://evil.example/1', 'javascript:1',
+      'file:///etc/passwd', 'file:///path/to/dist/other/index.html', 'file:///path/to/dist/renderer/../secret.html',
+      'file://server/path/to/dist/renderer/index.html', '', 'not a url', undefined,
+    ]) {
+      expect(validateRendererSender(withUrl(url), owned, isTestAppUrl)).toEqual({ ok: false, reason: 'sender is not showing an app page' })
+    }
+  })
+
+  it('manager: init and invoke from a top frame on https://evil.example get nothing', async () => {
+    const env = setup()
+    const wc = new FakeWebContents(1)
+    const { hostId } = mustInit(env, wc)
+    wc.mainFrame.url = 'https://evil.example/'
+    expect(init(env, wc)).toEqual({ ok: false, error: 'Untrusted IPC sender' })
+    const reply = await env.ipcMain.invoke(RENDERER_RPC.INVOKE, eventFrom(wc), hostId, INVOKE, []) as RendererRpcReply
+    expect(reply).toMatchObject({ ok: false, error: { code: 'IPC_SENDER_REJECTED' } })
+    expect(env.handles.get(1)![0].client.invokes).toEqual([])
   })
 })
 
@@ -280,7 +330,7 @@ describe('connection state mirroring', () => {
     const client = new FakeClient()
     client.unavailable.add(INVOKE)
     const manager = new RendererTransportManager({
-      ipcMain, isOwnedWebContents: () => true, createTransport: () => fakeHandle(client),
+      ipcMain, isOwnedWebContents: () => true, isAppUrl: isTestAppUrl, createTransport: () => fakeHandle(client),
       openExternal: async () => {}, vcredist: () => ({ missing: true, downloadUrl: 'https://example.com/vc' }), log: silentLog(),
     })
     manager.register()
@@ -366,11 +416,11 @@ describe('disposal', () => {
     expect(b.sentOn(RENDERER_RPC.EVENT)).toEqual([[hostB, LISTEN, ['still here']]])
   })
 
-  it('dispose() on quit closes every window\'s connection', () => {
+  it('dispose() on quit closes every window\'s connection', async () => {
     const env = setup()
     mustInit(env, new FakeWebContents(1))
     mustInit(env, new FakeWebContents(2))
-    env.manager.dispose()
+    await env.manager.dispose()
     expect(env.handles.get(1)![0].destroyed).toBe(1)
     expect(env.handles.get(2)![0].destroyed).toBe(1)
   })

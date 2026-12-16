@@ -1,7 +1,13 @@
 /** Fakes for the renderer-transport tests: webContents, IPC events, ipcMain and a client. */
 
+import { isRendererAppUrl, type RendererUrlConfig } from '../../renderer-url'
 import type { TransportConnectionState } from '@craft-agent/server-core/transport'
 import type { FrameLike, IpcEventLike, IpcMainLike, TransportClient, TransportHandle, TransportLogger, WebContentsLike } from '../types'
+
+export const TEST_RENDERER_CONFIG: RendererUrlConfig = { rendererRoot: '/path/to/dist/renderer' }
+export const APP_URL = 'file:///path/to/dist/renderer/index.html?workspaceId=my-workspace'
+/** The same check main uses, pointed at a fake packaged app. */
+export const isTestAppUrl = (url: string) => isRendererAppUrl(url, TEST_RENDERER_CONFIG)
 
 export function silentLog(): TransportLogger & { warnings: string[]; errors: string[] } {
   const warnings: string[] = []
@@ -16,7 +22,7 @@ export function silentLog(): TransportLogger & { warnings: string[]; errors: str
 }
 
 export class FakeWebContents implements WebContentsLike {
-  readonly mainFrame: FrameLike = { parent: null, processId: 1, routingId: 1 }
+  readonly mainFrame: FrameLike = { parent: null, url: APP_URL, processId: 1, routingId: 1 }
   sent: Array<{ channel: string; args: unknown[] }> = []
   destroyedFlag = false
   private listeners = new Map<string, Array<(...args: any[]) => void>>()
@@ -53,7 +59,7 @@ export function eventFrom(wc: FakeWebContents, opts: { subFrame?: boolean; noFra
   const senderFrame: FrameLike | null = opts.noFrame
     ? null
     : opts.subFrame
-      ? { parent: wc.mainFrame, processId: 1, routingId: 2 }
+      ? { parent: wc.mainFrame, url: 'about:srcdoc', processId: 1, routingId: 2 }
       : wc.mainFrame
   return { sender: wc, senderFrame }
 }

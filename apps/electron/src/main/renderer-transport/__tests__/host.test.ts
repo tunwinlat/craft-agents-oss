@@ -1,0 +1,117 @@
+import { describe, expect, it } from 'bun:test'
+import { RendererTransportHost, type HostOptions } from '../host'
+import type { HostOAuth } from '../oauth'
+import { FakeClient, FakeWebContents, fakeHandle, silentLog } from './fakes'
+
+/** A client whose requests fail once the connection has been destroyed, like the real one. */
+function setup(flows: (deps: Parameters<NonNullable<HostOptions['createOAuth']>>[0], handle: ReturnType<typeof fakeHandle>) => Partial<HostOAuth>, cancelGraceMs = 1000) {
+  const client = new FakeClient()
+  const handle = fakeHandle(client)
+  const sent: string[] = []
+  const destroy = handle.destroy
+  handle.destroy = () => { destroy(); client.invokeImpl = () => { throw new Error('Client destroyed') } }
+  const baseInvoke = client.invoke.bind(client)
+  client.invoke = async (channel: string, ...args: any[]) => {
+    const result = await baseInvoke(channel, ...args) // throws once destroyed
+    sent.push(channel)
+    return result
+  }
+  const host = new RendererTransportHost({
+    webContents: new FakeWebContents(1),
+    handle,
+    openExternal: async () => {},
+    vcredist: () => ({ missing: false }),
+    log: silentLog(),
+    cancelGraceMs,
+    createOAuth: (deps) => ({
+      performSource: async () => ({ success: false }),
+      startChatGpt: async () => ({ success: false }),
+      startClaude: async () => ({ success: false }),
+      ...flows(deps, handle),
+    }),
+  })
+  return { host, handle, client, sent }
+}
+
+const tick = (ms = 0) => new Promise(r => setTimeout(r, ms))
+const abortion = (signal: AbortSignal) => new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
+
+describe('RendererTransportHost.dispose and running sign-ins', () => {
+  it('closes at once when no sign-in is running', () => {
+    const { host, handle } = setup(() => ({}))
+    void host.dispose()
+    expect(handle.destroyed).toBe(1)
+  })
+
+  it('lets a running sign-in send its (awaited) cancel before the connection is closed', async () => {
+    const { host, handle, client, sent } = setup((deps) => ({
+      startChatGpt: async () => {
+        await abortion(deps.signal)
+        await deps.invoke('chatgpt:cancelOAuth', { state: 's' })
+        return { success: false }
+      },
+    }))
+    client.invokeImpl = async () => { await tick(40); return undefined } // the server takes a moment
+    const flow = host.oauth.startChatGpt('my-connection')
+    await tick()
+    const disposal = host.dispose()
+    await tick(5)
+    expect(handle.destroyed).toBe(0) // still open while the flow finishes
+    await disposal
+    await flow
+    expect(sent).toEqual(['chatgpt:cancelOAuth'])
+    expect(handle.destroyed).toBe(1)
+  })
+
+  it('also waits for a cancel the flow fires and forgets (source sign-in abandons this way)', async () => {
+    const { host, handle, client, sent } = setup((deps) => ({
+      performSource: async () => {
+        await abortion(deps.signal)
+        void deps.invoke('oauth:cancel', { flowId: 'f' }).catch(() => {}) // not awaited
+        return { success: false, error: 'stopped' }
+      },
+    }))
+    client.invokeImpl = async () => { await tick(30); return undefined }
+    const flow = host.oauth.performSource({ sourceSlug: 'github' })
+    await tick()
+    await host.dispose()
+    expect(await flow).toEqual({ success: false, error: 'stopped' })
+    expect(sent).toEqual(['oauth:cancel'])
+    expect(handle.destroyed).toBe(1)
+  })
+
+  it('without the wait the same cancel would have failed (guard for the fake)', async () => {
+    const { handle, client } = setup(() => ({}))
+    handle.destroy()
+    await expect(client.invoke('oauth:cancel')).rejects.toThrow('Client destroyed')
+  })
+
+  it('does not wait longer than the grace period for a flow that never stops', async () => {
+    const { host, handle } = setup(() => ({ startClaude: () => new Promise(() => {}) }), 40)
+    void host.oauth.startClaude()
+    const start = Date.now()
+    await host.dispose()
+    expect(handle.destroyed).toBe(1)
+    expect(Date.now() - start).toBeLessThan(500)
+    expect(Date.now() - start).toBeGreaterThanOrEqual(30)
+  })
+
+  it('disposing twice closes once', async () => {
+    const { host, handle } = setup((deps) => ({ startChatGpt: async () => { await abortion(deps.signal); return { success: false } } }))
+    void host.oauth.startChatGpt('x')
+    await tick()
+    await Promise.all([host.dispose(), host.dispose()])
+    expect(handle.destroyed).toBe(1)
+  })
+
+  it('stops forwarding events and refuses new requests as soon as dispose starts', async () => {
+    const { host, client } = setup((deps) => ({ startChatGpt: async () => { await abortion(deps.signal); await tick(20); return { success: false } } }))
+    void host.oauth.startChatGpt('x')
+    await tick()
+    const disposal = host.dispose()
+    expect(await host.invoke('sessions:get', [])).toMatchObject({ ok: false, error: { message: 'Transport closed' } })
+    expect(host.subscribe('__transport:reconnected')).toBe(false)
+    await disposal
+    expect(client.listenerCount('__transport:reconnected')).toBe(0)
+  })
+})

@@ -56,7 +56,10 @@ describe('base capabilities', () => {
 
   it('refuses dangerous schemes a server might ask for', async () => {
     const { d, call } = base()
-    for (const url of ['javascript:alert(1)', 'file:///etc/passwd', 'data:text/html,<script>1</script>', 'not a url', '']) {
+    for (const url of [
+      'javascript:alert(1)', 'file:///etc/passwd', 'data:text/html,<script>1</script>', 'not a url', '',
+      'ms-msdt:/id PCWDiagnostic', 'search-ms:query=x', 'smb://evil.example/share', 'ms-officecmd:{}', 'MS-MSDT:/id x',
+    ]) {
       await expect(call(CLIENT_OPEN_EXTERNAL, url)).rejects.toThrow()
     }
     await expect(call(CLIENT_OPEN_EXTERNAL, { toString: () => 'https://example.com' })).rejects.toThrow('Invalid URL')
