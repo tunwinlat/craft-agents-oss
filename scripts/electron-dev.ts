@@ -261,7 +261,7 @@ function getElectronEnv(): Record<string, string> {
 //   `createRequire(import.meta.url)` at module-init; esbuild's CJS bundling
 //   leaves the synthesized `import_meta.url` undefined and the bundled
 //   main.cjs throws ERR_INVALID_ARG_VALUE on load. Externalize so Node loads
-//   the SDK natively as ESM. Electron 39 = Node 22.x supports `require()` of
+//   the SDK natively as ESM. Electron 45 = Node 24.x supports `require()` of
 //   TLA-free ESM, so the runtime `require('@anthropic-ai/claude-agent-sdk')`
 //   resolves correctly. Mirror of the same flag in `scripts/electron-build-main.ts`
 //   and `apps/electron/package.json` build:main.

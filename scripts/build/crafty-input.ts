@@ -8,7 +8,7 @@
  *   (`node-api-headers`). N-API is ABI-stable, so Electron upgrades need no rebuild and no
  *   Electron headers.
  * - Universal (arm64 + x86_64, ~90 KB), so a hand-built Intel app (`dist:mac:x64`) works too.
- * - macOS 12 is Electron 39's minimum.
+ * - Built for macOS 12 and later; Electron 45 itself needs macOS 13.
  *
  * Used by `scripts/electron-build-main.ts` (a failure fails the build) and `scripts/electron-dev.ts`
  * (a failure only turns the double-tap off).
