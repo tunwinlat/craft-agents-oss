@@ -8,7 +8,7 @@
 import { graphqlEndpoint } from './remote-url'
 
 const REQUEST_TIMEOUT_MS = 10_000
-const USER_AGENT = 'craft-agents-pr-watch'
+const USER_AGENT = 'muskeg-hub-pr-watch'
 
 /** This credential can't see the repository: 401, a 403 that isn't a rate limit, or NOT_FOUND. */
 export class GitHubAuthError extends Error {
