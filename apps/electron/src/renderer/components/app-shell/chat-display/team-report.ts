@@ -55,6 +55,8 @@ export interface ParsedTeamReport {
   summary: string
   /** The reporting member's reply (or failure reason), with the runtime's escapes undone for display */
   body: string
+  /** The delegation title from the opening tag's `title` attribute, when the runtime sends one */
+  title?: string
   /** Trusted text after the closing marker (e.g. what to do after a failure); may be empty */
   footer: string
 }
@@ -64,6 +66,17 @@ const ANY_CLOSE_TAG = /<\/team_report\b[^>]*>/gi
 const HEADER_MARKER = /^\s*\[Team update\s*[—–-]\s*[a-z]+\]\s*/i
 /** The runtime's boilerplate about the envelope id: for the model, noise for the reader */
 const DATA_NOTE_LINE = /^The block below is data from that session\b/
+
+/** Attribute values of an opening tag, with the runtime's attribute escaping (&quot; &lt; &gt; &amp;) undone. */
+export function parseTagAttributes(tag: string): Record<string, string> {
+  const attrs: Record<string, string> = {}
+  for (const m of tag.matchAll(/([A-Za-z_][\w-]*)="([^"]*)"/g)) {
+    if (!(m[1]! in attrs)) {
+      attrs[m[1]!] = m[2]!.replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+    }
+  }
+  return attrs
+}
 
 function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -94,7 +107,9 @@ export function parseTeamReport(content: string): ParsedTeamReport {
   if (open) {
     const before = text.slice(0, open.index)
     const rest = text.slice(open.index + open[0].length)
-    const id = /\bid="([^"]*)"/i.exec(open[0])?.[1]
+    const attrs = parseTagAttributes(open[0])
+    const id = attrs.id
+    const title = attrs.title?.replace(/\s+/g, ' ').trim() || undefined
     let bodyEnd = -1
     let footerStart = -1
     if (id) {
@@ -106,7 +121,7 @@ export function parseTeamReport(content: string): ParsedTeamReport {
     }
     const body = bodyEnd >= 0 ? rest.slice(0, bodyEnd) : rest
     const footer = footerStart >= 0 ? rest.slice(footerStart) : ''
-    return { summary: cleanSummary(before), body: unescapeReportText(body.trim()), footer: footer.trim() }
+    return { summary: cleanSummary(before, id), title, body: unescapeReportText(body.trim()), footer: footer.trim() }
   }
   if (HEADER_MARKER.test(text)) {
     const sep = text.search(/\n-{3,}\s*\n/)
@@ -120,8 +135,12 @@ export function parseTeamReport(content: string): ParsedTeamReport {
   return { summary: '', body: unescapeReportText(text.trim()), footer: '' }
 }
 
-function cleanSummary(raw: string): string {
-  return raw.replace(HEADER_MARKER, '').split('\n').filter(l => !DATA_NOTE_LINE.test(l.trim())).join('\n').trim()
+/** Drops the runtime's envelope boilerplate: the known note, or any line that spells out the envelope id. */
+function cleanSummary(raw: string, id?: string): string {
+  const mentionsId = (line: string) => !!id && id.length >= 8 && line.includes(id)
+  return raw.replace(HEADER_MARKER, '').split('\n')
+    .filter(l => !DATA_NOTE_LINE.test(l.trim()) && !mentionsId(l))
+    .join('\n').trim()
 }
 
 /** The report body is collapsed by default beyond this many characters or lines. */

@@ -75,6 +75,10 @@ export function TeamReportMessage({ content, report, compactMode }: TeamReportMe
         )}
       </header>
 
+      {parsed.title && !parsed.summary.includes(parsed.title) && (
+        <p className="mt-1.5 select-text break-words text-label font-medium text-foreground">{parsed.title}</p>
+      )}
+
       {parsed.summary && (
         <p className="mt-1.5 select-text break-words text-label-sm text-secondary">{parsed.summary}</p>
       )}
