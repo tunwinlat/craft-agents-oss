@@ -120,6 +120,14 @@ import { saveBinaryResponse } from '../utils/binary-detection.ts';
 // PiAgent Implementation
 // ============================================================
 
+/**
+ * Proxy tools whose `tool_execute_request` is accepted without a recorded pre-tool-use approval
+ * (#121). Empty on purpose: every proxy tool is wrapped by the subprocess's `wrapToolsWithHooks`
+ * and asks for approval before its request. Add a name here only for a tool that is
+ * provably approval-free, with the reason.
+ */
+export const APPROVAL_FREE_PROXY_TOOLS: ReadonlySet<string> = new Set<string>();
+
 /** Backend-executed session tools currently supported by PiAgent. */
 export const PI_BACKEND_SESSION_TOOL_NAMES = new Set<string>([
   'call_llm',
@@ -395,10 +403,15 @@ export class PiAgent extends BaseAgent {
 
   // Metadata captured before PreToolUse stripping, keyed by toolCallId.
   // This provides a deterministic bridge when side-channel metadata store misses.
+  //
+  // It also records the pre-tool-use decision (#121): `approvedToolName` is set when the
+  // pipeline answered allow/modify for the call and consumed (one-shot) by the
+  // `tool_execute_request` that follows, so no proxy tool executes without an approval.
   private preToolMetadataByCallId: Map<string, {
     intent?: string;
     displayName?: string;
     capturedAt: number;
+    approvedToolName?: string;
   }> = new Map();
 
   // Pool reference for convenience (from this.config.mcpPool)
@@ -1045,9 +1058,10 @@ export class PiAgent extends BaseAgent {
 
       case 'tool_execute_request':
         // Subprocess wants main process to execute a proxy tool (MCP/API/session)
-        this.handleToolExecuteRequest(msg as {
+        void this.handleToolExecuteRequest(msg as {
           requestId: string;
           toolName: string;
+          toolCallId?: string;
           args: Record<string, unknown>;
         });
         break;
@@ -1332,13 +1346,19 @@ export class PiAgent extends BaseAgent {
     // This bridge is deterministic and avoids relying solely on side-channel store lookups.
     const preIntent = typeof input._intent === 'string' ? input._intent : undefined;
     const preDisplayName = typeof input._displayName === 'string' ? input._displayName : undefined;
-    if (toolCallId && (preIntent || preDisplayName)) {
+    if (toolCallId) {
+      // A new check supersedes any earlier decision for this call: only the latest allow counts.
+      // Metadata from an earlier request for the same call is kept: the proxy tool's second
+      // approval carries the already-stripped input.
+      const previous = this.preToolMetadataByCallId.get(toolCallId);
       this.preToolMetadataByCallId.set(toolCallId, {
-        intent: preIntent,
-        displayName: preDisplayName,
+        intent: preIntent ?? previous?.intent,
+        displayName: preDisplayName ?? previous?.displayName,
         capturedAt: Date.now(),
       });
-      this.debug(`Captured pre-tool metadata for ${toolName} (${toolCallId}, sessionId=${debugSessionId}): intent=${!!preIntent}, displayName=${!!preDisplayName}`);
+      if (preIntent || preDisplayName) {
+        this.debug(`Captured pre-tool metadata for ${toolName} (${toolCallId}, sessionId=${debugSessionId}): intent=${!!preIntent}, displayName=${!!preDisplayName}`);
+      }
     }
 
     // Report PreToolUse to the AutomationSystem (matched only — agent events run no actions, #1117)
@@ -1453,10 +1473,12 @@ export class PiAgent extends BaseAgent {
 
     switch (checkResult.type) {
       case 'allow':
+        this.recordPreToolUseApproval(toolCallId, toolName);
         this.send({ type: 'pre_tool_use_response', requestId, action: 'allow' });
         return;
 
       case 'modify':
+        this.recordPreToolUseApproval(toolCallId, toolName);
         this.send({ type: 'pre_tool_use_response', requestId, action: 'modify', input: checkResult.input });
         return;
 
@@ -1478,6 +1500,7 @@ export class PiAgent extends BaseAgent {
       case 'call_llm_intercept':
       case 'spawn_session_intercept':
         // These tools are proxy tools handled via tool_execute_request — just allow
+        this.recordPreToolUseApproval(toolCallId, toolName);
         this.send({ type: 'pre_tool_use_response', requestId, action: 'allow' });
         return;
 
@@ -1531,6 +1554,7 @@ export class PiAgent extends BaseAgent {
         }
 
         if (await blockPrivate(checkResult.modifiedInput ?? input)) return;
+        this.recordPreToolUseApproval(toolCallId, toolName);
         if (checkResult.modifiedInput) {
           this.send({ type: 'pre_tool_use_response', requestId, action: 'modify', input: checkResult.modifiedInput });
         } else {
@@ -1539,6 +1563,26 @@ export class PiAgent extends BaseAgent {
         return;
       }
     }
+  }
+
+  /** Record that the pre-tool-use pipeline allowed (or modified) this call; see `handleToolExecuteRequest`. */
+  private recordPreToolUseApproval(toolCallId: string | undefined, toolName: string): void {
+    if (!toolCallId) return;
+    const entry = this.preToolMetadataByCallId.get(toolCallId);
+    if (entry) {
+      entry.approvedToolName = toolName;
+    } else {
+      this.preToolMetadataByCallId.set(toolCallId, { capturedAt: Date.now(), approvedToolName: toolName });
+    }
+  }
+
+  /** Take (one-shot) the recorded approval for a call; false when there is none or it is for another tool. */
+  private consumePreToolUseApproval(toolCallId: string | undefined, toolName: string): boolean {
+    if (!toolCallId) return false;
+    const entry = this.preToolMetadataByCallId.get(toolCallId);
+    if (!entry || entry.approvedToolName !== toolName) return false;
+    entry.approvedToolName = undefined;
+    return true;
   }
 
   /**
@@ -1554,6 +1598,22 @@ export class PiAgent extends BaseAgent {
     toolCallId?: string;
     args: Record<string, unknown>;
   }): Promise<void> {
+    // Defence in depth (#121): execute only what the pre-tool-use pipeline allowed. The subprocess
+    // asks for approval before every request, so a request without a recorded allow for its call id
+    // (and tool) is a bug or a bypass and fails closed. The approval is one-shot.
+    if (!APPROVAL_FREE_PROXY_TOOLS.has(request.toolName) && !this.consumePreToolUseApproval(request.toolCallId, request.toolName)) {
+      this.debug(`Rejected tool_execute_request for ${request.toolName} (${request.toolCallId ?? 'no toolCallId'}): no pre-tool-use approval recorded`);
+      this.send({
+        type: 'tool_execute_response',
+        requestId: request.requestId,
+        result: {
+          content: `Tool "${request.toolName}" was not executed: it has no recorded permission approval.`,
+          isError: true,
+        },
+      });
+      return;
+    }
+
     // Prerequisite check: block source tools until guide.md is read
     const prereqResult = this.prerequisiteManager.checkPrerequisites(request.toolName);
     if (!prereqResult.allowed) {

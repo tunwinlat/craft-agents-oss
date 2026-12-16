@@ -66,6 +66,8 @@ describe('Pi: session tool calls get the turn\'s abort signal (#29)', () => {
     const sent: any[] = [];
     (agent as any).send = (msg: unknown) => { sent.push(msg); };
     const { seen, running } = mediaProbe(agent);
+    // The subprocess asks for approval before every execute request (#121).
+    (agent as any).recordPreToolUseApproval('pi-call-1', 'mcp__session__generate_video');
     try {
       const done = (agent as any).handleToolExecuteRequest({
         requestId: 'r1', toolName: 'mcp__session__generate_video', toolCallId: 'pi-call-1', args: { prompt: 'a fox' },
