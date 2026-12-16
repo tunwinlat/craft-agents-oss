@@ -1131,6 +1131,41 @@ test('GHSA-v36q: the MCP bridge starts in the private socket dir (never the proj
   }
 });
 
+test('packaged Electron: the bridge env adds ELECTRON_RUN_AS_NODE (and nothing else) so the binary runs as Node; elsewhere it is the secret only', async () => {
+  const versions = process.versions as Record<string, string | undefined>;
+  const hadElectron = Object.prototype.hasOwnProperty.call(versions, 'electron');
+  const original = versions.electron;
+  const setElectron = (value: string | undefined) => {
+    Object.defineProperty(process.versions, 'electron', { value, configurable: true, writable: true, enumerable: true });
+  };
+  const bridgeOf = async (electron: string | undefined) => {
+    setElectron(electron);
+    const agent = agentFor();
+    agent.setPermissionMode('ask');
+    try {
+      await collectEvents(agent.chat('QUICK'));
+      return messages().filter(m => m.method === 'thread/start').at(-1)!.params.config.mcp_servers.muskeg;
+    } finally {
+      agent.destroy();
+    }
+  };
+  try {
+    const plain = await bridgeOf(undefined);
+    expect(Object.keys(plain.env)).toEqual(['MUSKEG_MCP_SECRET']);
+
+    const electron = await bridgeOf('41.0.0');
+    expect(Object.keys(electron.env).sort()).toEqual(['ELECTRON_RUN_AS_NODE', 'MUSKEG_MCP_SECRET']);
+    expect(electron.env.ELECTRON_RUN_AS_NODE).toBe('1');
+    // The fixed cwd and the argv are the same in every runtime.
+    expect(electron.cwd).toBe(dirname(electron.args[1]));
+    expect(electron.args).toEqual([expect.stringMatching(/mcp-bridge\.mjs$/), join(electron.cwd, 's')]);
+    expect(electron.args.some((a: string) => a.startsWith('--'))).toBe(false);
+  } finally {
+    if (hadElectron) setElectron(original);
+    else delete versions.electron;
+  }
+});
+
 test('GHSA-v36q: a socket dir inside a writable root is refused instead of launching the bridge', async () => {
   // The config dir (and so the socket dir) sits inside the project, which Ask makes a writable root.
   const project = join(dir, 'project');

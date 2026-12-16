@@ -854,7 +854,10 @@ export class NativeCodexAgent extends BaseAgent {
       mcp_servers: {
         [MUSKEG_MCP_SERVER_NAME]: {
           // `env` is the secret and nothing else: no BUN_*, no NODE_OPTIONS (Codex adds only its own defaults).
-          command: process.execPath, args: [getCraftMcpBridgePath(), socket], cwd: bridgeCwd, env: { [MUSKEG_MCP_SECRET_ENV]: token },
+          // The one exception is Electron's main process (packaged app), where `process.execPath` is the
+          // Electron binary: without ELECTRON_RUN_AS_NODE it would start a second app instead of the relay.
+          command: process.execPath, args: [getCraftMcpBridgePath(), socket], cwd: bridgeCwd,
+          env: { ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}), [MUSKEG_MCP_SECRET_ENV]: token },
           tool_timeout_sec: 3_600, startup_timeout_sec: 30,
         },
       },
