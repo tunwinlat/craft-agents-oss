@@ -163,6 +163,22 @@ describe('findProtectedRead: read tools', () => {
   const tool = (name: string, input: Record<string, unknown>, overrides: Partial<ProtectedReadOptions> = {}) =>
     findProtectedRead(name, input, options(overrides));
 
+  it('denies reads of credentials.enc siblings: backups, hash-named backups, quarantined and temp files', () => {
+    // Known backup names are protected before they exist (a Codex deny list is built once).
+    for (const name of ['credentials.enc.legacy-craft-v1.bak', 'credentials.enc.legacy-craft-v2.bak']) {
+      expect(tool('Read', { file_path: join(configDir, name) })).not.toBeNull();
+    }
+    // Names that only exist later are caught by the config dir's default-deny listing.
+    const later = [
+      'credentials.enc.legacy-craft-v2.0123abcd.bak',
+      'credentials.enc.corrupt-2026-12-16T00-00-00.000Z-abc123',
+      'credentials.enc.4242.deadbeef.tmp',
+    ];
+    for (const name of later) writeFileSync(join(configDir, name), 'x');
+    for (const name of later) expect(tool('Read', { file_path: join(configDir, name) })).not.toBeNull();
+    expect(tool('Read', { file_path: join(configDir, 'docs', 'sources.md') })).toBeNull();
+  });
+
   it('Read, NotebookRead and Pi read tools on a protected path', () => {
     expect(tool('Read', { file_path: join(configDir, 'credentials.enc') })).not.toBeNull();
     expect(tool('Read', { file_path: '~/.craft-agent/codex/auth.json' })).not.toBeNull();

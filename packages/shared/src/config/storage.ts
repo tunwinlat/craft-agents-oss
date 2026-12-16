@@ -750,6 +750,15 @@ export async function clearAllConfig(): Promise<void> {
     rmSync(credentialsFile);
   }
 
+  // ...and its siblings: migration backups (they still hold the old secrets), quarantined
+  // unreadable files and stray temp files (`credentials.enc.legacy-craft-*.bak`,
+  // `credentials.enc.corrupt-*`, `credentials.enc.*.tmp`).
+  if (existsSync(CONFIG_DIR)) {
+    for (const name of readdirSync(CONFIG_DIR)) {
+      if (name.startsWith('credentials.enc.')) rmSync(join(CONFIG_DIR, name), { force: true });
+    }
+  }
+
   // Optionally: Delete workspace data (conversations)
   const workspacesDir = join(CONFIG_DIR, 'workspaces');
   if (existsSync(workspacesDir)) {
