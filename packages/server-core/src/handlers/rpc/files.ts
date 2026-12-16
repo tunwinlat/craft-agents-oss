@@ -8,7 +8,7 @@ import type { StoredAttachment } from '@craft-agent/core/types'
 import { readFileAttachment, validateImageForClaudeAPI, IMAGE_LIMITS } from '@craft-agent/shared/utils'
 import { getSessionAttachmentsPath, validateSessionId } from '@craft-agent/shared/sessions'
 import { getWorkspaceByNameOrId } from '@craft-agent/shared/config'
-import { resizeImageForAPI, inspectImageBuffer, isHeicMime, isHeicBuffer, decodeHeicToJpeg } from '@craft-agent/server-core/services'
+import { resizeImageForAPI, inspectImageBuffer, isHeicMime, isHeicBuffer, decodeHeicToJpeg, thumbnailCache } from '@craft-agent/server-core/services'
 import { sanitizeFilename, validateFilePath, getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
 import { MarkItDown } from 'markitdown-js'
 import type { RpcServer } from '@craft-agent/server-core/transport'
@@ -108,12 +108,15 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
       const safePath = await validateFilePath(path, getWorkspaceAllowedDirs(workspaceId))
       await guardPath(ctx, safePath)
       const size = Number.isFinite(maxSize) ? Math.max(16, Math.min(256, Math.floor(maxSize))) : 64
-      const preview = await deps.platform.imageProcessor.process(safePath, {
-        resize: { width: size, height: size },
-        fit: 'inside',
-        format: 'png',
+      // Guarded above; the cache only skips re-decoding an unchanged file
+      return await thumbnailCache.get(safePath, `preview:${size}`, async () => {
+        const preview = await deps.platform.imageProcessor.process(safePath, {
+          resize: { width: size, height: size },
+          fit: 'inside',
+          format: 'png',
+        })
+        return `data:image/png;base64,${preview.toString('base64')}`
       })
-      return `data:image/png;base64,${preview.toString('base64')}`
     } catch (error) {
       if (isPrivateLockedError(error)) throw error
       const message = error instanceof Error ? error.message : 'Unknown error'
@@ -168,11 +171,13 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
       // Generate thumbnail for image preview
       // Only works for image formats the processor supports — PDFs/Office files get icon fallback
       try {
-        const thumbBuffer = await deps.platform.imageProcessor.process(safePath, {
-          resize: { width: 200, height: 200 },
-          format: 'png',
+        ;(attachment as { thumbnailBase64?: string }).thumbnailBase64 = await thumbnailCache.get(safePath, 'attachment:200', async () => {
+          const thumbBuffer = await deps.platform.imageProcessor.process(safePath, {
+            resize: { width: 200, height: 200 },
+            format: 'png',
+          })
+          return thumbBuffer.toString('base64')
         })
-        ;(attachment as { thumbnailBase64?: string }).thumbnailBase64 = thumbBuffer.toString('base64')
       } catch (thumbError) {
         // Thumbnail generation failed (non-image file or corrupt) — icon fallback
         deps.platform.logger.info('Thumbnail generation failed (using fallback):', thumbError instanceof Error ? thumbError.message : thumbError)

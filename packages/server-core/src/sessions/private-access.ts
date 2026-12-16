@@ -6,7 +6,8 @@
  *
  * - `PrivateUnlockStore`: per-connection unlock state. `workspacePrivate:unlock` with the right
  *   PIN unlocks Private for (connection, workspace) for `PRIVATE_UNLOCK_TTL_MS`, refreshed each
- *   time the connection reaches a private session (sliding). `workspacePrivate:lock` clears it;
+ *   time the connection reaches a private session (sliding): a session RPC, or a file read inside
+ *   an unlocked private session's folder (an open session's images and attachments). `workspacePrivate:lock` clears it;
  *   disabling Private or changing the PIN clears it for every connection of the workspace; a
  *   connection that is gone for good (past the transport's reconnect window) is forgotten.
  * - `canSeeSession`: the visibility predicate. Every RPC check below goes through it.
@@ -331,6 +332,11 @@ export async function lockedFoldersFor(
   store: PrivateUnlockStore = privateUnlocks,
 ): Promise<string[]> {
   if (await sessionsLoaded(source)) return lockedPrivateSessionFolders(viewer, source.getSessions(), store)
+  return failClosedFolders()
+}
+
+/** Every workspace's whole sessions folder: what a viewer may not read from while the session map is unknown. */
+function failClosedFolders(): string[] {
   const folders: string[] = []
   for (const workspace of getWorkspaces()) {
     const sessionsDir = join(workspace.rootPath, 'sessions')
@@ -339,7 +345,37 @@ export async function lockedFoldersFor(
   return folders
 }
 
-/** Throw `PRIVATE_LOCKED` when `path` is inside a folder from `lockedFoldersFor`. */
+/**
+ * The workspaces whose private session folders (unlocked by this viewer) contain `canonicalTarget`.
+ * Only sessions the viewer can see are looked at, so this never widens access: it tells which
+ * unlock a file read belongs to, so the read can keep that unlock alive.
+ */
+function unlockedWorkspacesContaining(
+  viewer: PrivateViewer,
+  canonicalTarget: string,
+  sessions: ReadonlyArray<Pick<Session, 'isPrivate' | 'workspaceId' | 'sessionFolderPath'>>,
+  store: PrivateUnlockStore,
+): Set<string> {
+  const workspaces = new Set<string>()
+  for (const session of sessions) {
+    if (session.isPrivate !== true || !session.sessionFolderPath) continue
+    if (workspaces.has(session.workspaceId) || !canSeeSession(viewer, session, store)) continue
+    if (isInsideAnyFolder(canonicalTarget, [canonical(session.sessionFolderPath), foldPath(session.sessionFolderPath)])) {
+      workspaces.add(session.workspaceId)
+    }
+  }
+  return workspaces
+}
+
+/**
+ * Throw `PRIVATE_LOCKED` when `path` is inside a folder from `lockedFoldersFor`.
+ *
+ * A read inside a private session the viewer has unlocked slides that unlock's TTL, like a session
+ * RPC does (`assertCanSeeSession`): the images and attachments of an open private session load
+ * through these file RPCs, and without the slide the unlock lapsed under a session that was still
+ * on screen, so its images failed with PRIVATE_LOCKED while its other calls still worked. Sliding
+ * never unlocks (`touch`), and only a path inside one of the viewer's own unlocked folders slides it.
+ */
 export async function assertPathReadable(
   viewer: PrivateViewer,
   path: string,
@@ -347,6 +383,13 @@ export async function assertPathReadable(
   store: PrivateUnlockStore = privateUnlocks,
 ): Promise<void> {
   if (!path) return
-  const folders = await lockedFoldersFor(viewer, source, store)
-  if (folders.length > 0 && isInsideAnyFolder(canonical(path), folders)) throw privateLockedError()
+  const loaded = await sessionsLoaded(source)
+  const sessions = loaded ? source.getSessions() : []
+  const folders = loaded ? lockedPrivateSessionFolders(viewer, sessions, store) : failClosedFolders()
+  const target = canonical(path)
+  if (folders.length > 0 && isInsideAnyFolder(target, folders)) throw privateLockedError()
+  if (!loaded) return
+  for (const workspaceId of unlockedWorkspacesContaining(viewer, target, sessions, store)) {
+    store.touch(viewer.clientId, workspaceId)
+  }
 }

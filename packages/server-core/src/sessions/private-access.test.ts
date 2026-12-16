@@ -8,6 +8,7 @@ import {
   PRIVATE_UNLOCK_TTL_MS,
   PrivateUnlockStore,
   assertCanSeeSession,
+  assertPathReadable,
   canSeeSession,
   isPathInLockedPrivateSession,
   redactPrivateSession,
@@ -196,5 +197,70 @@ describe('isPathInLockedPrivateSession', () => {
     store.unlock('conn-a', 'ws-1')
     expect(isPathInLockedPrivateSession(A, join(folder, 'session.jsonl'), sessions, store)).toBe(false)
     expect(isPathInLockedPrivateSession(B, join(folder, 'session.jsonl'), sessions, store)).toBe(true)
+  })
+})
+
+describe('assertPathReadable', () => {
+  const dirs: string[] = []
+  afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }) })
+
+  function setup() {
+    const root = mkdtempSync(join(tmpdir(), 'private-readable-'))
+    dirs.push(root)
+    const priv = join(root, 'sessions', 'priv')
+    const other = join(root, 'sessions', 'pub')
+    mkdirSync(priv, { recursive: true })
+    mkdirSync(other, { recursive: true })
+    writeFileSync(join(priv, 'a.png'), 'x')
+    writeFileSync(join(other, 'b.png'), 'x')
+    const sessions = [
+      { isPrivate: true, workspaceId: 'ws-1', sessionFolderPath: priv },
+      { isPrivate: false, workspaceId: 'ws-1', sessionFolderPath: other },
+    ]
+    const source = { async waitForSessionsLoaded() {}, getSessions: () => sessions }
+    return { priv, other, source, ...clockedStore() }
+  }
+
+  it('refuses a locked connection, lets an unlocked one read', async () => {
+    const { priv, source, store } = setup()
+    await expect(assertPathReadable(A, join(priv, 'a.png'), source, store)).rejects.toMatchObject({ code: 'PRIVATE_LOCKED' })
+    store.unlock('conn-a', 'ws-1')
+    await assertPathReadable(A, join(priv, 'a.png'), source, store)
+    await expect(assertPathReadable(B, join(priv, 'a.png'), source, store)).rejects.toMatchObject({ code: 'PRIVATE_LOCKED' })
+  })
+
+  it('slides the unlock only for a read inside an unlocked private session folder', async () => {
+    const { priv, other, source, store, advance } = setup()
+    store.unlock('conn-a', 'ws-1')
+    advance(PRIVATE_UNLOCK_TTL_MS - 1000)
+    await assertPathReadable(A, join(other, 'b.png'), source, store) // public: no slide
+    advance(2000)
+    expect(store.isUnlocked('conn-a', 'ws-1')).toBe(false)
+
+    store.unlock('conn-a', 'ws-1')
+    advance(PRIVATE_UNLOCK_TTL_MS - 1000)
+    await assertPathReadable(A, join(priv, 'a.png'), source, store) // private: slides
+    advance(PRIVATE_UNLOCK_TTL_MS - 1000)
+    expect(store.isUnlocked('conn-a', 'ws-1')).toBe(true)
+  })
+
+  it('never unlocks: a read after expiry is refused and leaves the connection locked', async () => {
+    const { priv, source, store, advance } = setup()
+    store.unlock('conn-a', 'ws-1')
+    advance(PRIVATE_UNLOCK_TTL_MS)
+    await expect(assertPathReadable(A, join(priv, 'a.png'), source, store)).rejects.toMatchObject({ code: 'PRIVATE_LOCKED' })
+    expect(store.isUnlocked('conn-a', 'ws-1')).toBe(false)
+    expect(store.size()).toBe(0)
+  })
+
+  it('does not slide another workspace\'s unlock', async () => {
+    const { priv, source, store, advance } = setup()
+    store.unlock('conn-a', 'ws-1')
+    store.unlock('conn-a', 'ws-2')
+    advance(PRIVATE_UNLOCK_TTL_MS - 1000)
+    await assertPathReadable(A, join(priv, 'a.png'), source, store)
+    advance(PRIVATE_UNLOCK_TTL_MS - 1000)
+    expect(store.isUnlocked('conn-a', 'ws-1')).toBe(true)
+    expect(store.isUnlocked('conn-a', 'ws-2')).toBe(false)
   })
 })

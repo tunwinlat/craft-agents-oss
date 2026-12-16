@@ -335,6 +335,32 @@ describe('unlock lifetime', () => {
     expect(await call(UNLOCKED, RPC_CHANNELS.sessions.GET_METADATA, 'priv')).toMatchObject({ privateLocked: true })
   })
 
+  it('image/file reads in an unlocked private session slide the unlock (#101): it does not lapse under an open session', async () => {
+    const { call, locked, advance, sessions } = unlockedHarness()
+    const jsonl = join(sessions.get('priv')!.sessionFolderPath as string, 'session.jsonl')
+    // Only file reads for 3 x 20 minutes: the session RPCs are never called in between
+    for (let i = 0; i < 3; i++) {
+      advance(20 * 60_000)
+      expect(await call(UNLOCKED, RPC_CHANNELS.file.READ, jsonl)).toContain('SECRET')
+    }
+    expect(await call(UNLOCKED, RPC_CHANNELS.sessions.GET_MESSAGES, 'priv')).toMatchObject({ id: 'priv' })
+    // A read of a public session's file doesn't keep the private unlock alive
+    const pubJsonl = join(sessions.get('pub')!.sessionFolderPath as string, 'session.jsonl')
+    advance(PRIVATE_UNLOCK_TTL_MS - 60_000)
+    await call(UNLOCKED, RPC_CHANNELS.file.READ, pubJsonl)
+    advance(120_000)
+    await locked(call(UNLOCKED, RPC_CHANNELS.file.READ, jsonl))
+  })
+
+  it('a file read never unlocks: an expired or never-unlocked connection stays refused', async () => {
+    const { call, locked, advance, sessions } = unlockedHarness()
+    const jsonl = join(sessions.get('priv')!.sessionFolderPath as string, 'session.jsonl')
+    advance(PRIVATE_UNLOCK_TTL_MS)
+    await locked(call(UNLOCKED, RPC_CHANNELS.file.READ, jsonl))
+    await locked(call(UNLOCKED, RPC_CHANNELS.file.READ, jsonl))
+    await locked(call(LOCKED, RPC_CHANNELS.file.READ, jsonl))
+  })
+
   it('workspacePrivate:lock clears only the calling connection', async () => {
     const { call, locked, store } = unlockedHarness()
     store.unlock('conn-other', 'ws')
