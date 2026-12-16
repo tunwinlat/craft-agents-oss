@@ -141,7 +141,7 @@ belonging to Craft Docs Ltd., and don't claim rights in "Craft" or "Craft Agents
 
 ### Kept as Craft on purpose
 
-- **Attribution and legal text.** This covers `LICENSE`, the upstream attribution block in `NOTICE` (Apache §4(d) requires it verbatim), the one non-affiliation disclaimer in the README, the "community fork of Craft Agents" line and the upstream copyright line in the README License section. Keep each to one mention per document. These are factual statements, and the license requires them. `TRADEMARK.md` is the fork's own policy and is not upstream text.
+- **Attribution and legal text.** This covers `LICENSE`, the upstream attribution block in `NOTICE` (Apache §4(d) requires it verbatim), the non-affiliation disclaimer (one in the README, one in `TRADEMARK.md`), the "community fork of Craft Agents" line and the upstream copyright line in the README License section. Keep each to one mention per document. These are factual statements, and the license requires them. `TRADEMARK.md` is the fork's own policy and is not upstream text.
 - **Official Craft services.** Craft docs MCP and source integrations, Craft OAuth and `craft.do` APIs keep their names, because they name the real Craft product.
 - **Publishing and sharing.** Pages publishing, share links, `apps/viewer` and their endpoints still default to upstream's service. Both are off until the user opts in, and the consent dialog names the upstream host (#71). Self-hosters override the endpoints with `CRAFT_SESSION_SHARE_URL` / `CRAFT_PAGES_SHARE_API_URL`.
 - **Upstream services the fork still uses.** For example, the upstream docs at `thecraftagents.com/docs`. Sign-in doesn't use upstream's OAuth relay: providers redirect to the desktop app's loopback callback or to the Web UI's own `/api/oauth/callback`.
@@ -155,7 +155,7 @@ Any other user-visible or platform-identifying "Craft" is a miss. Rebrand it.
 - Replace "Craft Agents" with "Muskeg Hub". Where "Craft" means this app, write "Muskeg Hub" or "the app". The possessive is "Muskeg Hub's".
 - Don't translate or inflect "Muskeg Hub" or "Muskie" in locale files. Keep the names as written in every language.
 - Don't call the app official, and don't imply that Craft Docs Ltd. or the upstream project endorses it.
-- Keep exactly one non-affiliation disclaimer (in the README). Other documents link to `TRADEMARK.md` instead of repeating it.
+- Keep exactly one non-affiliation disclaimer per document: one in the README and one in `TRADEMARK.md`. Other documents link to `TRADEMARK.md` instead of repeating it.
 
 ### Upstream merges
 
