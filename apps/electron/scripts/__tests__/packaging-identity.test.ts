@@ -78,9 +78,9 @@ describe('electron-builder packaging identity', () => {
     expect(raw).not.toContain('Craft Docs')
   })
 
-  it('names PocoTech as the copyright holder and package maintainer', () => {
-    expect(builder.copyright).toBe('Copyright © 2026 PocoTech')
-    expect(builder.linux.maintainer).toBe('PocoTech <noreply@pocotech.ca>')
-    expect(pkg.author.name).toBe('PocoTech')
+  it('names PoCo Technologies Canada Ltd. as the copyright holder and package maintainer', () => {
+    expect(builder.copyright).toBe('Copyright © 2026 PoCo Technologies Canada Ltd.')
+    expect(builder.linux.maintainer).toBe('PoCo Technologies Canada Ltd. <noreply@pocotech.ca>')
+    expect(pkg.author).toEqual({ name: 'PoCo Technologies Canada Ltd.', email: 'noreply@pocotech.ca', url: 'https://pocotech.ca' })
   })
 })

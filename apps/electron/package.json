@@ -5,8 +5,9 @@
   "main": "dist/main.cjs",
   "private": true,
   "author": {
-    "name": "PocoTech",
-    "email": "noreply@pocotech.ca"
+    "name": "PoCo Technologies Canada Ltd.",
+    "email": "noreply@pocotech.ca",
+    "url": "https://pocotech.ca"
   },
   "homepage": "https://github.com/tunwinlat/muskeg-hub",
   "repository": {
