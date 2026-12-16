@@ -547,7 +547,9 @@ and use them when a user must go back to an older build.
 - **Unreadable files are kept, not deleted.** A `credentials.enc` that no key version can read
   (damaged, truncated, from another machine) is renamed to
   `credentials.enc.corrupt-<UTC time>-<random>` (mode 0600), the app logs one warning with the
-  reason and path, and it starts with no stored credentials. The newest three such files are kept.
+  reason and path, and it starts with no stored credentials. These files are never pruned
+  automatically (if the cause keeps flipping, the oldest one may be the only copy of the real
+  credentials); they stay until the user deletes them or logs out.
 - **Rollback.** Stop every process that uses the config directory (desktop app and server), then
   restore the backup and start the older build:
   `cp credentials.enc.legacy-craft-v2.bak credentials.enc && chmod 600 credentials.enc` (use the

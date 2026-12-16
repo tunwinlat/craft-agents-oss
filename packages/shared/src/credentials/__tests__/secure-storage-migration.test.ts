@@ -69,6 +69,8 @@ describe('credentials.enc legacy migration', () => {
   afterEach(() => {
     spyOn(fs, 'writeSync').mockRestore()
     spyOn(fs, 'renameSync').mockRestore()
+    spyOn(fs, 'linkSync').mockRestore()
+    spyOn(fs, 'copyFileSync').mockRestore()
     warn.mockRestore()
     chmodSync(dir, 0o700)
     rmSync(dir, { recursive: true, force: true })
@@ -169,6 +171,55 @@ describe('credentials.enc legacy migration', () => {
 
       expect(names()).toEqual(['credentials.enc', 'credentials.enc.legacy-craft-v2.bak'])
       expect(readFileSync(file).subarray(0, 8).equals(CREDENTIALS_FILE_MAGIC)).toBe(true)
+    })
+
+    const noHardLinks = () =>
+      spyOn(fs, 'linkSync').mockImplementation((() => {
+        throw Object.assign(new Error('EPERM'), { code: 'EPERM' })
+      }) as typeof fs.linkSync)
+
+    it('without hard links (EPERM) the backup is an exclusive, verified copy at 0600', async () => {
+      const original = legacyV2()
+      writeFileSync(file, original, { mode: 0o600 })
+      noHardLinks()
+
+      expect((await open().get(ID))?.value).toBe(SECRET)
+
+      expect(readFileSync(`${file}.legacy-craft-v2.bak`).equals(original)).toBe(true)
+      expect(mode(`${file}.legacy-craft-v2.bak`)).toBe(0o600)
+      expect(readFileSync(file).subarray(0, 8).equals(CREDENTIALS_FILE_MAGIC)).toBe(true)
+      expect(names()).toEqual(['credentials.enc', 'credentials.enc.legacy-craft-v2.bak'])
+      expect(warn).not.toHaveBeenCalled()
+    })
+
+    it('without hard links a stale backup is still never overwritten', async () => {
+      const original = legacyV2()
+      const stale = legacyV2()
+      writeFileSync(`${file}.legacy-craft-v2.bak`, stale, { mode: 0o600 })
+      writeFileSync(file, original, { mode: 0o600 })
+      noHardLinks()
+
+      expect((await open().get(ID))?.value).toBe(SECRET)
+
+      expect(readFileSync(`${file}.legacy-craft-v2.bak`).equals(stale)).toBe(true)
+      expect(readFileSync(`${file}.legacy-craft-v2.${sha8(original)}.bak`).equals(original)).toBe(true)
+    })
+
+    it('without hard links a copy that does not match is removed and the migration is skipped', async () => {
+      const original = legacyV2()
+      writeFileSync(file, original, { mode: 0o600 })
+      noHardLinks()
+      const real = fs.copyFileSync
+      spyOn(fs, 'copyFileSync').mockImplementation(((from: string, to: string, flags?: number) => {
+        real(from, to, flags)
+        fs.truncateSync(to, 100) // e.g. a silently truncated copy
+      }) as typeof fs.copyFileSync)
+
+      expect((await open().get(ID))?.value).toBe(SECRET)
+
+      expect(readFileSync(file).equals(original)).toBe(true)
+      expect(names()).toEqual(['credentials.enc'])
+      expect(warn).toHaveBeenCalledTimes(1)
     })
 
     it('a stale backup (other bytes) is kept and the original goes to a hash-named backup', async () => {
@@ -331,16 +382,42 @@ describe('credentials.enc legacy migration', () => {
       })
     }
 
-    it('keeps only the newest 3 quarantined files', async () => {
-      for (let i = 1; i <= 5; i++) {
-        writeFileSync(file, Buffer.concat([LEGACY_CREDENTIALS_FILE_MAGIC, Buffer.alloc(200, i)]), { mode: 0o600 })
-        expect(await open().get(ID)).toBeNull()
-        await Bun.sleep(5)
+    it('never prunes: with a flapping machine id the original file survives and still decrypts', async () => {
+      await open({ machineId: 'machine-A' }).set(ID, { value: SECRET })
+      const original = readFileSync(file)
+
+      // Each start with the other id cannot read the file, quarantines it and writes a fresh one.
+      const starts = 8
+      for (let i = 1; i <= starts; i++) {
+        const backend = open({ machineId: i % 2 === 1 ? 'machine-B' : 'machine-A' })
+        expect(await backend.get(ID)).toBeNull()
+        await backend.set({ type: 'llm_api_key', connectionSlug: `n${i}` }, { value: `v${i}` })
       }
 
       const kept = quarantined()
-      expect(kept).toHaveLength(3)
-      expect(kept.map((n) => readFileSync(join(dir, n))[20]).sort()).toEqual([3, 4, 5])
+      expect(kept).toHaveLength(starts)
+      const originalCopy = kept.find((n) => readFileSync(join(dir, n)).equals(original))
+      expect(originalCopy).toBeDefined()
+      const recovered = new SecureStorageBackend({ file: join(dir, originalCopy!), machineId: 'machine-A' })
+      expect((await recovered.get(ID))?.value).toBe(SECRET)
+    })
+
+    it('does not quarantine a good file another process put in place while this one was decrypting', async () => {
+      writeFileSync(file, Buffer.concat([LEGACY_CREDENTIALS_FILE_MAGIC, randomBytes(200)]), { mode: 0o600 })
+      const good = buildFile(CREDENTIALS_FILE_MAGIC, (s) => deriveCredentialKeyV3(MACHINE_ID, s))
+      let swapped = false
+      const backend = open({
+        machineId: () => { // called while this process decrypts the unreadable file
+          if (!swapped) { swapped = true; writeFileSync(file, good, { mode: 0o600 }) }
+          return MACHINE_ID
+        },
+      })
+
+      expect((await backend.get(ID))?.value).toBe(SECRET)
+
+      expect(quarantined()).toEqual([])
+      expect(readFileSync(file).equals(good)).toBe(true)
+      expect(warn).not.toHaveBeenCalled()
     })
 
     it('after quarantine the next write starts a fresh v3 file', async () => {

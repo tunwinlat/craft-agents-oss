@@ -42,7 +42,7 @@ import { execSync } from 'child_process';
 import {
   existsSync, readFileSync, mkdirSync, unlinkSync, copyFileSync, chmodSync,
   openSync, writeSync, fsyncSync, closeSync, renameSync, linkSync, fstatSync,
-  readdirSync, statSync, realpathSync,
+  readdirSync, statSync, realpathSync, constants,
 } from 'fs';
 import { hostname, userInfo, homedir } from 'os';
 import { join, dirname, basename } from 'path';
@@ -197,8 +197,8 @@ interface LegacyOriginal {
 /** Why a credentials file was quarantined. */
 type CorruptReason = 'short' | 'unknown-magic' | 'no-key';
 
-/** Quarantined files kept per credentials file (newest first); older ones are removed. */
-const QUARANTINE_KEEP = 3;
+/** link() errors on filesystems without hard links (FAT/exFAT, some network mounts). */
+const LINK_UNSUPPORTED = new Set(['EPERM', 'ENOTSUP', 'ENOSYS', 'EXDEV']);
 /** Stray `*.tmp` files (crashed writes) older than this are removed on load. */
 const STALE_TEMP_MS = 60 * 60 * 1000;
 
@@ -317,7 +317,7 @@ export class SecureStorageBackend implements CredentialBackend {
     return this.loadStoreSync();
   }
 
-  private loadStoreSync(): CredentialStore | null {
+  private loadStoreSync(retry = true): CredentialStore | null {
     // Return cached store if available
     if (this.cachedStore) return this.cachedStore;
 
@@ -337,8 +337,7 @@ export class SecureStorageBackend implements CredentialBackend {
 
     // Validate minimum size
     if (fileData.length < HEADER_SIZE + IV_SIZE + AUTH_TAG_SIZE) {
-      this.quarantineCorruptedFile(file, 'short');
-      return null;
+      return this.quarantineOrReload(file, fileData, 'short', retry);
     }
 
     // Parse header
@@ -355,8 +354,7 @@ export class SecureStorageBackend implements CredentialBackend {
         this.cachedStore = store;
         return store;
       }
-      this.quarantineCorruptedFile(file, 'no-key');
-      return null;
+      return this.quarantineOrReload(file, fileData, 'no-key', retry);
     }
 
     // Legacy format (MIGRATION-ONLY): CRAFT01 magic, v2 key, then v1 key (derived only if needed).
@@ -375,12 +373,10 @@ export class SecureStorageBackend implements CredentialBackend {
         this.migrateLegacyFile(store);
         return store;
       }
-      this.quarantineCorruptedFile(file, 'no-key');
-      return null;
+      return this.quarantineOrReload(file, fileData, 'no-key', retry);
     }
 
-    this.quarantineCorruptedFile(file, 'unknown-magic');
-    return null;
+    return this.quarantineOrReload(file, fileData, 'unknown-magic', retry);
   }
 
   /**
@@ -432,6 +428,30 @@ export class SecureStorageBackend implements CredentialBackend {
   }
 
   /**
+   * Put the verified temp file at `target` without ever replacing an existing file (EEXIST).
+   * Hard link first; on filesystems without hard links, an exclusive copy that is checked byte
+   * for byte and removed again if it does not match.
+   */
+  private publishBackup(tmp: string, target: string, sameBytes: (path: string) => boolean): void {
+    try {
+      linkSync(tmp, target);
+      return;
+    } catch (err) {
+      if (!LINK_UNSUPPORTED.has((err as NodeJS.ErrnoException).code ?? '')) throw err;
+    }
+    try {
+      copyFileSync(tmp, target, constants.COPYFILE_EXCL);
+      if (!sameBytes(target)) throw Object.assign(new Error('backup copy differs'), { code: 'EVERIFY' });
+    } catch (err) {
+      // Only a file this call created may be removed; EEXIST means the target is someone else's.
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') {
+        try { unlinkSync(target); } catch { /* not created */ }
+      }
+      throw err;
+    }
+  }
+
+  /**
    * One-time backup of a legacy file next to it, e.g. `credentials.enc.legacy-craft-v2.bak`.
    * The bytes go to a verified temp file that is hard-linked into place: link() fails with EEXIST
    * instead of replacing, so an existing backup is never overwritten and a backup is never
@@ -451,7 +471,7 @@ export class SecureStorageBackend implements CredentialBackend {
     try {
       for (const target of [`${base}.bak`, `${base}.${digest}.bak`]) {
         try {
-          linkSync(tmp, target);
+          this.publishBackup(tmp, target, sameBytes);
           return;
         } catch (err) {
           if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
@@ -576,10 +596,26 @@ export class SecureStorageBackend implements CredentialBackend {
   }
 
   /**
+   * Called when `seen` (the bytes just read from `file`) could not be decrypted. Another process
+   * may have replaced the file meanwhile (e.g. finished migrating it): quarantine only if the file
+   * on disk is still exactly `seen`, otherwise read the new file instead and leave it alone.
+   */
+  private quarantineOrReload(file: string, seen: Buffer, reason: CorruptReason, retry: boolean): CredentialStore | null {
+    let current: Buffer | null = null;
+    try { current = readFileSync(file); } catch { /* gone */ }
+    if (current?.equals(seen)) {
+      this.quarantineCorruptedFile(file, reason);
+      return null;
+    }
+    return retry ? this.loadStoreSync(false) : null;
+  }
+
+  /**
    * A credentials file that no key version can read (damaged, truncated, other machine, unknown
    * format) is moved aside as `credentials.enc.corrupt-<ISO8601, colons as dashes>-<rand>` (0600)
-   * instead of deleted, so it can still be recovered by hand. Only the newest
-   * QUARANTINE_KEEP are kept. The log line names the reason and path, never contents.
+   * instead of deleted, so it can still be recovered by hand. Quarantined files are never pruned
+   * automatically: if the cause keeps flipping (e.g. an unstable machine id), the oldest one may be
+   * the only copy of the real credentials. The log line names the reason and path, never contents.
    */
   private quarantineCorruptedFile(file: string, reason: CorruptReason): void {
     this.cachedStore = null;
@@ -591,13 +627,6 @@ export class SecureStorageBackend implements CredentialBackend {
       renameSync(file, quarantined);
       chmodSync(quarantined, 0o600);
       console.warn(`[secure-storage] Credentials file could not be read (${reason}); moved to ${quarantined}`);
-
-      const prefix = `${basename(file)}.corrupt-`;
-      const dir = dirname(file);
-      const old = readdirSync(dir).filter((n) => n.startsWith(prefix)).sort().reverse().slice(QUARANTINE_KEEP);
-      for (const name of old) {
-        try { unlinkSync(join(dir, name)); } catch { /* best effort */ }
-      }
     } catch {
       console.warn(`[secure-storage] Credentials file could not be read (${reason}) and could not be moved aside: ${file}`);
     }
