@@ -174,7 +174,7 @@ export interface ISessionManager {
     existingMessageId?: string,
     _isAuthRetry?: boolean,
     onAck?: (messageId: string, outcome: MessageAdmission) => void,
-    rpcContext?: { callerClientId?: string },
+    rpcContext?: { callerClientId?: string; authorizeAdmission?: () => void },
   ): Promise<void>
   /**
    * Hand a message to a session without waiting for its turn. Resolves once the message is on
@@ -188,6 +188,7 @@ export interface ISessionManager {
     attachments?: FileAttachment[],
     storedAttachments?: StoredAttachment[],
     options?: SendMessageOptions,
+    authorizeAdmission?: () => void,
   ): Promise<AdmittedMessage>
   cancelProcessing(sessionId: string, silent?: boolean): Promise<void>
   /** Agent Teams: a team was deleted; stop its sessions still working and what they delegated. Returns how many it stopped. */
@@ -261,7 +262,7 @@ export interface ISessionManager {
    * the same server-side effect as the desktop accept button. Resolves once the
    * message is admitted (see admitMessage), not after the plan has run.
    */
-  acceptPlan(sessionId: string, planPath?: string): Promise<void>
+  acceptPlan(sessionId: string, planPath?: string, authorizeAdmission?: () => void): Promise<void>
 
   // ---------------------------------------------------------------------------
   // Sharing

@@ -111,14 +111,11 @@ export function registerServerHandlers(
   // Active Session Discovery
   // -----------------------------------------------------------------------
 
-  // A private session's title is left out for a connection that hasn't unlocked Private
   server.handle(RPC_CHANNELS.server.GET_ACTIVE_SESSIONS, async (rpcCtx) => {
     const privateUnlocks = deps.privateUnlocks ?? defaultPrivateUnlocks
-    return sessionManager.getActiveSessionsInfo().map(info => {
+    return sessionManager.getActiveSessionsInfo().filter(info => {
       const session = sessionManager.getSessionSnapshot(info.sessionId)
-      if (!session || canSeeSession(rpcCtx, session, privateUnlocks)) return info
-      const { title: _title, ...rest } = info
-      return rest
+      return session !== null && canSeeSession(rpcCtx, session, privateUnlocks)
     })
   })
 

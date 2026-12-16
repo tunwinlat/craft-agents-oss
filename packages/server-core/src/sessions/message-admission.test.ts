@@ -201,6 +201,48 @@ describe('message admission', () => {
     await waitFor(() => events.some(e => e.type === 'complete'), 'complete')
   })
 
+  it('limits agent delivery to the same workspace and accepts a private target only from Private', async () => {
+    const { managed, turns } = idleSession('private-target')
+    managed.isPrivate = true
+    const sender = { id: 'sender', workspace: { id: 'ws-test' } }
+    const external = { ...sender, isPrivate: true, workspace: { id: 'elsewhere' } }
+
+    await expect((sm as any).deliverAgentMessage(sender, managed.id, 'test')).rejects.toThrow('not found')
+    await expect((sm as any).deliverAgentMessage(external, managed.id, 'test')).rejects.toThrow('not found')
+    expect(managed.messages).toEqual([])
+
+    await expect((sm as any).deliverAgentMessage({ ...sender, isPrivate: true }, managed.id, 'authorized'))
+      .resolves.toEqual({ delivery: 'started' })
+    await waitFor(() => turns.length === 1, 'the authorized turn')
+    expect(turns[0]!.message).toBe('authorized')
+    turns[0]!.release()
+    await waitFor(() => events.some(e => e.type === 'complete'), 'complete')
+  })
+
+  it('rechecks agent delivery after loading the target', async () => {
+    const { managed } = idleSession('moving-target')
+    const sender = { id: 'sender', workspace: { id: 'ws-test' } }
+    ;(sm as any).ensureMessagesLoaded = async () => { managed.isPrivate = true }
+
+    await expect((sm as any).deliverAgentMessage(sender, managed.id, 'test')).rejects.toThrow('not found')
+    expect(managed.messages).toEqual([])
+  })
+
+  it('excludes private unread sessions from workspace totals', () => {
+    const { managed: publicSession } = idleSession('public-unread')
+    const { managed: privateSession } = idleSession('private-unread')
+    publicSession.hasUnread = true
+    privateSession.hasUnread = true
+    privateSession.isPrivate = true
+
+    expect(sm.getUnreadSummary()).toMatchObject({
+      totalUnreadSessions: 1,
+      byWorkspace: { 'ws-test': 1 },
+    })
+    publicSession.hasUnread = false
+    expect(sm.getUnreadSummary().totalUnreadSessions).toBe(0)
+  })
+
   it('acceptPlan resolves once the approval is admitted, while the plan runs (#1130)', async () => {
     const { managed, turns } = idleSession('plan')
     managed.permissionMode = 'ask'

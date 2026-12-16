@@ -7,12 +7,13 @@
 
 import type { ISessionManager } from '@craft-agent/server-core/handlers'
 import type { PushTarget } from '@craft-agent/shared/protocol'
-import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
+import { RPC_CHANNELS, isPrivateSession } from '@craft-agent/shared/protocol'
 import {
   evaluateBindingAccess,
   evaluatePreBindingAccess,
   executeRejection,
 } from './access-control'
+import { getMessagingSession } from './session-visibility'
 import { BindingStore } from './binding-store'
 import { Router } from './router'
 import { Commands, type AccessControlDeps, type PairingCodeConsumer } from './commands'
@@ -314,6 +315,15 @@ export class MessagingGateway {
   async start(): Promise<void> {
     if (this.started) return
     this.started = true
+    if (this.bindingStore.getAll().length) {
+      // Bindings may predate this guard. Prune after initialization, with live
+      // visibility checks protecting both directions while it finishes.
+      void this.sessionManager.waitForSessionsLoaded().then(() => {
+        for (const { sessionId } of this.bindingStore.getAll()) {
+          if (this.isPrivateTarget(sessionId)) this.removePrivateBindings(sessionId)
+        }
+      }).catch(error => this.log.warn('failed to check persisted bindings', { error }))
+    }
     for (const adapter of this.adapters.values()) {
       this.wireAdapter(adapter)
     }
@@ -373,6 +383,18 @@ export class MessagingGateway {
     const event = args[0] as SessionEvent | undefined
     if (!event?.sessionId) return
 
+    const bindings = this.bindingStore.findBySession(event.sessionId)
+    const movedToPrivate = event.type === 'session_metadata_changed'
+      && (event.changes as { isPrivate?: boolean } | undefined)?.isPrivate === true
+    const session = bindings.length > 0 ? this.sessionManager.getSessionSnapshot(event.sessionId) : null
+    if (movedToPrivate || (session && isPrivateSession(session))) {
+      this.removePrivateBindings(event.sessionId)
+      return
+    }
+    this.clearSettledPermissions(event)
+    if (bindings.length === 0) return
+    if (event.type !== 'session_deleted' && session?.workspaceId !== this.workspaceId) return
+
     // If this session has a pending "accept & compact" that is now finishing
     // compaction, dispatch the approval now. Before the fan-out so the
     // renderer's own `info:compaction_complete` path doesn't race.
@@ -382,16 +404,6 @@ export class MessagingGateway {
     ) {
       void this.finishPendingCompactAccept(event.sessionId)
     }
-
-    // Drop permission prompts that can no longer be answered, so their inline
-    // keyboards don't stay live in the chat (the visible side of #726). Only
-    // those: other events (status, progress, another tool, a second prompt)
-    // say nothing about a prompt, and clearing on them dropped prompts that
-    // were still waiting for a tap (craft-agents-oss#1130).
-    this.clearSettledPermissions(event)
-
-    const bindings = this.bindingStore.findBySession(event.sessionId)
-    if (bindings.length === 0) return
 
     for (const binding of bindings) {
       const adapter = this.adapters.get(binding.platform)
@@ -415,6 +427,31 @@ export class MessagingGateway {
         })
       })
     }
+  }
+
+  private requireMessagingTarget(sessionId: string): void {
+    if (!getMessagingSession(this.sessionManager, this.workspaceId, sessionId)) {
+      throw new Error('Session not available.')
+    }
+  }
+
+  private isPrivateTarget(sessionId: string): boolean {
+    const session = this.sessionManager.getSessionSnapshot(sessionId)
+    return !!session && isPrivateSession(session)
+  }
+
+  private removePrivateBindings(sessionId: string): void {
+    for (const binding of this.bindingStore.getAll()) {
+      if (binding.sessionId !== sessionId) continue
+      this.renderer.removeBinding(binding.id)
+      this.planTokens.revokeForBinding(binding.id)
+      for (const [token, record] of this.planMessages) {
+        if (record.bindingId === binding.id) this.planMessages.delete(token)
+      }
+    }
+    this.pendingCompactAccepts.delete(sessionId)
+    this.clearSettledPermissions({ type: 'session_deleted', sessionId })
+    this.bindingStore.unbindSession(sessionId)
   }
 
   /**
@@ -468,7 +505,7 @@ export class MessagingGateway {
 
     if (press.buttonId.startsWith('bind:')) {
       const sessionId = press.buttonId.slice('bind:'.length)
-      const session = await this.sessionManager.getSession(sessionId)
+      const session = getMessagingSession(this.sessionManager, this.workspaceId, sessionId)
       if (!session) {
         await adapter.sendText(press.channelId, 'Session not found.', pressOpts)
         return
@@ -560,6 +597,8 @@ export class MessagingGateway {
       await adapter.clearButtons(record.channelId, record.messageId).catch(() => {})
     }
 
+    if (!getMessagingSession(this.sessionManager, this.workspaceId, record.sessionId)) return
+
     const allowed = action === 'allow'
     const delivered = this.sessionManager.respondToPermission(
       record.sessionId,
@@ -617,10 +656,12 @@ export class MessagingGateway {
 
     this.planTokens.revoke(token)
     this.planMessages.delete(token)
+    const authorize = () => this.requireMessagingTarget(entry.sessionId)
+    if (!getMessagingSession(this.sessionManager, this.workspaceId, entry.sessionId)) return
 
     if (action === 'accept') {
       try {
-        await this.sessionManager.acceptPlan(entry.sessionId, entry.planPath)
+        await this.sessionManager.acceptPlan(entry.sessionId, entry.planPath, authorize)
         await adapter.sendText(press.channelId, '✅ Plan accepted. Agent resuming.', pressOpts)
       } catch (err) {
         this.log.error('acceptPlan failed', {
@@ -659,7 +700,7 @@ export class MessagingGateway {
       await this.sessionManager.setPendingPlanExecution(entry.sessionId, entry.planPath)
       // Admission only: awaiting the compaction turn would hold up the chat's
       // other updates (taps included) until it finished.
-      await this.sessionManager.admitMessage(entry.sessionId, '/compact')
+      await this.sessionManager.admitMessage(entry.sessionId, '/compact', undefined, undefined, undefined, authorize)
       await adapter.sendText(
         press.channelId,
         '♻️ Compacting conversation, then executing the plan…',
@@ -783,6 +824,7 @@ export class MessagingGateway {
     const entry = this.pendingCompactAccepts.get(sessionId)
     if (!entry) return
     this.pendingCompactAccepts.delete(sessionId)
+    if (!getMessagingSession(this.sessionManager, this.workspaceId, sessionId)) return
 
     if (Date.now() - entry.createdAt > COMPACT_ACCEPT_TTL_MS) {
       this.log.warn('dropping stale compact-accept entry', {
@@ -795,7 +837,7 @@ export class MessagingGateway {
     const adapter = this.adapters.get(entry.platform)
     const opts = entry.threadId !== undefined ? { threadId: entry.threadId } : {}
     try {
-      await this.sessionManager.acceptPlan(sessionId, entry.planPath)
+      await this.sessionManager.acceptPlan(sessionId, entry.planPath, () => this.requireMessagingTarget(sessionId))
       await this.sessionManager.clearPendingPlanExecution(sessionId)
       if (adapter?.isConnected()) {
         await adapter.sendText(entry.channelId, '✅ Plan executing after compaction.', opts)

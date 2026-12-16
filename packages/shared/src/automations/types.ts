@@ -434,6 +434,7 @@ export interface SdkAutomationCallbackMatcher {
  * Only includes fields that trigger automations.
  */
 export interface SessionMetadataSnapshot {
+  isPrivate?: boolean;
   permissionMode?: string;
   labels?: string[];
   isFlagged?: boolean;

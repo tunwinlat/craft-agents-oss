@@ -11,6 +11,8 @@
  */
 
 import type { ISessionManager } from '@craft-agent/server-core/handlers'
+import { isPrivateSession } from '@craft-agent/shared/protocol'
+import { getMessagingSession } from './session-visibility'
 import {
   evaluatePreBindingAccess,
   executeRejection,
@@ -322,7 +324,7 @@ export class Commands {
     const replyOpts = msg.threadId !== undefined ? { threadId: msg.threadId } : {}
 
     if (bindArg) {
-      const session = await this.resolveBindTarget(bindArg, recent)
+      const session = this.resolveBindTarget(bindArg, recent)
       if (!session) {
         await adapter.sendText(msg.channelId, `Session not found: ${bindArg}`, replyOpts)
         return
@@ -464,6 +466,14 @@ export class Commands {
       return
     }
 
+    if (entry.kind === 'session' && (
+      entry.workspaceId !== this.workspaceId
+      || !getMessagingSession(this.sessionManager, this.workspaceId, entry.sessionId)
+    )) {
+      await adapter.sendText(msg.channelId, 'Session no longer exists.', replyOpts)
+      return
+    }
+
     // Seed the first owner. The seeder is a no-op when the list is already
     // populated, so it's safe to call unconditionally on every successful
     // redeem. Failures are logged but never block the pair itself — losing
@@ -491,7 +501,7 @@ export class Commands {
     }
 
     // entry.kind === 'session'
-    const session = await this.sessionManager.getSession(entry.sessionId)
+    const session = getMessagingSession(this.sessionManager, this.workspaceId, entry.sessionId)
     if (!session) {
       await adapter.sendText(msg.channelId, 'Session no longer exists.', replyOpts)
       return
@@ -611,8 +621,12 @@ export class Commands {
       return
     }
 
-    const session = await this.sessionManager.getSession(binding.sessionId)
-    const name = session?.name || binding.sessionId.slice(0, 8)
+    const session = getMessagingSession(this.sessionManager, this.workspaceId, binding.sessionId)
+    if (!session) {
+      await adapter.sendText(msg.channelId, 'No session bound. Use /bind, /new, or /pair.', replyOpts)
+      return
+    }
+    const name = session.name || binding.sessionId.slice(0, 8)
     const mode = binding.config.approvalChannel
     const responseMode = binding.config.responseMode
 
@@ -626,7 +640,7 @@ export class Commands {
   private async handleStop(adapter: PlatformAdapter, msg: IncomingMessage): Promise<void> {
     const replyOpts = msg.threadId !== undefined ? { threadId: msg.threadId } : {}
     const binding = this.bindingStore.findByChannel(adapter.platform, msg.channelId, msg.threadId)
-    if (!binding) {
+    if (!binding || !getMessagingSession(this.sessionManager, this.workspaceId, binding.sessionId)) {
       await adapter.sendText(msg.channelId, 'No session bound.', replyOpts)
       return
     }
@@ -662,21 +676,21 @@ export class Commands {
 
   private getRecentSessions(): ReturnType<ISessionManager['getSessions']> {
     return this.sessionManager.getSessions(this.workspaceId)
-      .filter((s) => !s.isArchived)
+      .filter((s) => !s.isArchived && !isPrivateSession(s))
       .sort((a, b) => (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0))
       .slice(0, 10)
   }
 
-  private async resolveBindTarget(
+  private resolveBindTarget(
     bindArg: string,
     recent: ReturnType<ISessionManager['getSessions']>,
-  ): Promise<Awaited<ReturnType<ISessionManager['getSession']>> | undefined> {
+  ) {
     if (/^\d+$/.test(bindArg)) {
       const index = Number(bindArg)
       if (index >= 1 && index <= recent.length) {
-        return recent[index - 1]
+        return getMessagingSession(this.sessionManager, this.workspaceId, recent[index - 1]!.id)
       }
     }
-    return this.sessionManager.getSession(bindArg)
+    return getMessagingSession(this.sessionManager, this.workspaceId, bindArg)
   }
 }

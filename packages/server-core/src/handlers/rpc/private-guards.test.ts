@@ -161,6 +161,17 @@ describe('sessions:getMessages', () => {
 })
 
 describe('sessions:sendMessage', () => {
+  it('honors a public-only send even for an unlocked client', async () => {
+    const { call, calls } = unlockedHarness()
+    const options = { publicSessionOnly: true }
+    await expect(call(UNLOCKED, RPC_CHANNELS.sessions.SEND_MESSAGE, 'priv', 'test', undefined, undefined, options))
+      .rejects.toThrow('Session not available')
+    expect(calls.filter(c => c.method === 'sendMessage')).toEqual([])
+    expect(await call(LOCKED, RPC_CHANNELS.sessions.SEND_MESSAGE, 'pub', 'test', undefined, undefined, options))
+      .toEqual({ accepted: true, messageId: 'msg-1' })
+  })
+
+
   it('refuses a locked connection before the message is persisted', async () => {
     const { call, calls, locked } = unlockedHarness()
     await locked(call(LOCKED, RPC_CHANNELS.sessions.SEND_MESSAGE, 'priv', 'hi'))
@@ -324,10 +335,10 @@ describe('other session reads', () => {
     expect(await call(LOCKED, RPC_CHANNELS.fs.SEARCH, join(root, 'sessions', 'priv'), 'notes')).toEqual([])
   })
 
-  it('server:getActiveSessions leaves out a private session title for a locked connection', async () => {
+  it('server:getActiveSessions omits private sessions for a locked connection', async () => {
     const { call } = unlockedHarness()
     const lockedInfo = await call(LOCKED, RPC_CHANNELS.server.GET_ACTIVE_SESSIONS) as Array<Record<string, unknown>>
-    expect(lockedInfo.find(i => i.sessionId === 'priv')!.title).toBeUndefined()
+    expect(lockedInfo.find(i => i.sessionId === 'priv')).toBeUndefined()
     expect(lockedInfo.find(i => i.sessionId === 'pub')!.title).toBe('Public')
     const unlockedInfo = await call(UNLOCKED, RPC_CHANNELS.server.GET_ACTIVE_SESSIONS) as Array<Record<string, unknown>>
     expect(unlockedInfo.find(i => i.sessionId === 'priv')!.title).toBe('SECRET name')

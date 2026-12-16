@@ -88,8 +88,14 @@ function makeFakeAdapter(): PlatformAdapter {
   } as unknown as PlatformAdapter
 }
 
-function makeFakeSessionManager(): { admitMessage: ReturnType<typeof mock> } {
-  return { admitMessage: mock(async () => ({ messageId: 'msg-1', outcome: 'started' as const })) }
+function makeFakeSessionManager(): {
+  getSessionSnapshot: (id: string) => { id: string; workspaceId: string; isPrivate?: boolean }
+  admitMessage: ReturnType<typeof mock>
+} {
+  return {
+    getSessionSnapshot: (id: string) => ({ id, workspaceId: 'ws1' }),
+    admitMessage: mock(async () => ({ messageId: 'msg-1', outcome: 'started' as const })),
+  }
 }
 
 function makeFakeCommands(): { handle: ReturnType<typeof mock> } {
@@ -111,6 +117,14 @@ function makeRouter() {
 // ---------------------------------------------------------------------------
 
 describe('Router', () => {
+  it('refuses delivery through a binding that still points at a private session', async () => {
+    const { router, sessionManager } = makeRouter()
+    sessionManager.getSessionSnapshot = id => ({ id, workspaceId: 'ws1', isPrivate: true })
+    await router.route(makeFakeAdapter(), baseMsg({ text: 'hello' }))
+    expect(sessionManager.admitMessage).not.toHaveBeenCalled()
+  })
+
+
   it('forwards a text-only bound message to admitMessage', async () => {
     const { router, sessionManager } = makeRouter()
     await router.route(makeFakeAdapter(), baseMsg({ text: 'hi there' }))

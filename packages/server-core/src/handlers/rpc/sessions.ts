@@ -348,6 +348,14 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
     const options = sanitizeClientSendOptions(rawOptions)
     // Refused before anything is persisted or admitted
     guardSession(ctx, sessionId)
+    const authorizeAdmission = options?.publicSessionOnly === true
+      ? () => {
+          if (sessionManager.getSessionSnapshot(sessionId)?.isPrivate === true) {
+            throw new Error('Session not available.')
+          }
+        }
+      : undefined
+    authorizeAdmission?.()
     // Capture the caller's clientId for error routing
     const callerClientId = ctx.clientId
 
@@ -361,7 +369,7 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
       }
 
       sessionManager
-        .sendMessage(sessionId, message, attachments, storedAttachments, options, undefined, undefined, onAck, { callerClientId })
+        .sendMessage(sessionId, message, attachments, storedAttachments, options, undefined, undefined, onAck, { callerClientId, ...(authorizeAdmission && { authorizeAdmission }) })
         .then(() => {
           // sendMessage finished without firing onAck — should not happen in
           // practice (every code path that creates a user message acks).

@@ -50,7 +50,7 @@ function makeSession(id: string): Session {
 function makeSessionManager(sessions: Session[] = []): ISessionManager {
   return {
     getSessions: () => sessions,
-    getSession: async (sessionId: string) => sessions.find((s) => s.id === sessionId) ?? null,
+    getSessionSnapshot: (sessionId: string) => sessions.find((s) => s.id === sessionId) ?? null,
     createSession: async (_workspaceId: string, opts?: { name?: string }) =>
       makeSession(opts?.name ?? 'created'),
     sendMessage: async () => {},

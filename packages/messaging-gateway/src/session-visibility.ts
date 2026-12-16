@@ -1,0 +1,12 @@
+import type { ISessionManager } from '@craft-agent/server-core/handlers'
+import { isPrivateSession } from '@craft-agent/shared/protocol'
+
+/** Chat adapters do not have a Private unlock. Read metadata without loading the transcript. */
+export function getMessagingSession(
+  manager: ISessionManager,
+  workspaceId: string,
+  sessionId: string,
+) {
+  const session = manager.getSessionSnapshot(sessionId)
+  return session && session.workspaceId === workspaceId && !isPrivateSession(session) ? session : null
+}

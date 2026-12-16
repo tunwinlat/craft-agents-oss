@@ -493,10 +493,11 @@ export function CraftyApp() {
       if (!destination) {
         destination = await crafty.createSession(inv.id, sessionOptions())
         sessionBusyRef.current = false
-      } else if (!session) {
+      } else {
         // The target's summary can be stale (a remote one's is the last known until its check
         // answers), and a busy session takes this as a steer, not as a turn of its own
         const current = await window.electronAPI.getSessionMetadata(destination.sessionId).catch(() => null)
+        if (current?.isPrivate) throw new Error('This session is unavailable in Muskie.')
         if (current) sessionBusyRef.current = !!current.isProcessing
       }
       const busyAtSend = existing ? sessionBusyRef.current : false
@@ -505,7 +506,7 @@ export function CraftyApp() {
       const sessionId = destination.sessionId
       const message = isFirst ? buildCraftyMessage(question, selection?.selection ?? null, provenance, screenshots.length) : question
       const { attachments, stored } = isFirst ? await attachScreenshots(sessionId, screenshots) : {}
-      await window.electronAPI.sendMessage(sessionId, message, attachments, stored, messageId ? { optimisticMessageId: messageId } : undefined)
+      await window.electronAPI.sendMessage(sessionId, message, attachments, stored, { publicSessionOnly: true, ...(messageId && { optimisticMessageId: messageId }) })
       setTurn(current => current && markSent(current))
       void crafty.metric({
         kind: 'send',
@@ -687,12 +688,16 @@ export function CraftyApp() {
     const captured = selection?.selection?.text.trim() ? selection.selection : null
     try {
       const sessionId = destination?.sessionId ?? (await crafty.createSession(inv.id, sessionOptions())).sessionId
+      if (destination) {
+        const current = await window.electronAPI.getSessionMetadata(sessionId).catch(() => null)
+        if (current?.isPrivate) throw new Error('This session is unavailable in Muskie.')
+      }
       // Without selected text, Send to carries the recent screenshot
       const shot = captured ? null : await crafty.useRecentScreenshot(inv.id)
       const shots = shot ? [shot] : []
       const { attachments, stored } = await attachScreenshots(sessionId, shots)
       const message = buildCraftyMessage(FORWARD_QUESTION, captured, provenance, shots.length)
-      await window.electronAPI.sendMessage(sessionId, message, attachments, stored)
+      await window.electronAPI.sendMessage(sessionId, message, attachments, stored, { publicSessionOnly: true })
       pieResult({ result: 'send', ok: true, newSession: !destination, screenshot: shots.length > 0, ms: Date.now() - started })
       if (invocationRef.current?.id !== inv.id) return
       const where = destination

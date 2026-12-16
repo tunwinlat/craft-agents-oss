@@ -84,6 +84,7 @@ describe('remoteCraftySessions', () => {
     const answers: Record<string, Session | null> = {
       archived: session('archived', { isArchived: true }),
       hidden: session('hidden', { hidden: true }),
+      private: session('private', { isPrivate: true, preview: 'Synthetic private preview' }),
       gone: null,
       elsewhere: session('elsewhere', { workspaceId: 'other-ws' }),
     }
@@ -106,6 +107,7 @@ describe('remoteCraftySessions', () => {
       [RPC_CHANNELS.sessions.GET]: () => [
         session('a'),
         session('archived', { isArchived: true }),
+        session('private', { isPrivate: true, preview: 'Synthetic private preview' }),
         session('b'),
         session('c'),
       ],
@@ -263,6 +265,7 @@ describe('localCraftySessions', () => {
     const { manager } = fakeManager([
       session('a', { workspaceId: 'ws' }),
       session('hidden', { workspaceId: 'ws', hidden: true }),
+      session('private', { workspaceId: 'ws', isPrivate: true }),
       session('b', { workspaceId: 'ws' }),
     ])
     expect((await localCraftySessions(manager, localWorkspace('/unused')).list(10)).map(s => s.sessionId)).toEqual(['a', 'b'])

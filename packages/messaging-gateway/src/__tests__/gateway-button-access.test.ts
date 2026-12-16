@@ -82,8 +82,9 @@ function makeFakeAdapter(): FakeAdapter {
 
 function makeStubSessionManager(): ISessionManager {
   return {
-    getSession: async (id: string) => ({ id, name: id } as never),
+    getSessionSnapshot: (id: string) => ({ id, name: id, workspaceId: 'ws-test' } as never),
     sendMessage: async () => {},
+    admitMessage: mock(async () => ({ messageId: 'm1', outcome: 'started' })),
     cancelProcessing: async () => {},
     respondToPermission: mock(() => true),
     acceptPlan: mock(async () => {}),
@@ -153,6 +154,33 @@ async function registerPermissionPrompt(
 }
 
 describe('MessagingGateway button-press access gate', () => {
+  it('unbinds a session moved into Private, blocks chat output and refuses stale bind buttons', async () => {
+    const { adapter, gateway, sessionManager } = await makeHarness({
+      workspaceConfig: { enabled: true, platforms: { telegram: { enabled: true, accessMode: 'open' } } },
+    })
+    const press = buildPress()
+    await adapter.fireButton(press)
+    expect(gateway.getBindingStore().getAll().map(binding => binding.sessionId)).toEqual(['sess-A'])
+
+    sessionManager.getSessionSnapshot = (id: string) => ({
+      id, name: 'Synthetic private title', workspaceId: 'ws-test', isPrivate: true,
+    } as never)
+    const target = { to: 'workspace', workspaceId: 'ws-test' } as const
+    gateway.onSessionEvent('session:event', target, {
+      type: 'session_metadata_changed', sessionId: 'sess-A', changes: { isPrivate: true },
+    })
+    expect(gateway.getBindingStore().getAll()).toEqual([])
+
+    gateway.onSessionEvent('session:event', target, {
+      type: 'error', sessionId: 'sess-A', error: 'Synthetic private output',
+    })
+    await adapter.fireButton(press)
+    expect(adapter.sent.at(-1)).toBe('Session not found.')
+    expect(adapter.sent.join(' ')).not.toMatch(/Synthetic private/)
+    expect(gateway.getBindingStore().getAll()).toEqual([])
+  })
+
+
   it('rejects bind: button press from non-owner on locked-down workspace', async () => {
     const h = await makeHarness({
       workspaceConfig: {

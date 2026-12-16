@@ -123,7 +123,7 @@ interface StubSessionManagerOpts {
 function makeStubSessionManager(opts: StubSessionManagerOpts = {}): ISessionManager {
   const respondReturn = opts.respondToPermissionReturn ?? true
   return {
-    getSession: async (id: string) => ({ id, name: id } as never),
+    getSessionSnapshot: (id: string) => ({ id, name: id, workspaceId: 'ws-test' } as never),
     // A turn never ends here: anything awaiting it instead of admission hangs.
     sendMessage: () => new Promise<void>(() => {}),
     admitMessage: mock(async () => ({ messageId: 'msg-1', outcome: 'started' })),
