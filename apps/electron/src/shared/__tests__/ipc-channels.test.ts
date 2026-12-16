@@ -274,6 +274,7 @@ const EXPECTED_CHANNELS: string[] = [
   'session:event',
   'session:getModel',
   'session:setModel',
+  'sessions:browserPaneAccess',
   'sessions:cancel',
   'sessions:command',
   'sessions:create',
