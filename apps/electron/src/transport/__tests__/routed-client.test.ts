@@ -374,6 +374,33 @@ describe('RoutedClient', () => {
   })
 })
 
+describe('RoutedClient.destroy', () => {
+  it('destroys both sockets and drops every listener and capability', () => {
+    const local = stubClient()
+    const remote = stubClient()
+    const routed = new RoutedClient(local, remote)
+
+    const unsubRemote = mock(() => {})
+    ;(remote.on as any) = mock(() => unsubRemote)
+    routed.on(REMOTE_CHANNEL, () => {})
+    routed.onConnectionStateChanged(() => {})
+    routed.handleCapability('client:test', () => {})
+
+    routed.destroy()
+
+    expect(remote.destroy).toHaveBeenCalledTimes(1)
+    expect(local.destroy).toHaveBeenCalledTimes(1)
+    expect(unsubRemote).toHaveBeenCalledTimes(1)
+  })
+
+  it('destroys the local client once when the workspace client is the local client', () => {
+    const local = stubClient()
+    const routed = new RoutedClient(local, local)
+    routed.destroy()
+    expect(local.destroy).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('isLocalOnly consistency', () => {
   it('correctly classifies window channels as LOCAL_ONLY', () => {
     expect(isLocalOnly(LOCAL_CHANNEL)).toBe(true)

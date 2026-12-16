@@ -127,7 +127,7 @@ import { handleDeepLink } from './deep-link'
 import { initCrafty, type CraftyController } from './crafty'
 import { BrowserPaneManager } from './browser-pane-manager'
 import { RemoteBrowserAuthorization } from './remote-browser-authorization'
-import { CONFIRM_REMOTE_BROWSER_AUTHORIZATION } from '../shared/remote-browser'
+import { initRendererTransport, type RendererTransportManager } from './renderer-transport'
 import { OAuthFlowStore } from '@craft-agent/shared/auth'
 import { registerThumbnailScheme, registerThumbnailHandler } from './thumbnail-protocol'
 import log, { isDebugMode, mainLog, getLogFilePath, getMessagingGatewayLogFilePath, messagingGatewayLog, autoUpdateLog } from './logger'
@@ -239,6 +239,10 @@ let oauthFlowStore: OAuthFlowStore | null = null
 let moduleSink: EventSink | null = null
 let moduleClientResolver: ((webContentsId: number) => string | undefined) | null = null
 let craftyController: CraftyController | null = null
+// Transport hosts for the sandboxed renderers (one per window), and the embedded server's address
+// they connect to. The token never leaves this process: renderers only get the host's IPC.
+let rendererTransport: RendererTransportManager | null = null
+let localServerAccess: { port: number; token: string } | null = null
 
 // Messaging gateway: the bootstrap handle is created once sessionManager is
 // available (inside createHandlerDeps) and populated with the WS publisher
@@ -520,10 +524,15 @@ app.whenReady().then(async () => {
     browserPaneManager = new BrowserPaneManager()
     browserPaneManager.setWindowManager(windowManager)
     browserPaneManager.registerToolbarIpc()
-    browserPaneManager.registerCapabilityIpc()
     const remoteBrowserAuthorization = new RemoteBrowserAuthorization()
-    ipcMain.handle(CONFIRM_REMOTE_BROWSER_AUTHORIZATION, (event, nonce: string, ownerIds: string[]) => {
-      remoteBrowserAuthorization.confirm(event.sender.id, nonce, ownerIds)
+    // The sandboxed renderers reach the server (and shell, dialogs, browser panes) only through
+    // these per-window transport hosts: the connections and their tokens live in this process.
+    rendererTransport = initRendererTransport({
+      getWindowManager: () => windowManager,
+      getCraftyController: () => craftyController,
+      getLocalServer: () => localServerAccess,
+      browserPaneManager,
+      remoteBrowserAuthorization,
     })
 
     // Build real PlatformServices from Electron APIs
@@ -536,69 +545,6 @@ app.whenReady().then(async () => {
       isDebugMode,
       getLogFilePath,
       captureError: (err) => Sentry.captureException(err),
-    })
-
-    // Bootstrap IPC handlers — preload uses sendSync for window-local details
-    ipcMain.on('__get-web-contents-id', (e) => {
-      e.returnValue = e.sender.id
-    })
-    ipcMain.on('__get-workspace-id', (e) => {
-      // The Crafty window isn't a managed window; its controller names its target workspace.
-      e.returnValue = windowManager?.getWorkspaceForWindow(e.sender.id)
-        ?? craftyController?.workspaceForWebContents(e.sender.id)
-        ?? ''
-    })
-
-    // Transport diagnostics bridge — preload reports remote WS connection state changes
-    // so failures are visible in terminal/main.log (not only renderer console).
-    ipcMain.on('__transport:status', (_event, payload: unknown) => {
-      if (!payload || typeof payload !== 'object') return
-      const p = payload as {
-        level?: 'info' | 'warn' | 'error'
-        message?: string
-        status?: string
-        attempt?: number
-        nextRetryInMs?: number
-        error?: unknown
-        close?: unknown
-        url?: string
-      }
-
-      const level = p.level ?? 'info'
-      const message = p.message ?? '[transport] status update'
-      const context = {
-        status: p.status,
-        attempt: p.attempt,
-        nextRetryInMs: p.nextRetryInMs,
-        error: p.error,
-        close: p.close,
-        url: p.url,
-      }
-
-      if (level === 'error') {
-        mainLog.error(message, context)
-      } else if (level === 'warn') {
-        mainLog.warn(message, context)
-      } else {
-        mainLog.info(message, context)
-      }
-    })
-
-    // Dialog bridge — preload capability handlers use ipcRenderer.invoke to
-    // call main-process-only dialog APIs (dialog, BrowserWindow).
-    ipcMain.handle('__dialog:showMessageBox', async (event, spec) => {
-      const win = BrowserWindow.fromWebContents(event.sender)
-        || BrowserWindow.getFocusedWindow()
-        || BrowserWindow.getAllWindows()[0]
-      const result = await dialog.showMessageBox(win, spec)
-      return { response: result.response }
-    })
-    ipcMain.handle('__dialog:showOpenDialog', async (event, spec) => {
-      const win = BrowserWindow.fromWebContents(event.sender)
-        || BrowserWindow.getFocusedWindow()
-        || BrowserWindow.getAllWindows()[0]
-      const result = await dialog.showOpenDialog(win, spec)
-      return { canceled: result.canceled, filePaths: result.filePaths }
     })
 
     if (!isClientOnly) {
@@ -799,6 +745,8 @@ app.whenReady().then(async () => {
       oauthFlowStore = instance.oauthFlowStore
       moduleSink = instance.wsServer.push.bind(instance.wsServer)
       moduleClientResolver = resolveClientId
+      // The window transport hosts connect to this server (see renderer-transport/)
+      localServerAccess = { port: instance.port, token: instance.token }
 
       // -----------------------------------------------------------------------
       // Messaging Gateway — attach the WS publisher, init local workspaces,
@@ -829,8 +777,6 @@ app.whenReady().then(async () => {
       } catch (err) {
         mainLog.error('[messaging] Gateway initialization failed:', err)
       }
-
-      // IPC handlers — preload uses sendSync to get WS connection details
 
       // Remove workspace from config (cleanup stale entries)
       ipcMain.handle('workspace:remove', async (_event, workspaceId: string) => {
@@ -1002,22 +948,6 @@ app.whenReady().then(async () => {
         })
         const { rebuildMenu } = await import('./menu')
         await rebuildMenu()
-      })
-
-      ipcMain.on('__get-ws-port', (e) => {
-        e.returnValue = instance.port
-      })
-      ipcMain.on('__get-ws-token', (e) => {
-        e.returnValue = instance.token
-      })
-      ipcMain.on('__get-workspace-remote-config', (e) => {
-        // As for __get-workspace-id: the Crafty window isn't a managed window, its controller names
-        // its workspace, so its preload connects to a remote workspace's server like a main window's
-        const wsId = windowManager?.getWorkspaceForWindow(e.sender.id)
-          || craftyController?.workspaceForWebContents(e.sender.id)
-        if (!wsId) { e.returnValue = null; return }
-        const ws = getWorkspaceByNameOrId(wsId)
-        e.returnValue = ws?.remoteServer ?? null
       })
 
       // Server config RPC handlers (LOCAL_ONLY — Electron-specific)
@@ -1336,6 +1266,9 @@ async function performQuitCleanup(): Promise<void> {
 
   // Release Crafty's global shortcut, window and native host
   craftyController?.dispose()
+
+  // Close the windows' server connections
+  rendererTransport?.dispose()
 
   // Clean up browser pane instances
   if (browserPaneManager) {

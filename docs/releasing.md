@@ -739,8 +739,8 @@ It asserts:
 
 "Sandboxed" means Chromium's helper processes run in a user namespace other than the main process's
 (a zygote that isn't `--no-zygote`) and none carries `--no-sandbox`. Renderers are ignored: a window
-created with `sandbox: false` (the main window and the browser toolbar) always gets `--no-sandbox`
-for its own renderer.
+created with `sandbox: false` (the browser toolbar) always gets `--no-sandbox`
+for its own renderer. The main window and the Crafty window are created with `sandbox: true`.
 
 Measured on ubuntu-24.04 with the default restriction: `unshare -Ur true` fails
 (`write failed /proc/self/uid_map: Operation not permitted`; `unshare -U true` succeeds), so the stock

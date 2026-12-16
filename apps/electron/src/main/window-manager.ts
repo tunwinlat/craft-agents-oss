@@ -3,6 +3,7 @@ import { i18n } from '@craft-agent/shared/i18n'
 import { windowLog } from './logger'
 import { buildContextMenuTemplate } from './context-menu'
 import { applyDefaultZoom } from './zoom'
+import { buildRendererWebPreferences } from './renderer-web-preferences'
 import { join, resolve, sep } from 'path'
 import { existsSync } from 'fs'
 import { release } from 'os'
@@ -262,10 +263,7 @@ export class WindowManager {
         autoHideMenuBar: true,
       }),
       webPreferences: {
-        preload: join(__dirname, 'bootstrap-preload.cjs'),
-        contextIsolation: true,
-        nodeIntegration: false,
-        sandbox: false,
+        ...buildRendererWebPreferences(join(__dirname, 'bootstrap-preload.cjs')),
         webviewTag: false, // Browser integration uses WebContentsView, not <webview>
         // Tell the renderer which native material sits behind the window (ThemeContext data-vibrancy)
         additionalArguments: windowVibrancy ? [`--craft-window-vibrancy=${windowVibrancy}`] : [],
@@ -319,8 +317,8 @@ export class WindowManager {
       event.preventDefault()
     })
 
-    // Store the window mapping BEFORE loadURL — bootstrap preload uses
-    // __get-workspace-id (via sendSync) which reads this map during eval.
+    // Store the window mapping BEFORE loadURL — the window's transport host (renderer-transport/)
+    // reads this map when the preload initialises during page load.
     const webContentsId = window.webContents.id
     this.windows.set(webContentsId, { window, workspaceId })
 

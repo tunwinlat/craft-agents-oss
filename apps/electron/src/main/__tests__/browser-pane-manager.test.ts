@@ -589,14 +589,9 @@ describe('BrowserPaneManager', () => {
   })
 
   it('isolates remote owners by server and closes their unbound panes on deletion', async () => {
-    manager.registerCapabilityIpc()
-    const [, handler] = (mockIpcMainHandle.mock.calls as unknown as Array<[
-      string,
-      (event: unknown, request: object, scope: string) => Promise<unknown>,
-    ]>).find(([channel]) => channel === '__browser:invoke')!
-    const invoke = (method: string, scope: string) => handler({}, {
+    const invoke = (method: string, scope: string) => manager.dispatchCapability({
       v: 1, workspaceId: 'remote-workspace', sessionId: 'mirrored-session', method, args: [],
-    }, scope)
+    } as never, scope)
     const firstScope = 'a'.repeat(64)
     const secondScope = 'b'.repeat(64)
     const first = await invoke('createForSession', firstScope)

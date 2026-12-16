@@ -180,9 +180,11 @@ export async function buildElectronAppWindows(config: BuildConfig): Promise<void
   // Build preload - invoke esbuild directly via node
   console.log('  Building preload...');
   run(
-    'node ./node_modules/esbuild/bin/esbuild apps/electron/src/preload/bootstrap.ts --bundle --platform=node --format=cjs --outfile=apps/electron/dist/bootstrap-preload.cjs --external:electron',
+    'node ./node_modules/esbuild/bin/esbuild apps/electron/src/preload/bootstrap.ts --bundle --platform=browser --format=cjs --outfile=apps/electron/dist/bootstrap-preload.cjs --external:electron',
     rootDir
   );
+  // The renderer is sandboxed: its preload may require nothing but electron
+  run('node ./scripts/check-preload-sandbox.mjs apps/electron/dist/bootstrap-preload.cjs', rootDir);
 
   // Build renderer - invoke vite directly via node
   console.log('  Building renderer...');

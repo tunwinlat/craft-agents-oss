@@ -23,8 +23,9 @@ apps/electron/
 │   │   ├── deep-link.ts   # Deep link URL parsing and handling
 │   │   ├── agent-service.ts # Agent listing, caching, auth checking
 │   │   └── sources-service.ts # Source and authentication service
-│   ├── preload/           # Context bridge (main ↔ renderer)
-│   │   └── index.ts       # Exposes electronAPI to renderer
+│   ├── preload/           # Context bridge (main ↔ renderer), sandboxed: no Node
+│   │   ├── bootstrap.ts   # Exposes electronAPI to renderer
+│   │   └── ipc-transport-client.ts # IPC client for the window's transport host in main
 │   ├── renderer/          # React UI
 │   │   ├── App.tsx        # Main app, event handling
 │   │   ├── components/
@@ -255,7 +256,8 @@ See `CLAUDE.md` for complete route reference.
 | `main/menu.ts` | Application menu (File, Edit, View, Help) |
 | `main/deep-link.ts` | Deep link URL parsing and handling |
 | `main/sources-service.ts` | Source loading and authentication service |
-| `preload/index.ts` | Context bridge API |
+| `preload/bootstrap.ts` | Context bridge API (sandboxed preload: only `electron`, no Node) |
+| `main/renderer-transport/` | One transport host per window: server connections, capabilities (shell, dialogs, browser panes) and OAuth loopback, behind validated IPC |
 | `renderer/App.tsx` | React root, state management |
 | `renderer/contexts/NavigationContext.tsx` | Type-safe routing and navigation handler |
 | `renderer/lib/navigate.ts` | Global navigate() function |

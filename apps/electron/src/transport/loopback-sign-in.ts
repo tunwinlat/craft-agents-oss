@@ -123,7 +123,7 @@ export async function runLoopbackSourceOAuth(
 export async function runLoopbackChatGptOAuth(
   deps: LoopbackSignInDeps,
   connectionSlug: string,
-  opts: { timeoutMs?: number } = {},
+  opts: { timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<{ success: boolean; error?: string }> {
   let callbackServer: CallbackServer | null = null
   let flowId: string | undefined
@@ -149,10 +149,12 @@ export async function runLoopbackChatGptOAuth(
 
     // 4. Wait for OpenAI to redirect to our callback server, but not past the flow's lifetime
     //    (the server forgets it then); the listener on the fixed port closes in `finally`
-    const callback = await raceDeadline(callbackServer.promise, opts.timeoutMs ?? DEFAULT_OAUTH_FLOW_TTL_MS)
+    // `opts.signal` aborts when the window that started this sign-in goes away: the listener on
+    // the fixed port must not outlive it, or the next attempt finds the port taken
+    const callback = await raceDeadline(callbackServer.promise, opts.timeoutMs ?? DEFAULT_OAUTH_FLOW_TTL_MS, opts.signal)
     if (!callback) {
       await deps.invoke('chatgpt:cancelOAuth', { state })
-      return SIGN_IN_TIMED_OUT
+      return opts.signal?.aborted ? SIGN_IN_RESTARTED : SIGN_IN_TIMED_OUT
     }
 
     // 5. Check for errors from the provider

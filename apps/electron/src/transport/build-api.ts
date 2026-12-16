@@ -23,7 +23,7 @@ export type ChannelMap = Record<string, ChannelMapEntry>
 // ---------------------------------------------------------------------------
 
 export function buildClientApi(
-  client: RpcClient,
+  client: Pick<RpcClient, 'invoke' | 'on'>,
   channelMap: ChannelMap,
   isChannelAvailable?: (channel: string) => boolean,
 ): ElectronAPI {

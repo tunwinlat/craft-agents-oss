@@ -18,6 +18,7 @@ import type { Workspace } from '@craft-agent/core/types'
 import type { SessionManager } from '@craft-agent/server-core/sessions'
 import { mainLog } from '../logger'
 import type { WindowManager } from '../window-manager'
+import { buildRendererWebPreferences } from '../renderer-web-preferences'
 import type { InputEvent } from '../../crafty-native/protocol'
 import {
   CRAFTY_SHORTCUT,
@@ -548,7 +549,7 @@ export class CraftyController {
     return systemPreferences.isTrustedAccessibilityClient(true)
   }
 
-  /** Answers the preload's `__get-workspace-id` for the Crafty window. */
+  /** Names the Crafty window's workspace for its transport host (`renderer-transport/`). */
   workspaceForWebContents(webContentsId: number): string | null {
     const window = this.window
     if (!window || window.isDestroyed() || window.webContents.id !== webContentsId) return null
@@ -628,10 +629,7 @@ export class CraftyController {
       alwaysOnTop: true,
       title: 'Muskie',
       webPreferences: {
-        preload: join(__dirname, 'bootstrap-preload.cjs'),
-        contextIsolation: true,
-        nodeIntegration: false,
-        sandbox: false,
+        ...buildRendererWebPreferences(join(__dirname, 'bootstrap-preload.cjs')),
         webviewTag: false,
         spellcheck: false,
       },

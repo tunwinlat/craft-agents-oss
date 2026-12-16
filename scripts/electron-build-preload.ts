@@ -9,20 +9,28 @@
 import { spawn } from "bun";
 import { existsSync, statSync, mkdirSync } from "fs";
 import { join } from "path";
+import { assertSandboxSafePreload } from "./check-preload-sandbox.mjs";
 
 const ROOT_DIR = join(import.meta.dir, "..");
 const DIST_DIR = join(ROOT_DIR, "apps/electron/dist");
 
+// The renderer preload runs in a sandboxed renderer (no Node), so it is bundled for the browser
+// platform (a Node built-in import fails the build) and its output is checked below.
+// The toolbar preload is a separate surface (#116) and still builds for Node.
 const OUTPUTS = [
   {
     entry: "apps/electron/src/preload/bootstrap.ts",
     outfile: "apps/electron/dist/bootstrap-preload.cjs",
     label: "bootstrap-preload.cjs",
+    platform: "browser",
+    sandboxed: true,
   },
   {
     entry: "apps/electron/src/preload/browser-toolbar.ts",
     outfile: "apps/electron/dist/browser-toolbar-preload.cjs",
     label: "browser-toolbar-preload.cjs",
+    platform: "node",
+    sandboxed: false,
   },
 ] as const;
 
@@ -82,13 +90,13 @@ async function verifyJsFile(filePath: string): Promise<{ valid: boolean; error?:
   return { valid: true };
 }
 
-async function buildEntry(entry: string, outfile: string): Promise<number> {
+async function buildEntry(entry: string, outfile: string, platform: string): Promise<number> {
   const proc = spawn({
     cmd: [
       "bun", "run", "esbuild",
       entry,
       "--bundle",
-      "--platform=node",
+      `--platform=${platform}`,
       "--format=cjs",
       `--outfile=${outfile}`,
       "--external:electron",
@@ -109,7 +117,7 @@ async function main(): Promise<void> {
   console.log("🔨 Building preload entries...");
 
   for (const output of OUTPUTS) {
-    const exitCode = await buildEntry(output.entry, output.outfile);
+    const exitCode = await buildEntry(output.entry, output.outfile, output.platform);
     if (exitCode !== 0) {
       console.error(`❌ Failed to build ${output.label} (exit code ${exitCode})`);
       process.exit(exitCode);
@@ -135,6 +143,14 @@ async function main(): Promise<void> {
     if (!verification.valid) {
       console.error(`❌ ${output.label} verification failed:`, verification.error);
       process.exit(1);
+    }
+    if (output.sandboxed) {
+      try {
+        assertSandboxSafePreload(outputPath);
+      } catch (err) {
+        console.error(`❌ ${output.label} is not sandbox-safe:`, err instanceof Error ? err.message : err);
+        process.exit(1);
+      }
     }
   }
 

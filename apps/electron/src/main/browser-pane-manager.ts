@@ -2768,20 +2768,12 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   // ---------------------------------------------------------------------------
   // Capability IPC — dispatcher for the `client:browser:invoke` WS capability.
   //
-  // Sits between the preload bridge (which receives the WS request from the
-  // remote server) and the real BrowserPaneManager. It rewrites session IDs to
+  // Sits between the window's transport host (which receives the WS request from the
+  // remote server, `renderer-transport/`) and the real BrowserPaneManager. It rewrites session IDs to
   // an owner-key namespace, refuses any instance ID not owned by the calling
   // (workspaceId, sessionId), and blocks unsafe methods like `uploadFile` or
   // (optionally) `evaluate`.
   // ---------------------------------------------------------------------------
-
-  /** Register the `__browser:invoke` IPC handler. Call once at app startup. */
-  registerCapabilityIpc(): void {
-    ipcMain.handle('__browser:invoke', async (_event, req: BrowserCapabilityRequest, scope: string) => {
-      return await this.dispatchCapability(req, scope)
-    })
-    mainLog.info('[browser-pane] Capability IPC handler registered')
-  }
 
   /** Replace scoped owner keys with remote session IDs for the originating agent. */
   private stripOwnerKeysInPlace<T extends Partial<BrowserInstanceInfo>>(info: T): T {
@@ -2859,7 +2851,11 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   /** Main dispatcher. Strongly-typed `switch` over `IBrowserPaneManager` methods. */
-  private async dispatchCapability(req: BrowserCapabilityRequest, scope: string): Promise<unknown> {
+  /**
+   * Entry point for a remote agent's browser request, called by the window's transport host
+   * (`renderer-transport/`) with a `scope` it derived from the server URL, never from a renderer.
+   */
+  async dispatchCapability(req: BrowserCapabilityRequest, scope: string): Promise<unknown> {
     if (!req || req.v !== 1 || !/^[a-f0-9]{64}$/.test(scope) ||
         typeof req.sessionId !== 'string' || !req.sessionId) {
       throw new CodedError('HANDLER_ERROR',
