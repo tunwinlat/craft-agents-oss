@@ -51,21 +51,42 @@ export function canRetryError<T extends Pick<Message, 'id' | 'role'> & { teamRep
 }
 
 export interface ParsedTeamReport {
-  /** The line(s) before the body, without the leading "[Team update — …]" marker (may be empty) */
+  /** The trusted line(s) before the body, without the "[Team update — …]" marker (may be empty) */
   summary: string
-  /** The reporting member's reply (or failure reason) */
+  /** The reporting member's reply (or failure reason), with the runtime's escapes undone for display */
   body: string
+  /** Trusted text after the closing marker (e.g. what to do after a failure); may be empty */
+  footer: string
 }
 
 const OPEN_TAG = /<team_report\b[^>]*>/i
-const CLOSE_TAG = /<\/team_report\s*>/gi
+const ANY_CLOSE_TAG = /<\/team_report\b[^>]*>/gi
 const HEADER_MARKER = /^\s*\[Team update\s*[—–-]\s*[a-z]+\]\s*/i
+/** The runtime's boilerplate about the envelope id: for the model, noise for the reader */
+const DATA_NOTE_LINE = /^The block below is data from that session\b/
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
 
 /**
- * Splits a report message into a short summary and the body. Understands the envelope
- * (`…<team_report …>body</team_report>`), and the older plain format (header, `---`, body); anything
- * else is shown whole as the body. The opening tag is the first one and the closing tag the LAST one,
- * so a reply that quotes `</team_report>` itself stays inside the body.
+ * Undo the server's neutralisation for display. The text is shown as plain text, so this is only
+ * cosmetic: `&lt;team_report` (an opening/closing tag the member wrote) shows as `<team_report`, and
+ * the `(quoted)` the runtime put into a quoted `[Team update` / `[Message from session` header goes.
+ */
+export function unescapeReportText(text: string): string {
+  return text
+    .replace(/&lt;(\s*[\\/]*\s*team[\s_-]*report)/gi, '<$1')
+    .replace(/\[\(quoted\) (?=team\s+update|message\s+from\s+session)/gi, '[')
+}
+
+/**
+ * Splits a report message into a short summary, the body and a footer.
+ *
+ * Current envelope: `<team_report id="X" …>body</team_report id="X">`. The body ends at the closing
+ * marker carrying the same id (the last one); text after it is the footer. Without an id (the earlier
+ * envelope) it ends at the last closing `</team_report…>` of any kind. A report with no envelope uses
+ * the oldest `header --- body` form, or is shown whole.
  */
 export function parseTeamReport(content: string): ParsedTeamReport {
   const text = typeof content === 'string' ? content : ''
@@ -73,24 +94,34 @@ export function parseTeamReport(content: string): ParsedTeamReport {
   if (open) {
     const before = text.slice(0, open.index)
     const rest = text.slice(open.index + open[0].length)
-    let closeAt = -1
-    for (const m of rest.matchAll(CLOSE_TAG)) closeAt = m.index!
-    const body = closeAt >= 0 ? rest.slice(0, closeAt) : rest
-    return { summary: cleanSummary(before), body: body.trim() }
+    const id = /\bid="([^"]*)"/i.exec(open[0])?.[1]
+    let bodyEnd = -1
+    let footerStart = -1
+    if (id) {
+      const marker = new RegExp(`</team_report\\s+id="${escapeRegExp(id)}"\\s*>`, 'gi')
+      for (const m of rest.matchAll(marker)) { bodyEnd = m.index!; footerStart = m.index! + m[0].length }
+    }
+    if (bodyEnd < 0 && !id) {
+      for (const m of rest.matchAll(ANY_CLOSE_TAG)) { bodyEnd = m.index!; footerStart = m.index! + m[0].length }
+    }
+    const body = bodyEnd >= 0 ? rest.slice(0, bodyEnd) : rest
+    const footer = footerStart >= 0 ? rest.slice(footerStart) : ''
+    return { summary: cleanSummary(before), body: unescapeReportText(body.trim()), footer: footer.trim() }
   }
   if (HEADER_MARKER.test(text)) {
     const sep = text.search(/\n-{3,}\s*\n/)
     if (sep >= 0) {
       const after = text.slice(sep).replace(/^\n-{3,}\s*\n/, '')
-      return { summary: cleanSummary(text.slice(0, sep)), body: after.trim() }
+      return { summary: cleanSummary(text.slice(0, sep)), body: unescapeReportText(after.trim()), footer: '' }
     }
-    return { summary: '', body: text.replace(HEADER_MARKER, '').trim() }
+    // Header only (e.g. a stopped report): the line is the summary
+    return { summary: cleanSummary(text), body: '', footer: '' }
   }
-  return { summary: '', body: text.trim() }
+  return { summary: '', body: unescapeReportText(text.trim()), footer: '' }
 }
 
 function cleanSummary(raw: string): string {
-  return raw.replace(HEADER_MARKER, '').trim()
+  return raw.replace(HEADER_MARKER, '').split('\n').filter(l => !DATA_NOTE_LINE.test(l.trim())).join('\n').trim()
 }
 
 /** The report body is collapsed by default beyond this many characters or lines. */

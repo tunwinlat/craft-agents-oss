@@ -106,6 +106,10 @@ export function TeamReportMessage({ content, report, compactMode }: TeamReportMe
           )}
         </>
       )}
+
+      {parsed.footer && (
+        <p className="mt-1.5 select-text break-words text-label-sm text-secondary">{parsed.footer}</p>
+      )}
     </article>
   )
 }
