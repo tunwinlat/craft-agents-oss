@@ -2,6 +2,7 @@ import { afterAll, expect, it, mock, spyOn } from 'bun:test'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { AgentTeam } from '@craft-agent/shared/teams/types'
 import type { HandlerDeps } from '../handlers/handler-deps'
 import type { HandlerFn, RpcServer } from '../transport/types'
 
@@ -242,4 +243,79 @@ it('enumerates marked task folders for agent tools, including markers without a 
   expect(manager.getPrivateTaskToolFolders()).toEqual(expect.arrayContaining([ownFolder, otherFolder]))
   expect(manager.getPrivateTaskToolFolders(workspace.id)).not.toContain(ownFolder)
   expect(manager.getPrivateTaskToolFolders(workspace.id)).toContain(otherFolder)
+})
+
+it('keeps private handover reports off a public chief and preserves delegation state for a private chief', async () => {
+  const { workspace, manager, announcements, pushFilter, call, create, move, get } = harness('handover')
+  expect(await call(unlocked, privateSettings.PRIVATE_ENABLE, workspace.id, '123456')).toEqual({ ok: true })
+  expect(await call(unlocked, privateSettings.PRIVATE_UNLOCK, workspace.id, '123456')).toEqual({ ok: true })
+  const chief = await create(locked)
+  const caller = await create(unlocked, { parentSessionId: chief.id, isPrivate: true })
+  const runtime = manager as unknown as {
+    sessions: Map<string, ReturnType<typeof import('./SessionManager').createManagedSession>>
+    loadTeamsSafe(): AgentTeam[]
+  }
+  const member = runtime.sessions.get(caller.id)!
+  const teams: AgentTeam[] = ['first-team', 'next-team'].map(slug => ({
+    slug, name: slug, description: '', lead: 'lead', charter: '', path: '',
+    profiles: [{ id: 'lead', name: 'Fixture lead', role: 'Fixture role', sources: [], skills: [], instructions: '', path: '' }],
+  }))
+  runtime.loadTeamsSafe = () => teams
+  member.team = { teamSlug: 'first-team', profileId: 'lead' }
+  member.delegation = {
+    kind: 'team', title: 'Fixture assignment', task: 'Fixture task', status: 'running',
+    startedAt: 1, updatedAt: 1, depth: 1, rounds: 2,
+  }
+  await startAgent(manager, caller.id)
+  const teamsFns = getSessionScopedToolCallbacks(caller.id)!.teamsFns!
+  const admit = mock(async () => ({ accepted: true, messageId: 'fixture-message', outcome: 'started' as const }))
+  manager.admitMessage = admit
+  const request = { team: 'next-team', task: 'Fixture follow-up', summary: 'Private fixture summary' }
+
+  await expect(teamsFns.handoverToTeam(request)).rejects.toThrow('reports to a public session')
+  expect(announcements.size).toBe(2)
+  expect(manager.getSessions(workspace.id)).toHaveLength(2)
+  expect(admit).not.toHaveBeenCalled()
+  expect(member.delegation.status).toBe('running')
+
+  // Recheck when a caller moves into Private while the next team's session is being saved.
+  await move(unlocked, caller.id, false)
+  const reachedSave = Promise.withResolvers<string>()
+  const resumeCreation = Promise.withResolvers<void>()
+  const flush = sessionPersistenceQueue.flush.bind(sessionPersistenceQueue)
+  const flushSpy = spyOn(sessionPersistenceQueue, 'flush').mockImplementationOnce(async id => {
+    await flush(id)
+    reachedSave.resolve(id)
+    await resumeCreation.promise
+  })
+  const pending = teamsFns.handoverToTeam(request)
+  const pendingId = await reachedSave.promise
+  try {
+    await move(locked, caller.id, true)
+    resumeCreation.resolve()
+    await expect(pending).rejects.toThrow('reports to a public session')
+    expect(announcements.has(pendingId)).toBe(false)
+    expect(loadSession(workspace.rootPath, pendingId)).toBeNull()
+    expect(admit).not.toHaveBeenCalled()
+  } finally {
+    resumeCreation.resolve()
+    await pending.catch(() => {})
+    flushSpy.mockRestore()
+  }
+
+  await move(locked, chief.id, true)
+  const handover = await teamsFns.handoverToTeam(request)
+  const child = await get(unlocked, handover.sessionId)
+  expect(child).toMatchObject({
+    isPrivate: true,
+    parentSessionId: chief.id,
+    delegation: { depth: 1, rounds: 0, handoverChain: ['first-team', 'next-team'] },
+  })
+  expect(announcements.get(child.id)).toEqual({ runtimePrivate: true, storedPrivate: true })
+  expect(admit.mock.calls).toEqual([expect.arrayContaining([child.id, expect.stringContaining(request.summary)])])
+  await expect(get(locked, child.id)).rejects.toMatchObject({ code: 'PRIVATE_LOCKED' })
+  const metadataEvent = { type: 'session_metadata_changed', sessionId: child.id, changes: { delegation: child.delegation } }
+  expect(pushFilter(sessions.EVENT, [metadataEvent], locked)).toBeNull()
+  expect(pushFilter(sessions.EVENT, [metadataEvent], unlocked)).toEqual([metadataEvent])
+  await manager.flushAllSessions()
 })

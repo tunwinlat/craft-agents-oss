@@ -9786,6 +9786,16 @@ export class SessionManager implements ISessionManager {
     const connection = profile.llmConnection ? getLlmConnection(profile.llmConnection) : null
     const title = delegationTitle(req.title, req.task)
     const now = Date.now()
+    const handoverPrivacy = caller.id === parent.id ? undefined : {
+      privacySourceSessionId: caller.id,
+      preparePublication: (isPrivate: boolean) => {
+        // A handover's final report is written to the chief's own conversation.
+        if (isPrivate && !parent.isPrivate) {
+          throw new Error('A private session cannot hand over work that reports to a public session.')
+        }
+      },
+    }
+    handoverPrivacy?.preparePublication(caller.isPrivate === true)
     const created = await this.createSession(parent.workspace.id, {
       name: `${profile.name}: ${title}`,
       ...(connection ? { llmConnection: connection.slug } : {}),
@@ -9796,7 +9806,7 @@ export class SessionManager implements ISessionManager {
       workingDirectory: parent.workingDirectory,
       parentSessionId: parent.id,
       unattended: !isAttendedSession(parent) || undefined,
-    })
+    }, handoverPrivacy)
     const child = this.sessions.get(created.id)
     if (!child) throw new Error('The team session could not be created.')
     child.team = { teamSlug: team.slug, profileId: profile.id }
