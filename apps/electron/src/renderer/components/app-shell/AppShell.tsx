@@ -81,6 +81,7 @@ import { PanelLeftRounded } from "../icons/PanelLeftRounded"
 import { SessionFilterMenu } from "./SessionFilterMenu"
 import { ShellResizeHandle } from "./ShellResizeHandle"
 import { useSession } from "@/hooks/useSession"
+import { clearFileLoaderCaches } from "@/lib/file-loaders"
 import { ensureSessionMessagesLoadedAtom, redactLockedPrivateSessionsAtom, refreshPrivateSessionsAfterUnlockAtom } from "@/atoms/sessions"
 import { AppShellProvider, WORKSPACE_SETTINGS_CHANGED_EVENT, type AppShellContextType } from "@/context/AppShellContext"
 import { EscapeInterruptProvider, useEscapeInterrupt } from "@/context/EscapeInterruptContext"
@@ -1639,6 +1640,8 @@ function AppShellContent({
     const relocked = relockedWorkspaces(previous, privateUnlocked)
     if (relocked.length === 0) return
     redactLockedPrivateSessions()
+    // Loaded images of private sessions must not stay in memory either (#101)
+    clearFileLoaderCaches()
     for (const workspaceId of relocked) {
       window.electronAPI.lockPrivateSessions(workspaceId).catch((error: unknown) => {
         console.error('[AppShell] Failed to lock Private sessions on the server:', error)

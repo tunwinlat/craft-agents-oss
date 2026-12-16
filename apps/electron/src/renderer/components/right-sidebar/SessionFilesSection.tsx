@@ -28,6 +28,7 @@ import {
 import type { SessionFile } from '../../../shared/types'
 import { cn } from '@/lib/utils'
 import * as storage from '@/lib/local-storage'
+import { loadFilePreviewDataUrl } from '@/lib/file-loaders'
 import { useAppShellContext } from '@/context/AppShellContext'
 import { getFileManagerName } from '@/lib/platform'
 import { restoreSessionFileWatch } from './session-files-watch'
@@ -191,7 +192,7 @@ const FileThumbnail = memo(function FileThumbnail({ file }: { file: SessionFile 
   useEffect(() => {
     if (!isWebMode || !canPreview || failed) return
     let cancelled = false
-    window.electronAPI.readFilePreviewDataUrl(file.path, 64).then((url) => {
+    loadFilePreviewDataUrl(file.path, 64).then((url) => {
       if (!cancelled) setDataUrl(url)
     }).catch(() => {
       if (!cancelled) setFailed(true)
