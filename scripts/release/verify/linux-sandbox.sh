@@ -117,7 +117,7 @@ launch_case() {
   stop_app
   [ -n "${PRE:-}" ] && eval "$PRE"
   rm -f "$EV/$slug.exit"
-  ( env "${envs[@]}" HOME="$home" CRAFT_IS_PACKAGED=false setsid "${BIN:-$APPIMG}" "${args[@]}" > "$EV/$slug.log" 2>&1 < /dev/null; echo "$?" > "$EV/$slug.exit" ) &
+  ( env "${envs[@]}" HOME="$home" XDG_CONFIG_HOME="$home/.config" MUSKEG_DISABLE_UPDATES=1 CRAFT_IS_PACKAGED=false setsid "${BIN:-$APPIMG}" "${args[@]}" > "$EV/$slug.log" 2>&1 < /dev/null; echo "$?" > "$EV/$slug.exit" ) &
   sleep 20
   local dialog; dialog=$(dialog_visible)
   snapshot "$EV/$slug-procs.txt"

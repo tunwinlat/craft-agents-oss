@@ -27,8 +27,10 @@ export const ENV_ELECTRON_DISABLE_SANDBOX = 'ELECTRON_DISABLE_SANDBOX'
 /**
  * Test-only. The single accepted value is `quit`: the dialog is skipped and Quit is chosen, so a headless
  * CI run can see the "can't start sandboxed" outcome. It can never select a continue path.
+ * Set it as `MUSKEG_TEST_SANDBOX_DIALOG`: the app folds `MUSKEG_*` into `CRAFT_*` and deletes the
+ * original before this runs (packages/shared/src/config/env-aliases.ts), so the check reads `CRAFT_*`.
  */
-export const ENV_TEST_DIALOG = 'MUSKEG_TEST_SANDBOX_DIALOG'
+export const ENV_TEST_DIALOG = 'CRAFT_TEST_SANDBOX_DIALOG'
 /** Name of the "always continue without the sandbox" marker inside the user data directory. */
 export const MARKER_FILE = 'allow-no-sandbox'
 
