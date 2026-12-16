@@ -63,6 +63,8 @@ interface ClientConnection {
   ws: WebSocket
   workspaceId: string | null
   webContentsId: number | null
+  /** Authenticated by the Web UI session cookie (a browser), not the bearer token. */
+  authenticatedByCookie: boolean
   capabilities: Set<string>
   missedPongs: number
   alive: boolean
@@ -483,6 +485,7 @@ export class WsRpcServer implements RpcServer {
         }
 
         // Auth check — bearer token OR session cookie (web UI)
+        let authenticatedByCookie = false
         if (this.requireAuth) {
           let authenticated = false
 
@@ -492,7 +495,6 @@ export class WsRpcServer implements RpcServer {
           }
 
           // 2. Fallback: try session cookie from HTTP upgrade request (web UI path)
-          let authenticatedByCookie = false
           if (!authenticated && this.validateSessionCookie && upgradeRequest.cookie) {
             authenticated = await this.validateSessionCookie(upgradeRequest.cookie)
             authenticatedByCookie = authenticated
@@ -542,6 +544,8 @@ export class WsRpcServer implements RpcServer {
               // single-threading, but this ordering makes the invariant
               // explicit and future-proof.)
               clearTimeout(entry.timer)
+              // This connection's credentials decide, not the previous connection's
+              prevClient.authenticatedByCookie = authenticatedByCookie
 
               prevClient.ws = ws
               prevClient.alive = true
@@ -640,6 +644,7 @@ export class WsRpcServer implements RpcServer {
           ws,
           workspaceId: envelope.workspaceId ?? null,
           webContentsId: envelope.webContentsId ?? null,
+          authenticatedByCookie,
           capabilities: new Set(envelope.clientCapabilities ?? []),
           missedPongs: 0,
           alive: true,
@@ -737,6 +742,7 @@ export class WsRpcServer implements RpcServer {
       clientId: client.id,
       workspaceId: client.workspaceId,
       webContentsId: client.webContentsId,
+      authenticatedByCookie: client.authenticatedByCookie,
     }
 
     try {

@@ -27,6 +27,11 @@ export interface HandlerDeps<
   windowManager?: TWindowManager
   browserPaneManager?: TBrowserPaneManager
   oauthFlowStore: TOAuthFlowStore
+  /**
+   * The Web UI's source-OAuth redirect URI: `CRAFT_WEBUI_PUBLIC_URL` + `/api/oauth/callback`.
+   * Unset when the server has no public Web UI origin; Web UI sign-ins are then refused.
+   */
+  webOAuthCallbackUrl?: string
   messagingRegistry?: IMessagingGatewayRegistry
   /** Per-connection Private unlock state; defaults to the process-wide store (tests inject their own). */
   privateUnlocks?: PrivateUnlockStore
