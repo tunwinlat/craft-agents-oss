@@ -526,6 +526,29 @@ Staged rollout: electron-updater honours `stagingPercentage: N` in `latest.yml`/
 publishing and can't be raised afterwards, so a staged rollout would need a follow-up release to
 reach everyone. Not used for 1.0.x.
 
+### Upgrade notes and rollback: credentials file, Web UI sessions
+
+Builds that include the identifier rename change two things on disk. Put them in the release notes
+and use them when a user must go back to an older build.
+
+- **`credentials.enc` migrates on first start.** The file moves to the current format (magic
+  `MUSKEG1`, key label `muskeg-hub-v3`). Before rewriting it, the app copies the original bytes to
+  `credentials.enc.legacy-craft-v2.bak` (or `-v1.bak` for a very old file) in the same directory,
+  mode 0600. An existing backup is never overwritten, and a file that is already migrated is left
+  alone. If the migration cannot write (read-only directory, full disk), the app still uses the
+  credentials and tries again at the next start. A file that no key version decrypts (damaged, or
+  from another machine) is not migrated and gets no backup.
+- **Rollback of the app.** An older build does not recognize the new format and treats the file as
+  damaged, which deletes it. So: stop the app and the server (every process sharing the config
+  directory), restore the file with
+  `cp credentials.enc.legacy-craft-v2.bak credentials.enc && chmod 600 credentials.enc` (use the
+  `-v1` backup if that is the one present), then start the older build. Credentials added after the
+  upgrade are not in the backup and have to be entered again. Keep the `.bak` file until you are sure
+  you will not go back.
+- **Web UI sessions end once.** The session-cookie signing label changed, so every browser has to
+  sign in again after the first start. There is no compatibility mode, and rolling back restores
+  the old label with the same effect.
+
 ## 11. Release security checklist
 
 Do once (repository/account setup), and re-check before each release:
