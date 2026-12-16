@@ -16,20 +16,25 @@
  *  G2. The message was produced by a DeepSeek model: /deepseek/i matches `message.model` or
  *      `message.provider`. Evaluated per message, so a mid-session set_model is honoured. (The incident
  *      model id was "deepseek-v4-1-flash-…" behind a generic OpenAI-compatible connection.)
- *  G3. The last text block is at most MAX_TEXT_BYTES (64 KB).
- *  G4. No user / tool-result / other non-assistant message in the context contains a DSML marker, so
- *      markup injected through a page, file or tool output cannot be echoed into execution.
+ *  G3. The last text block is at most MAX_TEXT_CHARS (64K UTF-16 chars).
+ *  G4. No non-assistant, non-system message in the context (user, tool result, compaction/branch
+ *      summary, custom…) mentions DSML at all: its whole JSON form is NFKC-normalised, format
+ *      characters (\p{Cf}, e.g. zero-width) are stripped, and the bare word /DSML/i is refused. This also
+ *      catches entity-escaped markup and instructions to emit DSML, so markup injected through a page,
+ *      file or tool output cannot be echoed into execution. Fails closed.
  * Shape rules for the last text block:
  *  S1. The first DSML tag starts a line (only whitespace before it) and that line is not indented 4+
- *      columns, not inside a fenced code block (fence char and length matched), and not after an
- *      unclosed `<!--`.
+ *      columns, and the text before it has no unclosed fence-like run (``` or ~~~ anywhere on a line,
+ *      including after list/quote markers; same character and at least the same length closes) and no
+ *      unclosed `<!--`. Line endings may be LF or CRLF.
  *  S2. The DSML region runs to the end of the block: only whitespace after the last tag. Prose after
  *      it means the model kept talking, not calling.
  *  S3. Between a closing tag and the next DSML tag there may only be whitespace. A value never
  *      contains a DSML tag, and text that follows a close tag is never folded into a value: either
  *      case rejects the whole region (this is what blocks "close tag smuggling").
  *  S4. The region parses: no unknown DSML tag, no nameless or duplicate parameter, no stray close tag,
- *      at most MAX_TAGS tags.
+ *      at most MAX_TAGS tags. An unclosed value (ended by EOF or a structural tag) must not contain a
+ *      blank line, so trailing prose cannot be folded into the last parameter.
  *  S5. Every invoke resolves to a tool in the REGISTERED tool set (`context.tools`); all-or-nothing.
  *      A markup with no usable tool name (observed fixture A: the invoke "name" is `_displayName`) is
  *      resolved only when exactly one registered tool accepts the arguments AND that tool is `bash`.
@@ -50,7 +55,7 @@ import { TEXT_TOOL_CALL_RECOVERY_HOOK } from '@earendil-works/pi-agent-core';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 
 export const MAX_RECOVERED_CALLS = 20;
-export const MAX_TEXT_BYTES = 64 * 1024;
+export const MAX_TEXT_CHARS = 64 * 1024;
 const MAX_TAGS = 400;
 const MAX_ATTR_LEN = 1000;
 const MAX_QUOTED_LEN = 500;
@@ -63,7 +68,7 @@ export const RECOVERED_TOOL_CALL_ID_PREFIX = 'recovered_';
 export const REASONS = {
   model: 'model is not enabled for text tool-call recovery',
   tooLarge: 'text block exceeds the size cap',
-  injected: 'DSML marker present in a non-assistant context message',
+  injected: 'DSML mentioned in a non-assistant context message',
   unknownTool: 'tool name not in the registered tool set',
   unnamed: 'unnamed call without a unique shell-tool match',
   overCap: `more than ${MAX_RECOVERED_CALLS} calls; batch dropped`,
@@ -121,15 +126,17 @@ function insideCodeOrComment(text: string, index: number): boolean {
   // Indented code: 4+ columns (a tab counts as 4).
   const indent = text.slice(lineStart, index).replace(/\t/g, '    ');
   if (indent.length >= 4) return true;
-  // Fenced code: the fence closes only on the same character, at least as long, with nothing else.
+  // Fence-like runs anywhere on earlier lines (after list/quote markers too), processed in order: a run
+  // opens a fence, and a later run of the same character and at least the same length closes it.
+  // Whatever is still open at the block is treated as code (fail closed). CRLF is normalised first.
   let fence: { ch: string; len: number } | null = null;
-  for (const line of text.slice(0, lineStart).split('\n')) {
-    if (fence) {
-      const m = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
-      if (m && m[1]![0] === fence.ch && m[1]!.length >= fence.len) fence = null;
-    } else {
-      const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-      if (m && !(m[1]![0] === '`' && m[2]!.includes('`'))) fence = { ch: m[1]![0]!, len: m[1]!.length };
+  for (const line of text.slice(0, lineStart).replace(/\r/g, '').split('\n')) {
+    for (const run of line.match(/`{3,}|~{3,}/g) ?? []) {
+      if (fence) {
+        if (run[0] === fence.ch && run.length >= fence.len) fence = null;
+      } else {
+        fence = { ch: run[0]!, len: run.length };
+      }
     }
   }
   if (fence) return true;
@@ -263,6 +270,9 @@ function parseDsml(original: string): RecognizeResult {
       if (hasMarker(gap)) return reject('malformed DSML inside an invoke body');
       current = { nameCandidates: [], args: {}, inferTool: false };
       invokeAttrName = attr(tag.attrs, 'name') ?? '';
+      if (!(next && next.kind === 'parameter' && next.close) && /\n\s*\n/.test(gap.replace(/\s+$/, '').replace(/^\s+/, ''))) {
+        return reject('unclosed invoke body contains a blank line');
+      }
       invokeBody = gap;
       expectClose = true;
       continue;
@@ -275,7 +285,15 @@ function parseDsml(original: string): RecognizeResult {
       if (key in current.args) return reject(`duplicate argument "${key}"`);
       if (hasMarker(gap)) return reject('malformed DSML inside a parameter value');
       const closed = !!next && next.kind === 'parameter' && next.close;
-      current.args[key] = closed ? gap : gap.replace(/\s+$/, ''); // an unclosed value is ended by structure or EOF
+      if (closed) {
+        current.args[key] = gap;
+      } else {
+        // Unclosed value (ended by structure or EOF): trailing whitespace is padding, but a blank line
+        // inside means prose follows the value, so the call cannot be trusted.
+        const trimmed = gap.replace(/\s+$/, '');
+        if (/\n\s*\n/.test(trimmed)) return reject('unclosed parameter value contains a blank line');
+        current.args[key] = trimmed;
+      }
       expectClose = true;
       continue;
     }
@@ -395,26 +413,28 @@ function lastTextBlock(message: AssistantMessage): string | undefined {
   return undefined;
 }
 
-/** Text carried by a context message (string or text parts, plus bash-execution output). */
-function messageText(m: unknown): string {
-  if (!m || typeof m !== 'object') return '';
-  const rec = m as { content?: unknown; output?: unknown };
-  const parts: string[] = [];
-  if (typeof rec.content === 'string') parts.push(rec.content);
-  else if (Array.isArray(rec.content)) {
-    for (const c of rec.content) {
-      if (c && typeof c === 'object' && typeof (c as { text?: unknown }).text === 'string') parts.push((c as { text: string }).text);
-    }
-  }
-  if (typeof rec.output === 'string') parts.push(rec.output);
-  return parts.join('\n');
+/** Normalise like a reader would see it: NFKC (fullwidth letters/pipes), no invisible format characters. */
+function screenable(s: string): string {
+  return s.normalize('NFKC').replace(/\p{Cf}/gu, '');
 }
 
-function contextHasInjectedMarker(messages: readonly unknown[]): boolean {
+/**
+ * G4: does any non-assistant, non-system message mention DSML? The whole JSON form of each message is
+ * screened (content parts, details, compaction/branch `summary`, custom messages…), so no field that
+ * Pi's convertToLlm may forward to the model is missed. Anything unserialisable fails closed.
+ */
+function contextMentionsDsml(messages: readonly unknown[]): boolean {
   for (const m of messages) {
-    const role = (m as { role?: string } | undefined)?.role;
+    if (!m || typeof m !== 'object') continue;
+    const role = (m as { role?: string }).role;
     if (role === 'assistant' || role === 'system') continue;
-    if (hasMarker(messageText(m))) return true;
+    let json: string;
+    try {
+      json = JSON.stringify(m);
+    } catch {
+      return true;
+    }
+    if (/DSML/i.test(screenable(json))) return true;
   }
   return false;
 }
@@ -443,8 +463,8 @@ export function recoverTextToolCallsFromMessage(
   if (!DEEPSEEK_RE.test(`${message.model ?? ''} ${message.provider ?? ''}`)) {
     return { calls: [], rejectedReason: REASONS.model };
   }
-  if (text.length > MAX_TEXT_BYTES) return { calls: [], rejectedReason: REASONS.tooLarge };
-  if (contextHasInjectedMarker(contextMessages)) return { calls: [], rejectedReason: REASONS.injected };
+  if (text.length > MAX_TEXT_CHARS) return { calls: [], rejectedReason: REASONS.tooLarge };
+  if (contextMentionsDsml(contextMessages)) return { calls: [], rejectedReason: REASONS.injected };
 
   for (const recognizer of RECOGNIZERS) {
     const result = recognizer.recognize(text);
