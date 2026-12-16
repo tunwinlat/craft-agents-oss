@@ -91,6 +91,8 @@ To build an installer, run `bun run electron:dist:mac`, `electron:dist:win` or `
 
 > **Document tools need `uv`.** The built-in document tools (`markitdown`, `pdf-tool`, `docx-tool`, `xlsx-tool`, `pptx-tool`, `img-tool`, `doc-diff`, `ical-tool`) run Python through [uv](https://docs.astral.sh/uv/getting-started/installation/), which the installers don't include. Install `uv` and restart the app; on Linux and macOS, start it from a session that has `uv` on its `PATH`. The first run downloads Python 3.12 and the tools' packages, so it needs network access.
 
+> **Linux AppImage.** It runs with Chromium's sandbox on. On Ubuntu 23.10 and later (including 24.04), AppArmor blocks the user namespaces the sandbox needs until you allow the app. See [Linux AppImage and the Chromium sandbox](#linux-appimage-and-the-chromium-sandbox).
+
 On first launch:
 
 1. Add an AI connection, for example Anthropic (API key or Claude subscription), ChatGPT Codex (native), Google AI Studio or GitHub Copilot.
@@ -105,6 +107,32 @@ MUSKEG_SERVER_URL=wss://example.ts.net:9100 MUSKEG_SERVER_TOKEN=<token> bun run 
 ```
 
 ![The Settings window with the settings categories in a sidebar](docs/images/settings.png)
+
+#### Linux AppImage and the Chromium sandbox
+
+The AppImage starts with Chromium's sandbox **on**. Its desktop entry has no `--no-sandbox`, so a page opened in the in-app browser pane can't act with your user's rights if the renderer is exploited. The sandbox needs unprivileged user namespaces, which some hosts don't allow. Ubuntu 23.10 and later (including 24.04) restrict them by default through AppArmor (`kernel.apparmor_restrict_unprivileged_userns=1`), and an AppImage can't ship the setuid helper that is the older alternative. Hosts without that restriction (Debian, Fedora, Arch, Ubuntu 22.04) need nothing.
+
+On a host that blocks the sandbox, Muskeg Hub says so before it opens any window: **Quit** (the default), continue without the sandbox this time, or always continue. It also prints the reason to the terminal. Pick one of these:
+
+**1. Allow the app with an AppArmor profile (recommended).** Save this as `/etc/apparmor.d/muskeg-hub`, replace `/path/to/Muskeg-Hub-x86_64.AppImage` with the AppImage's absolute path, and load it with `sudo apparmor_parser -r /etc/apparmor.d/muskeg-hub`. The profile is tied to that path, so update it if you move the file.
+
+<!-- apparmor-profile: the Linux sandbox CI job extracts and tests the first code block after this line -->
+```
+abi <abi/4.0>,
+include <tunables/global>
+
+profile muskeg-hub /path/to/Muskeg-Hub-x86_64.AppImage flags=(unconfined) {
+  userns,
+
+  include if exists <local/muskeg-hub>
+}
+```
+
+The profile lets whatever file sits at that path create user namespaces. Keep the AppImage in a folder only you can write to, not `/tmp` or a shared directory. A root-owned location such as `/opt` is stricter, but then in-app updates can't replace the file.
+
+**2. Run without the sandbox (you accept the risk).** Set `ELECTRON_DISABLE_SANDBOX=1` in the environment that starts the app, for example `Exec=env ELECTRON_DISABLE_SANDBOX=1 /path/to/Muskeg-Hub-x86_64.AppImage %U` in a launcher. In-app updates keep it, because they restart the app with the same environment. Choosing **Always** in the dialog does the same through a marker file, `~/.config/Muskeg Hub/allow-no-sandbox`; delete the file to be asked again. Any value of `ELECTRON_DISABLE_SANDBOX` turns the sandbox off, including `0` or an empty one, and child processes the app starts inherit it. The marker lives in the app's user-data folder, which is `~/.config/Craft Agents` on installs from before the rebrand and moves with `XDG_CONFIG_HOME`; the app's log line prints its full path. A `--no-sandbox` flag on its own doesn't skip the dialog on a blocked host: the AppImage launcher adds that flag by itself there.
+
+Not recommended: `sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0` lifts the restriction for every program on the machine.
 
 ### Headless server
 

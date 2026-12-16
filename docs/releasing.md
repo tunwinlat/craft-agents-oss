@@ -698,18 +698,53 @@ distributions without it. Ubuntu 22.04 has no such restriction.
 
 Known behaviour these runs record as INFO, not failures:
 - **Ubuntu 24.04 default AppArmor**: an AppImage can't ship a setuid `chrome-sandbox`, and the
-  restriction blocks the namespace sandbox. Launched without flags (a double-click), Electron 39
-  (1.0.1) always aborts with `The SUID sandbox helper binary was found, but is not configured
-  correctly`. Electron 45 stayed up in one probe and exited with `GPU process isn't usable. Goodbye.`
-  in another. The integrated `.desktop` entry (`Exec=AppRun --no-sandbox %U`) starts both. The update
-  jobs relax the restriction, so they don't cover this case.
-  See [#89](https://github.com/tunwinlat/muskeg-hub/issues/89). electron-updater relaunches the
-  updated AppImage **without arguments**, so a `--no-sandbox` passed by a launcher doesn't carry
-  over to the relaunch.
+  restriction blocks the namespace sandbox (see [#89](https://github.com/tunwinlat/muskeg-hub/issues/89)
+  and "Linux sandbox check" below). Releases before the #89 fix have `Exec=AppRun --no-sandbox %U` in
+  the desktop entry. Launched without flags, 1.0.1's AppRun (older electron-builder) has no probe and
+  Electron 39 aborts with `The SUID sandbox helper binary was found, but is not configured
+  correctly`. From the fix on, the desktop entry is `Exec=AppRun %U`; the stock AppRun adds
+  `--no-sandbox` on this host and the app opens a dialog instead of starting, so the plain-launch
+  probe records "does NOT launch". The update jobs relax the restriction, so they don't cover this.
+  electron-updater relaunches the updated AppImage **without arguments**, through the AppRun, which
+  probes again on every start; an environment opt-in (`ELECTRON_DISABLE_SANDBOX`) is passed on to the
+  relaunch as well.
 - **Old AppImage mount after an update**: the relaunched app inherits an open file descriptor into
   the old version's FUSE mount. The old mount and its runtime process (and the replaced file's disk
   space) stay until the new version quits. The job requires that no AppImage mount is left once
   the app has quit.
+
+### Linux sandbox check
+
+`.github/workflows/linux-sandbox.yml` ([#89](https://github.com/tunwinlat/muskeg-hub/issues/89))
+builds the AppImage from the branch on ubuntu-24.04 and runs
+`scripts/release/verify/linux-sandbox.sh` on it. It needs no published release, so it runs on pull
+requests that touch the desktop entry, the sandbox preflight, the README or the script, and on
+demand (`gh workflow run linux-sandbox.yml --ref <branch>`, once the file is on the default branch).
+It asserts:
+
+- the extracted `.desktop` `Exec` line has no `--no-sandbox`;
+- under the default restriction (`kernel.apparmor_restrict_unprivileged_userns=1`) a plain launch
+  shows the "cannot use its security sandbox" dialog and does not carry on silently; with the
+  Quit-only test hook (`MUSKEG_TEST_SANDBOX_DIALOG=quit`) it exits with code 1 and says why on stderr;
+- the opt-ins start the app without a dialog: `ELECTRON_DISABLE_SANDBOX=1` (through AppRun, and with
+  the binary started directly, where Electron honours it before any JS) and the saved "always" marker;
+- an extracted AppImage run through its `AppRun` (no `APPIMAGE` set, the libfuse2 workaround) is asked
+  the same way: the preflight runs for every packaged Linux build, not only a mounted AppImage;
+- a launch without AppRun and without the flag aborts with Chromium's SUID-sandbox FATAL before any
+  JS runs (recorded; there is nothing for the app to do on that path);
+- the AppArmor profile in the README (the first code block after its `apparmor-profile:` comment) is
+  loaded for the AppImage's path and the plain launch then runs sandboxed with no flag and no dialog;
+- with the restriction off, a plain launch is sandboxed and an explicit `--no-sandbox` is the user's
+  choice (no dialog).
+
+"Sandboxed" means Chromium's helper processes run in a user namespace other than the main process's
+(a zygote that isn't `--no-zygote`) and none carries `--no-sandbox`. Renderers are ignored: a window
+created with `sandbox: false` (the main window and the browser toolbar) always gets `--no-sandbox`
+for its own renderer.
+
+Measured on ubuntu-24.04 with the default restriction: `unshare -Ur true` fails
+(`write failed /proc/self/uid_map: Operation not permitted`; `unshare -U true` succeeds), so the stock
+AppRun adds `--no-sandbox`. Chromium's namespace sandbox can't start there without a profile.
 
 ### After publishing a release (real repository)
 

@@ -392,8 +392,10 @@ done
 # Tell the app where its AppImage lives (used by electron-updater if auto-update is re-enabled)
 export APPIMAGE="$APPIMAGE_PATH"
 
-# Launch with --no-sandbox (AppImage extracts to /tmp, losing SUID on chrome-sandbox)
-exec "$APPIMAGE_PATH" --no-sandbox "$@"
+# No --no-sandbox: the app runs with Chromium's sandbox wherever the host allows user namespaces. Where it
+# doesn't (Ubuntu 23.10+ AppArmor), the AppImage's launcher turns the sandbox off itself and the app asks
+# first. To opt out explicitly, export ELECTRON_DISABLE_SANDBOX=1 (README, "Linux AppImage and the Chromium sandbox").
+exec "$APPIMAGE_PATH" "$@"
 WRAPPER_EOF
 
     chmod +x "$WRAPPER_PATH"

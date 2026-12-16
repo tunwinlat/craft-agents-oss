@@ -102,15 +102,17 @@ info "1 libfuse" "$(dpkg-query -W -f='${Package} ${Version}; ' 'libfuse2*' 2>/de
 # ---- 2. AppArmor user-namespace restriction (Ubuntu 23.10+): does a plain launch work?
 userns=$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo n/a)
 if [ "$userns" = 1 ]; then
-  # Probe with a scratch HOME so the real test profile starts clean.
+  # Probe with a scratch HOME so the real test profile starts clean. Updates are off: a newer Latest would otherwise be
+  # downloaded and installed in place when the probe is killed, and step 3 would then find the new version.
   probe_home=$(mktemp -d)
-  env -u APPIMAGE_EXTRACT_AND_RUN HOME="$probe_home" DISPLAY="$DISPLAY" setsid "$APPIMG" --remote-debugging-port=9338 > "$EV/probe-default-apparmor.log" 2>&1 < /dev/null &
+  env -u APPIMAGE_EXTRACT_AND_RUN HOME="$probe_home" MUSKEG_DISABLE_UPDATES=1 DISPLAY="$DISPLAY" setsid "$APPIMG" --remote-debugging-port=9338 > "$EV/probe-default-apparmor.log" 2>&1 < /dev/null &
   # "Launches" = the window is ready AND the app is still running 15 s later (Electron 45 answers on the
   # DevTools port briefly, then exits with "GPU process isn't usable" when its sandboxed helpers fail).
   if wait_until 60 node "$HERE/cdp.mjs" 9338 wait-ready 5 >/dev/null 2>&1 && sleep 15 && pgrep -x muskeg-hub >/dev/null \
     && node "$HERE/cdp.mjs" 9338 wait-ready 5 >/dev/null 2>&1; then probe=launches; else probe="does NOT launch"; fi
   pkill -TERM -x muskeg-hub; sleep 5; pkill -KILL -x muskeg-hub 2>/dev/null; rm -rf "$probe_home"
-  info "2 default AppArmor userns restriction" "plain launch $probe (kernel.apparmor_restrict_unprivileged_userns=1); log: probe-default-apparmor.log: $(grep -m1 -E 'FATAL' "$EV/probe-default-apparmor.log" | cut -c1-200)"
+  # A build from the #89 fix on opens a dialog here instead (the stock AppRun adds --no-sandbox on this host and the app asks first), so it never answers: "does NOT launch" is expected for it.
+  info "2 default AppArmor userns restriction" "plain launch $probe (kernel.apparmor_restrict_unprivileged_userns=1); log: probe-default-apparmor.log: $(grep -m1 -E 'FATAL|security sandbox' "$EV/probe-default-apparmor.log" | cut -c1-200)"
   if [ "$probe" != launches ]; then
     sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 >/dev/null
     info "2 relaxed for the rest of the run" "kernel.apparmor_restrict_unprivileged_userns=0 (as on distributions without the restriction)"
@@ -157,6 +159,11 @@ new_sha() { [ -f "$APPIMG" ] && [ "$(sha256sum "$APPIMG" | cut -d' ' -f1)" != "$
 wait_until 180 new_sha
 rc=$?; record "6 AppImage replaced in place" "$(ok $rc)" "$(ls -la "$APPIMG" 2>&1)"
 record "6 replaced file == latest-linux.yml" "$([ "$(b64sha512 "$APPIMG")" = "$(manifest_sha512 "$DL/latest-linux.yml")" ] && [ -x "$APPIMG" ] && echo 1 || echo 0)" "sha512 matches the manifest; executable: $([ -x "$APPIMG" ] && echo yes || echo no)"
+# The updated build's desktop entry (#89): releases from the sandbox fix on have no --no-sandbox in it.
+exec_dir=$(mktemp -d)
+( cd "$exec_dir" && "$APPIMG" --appimage-extract '*.desktop' >/dev/null 2>&1 )
+info "6 updated AppImage desktop entry" "$(grep -h -m1 '^Exec=' "$exec_dir"/squashfs-root/*.desktop 2>/dev/null || echo 'no Exec line found') (no --no-sandbox expected from the release that fixes #89)"
+rm -rf "$exec_dir"
 record "6 no second AppImage left behind" "$([ "$(find "$APPS" -maxdepth 1 -iname '*.AppImage' | wc -l)" = 1 ] && echo 1 || echo 0)" "$(ls "$APPS" | tr '\n' ' ')"
 old_pid=$pid
 relaunched() { local p; for p in $(main_pids); do [ "$p" != "$old_pid" ] && [ "$(mount_of "$p")" != "$old_mnt" ] && return 0; done; return 1; }
