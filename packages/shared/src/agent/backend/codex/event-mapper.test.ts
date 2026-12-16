@@ -108,16 +108,28 @@ test('nests Codex sub-agent work under an Agent card like Claude subagents (live
   expect(mapper.closeOpenTools('Interrupted.').map(e => e.type === 'tool_result' && e.toolUseId)).toEqual(['ws', `codex-agent:${GRAND}`]);
 });
 
-test('Craft tools called through the craft MCP server keep their Craft names and intent', () => {
-  expect(mcpCallToolName({ server: 'craft', tool: 'linear__list_issues' })).toBe('mcp__linear__list_issues');
-  expect(mcpCallToolName({ server: 'craft', tool: 'session__SubmitPlan' })).toBe('mcp__session__SubmitPlan');
+test('Muskeg Hub tools called through the muskeg MCP server keep their Muskeg Hub names and intent', () => {
+  expect(mcpCallToolName({ server: 'muskeg', tool: 'linear__list_issues' })).toBe('mcp__linear__list_issues');
+  expect(mcpCallToolName({ server: 'muskeg', tool: 'session__SubmitPlan' })).toBe('mcp__session__SubmitPlan');
   expect(mcpCallToolName({ server: 'other', tool: 'x' })).toBe('mcp__other__x');
   const mapper = new CodexTurnEventMapper(T, TURN);
   const n = (method: string, item: Record<string, unknown>) => mapper.map(method, { threadId: T, turnId: TURN, item });
-  expect(n('item/started', { type: 'mcpToolCall', id: 'm', server: 'craft', tool: 'linear__list_issues', arguments: { team: 'core', _intent: 'List issues', _displayName: 'Issues' } }))
+  expect(n('item/started', { type: 'mcpToolCall', id: 'm', server: 'muskeg', tool: 'linear__list_issues', arguments: { team: 'core', _intent: 'List issues', _displayName: 'Issues' } }))
     .toEqual([{ type: 'tool_start', toolName: 'mcp__linear__list_issues', toolUseId: 'm', input: { team: 'core' }, intent: 'List issues', displayName: 'Issues', turnId: TURN }]);
-  expect(n('item/completed', { type: 'mcpToolCall', id: 'm', server: 'craft', tool: 'linear__list_issues', result: { content: [{ type: 'text', text: '3 issues' }] } }))
+  expect(n('item/completed', { type: 'mcpToolCall', id: 'm', server: 'muskeg', tool: 'linear__list_issues', result: { content: [{ type: 'text', text: '3 issues' }] } }))
     .toEqual([{ type: 'tool_result', toolUseId: 'm', toolName: 'mcp__linear__list_issues', result: '3 issues', isError: false, turnId: TURN }]);
+});
+
+test('a server named `craft` is not the bridge: it maps to its own mcp__craft__ names, never onto Muskeg Hub tools', () => {
+  // The bridge was `craft` before the rename; nothing registers that name now, so a `craft` server is a
+  // user-configured one and must not alias to a session/source tool name (which carries special UI and trust).
+  expect(mcpCallToolName({ server: 'craft', tool: 'session__SubmitPlan' })).toBe('mcp__craft__session__SubmitPlan');
+  expect(mcpCallToolName({ server: 'craft', tool: 'linear__list_issues' })).toBe('mcp__craft__linear__list_issues');
+  // A Craft docs source reached through the bridge is the source slug `craft`, not the server name.
+  expect(mcpCallToolName({ server: 'muskeg', tool: 'craft__search_spaces' })).toBe('mcp__craft__search_spaces');
+  const mapper = new CodexTurnEventMapper(T, TURN);
+  expect(mapper.map('item/started', { threadId: T, turnId: TURN, item: { type: 'mcpToolCall', id: 'l', server: 'craft', tool: 'session__SubmitPlan', arguments: {} } }))
+    .toEqual([{ type: 'tool_start', toolName: 'mcp__craft__session__SubmitPlan', toolUseId: 'l', input: {}, turnId: TURN }]);
 });
 
 test('sub-agent threads a turn re-engages (interacted, sendInput, followupTask, resumeAgent) belong to it without a card (#18)', () => {

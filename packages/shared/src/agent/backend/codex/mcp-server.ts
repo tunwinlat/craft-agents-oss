@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveConfigDir } from '../../../config/paths.ts';
+import { MUSKEG_MCP_SERVER_NAME } from './bridge-names.ts';
 
 /**
  * A per-session MCP server that gives Codex Craft's session and source tools. Codex launches
@@ -12,15 +13,14 @@ import { resolveConfigDir } from '../../../config/paths.ts';
  * the list can change mid-thread (`notifications/tools/list_changed`), so sources enabled later
  * appear as real tools.
  *
- * Authentication (#11): every connection must first send `{"craft_mcp_auth":"<token>"}` with a
+ * Authentication (#11): every connection must first send `{"muskeg_mcp_auth":"<token>"}` with a
  * token minted by {@link CraftCodexMcpServer.mintToken}; anything else (no line, a wrong token, a
  * token of another server) closes the connection before any MCP request is served. The token
- * reaches the bridge through the `env` of the `mcp_servers.craft` entry, which Craft sends to the
+ * reaches the bridge through the `env` of the `mcp_servers.muskeg` entry, which Craft sends to the
  * app-server over JSON-RPC (thread/start, resume, fork) — never through any process's argv. A
  * token serves one live connection at a time, and is revoked when its app-server closes.
  */
-/** Codex shows MCP server `craft` tool `x` as `mcp__craft__x`. */
-export const CRAFT_MCP_SERVER_NAME = 'craft';
+export { MUSKEG_MCP_SERVER_NAME, LEGACY_CRAFT_MCP_SERVER_NAME } from './bridge-names.ts';
 
 /** Repo-relative location of the bridge script (also its path inside a packaged app root). */
 const BRIDGE_RELATIVE_PATH = join('packages', 'shared', 'src', 'agent', 'backend', 'codex', 'mcp-bridge.mjs');
@@ -80,12 +80,12 @@ export interface CraftMcpHandlers {
   callTool(name: string, args: Record<string, unknown>, meta?: Record<string, unknown>): Promise<{ text: string; isError: boolean }>;
 }
 
-/** Craft `mcp__linear__list_issues` ↔ MCP tool `linear__list_issues` (Codex: `mcp__craft__linear__list_issues`). */
-export function toCraftMcpToolName(craftName: string): string {
+/** Craft `mcp__linear__list_issues` ↔ MCP tool `linear__list_issues` (Codex: `mcp__muskeg__linear__list_issues`). */
+export function toMuskegMcpToolName(craftName: string): string {
   return craftName.startsWith('mcp__') ? craftName.slice('mcp__'.length) : craftName;
 }
 
-export function fromCraftMcpToolName(mcpName: string): string {
+export function fromMuskegMcpToolName(mcpName: string): string {
   return mcpName.startsWith('mcp__') ? mcpName : `mcp__${mcpName}`;
 }
 
@@ -94,9 +94,9 @@ const MAX_LINE = 16 * 1024 * 1024;
 
 /** Env var that carries the token to the bridge. Contains "SECRET", so Codex's default
  * `shell_environment_policy` excludes would also drop it if it ever reached a Codex shell. */
-export const CRAFT_MCP_SECRET_ENV = 'CRAFT_MCP_SECRET';
+export const MUSKEG_MCP_SECRET_ENV = 'MUSKEG_MCP_SECRET';
 /** Key of the bridge's first line on the socket. */
-export const CRAFT_MCP_AUTH_KEY = 'craft_mcp_auth';
+export const MUSKEG_MCP_AUTH_KEY = 'muskeg_mcp_auth';
 /** The auth line must arrive this fast and be this short. */
 const AUTH_TIMEOUT_MS = 10_000;
 const MAX_AUTH_LINE = 1024;
@@ -144,7 +144,7 @@ export function prepareSocketDir(parents: string[] = defaultCraftMcpRuntimeDirs(
       continue;
     }
   }
-  const dir = mkdtempSync(join(tmpdir(), 'craft-mcp-'));
+  const dir = mkdtempSync(join(tmpdir(), 'muskeg-mcp-'));
   console.warn(`[codex] Muskeg Hub MCP socket falls back to ${dir}: the config dir path is too long for a Unix socket.`);
   return { dir, socketPath: join(dir, 's'), fallback: true };
 }
@@ -243,7 +243,7 @@ export class CraftCodexMcpServer {
   /** The token state matching the auth line, compared in constant time; undefined if none. */
   private authenticate(line: string): TokenState | undefined {
     let token: unknown;
-    try { token = (JSON.parse(line) as Json)?.[CRAFT_MCP_AUTH_KEY]; } catch { return undefined; }
+    try { token = (JSON.parse(line) as Json)?.[MUSKEG_MCP_AUTH_KEY]; } catch { return undefined; }
     if (typeof token !== 'string' || !token) return undefined;
     const presented = digest(token);
     let match: TokenState | undefined;
@@ -314,7 +314,7 @@ export class CraftCodexMcpServer {
           return reply({
             protocolVersion: typeof params.protocolVersion === 'string' ? params.protocolVersion : '2025-06-18',
             capabilities: { tools: { listChanged: true } },
-            serverInfo: { name: 'craft', title: 'Muskeg Hub', version: '1.0.0' },
+            serverInfo: { name: MUSKEG_MCP_SERVER_NAME, title: 'Muskeg Hub', version: '1.0.0' },
             instructions: 'Muskeg Hub session tools (session__*) and the user\'s connected sources (<source>__*).',
           });
         case 'ping':

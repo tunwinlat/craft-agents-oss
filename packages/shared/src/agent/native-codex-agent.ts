@@ -3,14 +3,14 @@
  *
  * One long-lived `codex app-server` per Craft session runs in the session's real working
  * directory. Craft's session tools and source tools reach Codex through a per-session MCP server
- * (`craft`, see mcp-server.ts) whose tool list follows sources as they are toggled, and run here
+ * (`muskeg`, see mcp-server.ts) whose tool list follows sources as they are toggled, and run here
  * through the same permission pipeline as Pi. Permission modes map to Codex permission profiles
  * (codexPolicy, codexPermissionProfiles), defined on every thread:
- *   Explore     → `craft-explore`: read everywhere, write plans/data/private TMPDIR, network off,
+ *   Explore     → `muskeg-explore`: read everywhere, write plans/data/private TMPDIR, network off,
  *                 `granular` approvals (CODEX_EXPLORE_APPROVAL_POLICY: commands run in the sandbox
  *                 without asking, escalation and rules prompts refused by Codex), restricted env
  *                 (allowlist: no ssh-agent, session bus, XDG runtime dir, display, or GIT_*).
- *   Ask/Guarded → `craft-workspace`: read everywhere, write cwd/plans/data/private TMPDIR (never
+ *   Ask/Guarded → `muskeg-workspace`: read everywhere, write cwd/plans/data/private TMPDIR (never
  *                 /tmp), network on, approval `untrusted`.
  *   Execute     → no sandbox (danger-full-access), approval `on-request` (yolo).
  * Both profiles deny reads (and writes) of Craft's secrets and the Codex profile
@@ -51,7 +51,7 @@ import { EventQueue } from './backend/event-queue.ts';
 import type { CodexAppServerClient } from './backend/codex/app-server-client.ts';
 import { CodexRpcError } from './backend/codex/app-server-client.ts';
 import { CRAFT_CALL_TOOL, CodexTurnEventMapper, fromCodexToolName, tokenTotals, type CodexTokenTotals } from './backend/codex/event-mapper.ts';
-import { getCraftMcpBridgePath, CRAFT_MCP_SECRET_ENV, CRAFT_MCP_SERVER_NAME, CraftCodexMcpServer, defaultCraftMcpRuntimeDirs, fromCraftMcpToolName, toCraftMcpToolName } from './backend/codex/mcp-server.ts';
+import { getCraftMcpBridgePath, MUSKEG_MCP_SECRET_ENV, MUSKEG_MCP_SERVER_NAME, CraftCodexMcpServer, defaultCraftMcpRuntimeDirs, fromMuskegMcpToolName, toMuskegMcpToolName } from './backend/codex/mcp-server.ts';
 import { unwrapShellCommand } from './backend/codex/command-unwrap.ts';
 import { NATIVE_CODEX_MODEL_PREFIX, NATIVE_CODEX_THREAD_CONFIG, readNativeCodexUsage, startCodexSessionClient } from './backend/codex/session-client.ts';
 import { enforceCraftRules } from './backend/codex/setup.ts';
@@ -134,7 +134,7 @@ interface ActiveTurn {
   client?: CodexAppServerClient;
   /** runTurn returned (turn/start was sent, refused, or never needed). */
   runFinished?: boolean;
-  /** Craft MCP tool calls (mcpToolCall items) of this turn not yet matched by a bridge call: item id → tool. */
+  /** Muskeg Hub MCP tool calls (mcpToolCall items) of this turn not yet matched by a bridge call: item id → tool. */
   bridgeCalls?: Map<string, string>;
   /** Resolves once turnId is known or the turn settles (approvals that arrive first wait for it). */
   turnKnown: Promise<void>;
@@ -204,8 +204,21 @@ const BRIDGE_ITEM_WAIT_MS = 2_000;
 const MODE_RANK: Record<PermissionMode, number> = { safe: 0, ask: 1, guarded: 2, 'allow-all': 3 };
 
 /** Codex permission profiles Craft defines on every thread (`config.permissions`). */
-export const CODEX_EXPLORE_PROFILE = 'craft-explore';
-export const CODEX_WORKSPACE_PROFILE = 'craft-workspace';
+/**
+ * Sent on resumed/forked threads only. Their history comes from before the bridge was renamed, so it
+ * calls Muskeg Hub's session/source tools `mcp__craft__<tool>`. Scoped to those past calls: a Craft docs
+ * *source* with slug `craft` is still `mcp__craft__search_spaces` in Muskeg Hub's names (under Codex:
+ * `mcp__muskeg__craft__search_spaces`), and that name is correct.
+ */
+export const LEGACY_BRIDGE_NOTE = [
+  'Tool calls earlier in this conversation, made before the bridge was renamed, used the old server name:',
+  '`mcp__craft__<tool>` there means the tool you now call as `mcp__muskeg__<tool>`.',
+  'This applies only to such past tool calls. It does not change Muskeg Hub tool names written in instructions or source guides:',
+  'a source whose slug is `craft` is still the Muskeg Hub tool `mcp__craft__<tool>`, i.e. `mcp__muskeg__craft__<tool>` here.',
+].join(' ');
+
+export const CODEX_EXPLORE_PROFILE = 'muskeg-explore';
+export const CODEX_WORKSPACE_PROFILE = 'muskeg-workspace';
 /** Codex's built-in profile for Execute: no sandbox (sudo needs that: bubblewrap sets no_new_privs). */
 export const CODEX_FULL_ACCESS_PROFILE = ':danger-full-access';
 
@@ -295,12 +308,12 @@ export function codexPermissionProfiles(roots: CodexPolicyRoots): Record<string,
 }
 
 /**
- * Explore's Codex approval policy (0.177.1 `granular`). Commands and patches run in `craft-explore`'s
+ * Explore's Codex approval policy (0.177.1 `granular`). Commands and patches run in `muskeg-explore`'s
  * sandbox without asking: read everywhere but the protected paths, write only plans/data/private
  * TMPDIR, no network. Nothing can widen that sandbox: `sandbox_approval: false` makes Codex refuse
  * `require_escalated` (and sandbox-denied retries) itself, `rules`, `request_permissions` and
  * `skill_approval` are refused the same way. Only MCP elicitations still reach Craft, which accepts
- * them for its own `craft` server (its tools are authorized inside the call).
+ * them for its own `muskeg` server (its tools are authorized inside the call).
  *
  * Why not `untrusted` here: under `untrusted` an escalated request looks exactly like an ordinary
  * one (same kind, no additionalPermissions, same decisions; only the model's `reason` differs), so
@@ -631,7 +644,7 @@ export class NativeCodexAgent extends BaseAgent {
     const protectedDirs = [root, CONFIG_DIR, getNativeCodexHost()?.profileDir, homedir()]
       .filter((p): p is string => !!p).map(realPath);
     const temp = realPath(tmpdir());
-    // The Craft MCP socket dirs (#11): never the project, which Codex makes a writable root.
+    // The Muskeg Hub MCP socket dirs (#11): never the project, which Codex makes a writable root.
     const socketDirs = defaultCraftMcpRuntimeDirs().map(realPath);
     for (const dir of [this.workingDirectory, this.config.session?.sdkCwd, this.getSessionStoragePath()]) {
       if (!dir || !existsSync(dir)) continue;
@@ -817,7 +830,7 @@ export class NativeCodexAgent extends BaseAgent {
    */
   private async craftMcpConfig(client: CodexAppServerClient): Promise<Json> {
     this.mcp ??= new CraftCodexMcpServer({
-      listTools: () => this.availableTools().map(t => ({ name: toCraftMcpToolName(t.name), description: t.description, inputSchema: t.inputSchema })),
+      listTools: () => this.availableTools().map(t => ({ name: toMuskegMcpToolName(t.name), description: t.description, inputSchema: t.inputSchema })),
       callTool: (name, args, meta) => this.runBridgeTool(name, args, meta),
     }, { onRejected: reason => this.debug(`Muskeg Hub MCP socket refused a connection: ${reason}`) });
     const mcp = this.mcp;
@@ -826,8 +839,8 @@ export class NativeCodexAgent extends BaseAgent {
     client.onClose(() => mcp.revokeToken(token));
     return {
       mcp_servers: {
-        [CRAFT_MCP_SERVER_NAME]: {
-          command: process.execPath, args: [getCraftMcpBridgePath(), socket], env: { [CRAFT_MCP_SECRET_ENV]: token },
+        [MUSKEG_MCP_SERVER_NAME]: {
+          command: process.execPath, args: [getCraftMcpBridgePath(), socket], env: { [MUSKEG_MCP_SECRET_ENV]: token },
           tool_timeout_sec: 3_600, startup_timeout_sec: 30,
         },
       },
@@ -904,7 +917,8 @@ export class NativeCodexAgent extends BaseAgent {
     }
   }
 
-  private buildDeveloperInstructions(): string {
+  /** `resumed`: the thread already has history from before the bridge was renamed (resume/fork). */
+  private buildDeveloperInstructions(resumed = false): string {
     const systemPrompt = getSystemPrompt(
       formatPreferencesForPrompt(),
       this.config.debugMode,
@@ -919,13 +933,15 @@ export class NativeCodexAgent extends BaseAgent {
     const codexNotes = [
       '<codex_runtime>',
       'You are running as the native Codex runtime inside Muskeg Hub. Use your own shell and apply_patch tools for files and commands.',
-      'Muskeg Hub tools come from the `craft` MCP server. A Muskeg Hub tool named `mcp__<server>__<tool>` is the craft MCP tool `<server>__<tool>`',
-      '(session tools: session__*, the user\'s sources: <source>__*). When Muskeg Hub instructions mention mcp__x__y, call the craft tool x__y.',
+      'Muskeg Hub tools come from the `muskeg` MCP server. A Muskeg Hub tool named `mcp__<server>__<tool>` is the muskeg MCP tool `<server>__<tool>`',
+      '(session tools: session__*, the user\'s sources: <source>__*). When Muskeg Hub instructions mention mcp__x__y, call the muskeg tool x__y.',
+      // Resumed/forked threads only: history from before the rename names the bridge `craft`.
+      ...(resumed ? [LEGACY_BRIDGE_NOTE] : []),
       'The tool list updates when the user enables or disables sources during the conversation.',
       'Muskeg Hub tools accept optional `_displayName` (2-4 words) and `_intent` (one sentence) fields for the UI; include them.',
       'To delegate or parallelize work, use your built-in sub-agents: they run inside this Muskeg Hub session and the user sees their work nested in it.',
-      'Use craft__session__spawn_session only when the user explicitly asks for a separate Muskeg Hub session.',
-      'For images and videos use the craft media tools (session__generate_image, session__edit_image, session__generate_video, session__list_media_models): they use the user\'s chosen provider and show results in the chat.',
+      'Use session__spawn_session only when the user explicitly asks for a separate Muskeg Hub session.',
+      'For images and videos use the Muskeg Hub media tools (session__generate_image, session__edit_image, session__generate_video, session__list_media_models): they use the user\'s chosen provider and show results in the chat.',
       '</codex_runtime>',
     ].join('\n');
     return [systemPrompt, ...this.promptBuilder.buildStableContextParts(), codexNotes].filter(Boolean).join('\n\n');
@@ -983,7 +999,6 @@ export class NativeCodexAgent extends BaseAgent {
     };
     const policy = this.policy();
     const cwd = this.clientCwd ?? this.runCwd();
-    const developerInstructions = this.buildDeveloperInstructions();
     // Never trust the project: a trusted project loads its .codex config (MCP servers), rules (an
     // `allow` rule skips approval and sandbox) and hooks, and Codex persists trust on its own.
     // Nested objects, not dotted keys: paths contain dots. Lookup is exact-key (cwd, then realpath).
@@ -991,8 +1006,10 @@ export class NativeCodexAgent extends BaseAgent {
     // A fresh bridge token per request (a failed resume must not leave its token to thread/start).
     // Every profile is defined on the thread, so a mode change between turns only selects another
     // (turn/start). The protected paths are listed again at every start/resume/fork.
-    const common = async () => ({
-      cwd, approvalPolicy: policy.approvalPolicy, permissions: policy.permissions, developerInstructions,
+    // `resumed`: fork/resume carry history from before the bridge rename, so they get the legacy-name note.
+    const common = async (resumed: boolean) => ({
+      cwd, approvalPolicy: policy.approvalPolicy, permissions: policy.permissions,
+      developerInstructions: this.buildDeveloperInstructions(resumed),
       config: {
         ...NATIVE_CODEX_THREAD_CONFIG, ...await this.craftMcpConfig(client),
         default_permissions: policy.permissions,
@@ -1006,7 +1023,7 @@ export class NativeCodexAgent extends BaseAgent {
     if (!this.threadId && parent) {
       const lastTurnId = this.config.session?.branchFromSdkTurnId;
       const result = object(await client.request('thread/fork', {
-        ...await common(), threadId: parent, ...(lastTurnId && { lastTurnId }), excludeTurns: true,
+        ...await common(true), threadId: parent, ...(lastTurnId && { lastTurnId }), excludeTurns: true,
       }, 60_000));
       current();
       checkActiveProfile(result, policy.permissions);
@@ -1021,7 +1038,7 @@ export class NativeCodexAgent extends BaseAgent {
       const resumeId = this.threadId;
       let resumed: unknown;
       try {
-        resumed = await client.request('thread/resume', { ...await common(), threadId: resumeId, excludeTurns: true }, 60_000);
+        resumed = await client.request('thread/resume', { ...await common(true), threadId: resumeId, excludeTurns: true }, 60_000);
       } catch (error) {
         current();
         // The runtime went away (sign-in change, restart, Stop's hard close) or the turn was stopped:
@@ -1041,7 +1058,7 @@ export class NativeCodexAgent extends BaseAgent {
     }
 
     const result = object(await client.request('thread/start', {
-      ...await common(),
+      ...await common(false),
       ...(this.modelSlug() && { model: this.modelSlug() }),
       ephemeral: false,
     }, 60_000));
@@ -1410,12 +1427,12 @@ export class NativeCodexAgent extends BaseAgent {
     }
   }
 
-  /** Remember this turn's Craft MCP tool calls, for bridge calls that carry no identity (runBridgeTool). */
+  /** Remember this turn's Muskeg Hub MCP tool calls, for bridge calls that carry no identity (runBridgeTool). */
   private trackBridgeCall(active: ActiveTurn, method: string, params: unknown): void {
     if (method !== 'item/started' && method !== 'item/completed') return;
     const p = object(params);
     const item = object(p?.item);
-    if (item?.type !== 'mcpToolCall' || item.server !== CRAFT_MCP_SERVER_NAME || typeof item.id !== 'string') return;
+    if (item?.type !== 'mcpToolCall' || item.server !== MUSKEG_MCP_SERVER_NAME || typeof item.id !== 'string') return;
     if (method === 'item/completed') { active.bridgeCalls?.delete(item.id); return; }
     const owned = p?.threadId === active.threadId ? p?.turnId === active.turnId : active.mapper.ownsThread(p?.threadId);
     if (!owned || typeof item.tool !== 'string') return;
@@ -1665,7 +1682,7 @@ export class NativeCodexAgent extends BaseAgent {
   }
 
   /**
-   * A Craft tool called through the craft MCP bridge. It runs only for the live turn that made it:
+   * A Muskeg Hub tool called through the muskeg MCP bridge. It runs only for the live turn that made it:
    * never after Stop, with no turn running, or for another turn (a delayed call from stopped turn A
    * must not run under turn B). A sub-agent still running after its root turn ended has its Craft
    * tool calls refused too: there is no live turn to bind them to.
@@ -1674,14 +1691,14 @@ export class NativeCodexAgent extends BaseAgent {
     const active = await this.liveTurn();
     if (!active || !(await this.bridgeCallOwned(active, name, meta))) return { text: 'No matching live turn; tool not run.', isError: true };
     const callId = typeof meta?.callId === 'string' && meta.callId ? meta.callId : undefined;
-    return this.runCraftTool(fromCraftMcpToolName(name), args, callId);
+    return this.runCraftTool(fromMuskegMcpToolName(name), args, callId);
   }
 
   /**
    * Bind a bridge call to the live turn. Codex 0.177.1 puts the caller in `_meta`
    * (`x-codex-turn-metadata.thread_id/turn_id`, `threadId`, `callId`): the root thread must name the
    * live turn; another thread must be one of its sub-agents. Without that identity, the call must
-   * match a craft mcpToolCall item of the live turn (the app-server stream may lag the bridge).
+   * match a muskeg mcpToolCall item of the live turn (the app-server stream may lag the bridge).
    */
   private async bridgeCallOwned(active: ActiveTurn, name: string, meta?: Record<string, unknown>): Promise<boolean> {
     const text = (value: unknown) => (typeof value === 'string' && value ? value : undefined);
@@ -1713,7 +1730,7 @@ export class NativeCodexAgent extends BaseAgent {
         if (params.kind === 'writeStdin' && mode !== 'allow-all') return { decision: 'decline' };
         // Explore never approves a command. Its turns run under CODEX_EXPLORE_APPROVAL_POLICY, where
         // Codex asks nothing, so a request here is a leftover of a turn that started in Ask/Guarded
-        // (`untrusted`, craft-workspace) before a mid-turn switch. Approving it, even a read-only
+        // (`untrusted`, muskeg-workspace) before a mid-turn switch. Approving it, even a read-only
         // one the validator allows, could also approve a `require_escalated` request that looks
         // the same and lift the write limit. (File changes are still checked per path below: every
         // path must pass Explore's plans-folder rule, so they can't widen anything.)
@@ -1764,9 +1781,11 @@ export class NativeCodexAgent extends BaseAgent {
       }
       case 'mcpServer/elicitation/request': {
         // Codex asks before each MCP tool call. Craft's own tools are authorized (mode rules,
-        // prompts) inside the call itself, so accept those here; refuse anything else.
+        // prompts) inside the call itself, so accept those here; refuse anything else. That includes a
+        // server named `craft` (the bridge's name before the rename): nothing registers it now, so it
+        // is a user-configured MCP server and gets no bridge trust.
         const meta = object(params._meta);
-        if (params.serverName === CRAFT_MCP_SERVER_NAME && meta?.codex_approval_kind === 'mcp_tool_call') {
+        if (params.serverName === MUSKEG_MCP_SERVER_NAME && meta?.codex_approval_kind === 'mcp_tool_call') {
           return { action: 'accept', content: null };
         }
         return { action: 'decline', content: null };
@@ -2029,7 +2048,7 @@ export class NativeCodexAgent extends BaseAgent {
     }
   }
 
-  // Sources are synced into the pool by BaseAgent; the craft MCP server announces the new list.
+  // Sources are synced into the pool by BaseAgent; the muskeg MCP server announces the new list.
   override async setSourceServers(
     mcpServers: Record<string, SdkMcpServerConfig>, apiServers: Record<string, unknown>, intendedSlugs?: string[],
   ): Promise<void> {

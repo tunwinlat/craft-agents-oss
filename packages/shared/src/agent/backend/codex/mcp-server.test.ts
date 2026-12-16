@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs
 import { connect, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { getCraftMcpBridgePath, resolveCraftMcpBridgePath, CRAFT_MCP_SECRET_ENV, CraftCodexMcpServer, prepareSocketDir } from './mcp-server.ts';
+import { getCraftMcpBridgePath, resolveCraftMcpBridgePath, MUSKEG_MCP_SECRET_ENV, CraftCodexMcpServer, prepareSocketDir } from './mcp-server.ts';
 
 // #11: the per-session Craft MCP socket serves nothing until the client presents this server's token.
 
@@ -40,7 +40,7 @@ async function talk(socketPath: string, lines: string[], wait = 300): Promise<{ 
   return { replies, closed };
 }
 
-const auth = (token: string) => JSON.stringify({ craft_mcp_auth: token });
+const auth = (token: string) => JSON.stringify({ muskeg_mcp_auth: token });
 const rpc = (id: number, method: string, params: object = {}) => JSON.stringify({ jsonrpc: '2.0', id, method, params });
 const MCP_REQUESTS = [rpc(1, 'initialize', { protocolVersion: '2025-06-18' }), rpc(2, 'tools/list'), rpc(3, 'tools/call', { name: 'session__SubmitPlan', arguments: {} })];
 
@@ -60,7 +60,7 @@ describe('Craft MCP socket authentication (#11)', () => {
     const path = await server.start();
     const token = server.mintToken();
     const { replies } = await talk(path, [auth(token), ...MCP_REQUESTS]);
-    expect(replies.find(r => r.id === 1)?.result.serverInfo.name).toBe('craft');
+    expect(replies.find(r => r.id === 1)?.result.serverInfo.name).toBe('muskeg');
     expect(replies.find(r => r.id === 2)?.result.tools[0].name).toBe('session__SubmitPlan');
     expect(replies.find(r => r.id === 3)?.result.content[0].text).toBe('a ran session__SubmitPlan');
   });
@@ -94,7 +94,7 @@ describe('Craft MCP socket authentication (#11)', () => {
     const server = makeServer('a');
     const path = await server.start();
     const token = server.mintToken();
-    for (const first of [auth('nope'), auth(''), auth(token.slice(0, -1)), auth(`${token}x`), JSON.stringify({ craft_mcp_auth: 1 }), 'not json', '{}', `${'x'.repeat(2000)}`]) {
+    for (const first of [auth('nope'), auth(''), auth(token.slice(0, -1)), auth(`${token}x`), JSON.stringify({ muskeg_mcp_auth: 1 }), 'not json', '{}', `${'x'.repeat(2000)}`]) {
       const { replies, closed } = await talk(path, [first, ...MCP_REQUESTS]);
       expect(closed).toBe(true);
       expect(replies).toEqual([]);
@@ -198,12 +198,19 @@ describe('Craft MCP bridge (#11)', () => {
     const server = makeServer('a');
     const path = await server.start();
     const token = server.mintToken();
-    const { stdout, cmdline } = await runBridge([path], { [CRAFT_MCP_SECRET_ENV]: token }, MCP_REQUESTS);
+    const { stdout, cmdline } = await runBridge([path], { [MUSKEG_MCP_SECRET_ENV]: token }, MCP_REQUESTS);
     expect(stdout).toContain('a ran session__SubmitPlan');
     if (process.platform === 'linux') {
       expect(cmdline).toContain(path);
       expect(cmdline).not.toContain(token);
     }
+  });
+
+  it('also reads the token from CRAFT_MCP_SECRET (where Muskeg Hub env aliasing folds MUSKEG_MCP_SECRET)', async () => {
+    const server = makeServer('a');
+    const path = await server.start();
+    const { stdout } = await runBridge([path], { CRAFT_MCP_SECRET: server.mintToken() }, MCP_REQUESTS);
+    expect(stdout).toContain('a ran session__SubmitPlan');
   });
 
   it("is refused with another server's token and serves nothing", async () => {
@@ -212,7 +219,7 @@ describe('Craft MCP bridge (#11)', () => {
     const pathA = await a.start();
     await b.start();
     a.mintToken();
-    const { stdout } = await runBridge([pathA], { [CRAFT_MCP_SECRET_ENV]: b.mintToken() }, MCP_REQUESTS);
+    const { stdout } = await runBridge([pathA], { [MUSKEG_MCP_SECRET_ENV]: b.mintToken() }, MCP_REQUESTS);
     expect(stdout).toBe('');
     expect(calls).toEqual([]);
   });

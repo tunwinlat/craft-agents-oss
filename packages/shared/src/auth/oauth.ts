@@ -29,6 +29,20 @@ const CALLBACK_PORT_END = 8924;
 const CALLBACK_PATH = '/oauth/callback';
 const CLIENT_NAME = 'Claude Code (Muskeg Hub)';
 
+/**
+ * client_id sent when an MCP OAuth server offers no dynamic client registration
+ * (or refuses it with 401/403). New authorizations use this value, and it is
+ * stored with the credential (`StoredCredential.clientId`), so a later refresh
+ * presents the same id.
+ */
+export const FALLBACK_OAUTH_CLIENT_ID = 'muskeg-hub';
+
+/*
+ * Before the rename the fallback id was `craft-agent`. Credentials made that way store it
+ * explicitly in `StoredCredential.clientId` and keep refreshing with it, so no constant or
+ * code path for it exists: refresh always uses the stored id.
+ */
+
 // Generate PKCE code verifier and challenge
 function generatePKCE(): { verifier: string; challenge: string } {
   const verifier = randomBytes(32).toString('base64url');
@@ -271,7 +285,7 @@ export class CraftOAuth {
       }
     } else {
       // Use a default client ID for public clients
-      clientId = 'craft-agent';
+      clientId = FALLBACK_OAUTH_CLIENT_ID;
       this.callbacks.onStatus(`Using default client ID: ${clientId}`);
     }
 
@@ -598,10 +612,10 @@ export async function prepareMcpOAuth(
       // Dynamic client registration can be intentionally gated by providers
       // (for example returning 403 for unapproved clients). In that case,
       // fall back to a default client ID and proceed with the flow.
-      clientId = 'craft-agent';
+      clientId = FALLBACK_OAUTH_CLIENT_ID;
     }
   } else {
-    clientId = 'craft-agent';
+    clientId = FALLBACK_OAUTH_CLIENT_ID;
   }
 
   // RFC 8707 resource indicator: the canonical identifier the server declared in

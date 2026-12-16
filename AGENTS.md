@@ -138,6 +138,11 @@ belonging to Craft Docs Ltd., and don't claim rights in "Craft" or "Craft Agents
 | "Crafty" (experimental browser helper) | Shown to users as **Muskie**. Code identifiers keep `crafty`. |
 | Help, website and issue links | https://github.com/tunwinlat/muskeg-hub |
 | Auto-update | Off. The fork publishes no releases yet. |
+| MCP and OAuth identifiers | Fallback OAuth `client_id` `muskeg-hub` for new authorizations. A stored credential keeps the client id it was authorized with, including `craft-agent`. MCP client names `muskeg-hub`, `muskeg-hub-validator`, `muskeg-hub-session`. |
+| Codex identifiers | `clientInfo` `muskeg_hub`. Bridge server `muskeg` (`mcp__muskeg__*`), `MUSKEG_MCP_SECRET` (the bridge also accepts `CRAFT_MCP_SECRET`), handshake field `muskeg_mcp_auth`, socket folder prefix `muskeg-mcp-`. Sandbox profiles `muskeg-explore` and `muskeg-workspace`. |
+| Workspace plugin manifest | New workspaces get `muskeg-workspace-<slug>`. An existing `craft-workspace-*` manifest is never rewritten. |
+| Credentials file | `credentials.enc` uses the `MUSKEG1` magic and the `muskeg-hub-v3` key label. A `CRAFT01` file (`craft-agent-v2` / `-v1` keys) is migrated on first start, with a backup. See [`docs/releasing.md`](docs/releasing.md). |
+| Web UI session signing label | `muskeg-hub/webui-session-jwt/v1` |
 
 ### Kept as Craft on purpose
 
@@ -145,7 +150,8 @@ belonging to Craft Docs Ltd., and don't claim rights in "Craft" or "Craft Agents
 - **Official Craft services.** Craft docs MCP and source integrations, Craft OAuth and `craft.do` APIs keep their names, because they name the real Craft product.
 - **Publishing and sharing.** Pages publishing, share links, `apps/viewer` and their endpoints still default to upstream's service. Both are off until the user opts in, and the consent dialog names the upstream host (#71). Self-hosters override the endpoints with `CRAFT_SESSION_SHARE_URL` / `CRAFT_PAGES_SHARE_API_URL`.
 - **Upstream services the fork still uses.** For example, the upstream docs at `thecraftagents.com/docs`. Sign-in doesn't use upstream's OAuth relay: providers redirect to the desktop app's loopback callback or to the Web UI's own `/api/oauth/callback`.
-- **Internal names.** These include the `@craft-agent/*` package scopes, file and component names, identifiers and `CRAFT_*` in code. Also kept are the `~/.craft-agent` data folder, keychain and credential service names, log paths and test fixtures. For example, `CraftAgentsLogo.tsx` keeps its name but renders the Muskeg Hub mark. Renaming internal names would break existing user data and cause conflicts on every upstream merge, and users never see them.
+- **Internal names.** These include the `@craft-agent/*` package scopes, file and component names, code identifiers (for example `CraftCodexMcpServer`, `getCraftMcpBridgePath`) and `CRAFT_*` in code. Also kept are the `~/.craft-agent` data folder, log paths, `craft-*` browser-storage keys, the `craft.rules` file name, the `craft-codex-` temp prefix, the `craft_call_tool` dispatcher that old Codex threads may still call, and test fixtures. For example, `CraftAgentsLogo.tsx` keeps its name but renders the Muskeg Hub mark. Renaming internal names would break existing user data and cause conflicts on every upstream merge, and users never see them.
+- **Legacy values the code still reads.** The old names in the [Renamed](#renamed) table stay in code as read-only fallbacks (`CRAFT01` magic and `craft-agent-v2`/`-v1` key labels, a stored `craft-agent` OAuth client id, `CRAFT_MCP_SECRET`, `craft-workspace-*` manifests). Don't remove them, and don't write them for new data.
 - **History.** Past release notes and changelogs stay as written.
 
 Any other user-visible or platform-identifying "Craft" is a miss. Rebrand it.
@@ -163,11 +169,13 @@ Any other user-visible or platform-identifying "Craft" is a miss. Rebrand it.
 2. When upstream changes an icon or logo, keep the fork's version and rerun `generate-icons.sh` if a new size or format is needed.
 3. Re-check every new user-visible string and asset for "Craft". That includes UI copy, all i18n locale files, menus, dialogs, notifications, system prompts and the shipped docs in `apps/electron/resources/docs/`.
 4. Leave new environment variables as `CRAFT_*` in code. The `MUSKEG_*` form works automatically.
-5. Run the leftover-Craft check and review every hit against the lists above:
+5. **Protocol and wire identifiers are the exception to rule 1.** A new identifier that another program, a server or stored user data sees (an MCP or OAuth client name or id, a Codex `clientInfo` or server name, a sandbox profile, a file magic or key label, a signing label) must not contain `craft`: rename it to the Muskeg Hub form and keep reading the old value, with a migration where stored data used it. Internal code names stay as upstream has them.
+6. Run the leftover-Craft check and review every hit against the lists above:
 
    ```bash
    git grep -nI -E "Craft Agents?|craft\.do|Crafty|craftagents://" -- . \
      ':!LICENSE' ':!NOTICE' ':!TRADEMARK.md' ':!apps/electron/resources/release-notes/[0-9]*'
+   git grep -nI -E "craft-explore|craft-workspace\b|mcp__craft__|craft_agents|'craft-agent'|CRAFT01|craft-agent-v[12]|webui-session-jwt"
    git diff --name-only --diff-filter=AM ORIG_HEAD HEAD -- '*.png' '*.svg' '*.ico' '*.icns' '*.car'
    ```
 

@@ -17,6 +17,7 @@ const SECRETS = [
   ...FORBIDDEN_BUILD_ENV.filter((r) => r.secret && !r.userCredential).map((r) => r.name.replace(/^\*/, 'ACME').replace(/\*$/, 'ACME')),
   'CODEX_HOME',
   'CRAFT_MCP_SECRET',
+  'MUSKEG_MCP_SECRET',
   'CRAFT_SERVER_TOKEN',
   'MUSKEG_SERVER_TOKEN_FILE',
 ]

@@ -33,6 +33,8 @@ describe('getProtectedReadPaths', () => {
       expect(paths).not.toContain(join(config, name));
     }
     expect(paths).toContain(join(config, '.server.lock')); // known, not created yet
+    expect(paths).toContain(join(config, 'credentials.enc.legacy-craft-v2.bak')); // migration backups
+    expect(paths).toContain(join(config, 'credentials.enc.legacy-craft-v1.bak'));
     expect(CONFIG_DIR_KNOWN_PROTECTED_ENTRIES).toContain('credentials.enc');
     expect(paths).toEqual([...new Set(paths)].sort());
   });

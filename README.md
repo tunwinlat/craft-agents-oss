@@ -292,14 +292,16 @@ Muskeg Hub's permission modes map onto Codex sandbox profiles:
 
 | Mode | Codex profile | Behavior |
 |------|---------------|----------|
-| Explore | `craft-explore` | Can read everything except protected paths. Writes only to the session's plans and data folders and a private temp folder. No network. The sandbox is the gate, so there are no per-command prompts |
-| Ask to Edit | `craft-workspace` | Can write to the working directory, plans, data and private temp folder, with network. Every command and patch goes to the app's approval prompt |
-| Guarded | `craft-workspace` | Same sandbox as Ask to Edit. Commands go through Guarded's risk check instead of a prompt |
+| Explore | `muskeg-explore` | Can read everything except protected paths. Writes only to the session's plans and data folders and a private temp folder. No network. The sandbox is the gate, so there are no per-command prompts |
+| Ask to Edit | `muskeg-workspace` | Can write to the working directory, plans, data and private temp folder, with network. Every command and patch goes to the app's approval prompt |
+| Guarded | `muskeg-workspace` | Same sandbox as Ask to Edit. Commands go through Guarded's risk check instead of a prompt |
 | Execute | `:danger-full-access` | No sandbox. Commands can read anything, including Muskeg Hub's own secrets |
 
 In every mode except Execute, Muskeg Hub's credentials, the Codex profile, the Docker socket and user-runtime sockets are denied. Commands that need to write outside the working directory need Execute. Examples are global installs, `git init` or `git commit`, `sudo`, `docker` and `ssh-agent`.
 
 The design and the known limits are documented in [`packages/shared/src/agent/backend/codex/README.md`](packages/shared/src/agent/backend/codex/README.md).
+
+Muskeg Hub's session and source tools reach Codex through a built-in MCP server named `muskeg`, so Codex shows them as `mcp__muskeg__<tool>`. Threads started before this release resume normally: the profile names above are applied on resume, and Muskeg Hub adds a short note telling Codex that its earlier `mcp__craft__<tool>` calls are now `mcp__muskeg__<tool>`. A Codex MCP server you named `craft` yourself is treated as your own server.
 
 | Variable | Effect |
 |----------|--------|
@@ -412,6 +414,16 @@ App state lives in `~/.craft-agent/` by default. Set `MUSKEG_CONFIG_DIR` to use 
     └── statuses/
 ```
 
+### Upgrade notes
+
+The release that renamed the remaining `craft` protocol identifiers (below) changes two things on disk. Read [Upgrade notes and rollback](docs/releasing.md#upgrade-notes-and-rollback-credentials-file-web-ui-sessions) before upgrading a setup you care about.
+
+> **Warning: upgrade the desktop app and the headless server together.** When they share a config folder, an older build cannot read the migrated `credentials.enc`, takes it for damaged and deletes it. Never start an older build against a folder that a newer build has already used.
+
+- **Credentials file.** On first start `credentials.enc` is rewritten in a new format. Muskeg Hub first copies the old file next to it as `credentials.enc.legacy-craft-v2.bak` (mode `0600`). To roll back, stop every Muskeg Hub process and copy the backup over `credentials.enc`. Credentials you add after the upgrade are lost on rollback.
+- **Web UI sign-out.** Everyone is signed out of the Web UI once and signs in again.
+- **MCP sign-ins.** Existing MCP OAuth connections keep the client ID they were authorized with, so they refresh without signing in again. New ones use `muskeg-hub`.
+
 ### Names kept from upstream
 
 Muskeg Hub keeps some upstream names so that existing setups keep working and upstream changes merge cleanly:
@@ -419,7 +431,20 @@ Muskeg Hub keeps some upstream names so that existing setups keep working and up
 - **Data folder.** App state stays in `~/.craft-agent/`, and the desktop app keeps using an existing `Craft Agents` app-data folder if it finds one. Nothing is moved or copied.
 - **Environment variables.** Every `CRAFT_*` variable still works. See [Environment variable names](#environment-variable-names).
 - **CLI and links.** `craft-cli` still works as an alias for `muskeg-cli`. `craftagents://` links inside the app (for example in old sessions) still work, but the app no longer registers `craftagents://` with the OS, so it no longer takes over links meant for upstream Craft Agents. Use `muskeghub://` for links from other apps.
-- **Internal identifiers.** Package scopes (`@craft-agent/*`), log folders, OS keychain entries and source file names are unchanged.
+- **Internal identifiers.** Package scopes (`@craft-agent/*`), log folders, source file names, the `craft-*` browser-storage keys, `craft.rules` and the Craft docs source integration are unchanged.
+
+**Renamed.** The identifiers that other programs see were renamed, with a migration or a fallback where old data uses them:
+
+| Identifier | Now | Before | Existing setups |
+|------------|-----|--------|-----------------|
+| MCP OAuth fallback `client_id` (servers without dynamic registration) | `muskeg-hub` | `craft-agent` | Existing connections keep the client ID they were authorized with. New ones use `muskeg-hub`. |
+| MCP handshake name | `muskeg-hub` (title "Muskeg Hub"), `muskeg-hub-validator`, `muskeg-hub-session` | `craft-agent`, `craft-agent-validator`, `craft-agent-session` | Nothing to do |
+| Codex `clientInfo` (Codex's `originator` header and User-Agent) | `muskeg_hub` | `craft_agents` | Nothing to do |
+| Codex MCP bridge | `muskeg` (`mcp__muskeg__*`), `MUSKEG_MCP_SECRET`, `muskeg-mcp-` socket folder | `craft` (`mcp__craft__*`), `CRAFT_MCP_SECRET` | The bridge still accepts `CRAFT_MCP_SECRET`. Nothing stored names it |
+| Codex sandbox profiles | `muskeg-explore`, `muskeg-workspace` | `craft-explore`, `craft-workspace` | Old threads resume under the new names |
+| New workspace plugin manifest name | `muskeg-workspace-<slug>` | `craft-workspace-<slug>` | Existing manifests are left as they are and keep working |
+| `credentials.enc` | `MUSKEG1` magic, `muskeg-hub-v3` key label | `CRAFT01` magic, `craft-agent-v2` / `-v1` | Migrated on first start, see [Upgrade notes](#upgrade-notes) |
+| Web UI session signing label | `muskeg-hub/webui-session-jwt/v1` | `craft-agent/webui-session-jwt/v1` | Everyone signs in again once |
 
 ### Environment variable names
 

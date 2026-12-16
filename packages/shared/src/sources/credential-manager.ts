@@ -1236,6 +1236,12 @@ export class SourceCredentialManager {
     source: LoadedSource,
     cred: StoredCredential
   ): Promise<string | null> {
+    // A refresh token can be bound to the client_id it was issued to, so refresh with the id
+    // stored at authorization time: the registered id for dynamic client registration, or the
+    // fallback id (`muskeg-hub`; fallback sign-ins from before the rename store `craft-agent`
+    // explicitly and keep refreshing with it). Never guess a missing id: the token endpoint is
+    // rediscovered from the MCP URL on every refresh, so a refresh token without a recorded
+    // client must not be sent to whatever endpoint that URL advertises now. Re-authenticate instead.
     if (!cred.clientId) {
       debug(`[SourceCredentialManager] No clientId for MCP token refresh`);
       this.markSourceNeedsReauth(source, 'Missing clientId for token refresh');

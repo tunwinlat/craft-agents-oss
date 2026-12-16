@@ -21,7 +21,12 @@ export const CONFIG_DIR_READABLE_ENTRIES: readonly string[] = Object.freeze([
 
 /** Secret (or private) config-dir entries, protected even when they don't exist yet. */
 export const CONFIG_DIR_KNOWN_PROTECTED_ENTRIES: readonly string[] = Object.freeze([
-  'codex', 'credentials.enc', 'config.json', 'config-defaults.json', 'drafts.json', 'preferences.json', 'logs', 'run', '.server.lock',
+  'codex', 'credentials.enc',
+  // Migration backups of the old credentials format (they still hold the old secrets). Other
+  // siblings (`credentials.enc.legacy-craft-vN.<hash>.bak`, `credentials.enc.corrupt-*`,
+  // `credentials.enc.*.tmp`) are covered by the default-deny listing of the config dir.
+  'credentials.enc.legacy-craft-v1.bak', 'credentials.enc.legacy-craft-v2.bak',
+  'config.json', 'config-defaults.json', 'drafts.json', 'preferences.json', 'logs', 'run', '.server.lock',
 ]);
 
 export interface ProtectedReadPathsInput {

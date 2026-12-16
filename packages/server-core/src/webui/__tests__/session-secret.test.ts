@@ -3,7 +3,11 @@
  * key never doubles as a credential and a cookie signed with the token itself is worthless.
  */
 import { describe, expect, it } from 'bun:test'
+import { hkdfSync } from 'node:crypto'
 import { createSessionToken, deriveWebuiSessionSecret, validateSession } from '../auth'
+
+const hkdfHex = (token: string, info: string) =>
+  Buffer.from(hkdfSync('sha256', token, '', info, 32)).toString('hex')
 
 const TOKEN = 'a3f1c9e07b2d4e8f9a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f9a8b7c6d5e4f'
 
@@ -30,5 +34,20 @@ describe('deriveWebuiSessionSecret', () => {
 
     expect(await validateSession(`craft_session=${forged}`, secret)).toBeNull()
     expect(await validateSession(`craft_session=${genuine}`, secret)).not.toBeNull()
+  })
+
+  it('pins the HKDF label to muskeg-hub/webui-session-jwt/v1', () => {
+    expect(deriveWebuiSessionSecret(TOKEN)).toBe(hkdfHex(TOKEN, 'muskeg-hub/webui-session-jwt/v1'))
+  })
+
+  it('rejects a cookie signed under the pre-rename HKDF label (existing sessions end once)', async () => {
+    const oldSecret = hkdfHex(TOKEN, 'craft-agent/webui-session-jwt/v1')
+    const secret = deriveWebuiSessionSecret(TOKEN)
+    expect(oldSecret).not.toBe(secret)
+
+    const stale = await createSessionToken(oldSecret)
+
+    expect(await validateSession(`craft_session=${stale}`, oldSecret)).not.toBeNull()
+    expect(await validateSession(`craft_session=${stale}`, secret)).toBeNull()
   })
 })

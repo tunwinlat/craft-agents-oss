@@ -10,9 +10,16 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 
 ## Improvements
 
+- **Muskeg Hub names on the wire** — MCP servers, OAuth servers and Codex now see Muskeg Hub instead of Craft Agents. MCP sign-in without dynamic registration uses the client ID `muskeg-hub`, and the handshake names are `muskeg-hub` and `muskeg-hub-validator`. Existing MCP OAuth connections keep the client ID they were authorized with, so they keep refreshing without signing in again; new ones use `muskeg-hub`.
+- **Codex tools appear as `mcp__muskeg__*`** — Muskeg Hub's built-in Codex bridge is now named `muskeg`, and Codex reports `muskeg_hub` as the client. Sandbox profiles are now `muskeg-explore` and `muskeg-workspace`. Threads started earlier resume as before, and always-allow rules are unchanged. An MCP server you named `craft` in Codex is now treated as your own server.
+- **New workspaces use `muskeg-workspace-<slug>` plugin names** — Existing workspaces keep the name they have and need nothing.
+- **Safer credentials file** — `credentials.enc` is rewritten in a new format on first start. The original is kept as `credentials.enc.legacy-craft-v2.bak` (mode `0600`) and every write is checked before it replaces the file. A file that can't be read is renamed to `credentials.enc.corrupt-<time>-<id>` instead of being deleted. Logging out removes these copies. Delete the backup once you're sure you won't roll back.
 ## Bug Fixes
 
 - **Google AI Studio setup works again** — Gemini 2.5 Flash and 2.5 Pro were shut down by Google on December 1, so setting up a Google AI Studio key failed with "Model not found". Setup now starts with Google's current models, skips ones your key can't use, and names the model in any error. Connections and chats still set to Gemini 2.5 Flash/Pro move to Gemini 3.5 Flash Lite and Gemini 3.8 Flash, and web search with a Gemini key uses the chat's model.
 - **Rename puts the cursor in the name field** — Choosing **Rename** in a Page's ⋯ menu now focuses the name field.
 
 ## Breaking Changes
+
+- **Warning: upgrade the desktop app and the headless server together** — After the first start, `credentials.enc` is in a new format that older builds can't read: an older build treats it as damaged and **deletes it**. Don't run an older build against a config folder a newer build has used. To go back, quit every Muskeg Hub process, copy `credentials.enc.legacy-craft-v2.bak` over `credentials.enc` (keep mode `0600`) and start the older build. Credentials you added after the upgrade are lost; enter them again. See [Upgrade notes and rollback](../../../../docs/releasing.md#upgrade-notes-and-rollback-credentials-file-web-ui-sessions).
+- **One-time Web UI sign-out** — The Web UI's session signing label changed, so everyone is signed out once after the server restarts and signs in again.

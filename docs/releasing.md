@@ -526,6 +526,43 @@ Staged rollout: electron-updater honours `stagingPercentage: N` in `latest.yml`/
 publishing and can't be raised afterwards, so a staged rollout would need a follow-up release to
 reach everyone. Not used for 1.0.x.
 
+### Upgrade notes and rollback: credentials file, Web UI sessions
+
+Builds that include the identifier rename change two things on disk. Put them in the release notes
+and use them when a user must go back to an older build.
+
+- **Upgrade the desktop app and the headless server together.** Never run an older build against a
+  config directory that a newer build has already migrated: the older build cannot read the new
+  `credentials.enc`, takes it for damaged and **deletes it**. A desktop app and a server that share
+  one config directory must therefore move to the new version at the same time.
+- **`credentials.enc` migrates on first start.** The file moves to the current format (magic
+  `MUSKEG1`, key label `muskeg-hub-v3`). Before rewriting it, the app copies the original bytes to
+  `credentials.enc.legacy-craft-v2.bak` (or `-v1.bak` for a very old file) in the same directory,
+  mode 0600, and checks the copy. An existing backup is never overwritten: if it holds other bytes
+  (from an earlier upgrade and rollback), the new copy is named
+  `credentials.enc.legacy-craft-v2.<first 8 hex of its SHA-256>.bak`. Every write goes through a
+  temp file that is read back and decrypted before it replaces the file, so a full disk cannot
+  leave a truncated `credentials.enc`. If the migration cannot write, the app still uses the
+  credentials and tries again at the next start. An already migrated file is left alone.
+- **Unreadable files are kept, not deleted.** A `credentials.enc` that no key version can read
+  (damaged, truncated, from another machine) is renamed to
+  `credentials.enc.corrupt-<UTC time>-<random>` (mode 0600), the app logs one warning with the
+  reason and path, and it starts with no stored credentials. These files are never pruned
+  automatically (if the cause keeps flipping, the oldest one may be the only copy of the real
+  credentials); they stay until the user deletes them or logs out.
+- **Rollback.** Stop every process that uses the config directory (desktop app and server), then
+  restore the backup and start the older build:
+  `cp credentials.enc.legacy-craft-v2.bak credentials.enc && chmod 600 credentials.enc` (use the
+  `-v1` or hash-named backup if that is the one you need). **Credentials added after the upgrade are
+  not in the backup and are lost on rollback**; enter them again.
+- **The backup keeps the old secrets until it is deleted.** `credentials.enc.legacy-craft-*.bak`,
+  `credentials.enc.corrupt-*` and stray `credentials.enc.*.tmp` files hold the same secrets as the
+  live file (the app keeps agents from reading them). Logout removes all of them. Delete the
+  backup yourself once you are sure you will not roll back.
+- **Web UI sessions end once.** The session-cookie signing label changed, so every browser has to
+  sign in again after the first start. There is no compatibility mode, and rolling back restores
+  the old label with the same effect.
+
 ## 11. Release security checklist
 
 Do once (repository/account setup), and re-check before each release:

@@ -6,6 +6,8 @@ import type { AgentEvent, AgentEventUsage } from '@craft-agent/core/types';
  * renderers, diff views and file-change tracking work unchanged.
  */
 
+import { MUSKEG_MCP_SERVER_NAME } from './bridge-names.ts';
+
 type Json = Record<string, unknown>;
 
 /** Generic dispatcher for Craft tools that were not registered when the thread started. */
@@ -114,11 +116,16 @@ function dynamicToolTarget(item: Json): { toolName: string; input: Record<string
   return { toolName: fromCodexToolName(namespace ? `${namespace}__${tool}` : tool), input: args };
 }
 
-/** Codex `mcpToolCall` item → Craft tool name (`craft` server tools are Craft's own). */
+/**
+ * Codex `mcpToolCall` item → Muskeg Hub tool name. Only the `muskeg` bridge server carries Muskeg Hub's
+ * own tools (`session__x` → `mcp__session__x`). Any other server, including one named `craft` (the
+ * bridge's name before the rename, or a user-configured server), is a plain MCP server: `mcp__<server>__<tool>`,
+ * never aliased onto a Muskeg Hub tool name.
+ */
 export function mcpCallToolName(item: Json): string {
   const server = str(item.server) ?? 'codex';
   const tool = str(item.tool) ?? 'tool';
-  if (server === 'craft') return tool.startsWith('mcp__') ? tool : `mcp__${tool}`;
+  if (server === MUSKEG_MCP_SERVER_NAME) return tool.startsWith('mcp__') ? tool : `mcp__${tool}`;
   return `mcp__${server}__${tool}`;
 }
 

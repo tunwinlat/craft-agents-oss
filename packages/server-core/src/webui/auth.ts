@@ -14,7 +14,7 @@ import { SignJWT, jwtVerify } from 'jose'
 // Session signing secret
 // ---------------------------------------------------------------------------
 
-const SESSION_SECRET_HKDF_INFO = 'craft-agent/webui-session-jwt/v1'
+const SESSION_SECRET_HKDF_INFO = 'muskeg-hub/webui-session-jwt/v1'
 
 /**
  * The secret that signs Web UI session cookies, distinct from the RPC bearer token: an explicit

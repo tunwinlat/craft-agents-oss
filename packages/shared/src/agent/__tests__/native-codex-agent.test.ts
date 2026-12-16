@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
@@ -7,7 +7,7 @@ import { CONFIG_DIR } from '../../config/paths.ts';
 import { cleanupModeState, setGuardedModeActiveResolver } from '../mode-manager.ts';
 import type { GuardedModeCall, GuardedModeCheck } from '../core/guarded-mode.ts';
 import { permissionsConfigCache } from '../permissions-config.ts';
-import { codexEffort, codexPermissionProfiles, codexPolicy, codexTurnPermissions, describeAdditionalPermissions, fileChangeChecks, NativeCodexAgent, parseCodexFileChanges, sandboxDenyPaths, serviceSocketDenyPaths, setNativeCodexHost, desktopCredentialDenyPaths, X11_SOCKET_DIR } from '../native-codex-agent.ts';
+import { LEGACY_BRIDGE_NOTE, codexEffort, codexPermissionProfiles, codexPolicy, codexTurnPermissions, describeAdditionalPermissions, fileChangeChecks, NativeCodexAgent, parseCodexFileChanges, sandboxDenyPaths, serviceSocketDenyPaths, setNativeCodexHost, desktopCredentialDenyPaths, X11_SOCKET_DIR } from '../native-codex-agent.ts';
 import { CRAFT_CODEX_RULES } from '../backend/codex/setup.ts';
 import { beginNativeCodexAuthChange, liveNativeCodexClientCount } from '../backend/codex/auth-change.ts';
 import { CodexTurnEventMapper } from '../backend/codex/event-mapper.ts';
@@ -52,7 +52,9 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (method === 'thread/resume' && msg.params.threadId === GONE) return setTimeout(() => send({ id, error: { code: -32600, message: 'no rollout found' } }), flag('slow-thread') ? 300 : 0);
   // Like Codex 0.177.1: thread responses report the permission profile they applied.
   // 'legacy-sandbox': as if a config.toml sandbox_mode won over the profile (Codex then reports none).
-  const profile = { activePermissionProfile: msg.params?.permissions && !flag('legacy-sandbox') ? { id: msg.params.permissions, extends: null } : null };
+  // 'legacy-profile-id': a resume reports the pre-rename id (craft-*) of the profile it was asked to apply.
+  const reportedId = flag('legacy-profile-id') && method === 'thread/resume' ? String(msg.params?.permissions).replace(/^muskeg-/, 'craft-') : msg.params?.permissions;
+  const profile = { activePermissionProfile: msg.params?.permissions && !flag('legacy-sandbox') ? { id: reportedId, extends: null } : null };
   if ((method === 'thread/start' || method === 'thread/resume') && flag('slow-thread')) return setTimeout(() => send({ id, result: { thread: { id: THREAD }, ...profile } }), 300);
   if (method === 'thread/compact/start') {
     send({ id, result: {} });
@@ -246,28 +248,28 @@ afterEach(() => {
 
 test('maps Craft modes to Codex permission profiles: untrusted approvals outside Execute, yolo for Execute', () => {
   // Explore: Codex asks nothing but MCP elicitations, and refuses escalation, rules and permission requests itself.
-  expect(codexPolicy('safe')).toEqual({ permissions: 'craft-explore', approvalPolicy: { granular: { sandbox_approval: false, rules: false, request_permissions: false, skill_approval: false, mcp_elicitations: true } } });
-  expect(codexTurnPermissions(codexPolicy('safe'))).toEqual({ approvalPolicy: { granular: { sandbox_approval: false, rules: false, request_permissions: false, skill_approval: false, mcp_elicitations: true } }, permissions: 'craft-explore' });
-  expect(codexPolicy('ask')).toEqual({ permissions: 'craft-workspace', approvalPolicy: 'untrusted' });
+  expect(codexPolicy('safe')).toEqual({ permissions: 'muskeg-explore', approvalPolicy: { granular: { sandbox_approval: false, rules: false, request_permissions: false, skill_approval: false, mcp_elicitations: true } } });
+  expect(codexTurnPermissions(codexPolicy('safe'))).toEqual({ approvalPolicy: { granular: { sandbox_approval: false, rules: false, request_permissions: false, skill_approval: false, mcp_elicitations: true } }, permissions: 'muskeg-explore' });
+  expect(codexPolicy('ask')).toEqual({ permissions: 'muskeg-workspace', approvalPolicy: 'untrusted' });
   expect(codexPolicy('guarded')).toEqual(codexPolicy('ask'));
   expect(codexPolicy('allow-all')).toEqual({ permissions: ':danger-full-access', approvalPolicy: 'on-request' });
   // Turns select the thread's profile; Execute uses dangerFullAccess (see codexTurnPermissions).
-  expect(codexTurnPermissions(codexPolicy('ask'))).toEqual({ approvalPolicy: 'untrusted', permissions: 'craft-workspace' });
+  expect(codexTurnPermissions(codexPolicy('ask'))).toEqual({ approvalPolicy: 'untrusted', permissions: 'muskeg-workspace' });
   expect(codexTurnPermissions(codexPolicy('allow-all'))).toEqual({ approvalPolicy: 'on-request', sandboxPolicy: { type: 'dangerFullAccess' } });
 
   const profiles = codexPermissionProfiles({ cwd: '/w', plans: '/p', data: '/d', tmp: '/t', protectedPaths: ['/cfg/codex', '/cfg/credentials.enc', '/p/secret'] });
   // Explore: read-only except plans/data/private TMPDIR, no network, secrets denied.
-  expect(profiles['craft-explore']).toEqual({
+  expect(profiles['muskeg-explore']).toEqual({
     filesystem: { ':root': 'read', '/p': 'write', '/d': 'write', '/t': 'write', '/cfg/codex': 'deny', '/cfg/credentials.enc': 'deny', '/p/secret': 'deny' },
     network: { enabled: false },
   });
   // Ask/Guarded: also the cwd (as legacy workspace-write), network on; never /tmp.
-  expect(profiles['craft-workspace']).toEqual({
+  expect(profiles['muskeg-workspace']).toEqual({
     filesystem: { ':root': 'read', '/w': 'write', '/p': 'write', '/d': 'write', '/t': 'write', '/cfg/codex': 'deny', '/cfg/credentials.enc': 'deny', '/p/secret': 'deny' },
     network: { enabled: true },
   });
   // A protected path that is also a writable root stays denied; relative or missing roots are skipped.
-  expect(codexPermissionProfiles({ cwd: '/cfg/codex', plans: 'rel', protectedPaths: ['/cfg/codex'] })['craft-workspace']!.filesystem)
+  expect(codexPermissionProfiles({ cwd: '/cfg/codex', plans: 'rel', protectedPaths: ['/cfg/codex'] })['muskeg-workspace']!.filesystem)
     .toEqual({ ':root': 'read', '/cfg/codex': 'deny' });
   expect(['off', 'low', 'medium', 'high', 'xhigh', 'max'].map(level => codexEffort(level as never)))
     .toEqual(['low', 'low', 'medium', 'high', 'xhigh', 'max']);
@@ -305,21 +307,21 @@ test('runs a full turn: tools, streamed text, Craft tool calls, usage, and threa
     expect(start.config.default_permissions).toBe(':danger-full-access');
     expect(start.dynamicTools).toBeUndefined();
     expect(start.config.web_search).toBe('live');
-    const craft = start.config.mcp_servers.craft;
-    expect(craft.args[0]).toEndWith('mcp-bridge.mjs');
+    const bridge = start.config.mcp_servers.muskeg;
+    expect(bridge.args[0]).toEndWith('mcp-bridge.mjs');
     expect(start.developerInstructions).toContain('<codex_runtime>');
     // #11: the socket lives in Craft's config dir, and its token reaches the bridge only through
     // the JSON-RPC config's env: not in the bridge's argv, Codex's argv, or Codex's env.
-    const secret = craft.env.CRAFT_MCP_SECRET as string;
+    const secret = bridge.env.MUSKEG_MCP_SECRET as string;
     expect(secret).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(craft.args[1].startsWith(join(dir, 'config', 'run') + '/')).toBe(true);
-    expect(craft.args.join(' ')).not.toContain(secret);
+    expect(bridge.args[1].startsWith(join(dir, 'config', 'run') + '/')).toBe(true);
+    expect(bridge.args.join(' ')).not.toContain(secret);
     expect(log[0]!.argv.join(' ')).not.toContain(secret);
-    expect(log[0]!.env).not.toContain('CRAFT_MCP_SECRET');
+    expect(log[0]!.env).not.toContain('MUSKEG_MCP_SECRET');
 
     // Without the token the socket serves nothing.
     const rejected = await new Promise<string>(resolve => {
-      const raw = connect(craft.args[1]);
+      const raw = connect(bridge.args[1]);
       let got = '';
       raw.setEncoding('utf8');
       raw.on('data', (chunk: string) => { got += chunk; });
@@ -329,8 +331,8 @@ test('runs a full turn: tools, streamed text, Craft tool calls, usage, and threa
     expect(rejected).toBe('');
 
     // The craft MCP server (what Codex connects to through the bridge) lists and runs Craft tools.
-    const socket = connect(craft.args[1]);
-    socket.write(JSON.stringify({ craft_mcp_auth: secret }) + '\n');
+    const socket = connect(bridge.args[1]);
+    socket.write(JSON.stringify({ muskeg_mcp_auth: secret }) + '\n');
     const replies: Array<Record<string, any>> = [];
     let buffer = '';
     socket.setEncoding('utf8');
@@ -367,25 +369,25 @@ test('Craft MCP bridge tokens are per app-server: the old token is refused after
     raw.on('data', (chunk: string) => { got += chunk; });
     raw.on('error', () => {});
     raw.on('close', () => resolve(got));
-    raw.write(`${JSON.stringify({ craft_mcp_auth: token })}\n${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} })}\n`);
+    raw.write(`${JSON.stringify({ muskeg_mcp_auth: token })}\n${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} })}\n`);
     setTimeout(() => { raw.destroy(); }, 500);
   });
   const agent = agentFor();
   try {
     agent.setPermissionMode('allow-all');
     await collectEvents(agent.chat('QUICK'));
-    const first = messages().find(m => m.method === 'thread/start')!.params.config.mcp_servers.craft;
-    expect(await listTools(first.args[1], first.env.CRAFT_MCP_SECRET)).toContain('session__SubmitPlan');
+    const first = messages().find(m => m.method === 'thread/start')!.params.config.mcp_servers.muskeg;
+    expect(await listTools(first.args[1], first.env.MUSKEG_MCP_SECRET)).toContain('session__SubmitPlan');
 
     // A mode change into Explore restarts the app-server and resumes the thread with a new config.
     agent.setPermissionMode('safe');
     await collectEvents(agent.chat('QUICK'));
-    const second = messages().filter(m => m.method === 'thread/resume').at(-1)!.params.config.mcp_servers.craft;
+    const second = messages().filter(m => m.method === 'thread/resume').at(-1)!.params.config.mcp_servers.muskeg;
     expect(clientStarts().length).toBe(2);
-    expect(second.env.CRAFT_MCP_SECRET).not.toBe(first.env.CRAFT_MCP_SECRET);
+    expect(second.env.MUSKEG_MCP_SECRET).not.toBe(first.env.MUSKEG_MCP_SECRET);
     expect(second.args[1]).toBe(first.args[1]); // one socket per agent, a new token per launch
-    expect(await listTools(first.args[1], first.env.CRAFT_MCP_SECRET)).toBe('');
-    expect(await listTools(second.args[1], second.env.CRAFT_MCP_SECRET)).toContain('session__SubmitPlan');
+    expect(await listTools(first.args[1], first.env.MUSKEG_MCP_SECRET)).toBe('');
+    expect(await listTools(second.args[1], second.env.MUSKEG_MCP_SECRET)).toContain('session__SubmitPlan');
   } finally {
     agent.destroy();
   }
@@ -404,11 +406,11 @@ test('resumes the saved thread with the session mode, model, and thinking level'
     await collectEvents(agent.chat('again'));
     const log = messages();
     expect(log.some(m => m.method === 'thread/start')).toBe(false);
-    expect(log.find(m => m.method === 'thread/resume')!.params).toMatchObject({ threadId: THREAD, permissions: 'craft-explore' });
+    expect(log.find(m => m.method === 'thread/resume')!.params).toMatchObject({ threadId: THREAD, permissions: 'muskeg-explore' });
     const turn = log.find(m => m.method === 'turn/start')!.params;
     expect(turn.model).toBeUndefined(); // account default
     expect(turn.effort).toBe('low');
-    expect(turn.permissions).toBe('craft-explore');
+    expect(turn.permissions).toBe('muskeg-explore');
     expect(turn.sandboxPolicy).toBeUndefined();
     expect(turn.approvalPolicy).toEqual({ granular: { sandbox_approval: false, rules: false, request_permissions: false, skill_approval: false, mcp_elicitations: true } });
   } finally {
@@ -625,12 +627,12 @@ test('Ask turns write only to plans, data, and a private TMPDIR; Explore runs wi
     expect(tmp).toStartWith(join(tmpdir(), 'craft-codex-'));
     expect(existsSync(tmp)).toBe(true);
     const root = join(dir, 'workspace');
-    expect(messages().find(m => m.method === 'turn/start')!.params).toMatchObject({ permissions: 'craft-workspace', approvalPolicy: 'untrusted' });
+    expect(messages().find(m => m.method === 'turn/start')!.params).toMatchObject({ permissions: 'muskeg-workspace', approvalPolicy: 'untrusted' });
     // The thread defines the profiles: writable cwd/plans/data/private TMPDIR, never /tmp; secrets denied.
     const start = messages().find(m => m.method === 'thread/start')!.params;
-    expect(start).toMatchObject({ permissions: 'craft-workspace', config: { default_permissions: 'craft-workspace' } });
+    expect(start).toMatchObject({ permissions: 'muskeg-workspace', config: { default_permissions: 'muskeg-workspace' } });
     expect(start.sandbox).toBeUndefined();
-    const fs = start.config.permissions['craft-workspace'].filesystem as Record<string, string>;
+    const fs = start.config.permissions['muskeg-workspace'].filesystem as Record<string, string>;
     expect(Object.entries(fs).filter(([, access]) => access === 'write').map(([path]) => path))
       .toEqual([join(dir, 'project'), getSessionPlansPath(root, SESSION), getSessionDataPath(root, SESSION), tmp]);
     expect(fs[':root']).toBe('read');
@@ -638,8 +640,8 @@ test('Ask turns write only to plans, data, and a private TMPDIR; Explore runs wi
     expect(fs[join(dir, 'config', 'credentials.enc')]).toBe('deny');
     expect(fs[profile]).toBe('deny');
     expect(fs[join(dir, 'config', 'permissions')]).toBeUndefined(); // readable
-    expect(start.config.permissions['craft-workspace'].network).toEqual({ enabled: true });
-    expect(start.config.permissions['craft-explore'].network).toEqual({ enabled: false });
+    expect(start.config.permissions['muskeg-workspace'].network).toEqual({ enabled: true });
+    expect(start.config.permissions['muskeg-explore'].network).toEqual({ enabled: false });
 
     // Into Explore: the app-server restarts with the restricted env and resumes the thread.
     agent.setPermissionMode('safe');
@@ -648,7 +650,7 @@ test('Ask turns write only to plans, data, and a private TMPDIR; Explore runs wi
     expect(starts.length).toBe(2);
     for (const key of restricted) expect(starts[1]!.env).not.toContain(key);
     expect(existsSync(tmp)).toBe(false); // the previous runtime's TMPDIR is gone
-    expect(messages().filter(m => m.method === 'thread/resume').at(-1)!.params).toMatchObject({ threadId: THREAD, permissions: 'craft-explore', approvalPolicy: { granular: { sandbox_approval: false, rules: false, request_permissions: false, skill_approval: false, mcp_elicitations: true } } });
+    expect(messages().filter(m => m.method === 'thread/resume').at(-1)!.params).toMatchObject({ threadId: THREAD, permissions: 'muskeg-explore', approvalPolicy: { granular: { sandbox_approval: false, rules: false, request_permissions: false, skill_approval: false, mcp_elicitations: true } } });
 
     // Same profile: no restart.
     await collectEvents(agent.chat('QUICK'));
@@ -738,7 +740,7 @@ test('mid-turn: leaving Execute stops the turn and its app-server, with a notice
     await collectEvents(agent.chat('QUICK'));
     const log = messages();
     expect(log.filter(m => Array.isArray(m.argv)).length).toBe(2);
-    expect(log.filter(m => m.method === 'thread/resume').at(-1)!.params).toMatchObject({ threadId: THREAD, permissions: 'craft-workspace' });
+    expect(log.filter(m => m.method === 'thread/resume').at(-1)!.params).toMatchObject({ threadId: THREAD, permissions: 'muskeg-workspace' });
     expect(log.filter(m => m.method === 'turn/start').at(-1)!.params.approvalPolicy).toBe('untrusted');
   } finally {
     agent.destroy();
@@ -1065,7 +1067,7 @@ test('D11: threads never trust the project, and foreign profile rules are quaran
     expect(readdirSync(join(profile, 'rules.quarantine'))[0]).toMatch(/^default\.rules\.\d+$/);
     const start = messages().find(m => m.method === 'thread/start')!.params;
     expect(start.config.projects).toEqual(expected);
-    expect(start.config.mcp_servers.craft).toBeDefined();
+    expect(start.config.mcp_servers.muskeg).toBeDefined();
 
     // Resume (new runtime after Explore) and fork carry the same override.
     agent.setPermissionMode('safe');
@@ -1251,7 +1253,7 @@ test('an Explore turn never starts on a standard-env runtime, even when the mode
     expect(starts.map(s => (s.env as string[]).includes('SSH_AUTH_SOCK'))).toEqual([false, true, false]);
     const turns = messages().filter(m => m.method === 'turn/start');
     expect(turns).toHaveLength(1);
-    expect(turns[0]!.params).toMatchObject({ permissions: 'craft-explore', approvalPolicy: { granular: { sandbox_approval: false, rules: false, request_permissions: false, skill_approval: false, mcp_elicitations: true } } });
+    expect(turns[0]!.params).toMatchObject({ permissions: 'muskeg-explore', approvalPolicy: { granular: { sandbox_approval: false, rules: false, request_permissions: false, skill_approval: false, mcp_elicitations: true } } });
     // The turn went to the last (restricted) runtime: it is the only one still running.
     expect(messages().findLastIndex(m => Array.isArray(m.argv))).toBeLessThan(messages().findIndex(m => m.method === 'turn/start'));
 
@@ -1294,12 +1296,12 @@ test('Private deny folders reach the Codex sandbox and refresh on the next turn'
   try {
     await collectEvents(agent.chat('QUICK'));
     const started = messages().find(msg => msg.method === 'thread/start');
-    expect(started?.params.config.permissions['craft-explore'].filesystem[realpathSync(privateDir)]).toBe('deny');
-    expect(started?.params.config.permissions['craft-workspace'].filesystem[realpathSync(privateDir)]).toBe('deny');
+    expect(started?.params.config.permissions['muskeg-explore'].filesystem[realpathSync(privateDir)]).toBe('deny');
+    expect(started?.params.config.permissions['muskeg-workspace'].filesystem[realpathSync(privateDir)]).toBe('deny');
     folders = [];
     await collectEvents(agent.chat('QUICK'));
     const resumed = messages().find(msg => msg.method === 'thread/resume');
-    expect(resumed?.params.config.permissions['craft-explore'].filesystem[realpathSync(privateDir)]).toBeUndefined();
+    expect(resumed?.params.config.permissions['muskeg-explore'].filesystem[realpathSync(privateDir)]).toBeUndefined();
     expect(messages().filter(msg => msg.method === 'turn/start')).toHaveLength(2);
   } finally {
     agent.destroy();
@@ -1475,7 +1477,7 @@ test('#18 review: Craft tool calls and MCP elicitations run only for the live, u
     callId: 'c', namespace: null, tool: 'craft_call_tool', arguments: { tool: 'mcp__session__create_task', arguments: {} }, ...params,
   });
   const elicit = (params: Record<string, unknown> = {}) => serverRequest(agent, 'mcpServer/elicitation/request', {
-    turnId: null, serverName: 'craft', environmentId: null, mode: 'form', _meta: { codex_approval_kind: 'mcp_tool_call' }, message: 'x', requestedSchema: {}, ...params,
+    turnId: null, serverName: 'muskeg', environmentId: null, mode: 'form', _meta: { codex_approval_kind: 'mcp_tool_call' }, message: 'x', requestedSchema: {}, ...params,
   });
   const refusedTool = { success: false, contentItems: [{ type: 'inputText', text: 'No matching live turn; tool not run.' }] };
   const declined = { action: 'decline', content: null };
@@ -1492,6 +1494,10 @@ test('#18 review: Craft tool calls and MCP elicitations run only for the live, u
     expect(await elicit({ turnId: 'old-turn' })).toEqual(declined);
     expect(await elicit({ threadId: FORK })).toEqual(declined);
     expect(ran).toEqual([]);
+    // The bridge's old name `craft` is not trusted even on the live turn: nothing registers it now,
+    // so it is a user-configured server. Other server names are refused as before.
+    expect(await elicit({ serverName: 'craft' })).toEqual(declined);
+    expect(await elicit({ serverName: 'other' })).toEqual(declined);
     // The live turn: runs; an elicitation without a correlated turn ID is fine on the turn's thread.
     expect(await toolCall()).toEqual({ success: true, contentItems: [{ type: 'inputText', text: 'ran' }] });
     expect(await elicit()).toEqual({ action: 'accept', content: null });
@@ -1729,8 +1735,8 @@ test('#18 follow-up: a Craft MCP bridge call runs only for the live turn that ma
   const ids = (threadId: string, turnId: string) => ({ callId: 'call_1', threadId, 'x-codex-turn-metadata': { thread_id: threadId, turn_id: turnId } });
   const refused = { text: 'No matching live turn; tool not run.', isError: true };
   const CHILD = '01a263b5-cccc-7e83-8f01-c164de4d9811';
-  const mcpItem = (id: string, tool: string, turnId = TURN) => internals.deliver(internals.active, 'item/started', {
-    threadId: THREAD, turnId, item: { type: 'mcpToolCall', id, server: 'craft', tool, status: 'inProgress', arguments: {} },
+  const mcpItem = (id: string, tool: string, turnId = TURN, server = 'muskeg') => internals.deliver(internals.active, 'item/started', {
+    threadId: THREAD, turnId, item: { type: 'mcpToolCall', id, server, tool, status: 'inProgress', arguments: {} },
   });
   try {
     expect(await call(ids(THREAD, TURN))).toEqual(refused); // no turn
@@ -1751,6 +1757,10 @@ test('#18 follow-up: a Craft MCP bridge call runs only for the live turn that ma
     expect(await late).toEqual({ text: 'ran', isError: false });
     mcpItem('call_z', 'session__create_task', 'stopped-turn-a'); // another turn's item binds nothing
     expect(await call({ callId: 'call_z' })).toEqual(refused);
+    expect(ran).toHaveLength(4);
+    // A `craft` server (the bridge's old name; now some other MCP server) binds nothing either.
+    mcpItem('call_l', 'session__create_task', TURN, 'craft');
+    expect(await call({ callId: 'call_l' })).toEqual(refused);
     expect(ran).toHaveLength(4);
 
     agent.stopTurn();
@@ -1873,9 +1883,9 @@ test('#20: every thread hides CODEX_HOME from the commands Codex runs (start, re
     const ephemeral = starts.find(m => m.params.ephemeral === true)!.params;
     expect(ephemeral.config).toMatchObject(exclude);
     // F2: completions never run a command unchecked (this client refuses every approval request).
-    expect(ephemeral).toMatchObject({ approvalPolicy: 'untrusted', permissions: 'craft-explore', config: { default_permissions: 'craft-explore' } });
+    expect(ephemeral).toMatchObject({ approvalPolicy: 'untrusted', permissions: 'muskeg-explore', config: { default_permissions: 'muskeg-explore' } });
     // No writable roots at all; the secrets denied.
-    const fs = ephemeral.config.permissions['craft-explore'].filesystem as Record<string, string>;
+    const fs = ephemeral.config.permissions['muskeg-explore'].filesystem as Record<string, string>;
     expect(Object.values(fs).filter(access => access === 'write')).toEqual([]);
     expect(fs[profile]).toBe('deny');
     expect(log.find(m => m.method === 'thread/resume')!.params.config).toMatchObject(exclude);
@@ -1997,13 +2007,83 @@ test('#20 F2: a completion thread refuses every command approval (untrusted, no 
   }
 });
 
+describe('developer instructions name the bridge `muskeg`, not `craft`', () => {
+  const craftMentions = (text: string) => [...text.matchAll(/.{0,40}craft.{0,40}/gi)].map(m => m[0].replace(/\s+/g, ' '));
+  const resumeAgent = () => agentFor({
+    session: createMockSession({
+      id: SESSION, workspaceRootPath: join(dir, 'workspace'), workingDirectory: join(dir, 'project'), sdkSessionId: `codex:${THREAD}`,
+    }),
+  });
+
+  test('a new thread: no `craft__` and no legacy note; bridge tools are named session__spawn_session', async () => {
+    const agent = agentFor();
+    agent.setPermissionMode('ask');
+    try {
+      await collectEvents(agent.chat('hi'));
+      const start = messages().find(m => m.method === 'thread/start')!.params.developerInstructions as string;
+      const notes = start.slice(start.indexOf('<codex_runtime>'));
+      expect(notes).toContain('Use session__spawn_session only when');
+      expect(notes).toContain('the Muskeg Hub media tools');
+      expect(start).not.toContain('craft__session__');
+      expect(start).not.toContain(LEGACY_BRIDGE_NOTE);
+      // The Codex runtime notes this backend adds never say "craft" at all.
+      expect(craftMentions(notes)).toEqual([]);
+      // The shared system prompt's remaining "craft" are the Craft product/docs, the ~/.craft-agent folder and the
+      // Craft docs source slug example: none names the bridge (its tools, server or media/session tools).
+      expect(start).not.toMatch(/craft__(session|spawn|generate|edit|list)|craft (mcp|media|session|server)|mcp__craft__session|\bcraft_call_tool/i);
+    } finally {
+      agent.destroy();
+    }
+  });
+
+  test('a resumed thread gets the legacy note, scoped to past calls and not to Craft docs source tool names', async () => {
+    const agent = resumeAgent();
+    agent.setPermissionMode('ask');
+    try {
+      await collectEvents(agent.chat('again'));
+      const resumed = messages().find(m => m.method === 'thread/resume')!.params.developerInstructions as string;
+      expect(resumed).toContain(LEGACY_BRIDGE_NOTE);
+      const notes = resumed.slice(resumed.indexOf('<codex_runtime>'));
+      expect(craftMentions(notes.replace(LEGACY_BRIDGE_NOTE, ''))).toEqual([]);
+      expect(LEGACY_BRIDGE_NOTE).toContain('earlier in this conversation');
+      expect(LEGACY_BRIDGE_NOTE).toContain('only to such past tool calls');
+      expect(LEGACY_BRIDGE_NOTE).toContain('does not change Muskeg Hub tool names written in instructions or source guides');
+      expect(LEGACY_BRIDGE_NOTE).toContain('`mcp__muskeg__craft__<tool>`');
+    } finally {
+      agent.destroy();
+    }
+  });
+});
+
+test('a resume that reports the pre-rename profile id (craft-workspace) fails closed: no turn, no new thread, no retry loop', async () => {
+  writeFileSync(join(profile, 'legacy-profile-id'), '');
+  const agent = agentFor({
+    session: createMockSession({
+      id: SESSION, workspaceRootPath: join(dir, 'workspace'), workingDirectory: join(dir, 'project'), sdkSessionId: `codex:${THREAD}`,
+    }),
+  });
+  agent.setPermissionMode('ask');
+  try {
+    const events = await collectEvents(agent.chat('again'));
+    expect(events.find(e => e.type === 'error')).toMatchObject({ message: expect.stringContaining("did not apply Muskeg Hub's permission profile (muskeg-workspace; got craft-workspace)") });
+    const log = messages();
+    // The thread is kept (not replaced), asked once with the new profile, and nothing ran under the old id.
+    expect(log.filter(m => m.method === 'thread/resume')).toHaveLength(1);
+    expect(log.find(m => m.method === 'thread/resume')!.params).toMatchObject({ threadId: THREAD, permissions: 'muskeg-workspace', config: { default_permissions: 'muskeg-workspace' } });
+    expect(log.some(m => m.method === 'thread/start')).toBe(false);
+    expect(log.some(m => m.method === 'turn/start')).toBe(false);
+  } finally {
+    agent.destroy();
+  }
+});
+
 test('#20 perms: Codex must apply the Craft permission profile, or no turn runs (fail closed)', async () => {
   writeFileSync(join(profile, 'legacy-sandbox'), '');
   const agent = agentFor();
   agent.setPermissionMode('ask');
   try {
     const events = await collectEvents(agent.chat('QUICK'));
-    expect(events.find(e => e.type === 'error')).toMatchObject({ message: expect.stringContaining("did not apply Muskeg Hub's permission profile (craft-workspace; got none)") });
+    expect(events.find(e => e.type === 'error')).toMatchObject({ message: expect.stringContaining("did not apply Muskeg Hub's permission profile (muskeg-workspace; got none)") });
     expect(messages().some(m => m.method === 'turn/start')).toBe(false);
   } finally {
     agent.destroy();
@@ -2020,7 +2100,7 @@ test('#20 perms: the systemd credentials dir and new config-dir entries are deni
   agent.setPermissionMode('safe');
   try {
     await collectEvents(agent.chat('QUICK'));
-    const fs = messages().find(m => m.method === 'thread/start')!.params.config.permissions['craft-explore'].filesystem as Record<string, string>;
+    const fs = messages().find(m => m.method === 'thread/start')!.params.config.permissions['muskeg-explore'].filesystem as Record<string, string>;
     expect(fs[creds]).toBe('deny');
     expect(fs[join(dir, 'config', 'brand-new-secret.json')]).toBe('deny');
     expect(fs[join(dir, 'config', 'workspaces')]).toBeUndefined();
@@ -2088,7 +2168,7 @@ test('#20 S1: a deny entry that is a symlink reaches the sandbox only as its tar
     missing,
     viaLinkedAncestor,
   ].sort());
-  const fs = codexPermissionProfiles({ protectedPaths: [fileLink, dirLink] })['craft-workspace']!.filesystem as Record<string, string>;
+  const fs = codexPermissionProfiles({ protectedPaths: [fileLink, dirLink] })['muskeg-workspace']!.filesystem as Record<string, string>;
   expect(fs[fileLink]).toBeUndefined();
   expect(fs[dirLink]).toBeUndefined();
   expect(fs[join(root, 'elsewhere', 'config.json')]).toBe('deny');
@@ -2109,7 +2189,7 @@ test('#20 S1: symlinked config entries and a symlinked credentials dir never rea
   try {
     await collectEvents(agent.chat('QUICK'));
     const profiles = messages().find(m => m.method === 'thread/start')!.params.config.permissions;
-    for (const id of ['craft-explore', 'craft-workspace']) {
+    for (const id of ['muskeg-explore', 'muskeg-workspace']) {
       const fs = profiles[id].filesystem as Record<string, string>;
       expect(fs[join(root, 'config', 'config.json')]).toBeUndefined();
       expect(fs[credsLink]).toBeUndefined();
@@ -2132,20 +2212,20 @@ test('#20 S2: both profiles deny the Docker socket and the user runtime dir by r
   if (existsSync('/var/run/docker.sock')) expect(sockets).toContain(realpathSync('/var/run/docker.sock'));
 
   const profiles = codexPermissionProfiles({ cwd: '/w', serviceSockets: ['/run/docker.sock', '/run/user/4242'], protectedPaths: ['/cfg/codex'] });
-  expect(profiles['craft-workspace']!.filesystem).toMatchObject({ '/run/docker.sock': 'deny', '/run/user/4242': 'deny', '/cfg/codex': 'deny', '/w': 'write' });
+  expect(profiles['muskeg-workspace']!.filesystem).toMatchObject({ '/run/docker.sock': 'deny', '/run/user/4242': 'deny', '/cfg/codex': 'deny', '/w': 'write' });
   // Explore denies them too (it can't connect anyway, but can't list the runtime dir either).
-  expect(profiles['craft-explore']!.filesystem).toMatchObject({ '/run/docker.sock': 'deny', '/run/user/4242': 'deny' });
+  expect(profiles['muskeg-explore']!.filesystem).toMatchObject({ '/run/docker.sock': 'deny', '/run/user/4242': 'deny' });
 
-  // The session's threads carry this user's entries in craft-workspace.
+  // The session's threads carry this user's entries in muskeg-workspace.
   const agent = agentFor();
   agent.setPermissionMode('ask');
   try {
     await collectEvents(agent.chat('QUICK'));
     const config = messages().find(m => m.method === 'thread/start')!.params.config.permissions;
     const uid = process.getuid!();
-    expect(config['craft-workspace'].filesystem[`/run/user/${uid}`] ?? config['craft-workspace'].filesystem[realpathSync(`/run/user/${uid}`)]).toBe('deny');
-    expect(config['craft-workspace'].filesystem['/run/docker.sock']).toBe('deny');
-    expect(config['craft-explore'].filesystem['/run/docker.sock']).toBe('deny');
+    expect(config['muskeg-workspace'].filesystem[`/run/user/${uid}`] ?? config['muskeg-workspace'].filesystem[realpathSync(`/run/user/${uid}`)]).toBe('deny');
+    expect(config['muskeg-workspace'].filesystem['/run/docker.sock']).toBe('deny');
+    expect(config['muskeg-explore'].filesystem['/run/docker.sock']).toBe('deny');
   } finally {
     agent.destroy();
   }
@@ -2160,13 +2240,13 @@ test('#20 R5: after a mid-turn switch from Ask to Explore, leftover command appr
     (agent as unknown as { handleServerRequest(m: string, p: unknown): Promise<unknown> }).handleServerRequest(
       'item/commandExecution/requestApproval', { threadId: THREAD, turnId: TURN, itemId: 'i', startedAtMs: 1, kind: 'command', environmentId: null, ...params });
   try {
-    // An Ask turn is running (untrusted + craft-workspace).
+    // An Ask turn is running (untrusted + muskeg-workspace).
     const run = collectEvents(agent.chat('WAIT_FOR_STEER'));
     await waitFor(() => agent.canSteerNow());
     // In Ask a read-only command is approved without a prompt...
     expect(await request({ command: shellWrap('ls -la') })).toEqual({ decision: 'accept' });
     // ...but once the session is in Explore, the same request (an escalation looks identical, only
-    // `reason` differs) is never approved: the turn still runs under untrusted + craft-workspace.
+    // `reason` differs) is never approved: the turn still runs under untrusted + muskeg-workspace.
     agent.setPermissionMode('safe');
     expect(await request({ command: shellWrap('ls -la') })).toEqual({ decision: 'decline' });
     expect(await request({ command: shellWrap('touch ~/x'), reason: 'need to write a file' })).toEqual({ decision: 'decline' });
@@ -2202,7 +2282,7 @@ test('#20 R4: a symlink whose target contains other deny entries or a writable r
   expect(warnings.join('\n')).toContain(`target of the symlink ${toConfigDir}`);
   expect(warnings.join('\n')).toContain(`target of the symlink ${toHome}`);
   // In the profiles: neither target appears, the cwd stays writable.
-  const fs = codexPermissionProfiles({ cwd, protectedPaths: [join(cfg, 'credentials.enc'), toConfigDir, toHome] })['craft-workspace']!.filesystem as Record<string, string>;
+  const fs = codexPermissionProfiles({ cwd, protectedPaths: [join(cfg, 'credentials.enc'), toConfigDir, toHome] })['muskeg-workspace']!.filesystem as Record<string, string>;
   expect(fs[cfg]).toBeUndefined();
   expect(fs[root]).toBeUndefined();
   expect(fs[cwd]).toBe('write');
@@ -2220,15 +2300,15 @@ test('#20 X11: X11/ICE cookies are denied in both profiles; the X11 socket dir i
     await collectEvents(agent.chat('QUICK'));
     const config = messages().find(m => m.method === 'thread/start')!.params.config.permissions;
     const home = homedir();
-    for (const id of ['craft-explore', 'craft-workspace']) {
+    for (const id of ['muskeg-explore', 'muskeg-workspace']) {
       const fs = config[id].filesystem as Record<string, string>;
       const xauth = join(home, '.Xauthority');
       expect(fs[xauth] ?? (existsSync(xauth) ? fs[realpathSync(xauth)] : undefined)).toBe('deny');
       expect(fs[join(home, '.ICEauthority')] ?? fs[realpathSync(join(home, '.ICEauthority'))]).toBe('deny');
     }
-    expect(config['craft-workspace'].filesystem[X11_SOCKET_DIR]).toBe('deny');
-    expect(config['craft-explore'].filesystem[X11_SOCKET_DIR]).toBeUndefined();
-    expect(config['craft-explore'].filesystem['/tmp']).toBeUndefined(); // /tmp itself untouched
+    expect(config['muskeg-workspace'].filesystem[X11_SOCKET_DIR]).toBe('deny');
+    expect(config['muskeg-explore'].filesystem[X11_SOCKET_DIR]).toBeUndefined();
+    expect(config['muskeg-explore'].filesystem['/tmp']).toBeUndefined(); // /tmp itself untouched
   } finally {
     agent.destroy();
   }
@@ -2251,7 +2331,7 @@ test('#20 nested denies: an entry inside another deny entry is dropped (bubblewr
     cwd: '/w', serviceSockets: ['/run/user/1000'],
     desktopSecrets: desktopCredentialDenyPaths('/h', { XAUTHORITY: '/run/user/1000/.mutter-Xwaylandauth.ABC' }),
   });
-  for (const id of ['craft-explore', 'craft-workspace']) {
+  for (const id of ['muskeg-explore', 'muskeg-workspace']) {
     const fs = profiles[id]!.filesystem as Record<string, string>;
     expect(fs['/run/user/1000']).toBe('deny');
     expect(fs['/run/user/1000/.mutter-Xwaylandauth.ABC']).toBeUndefined();

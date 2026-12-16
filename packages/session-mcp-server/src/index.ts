@@ -441,7 +441,7 @@ async function main() {
   // Create MCP server
   const server = new Server(
     {
-      name: 'craft-agent-session',
+      name: 'muskeg-hub-session',
       version: '0.3.1',
     },
     {
