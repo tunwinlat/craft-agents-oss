@@ -18,7 +18,7 @@ import { PanelHeaderCenterButton } from '@/components/ui/PanelHeaderCenterButton
 import { updateSessionMetaAtom, type SessionMeta } from '@/atoms/sessions'
 import { useTeams } from '@/atoms/teams'
 import { cn } from '@/lib/utils'
-import { canChangeTeam, resolveTeamBinding, shouldShowTeamPicker, teamLead } from './team-chat-helpers'
+import { canChangeTeam, canSelectTeam, resolveTeamBinding, shouldShowTeamPicker, teamLead } from './team-chat-helpers'
 
 export interface TeamPickerProps {
   sessionId: string
@@ -33,6 +33,8 @@ interface PickerOption {
   title: string
   subtitle?: string
   warning?: string
+  /** Can't be chosen (a team without a usable lead); shown with the reason in `warning` */
+  unavailable?: boolean
 }
 
 function TeamIcon({ icon, className }: { icon?: string; className?: string }) {
@@ -79,7 +81,7 @@ export function TeamPicker({ sessionId, item, compact }: TeamPickerProps) {
       title: t('teams.picker.noTeam', 'No team'),
       subtitle: t('teams.picker.noTeamHint', 'Chief: can assign work to teams'),
     }]
-    for (const team of teams) list.push(teamOption(team, t))
+    for (const team of teams) list.push(teamOption(team, currentSlug, t))
     // A bound team that is gone (deleted, renamed) still shows, so the binding is visible
     if (binding && !teams.some(team => team.slug === binding.teamSlug)) {
       list.push({
@@ -90,7 +92,7 @@ export function TeamPicker({ sessionId, item, compact }: TeamPickerProps) {
       })
     }
     return list
-  }, [teams, binding, t])
+  }, [teams, binding, currentSlug, t])
 
   if (!shouldShowTeamPicker(teams.length, binding)) return null
 
@@ -128,7 +130,7 @@ export function TeamPicker({ sessionId, item, compact }: TeamPickerProps) {
                   <button
                     key={option.slug ?? '__none'}
                     type="button"
-                    disabled={!editable && !selected}
+                    disabled={(!editable && !selected) || option.unavailable}
                     aria-pressed={selected}
                     onClick={editable ? () => void choose(option.slug) : () => setDrawerOpen(false)}
                     className={cn(
@@ -182,7 +184,7 @@ export function TeamPicker({ sessionId, item, compact }: TeamPickerProps) {
           return (
             <StyledDropdownMenuItem
               key={option.slug ?? '__none'}
-              disabled={!editable && !selected}
+              disabled={(!editable && !selected) || option.unavailable}
               onSelect={editable ? () => void choose(option.slug) : undefined}
               className="py-1.5"
             >
@@ -196,18 +198,23 @@ export function TeamPicker({ sessionId, item, compact }: TeamPickerProps) {
   )
 }
 
-function teamOption(team: AgentTeam, t: (key: string, fallback: string, options?: Record<string, unknown>) => string): PickerOption {
+function teamOption(team: AgentTeam, currentSlug: string | null, t: (key: string, fallback: string, options?: Record<string, unknown>) => string): PickerOption {
   const lead = teamLead(team)
+  // No fallback to another profile: the server only binds a team to its configured lead (#24)
+  const unavailable = !canSelectTeam(team, currentSlug)
   return {
     slug: team.slug,
     icon: <TeamIcon icon={team.icon} />,
     title: team.name,
     subtitle: lead
       ? t('teams.picker.leadSubtitle', 'Lead: {{name}} — {{role}}', { name: lead.name, role: lead.role })
-      : undefined,
+      : t('teams.noLeadShort', 'No lead'),
     warning: !lead
-      ? t('teams.picker.noLead', 'This team has no lead profile')
+      ? (unavailable
+        ? t('teams.picker.noLeadUnavailable', 'No lead profile: set a lead in Settings → Agent Teams to use this team')
+        : t('teams.picker.noLead', 'This team has no lead profile'))
       : team.issues && team.issues.length > 0 ? team.issues[0] : undefined,
+    unavailable,
   }
 }
 

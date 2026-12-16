@@ -4,6 +4,7 @@ import type { SessionMeta } from '@/atoms/sessions'
 import {
   buildDelegationRows,
   canChangeTeam,
+  canSelectTeam,
   canStopDelegation,
   activeDelegationCount,
   countDelegations,
@@ -17,6 +18,7 @@ import {
   stripExpanded,
   summaryParts,
   teamBadgeInfo,
+  teamHasLead,
   teamLead,
 } from '../team-chat-helpers'
 
@@ -62,14 +64,32 @@ describe('team binding lookup', () => {
     // A profile without an icon shows the team's
     expect(teamBadgeInfo([team], { teamSlug: 'sec', profileId: 'pentester' }).icon).toBe('🛡️')
   })
-  it('finds the lead, else the first profile', () => {
+  it('finds the lead strictly: no fallback to another profile (#24)', () => {
     expect(teamLead(team)?.id).toBe('security-lead')
-    expect(teamLead({ ...team, lead: 'gone' })?.id).toBe('security-lead')
+    expect(teamHasLead(team)).toBe(true)
+    // lead points to a missing profile: the server's leadOf has no fallback, so neither does the picker
+    expect(teamLead({ ...team, lead: 'gone' })).toBeUndefined()
+    expect(teamHasLead({ ...team, lead: 'gone' })).toBe(false)
+    // empty lead (unset) never matches a profile
+    expect(teamLead({ ...team, lead: '' })).toBeUndefined()
+    expect(teamLead({ ...team, lead: undefined as unknown as string })).toBeUndefined()
     expect(teamLead({ ...team, profiles: [] })).toBeUndefined()
+    expect(teamHasLead({ ...team, profiles: [] })).toBe(false)
+    // lead is an exact id match, not a role/name match
+    expect(teamLead({ ...team, lead: 'Security Lead' })).toBeUndefined()
+    expect(teamLead({ ...team, lead: 'pentester' })?.id).toBe('pentester')
   })
 })
 
 describe('team picker rules', () => {
+  it('does not offer a team without a usable lead, unless it is already the session team (#24)', () => {
+    const noLead = { ...team, slug: 'broken', lead: 'gone' }
+    expect(canSelectTeam(team, null)).toBe(true)
+    expect(canSelectTeam(noLead, null)).toBe(false)
+    expect(canSelectTeam(noLead, 'sec')).toBe(false)
+    expect(canSelectTeam(noLead, 'broken')).toBe(true)
+    expect(canSelectTeam({ ...noLead, profiles: [] }, null)).toBe(false)
+  })
   it('allows changing only before the first message', () => {
     expect(canChangeTeam(meta('a'))).toBe(true)
     expect(canChangeTeam(meta('a', { messageCount: 0 }))).toBe(true)
