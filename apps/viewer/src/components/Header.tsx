@@ -37,11 +37,11 @@ export function Header({ hasSession, sessionTitle, isDark, onToggleTheme, onClea
   const { t } = useTranslation()
   return (
     <header className="shrink-0 grid grid-cols-[auto_1fr_auto] items-center px-4 py-3">
-      {/* Logo - links to main site */}
+      {/* Logo - links to the project site */}
       <a
-        href="https://thecraftagents.com"
+        href="https://github.com/tunwinlat/muskeg-hub"
         className="hover:opacity-80 transition-opacity"
-        title="Craft Agent"
+        title="Muskeg Hub"
       >
         <CraftAgentLogo className="w-6 h-6 text-[#9570BE]" />
       </a>

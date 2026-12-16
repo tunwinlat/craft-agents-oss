@@ -21,8 +21,8 @@ const SELECTED_STORAGE_KEY = 'playground-selected-component'
 const VARIANTS_SIDEBAR_KEY = 'playground-variants-sidebar-open'
 
 const FALLBACK_THEME_OPTIONS = [
-  { value: 'default', label: 'Craft Agents' },
-  { value: 'craft', label: 'Craft' },
+  { value: 'default', label: 'Muskeg Hub' },
+  { value: 'craft', label: 'Glacier' },
   { value: 'paper', label: 'Paper' },
   { value: 'catppuccin', label: 'Catppuccin' },
   { value: 'dracula', label: 'Dracula' },

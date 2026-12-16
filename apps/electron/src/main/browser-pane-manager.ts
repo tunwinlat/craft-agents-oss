@@ -182,7 +182,7 @@ export function isSignInPopupUrl(url: string): boolean {
 
 /**
  * Keep a browser window or popup out of the macOS Window menu, which lists the app windows
- * (`menu.ts`). These windows carry no title of their own, so they would show as "Craft Agents".
+ * (`menu.ts`). These windows carry no title of their own, so they would show as "Muskeg Hub".
  */
 function excludeFromWindowsMenu(window: BrowserWindow): void {
   if (process.platform === 'darwin') window.excludedFromShownWindowsMenu = true
