@@ -16,6 +16,9 @@ import {
 } from '../check-build-env'
 
 const SCRIPT = resolve(import.meta.dir, '..', 'check-build-env.ts')
+// The forbidden-variable lists the script imports (shared with the child-process env filters).
+const SECRET_ENV_REL = 'packages/session-tools-core/src/runtime/secret-env.ts'
+const SECRET_ENV = resolve(import.meta.dir, '..', '..', '..', SECRET_ENV_REL)
 
 // Fake secrets are assembled at runtime so this file never contains a pattern-shaped literal
 // (GitHub push protection / secret scanning would flag it).
@@ -50,6 +53,8 @@ function runCli(args: string[], env: Record<string, string> = {}) {
   mkdirSync(dir, { recursive: true })
   const copy = join(dir, 'check-build-env.ts')
   copyFileSync(SCRIPT, copy)
+  mkdirSync(join(root, SECRET_ENV_REL, '..'), { recursive: true })
+  copyFileSync(SECRET_ENV, join(root, SECRET_ENV_REL))
   const proc = Bun.spawnSync(['bun', 'run', copy, ...args], {
     stdout: 'pipe',
     stderr: 'pipe',

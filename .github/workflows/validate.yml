@@ -49,6 +49,13 @@ jobs:
       - name: Run validation suite
         run: bun run validate:ci
 
+      # Every unit test file, each in its own bun process (scripts/ci/run-tests.sh). The fixed
+      # lists above and below stay as they are; this step is what catches tests nobody listed.
+      # Files that already fail on main are in scripts/ci/known-failing-tests.txt (issue #88).
+      - name: All unit tests (one process per file)
+        timeout-minutes: 25
+        run: bash scripts/ci/run-tests.sh
+
       # Fork identity, the GitHub update feed and the release contract (docs/releasing.md) live in
       # packaging config that only a packaged build would otherwise exercise.
       - name: Packaging identity, release gate and auto-update checks

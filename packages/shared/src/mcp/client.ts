@@ -8,7 +8,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import type { RequestOptions } from '@modelcontextprotocol/sdk/shared/protocol.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
-import { SERVER_SECRET_ENV_KEYS_ALL_FORMS } from '../config/server-secrets.ts';
+import { toolSubprocessEnv } from '../config/child-env.ts';
 import type {
   GetPromptResult,
   ListPromptsResult,
@@ -42,35 +42,6 @@ export interface StdioMcpClientConfig {
  * Unified config supporting both transport types
  */
 export type McpClientConfig = HttpMcpClientConfig | StdioMcpClientConfig;
-
-/**
- * Sensitive environment variables that should NOT be passed to MCP subprocesses.
- * These could contain API keys, tokens, or credentials that MCP servers don't need
- * and shouldn't have access to.
- * NOTE: This list is duplicated in packages/session-tools-core/src/handlers/transform-data.ts (BLOCKED_ENV_VARS).
- * If you add a new entry here, update it there too.
- */
-const BLOCKED_ENV_VARS: string[] = [
-  // Craft Agent auth (set by the app itself)
-  'ANTHROPIC_API_KEY',
-  'CLAUDE_CODE_OAUTH_TOKEN',
-
-  // Craft server secrets (RPC token, Web UI password/session secret), incl. _FILE and MUSKEG_ forms
-  ...SERVER_SECRET_ENV_KEYS_ALL_FORMS,
-
-  // AWS credentials
-  'AWS_ACCESS_KEY_ID',
-  'AWS_SECRET_ACCESS_KEY',
-  'AWS_SESSION_TOKEN',
-
-  // Common API keys/tokens
-  'GITHUB_TOKEN',
-  'GH_TOKEN',
-  'OPENAI_API_KEY',
-  'GOOGLE_API_KEY',
-  'STRIPE_SECRET_KEY',
-  'NPM_TOKEN',
-];
 
 /**
  * Per-request options for PoolClient calls.
@@ -133,18 +104,12 @@ export class CraftMcpClient implements PoolClient {
 
     // Create transport based on config type
     if (config.transport === 'stdio') {
-      // Stdio transport for local MCP servers - merge with process env,
-      // but filter out sensitive credentials to prevent leaking secrets to subprocesses
-      const processEnv: Record<string, string> = {};
-      for (const [key, value] of Object.entries(process.env)) {
-        if (value !== undefined && !BLOCKED_ENV_VARS.includes(key)) {
-          processEnv[key] = value;
-        }
-      }
+      // Stdio transport for local MCP servers: the app's environment without its secrets
+      // (toolSubprocessEnv), plus the source's own `env`, which is passed as configured.
       this.transport = new StdioClientTransport({
         command: config.command,
         args: config.args,
-        env: { ...processEnv, ...config.env },
+        env: { ...toolSubprocessEnv(process.env), ...config.env },
       });
     } else {
       // HTTP transport for remote MCP servers
