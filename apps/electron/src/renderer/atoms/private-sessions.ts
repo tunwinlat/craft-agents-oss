@@ -1,6 +1,7 @@
-import { atom } from 'jotai'
+import { atom, type createStore } from 'jotai'
 import { parseRouteToNavigationState } from '../../shared/route-parser'
 import { panelStackAtom } from './panel-stack'
+import { setBrowserInstancesAtom } from './browser-pane'
 
 /**
  * Private sessions: which workspaces' Private lists are unlocked in this window. In memory only,
@@ -11,7 +12,71 @@ import { panelStackAtom } from './panel-stack'
  * (`lockPrivateSessions`), and a `PRIVATE_LOCKED` error from the server removes the workspace from
  * it (see `isPrivateLockedError`).
  */
-export const privateUnlockedWorkspacesAtom = atom<ReadonlySet<string>>(new Set<string>())
+const unlockedWorkspacesAtom = atom<ReadonlySet<string>>(new Set<string>())
+
+type PrivateLockRequest = { workspaceId: string; lockGrantId?: string }
+const pendingLocksAtom = atom<ReadonlyMap<string, PrivateLockRequest>>(new Map())
+export const pendingPrivateLocksAtom = atom(get => get(pendingLocksAtom))
+const privateGrantIdsAtom = atom<ReadonlyMap<string, string>>(new Map())
+const unlockAttemptsAtom = atom<ReadonlySet<object>>(new Set<object>())
+export const pendingPrivateUnlockAttemptsAtom = atom(get => get(unlockAttemptsAtom))
+
+export const setPrivateUnlockAttemptAtom = atom(null, (get, set, attempt: object, pending: boolean) => {
+  const attempts = new Set(get(unlockAttemptsAtom))
+  if (pending) attempts.add(attempt)
+  else attempts.delete(attempt)
+  set(unlockAttemptsAtom, attempts)
+})
+
+export const privateUnlockedWorkspacesAtom = atom(
+  get => get(unlockedWorkspacesAtom),
+  (get, set, update: ReadonlySet<string> | ((previous: ReadonlySet<string>) => ReadonlySet<string>)) => {
+    const previous = get(unlockedWorkspacesAtom)
+    const next = typeof update === 'function' ? update(previous) : update
+    const relocked = relockedWorkspaces(previous, next)
+    const pending = get(pendingLocksAtom)
+    const superseded = [...pending.keys()].filter(id => next.has(id))
+    if (relocked.length || superseded.length) {
+      const requests = new Map(pending)
+      for (const id of superseded) requests.delete(id)
+      const grants = new Map(get(privateGrantIdsAtom))
+      for (const id of relocked) {
+        requests.set(id, { workspaceId: id, lockGrantId: grants.get(id) })
+        grants.delete(id)
+      }
+      set(privateGrantIdsAtom, grants)
+      set(pendingLocksAtom, requests)
+    }
+    if (relocked.length) set(setBrowserInstancesAtom, [])
+    set(unlockedWorkspacesAtom, next)
+  },
+)
+
+export const acceptPrivateUnlockAtom = atom(null, (get, set, workspaceId: string, lockGrantId?: string) => {
+  const grants = new Map(get(privateGrantIdsAtom))
+  if (lockGrantId) grants.set(workspaceId, lockGrantId)
+  else grants.delete(workspaceId)
+  set(privateGrantIdsAtom, grants)
+  set(privateUnlockedWorkspacesAtom, previous => new Set(previous).add(workspaceId))
+})
+
+export const acknowledgePrivateLockAtom = atom(null, (get, set, request: PrivateLockRequest) => {
+  const pending = get(pendingLocksAtom)
+  if (pending.get(request.workspaceId) !== request) return
+  const remaining = new Map(pending)
+  remaining.delete(request.workspaceId)
+  set(pendingLocksAtom, remaining)
+})
+
+/** Read synchronously so an old response can't publish between an atom write and React cleanup. */
+export function captureBrowserPanePublication(get: ReturnType<typeof createStore>['get']): () => boolean {
+  const pending = get(pendingPrivateLocksAtom)
+  const attempts = get(pendingPrivateUnlockAttemptsAtom)
+  const unlocked = get(privateUnlockedWorkspacesAtom)
+  return () => pending.size === 0 && pending === get(pendingPrivateLocksAtom) &&
+    attempts.size === 0 && attempts === get(pendingPrivateUnlockAttemptsAtom) &&
+    unlocked === get(privateUnlockedWorkspacesAtom)
+}
 
 /** The PIN prompt: open with the workspace to unlock and what to do once it is unlocked. */
 export interface PrivatePinPrompt {

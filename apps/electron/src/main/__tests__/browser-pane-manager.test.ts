@@ -283,6 +283,7 @@ describe('BrowserPaneManager', () => {
     mockShellOpenExternal.mockClear()
     mockIpcMainHandle.mockClear()
     manager = new BrowserPaneManager()
+    manager.setSessionPrivacyLookup(() => ({ workspaceId: 'workspace', isPrivate: false }))
   })
 
   it('creates and lists instances', () => {
@@ -587,6 +588,27 @@ describe('BrowserPaneManager', () => {
     expect(manager.listInstances()).toHaveLength(0)
   })
 
+  it('isolates remote owners by server and closes their unbound panes on deletion', async () => {
+    manager.registerCapabilityIpc()
+    const [, handler] = (mockIpcMainHandle.mock.calls as unknown as Array<[
+      string,
+      (event: unknown, request: object, scope: string) => Promise<unknown>,
+    ]>).find(([channel]) => channel === '__browser:invoke')!
+    const invoke = (method: string, scope: string) => handler({}, {
+      v: 1, workspaceId: 'remote-workspace', sessionId: 'mirrored-session', method, args: [],
+    }, scope)
+    const firstScope = 'a'.repeat(64)
+    const secondScope = 'b'.repeat(64)
+    const first = await invoke('createForSession', firstScope)
+    const second = await invoke('createForSession', secondScope)
+    expect(first).not.toBe(second)
+    await invoke('unbindAllForSession', firstScope)
+    expect(await invoke('createForSession', firstScope)).toBe(first)
+    await invoke('unbindAllForSession', firstScope)
+    await invoke('destroyForSession', firstScope)
+    expect(manager.listInstances().map(pane => pane.id)).toEqual([second as string])
+  })
+
   it('emits removed callback exactly once when destroy triggers closed', () => {
     const removed: string[] = []
     manager.onRemoved((id) => removed.push(id))
@@ -766,6 +788,36 @@ describe('BrowserPaneManager', () => {
         const adopted = manager.createForSession('sess-c', { workspaceId: 'ws-c' })
         expect(adopted).toBe('manual-anyworkspace')
         expect(manager.listInstances().find((i) => i.id === 'manual-anyworkspace')?.workspaceId).toBe('ws-c')
+      })
+
+      it('reserves a retained private pane for its own session and destroys it after unbinding', async () => {
+        manager.setSessionPrivacyLookup(id => id === 'previous-session'
+          ? { workspaceId: 'workspace', isPrivate: true }
+          : { workspaceId: 'workspace', isPrivate: false })
+        const previous = manager.createForSession('previous-session', { workspaceId: 'workspace' })
+        manager.unbindAllForSession('previous-session')
+        const manual = manager.createInstance('manual', { workspaceId: 'workspace' })
+
+        const reused = await manager.createForSessionAsync('next-session', { workspaceId: 'workspace' })
+        expect(reused).toBe(manual)
+        expect(manager.getInstance(previous)?.ownerSessionId).toBe('previous-session')
+        expect(manager.getInstance(previous)?.boundSessionId).toBeNull()
+        expect(() => manager.bindSession(previous, 'next-session')).toThrow('PRIVATE_LOCKED')
+        expect(await manager.focusBoundForSessionAsync('previous-session', { workspaceId: 'workspace' })).toBe(previous)
+        manager.unbindAllForSession('previous-session')
+        manager.destroyForSession('previous-session')
+        expect(manager.getInstance(previous)).toBeUndefined()
+        expect(manager.getInstance(manual)).toBeDefined()
+      })
+
+      it('checks retained ownership even when the binding names a different session', () => {
+        manager.setSessionPrivacyLookup(() => ({ workspaceId: 'workspace', isPrivate: true }))
+        const previous = manager.createForSession('owner', { workspaceId: 'workspace' })
+        manager.getInstance(previous)!.boundSessionId = 'bound'
+        expect(() => manager.bindSession(previous, 'bound')).toThrow('PRIVATE_LOCKED')
+        expect(manager.createForSession('owner', { workspaceId: 'workspace' })).not.toBe(previous)
+        manager.destroyForSession('owner')
+        expect(manager.getInstance(previous)).toBeUndefined()
       })
 
       it('does NOT reuse a workspaceId=null unbound window when allowReuseManual=false', () => {

@@ -5,8 +5,8 @@
  * Each badge opens a shared action menu.
  */
 
-import { useCallback, useEffect, useMemo, useRef } from 'react'
-import { useAtom, useAtomValue, useSetAtom } from 'jotai'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
+import { useAtom, useAtomValue, useSetAtom, useStore } from 'jotai'
 import * as Icons from 'lucide-react'
 import { Spinner } from '@craft-agent/ui'
 import {
@@ -28,12 +28,21 @@ import {
   removeBrowserInstanceAtom,
 } from '@/atoms/browser-pane'
 import { useAppShellContext } from '@/context/AppShellContext'
+import {
+  captureBrowserPanePublication, pendingPrivateLocksAtom, pendingPrivateUnlockAttemptsAtom, privateUnlockedWorkspacesAtom,
+} from '@/atoms/private-sessions'
+import { browserPaneSessionIds, isRemoteBrowserOwner, parseRemoteBrowserOwner } from '@craft-agent/shared/protocol'
 import { BrowserTabBadge } from './BrowserTabBadge'
+import { createBrowserPaneRefresh } from './browser-pane-refresh'
 import type { BrowserInstanceInfo } from '../../../shared/types'
 import { getHostname } from './utils'
 import { navigate, routes } from '@/lib/navigate'
 
 const DEFAULT_MAX_VISIBLE_BADGES = 3
+
+function sessionId(id: string | null): string | null {
+  return id && isRemoteBrowserOwner(id) ? parseRemoteBrowserOwner(id)?.sessionId ?? null : id
+}
 
 interface BrowserTabStripProps {
   activeSessionId?: string | null
@@ -53,6 +62,10 @@ export function BrowserTabStrip({
   const { activeWorkspaceId, workspaces } = useAppShellContext()
   const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId)
   const remoteWorkspaceId = activeWorkspace?.remoteServer?.remoteWorkspaceId ?? null
+  const privateUnlocked = useAtomValue(privateUnlockedWorkspacesAtom)
+  const pendingPrivateLocks = useAtomValue(pendingPrivateLocksAtom)
+  const pendingPrivateUnlockAttempts = useAtomValue(pendingPrivateUnlockAttemptsAtom)
+  const store = useStore()
   const allInstances = useAtomValue(browserInstancesAtom)
   const instances = useMemo(
     () => filterInstancesForWorkspace(allInstances, activeWorkspaceId, remoteWorkspaceId),
@@ -64,7 +77,6 @@ export function BrowserTabStrip({
   const [activeInstanceId, setActiveInstanceId] = useAtom(activeBrowserInstanceIdAtom)
   const effectiveInstances = instancesOverride ?? instances
   const instancesRef = useRef(effectiveInstances)
-  const removeReconcileTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const orderedInstances = useMemo(() => {
     const items = [...effectiveInstances]
@@ -73,8 +85,8 @@ export function BrowserTabStrip({
     // Optional ordering preference: session-local windows first.
     if (activeSessionId) {
       items.sort((a, b) => {
-        const aInActiveSession = a.boundSessionId === activeSessionId ? 0 : 1
-        const bInActiveSession = b.boundSessionId === activeSessionId ? 0 : 1
+        const aInActiveSession = sessionId(a.boundSessionId) === activeSessionId ? 0 : 1
+        const bInActiveSession = sessionId(b.boundSessionId) === activeSessionId ? 0 : 1
         if (aInActiveSession !== bInActiveSession) return aInActiveSession - bInActiveSession
         return a.id.localeCompare(b.id)
       })
@@ -89,84 +101,67 @@ export function BrowserTabStrip({
     instancesRef.current = effectiveInstances
   }, [effectiveInstances])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (instancesOverride) return
 
     const browserPaneApi = window.electronAPI?.browserPane
-    if (!browserPaneApi || !window.electronAPI.isChannelAvailable('browser-pane:list')) {
-      setInstances([])
-      setActiveInstanceId(null)
-      return
-    }
+    setInstances([])
+    const mayPublish = captureBrowserPanePublication(store.get)
+    if (!mayPublish() || !browserPaneApi || !window.electronAPI.isChannelAvailable('browser-pane:list')) return
 
-    browserPaneApi.list()
-      .then((items) => {
-        setInstances(items)
-        if (items.length === 0) {
-          setActiveInstanceId(null)
-          return
-        }
-        setActiveInstanceId((prev) => prev ?? items[0].id)
-      })
-      .catch((error) => {
+    const paneRefresh = createBrowserPaneRefresh(
+      () => browserPaneApi.list(),
+      setInstances,
+      (error) => {
         console.warn('[BrowserTabStrip] Failed to list browser panes:', error)
         setInstances([])
-        setActiveInstanceId(null)
-      })
-  }, [instancesOverride, setInstances, setActiveInstanceId])
-
-  useEffect(() => {
-    if (instancesOverride) return
-
-    const browserPaneApi = window.electronAPI?.browserPane
-    if (!browserPaneApi || !window.electronAPI.isChannelAvailable('browser-pane:list')) return
+      },
+      mayPublish,
+    )
 
     const cleanupState = browserPaneApi.onStateChanged((info: BrowserInstanceInfo) => {
+      if (!mayPublish()) return
+      if (browserPaneSessionIds(info).some(isRemoteBrowserOwner)) {
+        // Mirrored pushes invalidate the last result. LIST checks this
+        // viewer against the remote server before returning page fields.
+        removeInstance(info.id)
+        paneRefresh.invalidate()
+        return
+      }
       updateInstance(info)
+      if (paneRefresh.pending()) paneRefresh.invalidate()
     })
 
     const cleanupRemoved = browserPaneApi.onRemoved((id: string) => {
       removeInstance(id)
-      setActiveInstanceId((prev) => {
-        if (prev !== id) return prev
-        const remaining = instancesRef.current.filter((item) => item.id !== id)
-        return remaining[0]?.id ?? null
-      })
-
-      if (removeReconcileTimerRef.current) {
-        clearTimeout(removeReconcileTimerRef.current)
-      }
-
-      removeReconcileTimerRef.current = setTimeout(() => {
-        removeReconcileTimerRef.current = null
-        void browserPaneApi.list()
-          .then((items) => {
-            setInstances(items)
-            setActiveInstanceId((prev) => {
-              if (!prev) return items[0]?.id ?? null
-              return items.some((item) => item.id === prev) ? prev : (items[0]?.id ?? null)
-            })
-          })
-          .catch((error) => {
-            console.warn('[BrowserTabStrip] Reconcile list failed after remove:', error)
-          })
-      }, 75)
+      paneRefresh.invalidate()
     })
 
     const cleanupInteracted = browserPaneApi.onInteracted((id: string) => {
       setActiveInstanceId(id)
     })
 
+    let remoteConnected: boolean | undefined
+    const cleanupTransport = window.electronAPI.onTransportConnectionStateChanged?.((state) => {
+      if (state.mode !== 'remote') return
+      const connected = state.status === 'connected'
+      if (remoteConnected === connected) return
+      const previous = remoteConnected
+      remoteConnected = connected
+      if (!connected) setInstances([])
+      if (previous !== undefined) paneRefresh.invalidate()
+    })
+
+    void paneRefresh.refresh()
     return () => {
+      paneRefresh.dispose()
       cleanupState()
       cleanupRemoved()
       cleanupInteracted()
-      if (removeReconcileTimerRef.current) {
-        clearTimeout(removeReconcileTimerRef.current)
-        removeReconcileTimerRef.current = null
-      }
+      cleanupTransport?.()
     }
-  }, [instancesOverride, updateInstance, removeInstance, setActiveInstanceId, setInstances])
+  }, [instancesOverride, activeWorkspaceId, remoteWorkspaceId, privateUnlocked, pendingPrivateLocks, pendingPrivateUnlockAttempts, store,
+    updateInstance, removeInstance, setActiveInstanceId, setInstances])
 
   useEffect(() => {
     if (orderedInstances.length === 0) {
@@ -194,9 +189,9 @@ export function BrowserTabStrip({
   }, [instancesOverride, setActiveInstanceId])
 
   const openSessionUsingWindow = useCallback((instance: BrowserInstanceInfo) => {
-    const sessionId = instance.boundSessionId ?? instance.ownerSessionId
-    if (!sessionId) return
-    navigate(routes.view.allSessions(sessionId))
+    const targetId = sessionId(instance.boundSessionId ?? instance.ownerSessionId)
+    if (!targetId) return
+    navigate(routes.view.allSessions(targetId))
   }, [])
 
   const terminateBrowserWindow = useCallback((instance: BrowserInstanceInfo) => {

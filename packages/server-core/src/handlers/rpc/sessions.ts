@@ -135,6 +135,7 @@ export const HANDLED_CHANNELS = [
   RPC_CHANNELS.sessions.DELETE,
   RPC_CHANNELS.sessions.GET_MESSAGES,
   RPC_CHANNELS.sessions.GET_METADATA,
+  RPC_CHANNELS.sessions.BROWSER_PANE_ACCESS,
   RPC_CHANNELS.sessions.RUN_UTILITY_COMPLETION,
   RPC_CHANNELS.sessions.SEND_MESSAGE,
   RPC_CHANNELS.sessions.CANCEL,
@@ -267,6 +268,18 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
       log.error('GET_METADATA continuing after initialization failure:', error)
     }
     return sessionForViewer(ctx, sessionManager.getSessionSnapshot(sessionId), privateUnlocks)
+  })
+
+  // The desktop mirror asks on the viewer's own remote connection. Return only
+  // the visible IDs in that connection's workspace and never slide the unlock.
+  server.handle(RPC_CHANNELS.sessions.BROWSER_PANE_ACCESS, async (ctx, ids: unknown) => {
+    if (!ctx.workspaceId || !Array.isArray(ids) || ids.length > 256 ||
+        !await sessionsLoaded(sessionManager)) return []
+    return ids.filter((id): id is string => {
+      if (typeof id !== 'string') return false
+      const session = sessionManager.getSessionSnapshot(id)
+      return !!session && session.workspaceId === ctx.workspaceId && canSeeSession(ctx, session, privateUnlocks)
+    })
   })
 
   // Create a new session

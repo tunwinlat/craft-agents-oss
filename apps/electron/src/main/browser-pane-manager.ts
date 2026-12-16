@@ -30,7 +30,10 @@ import {
   type BrowserInstanceInfo,
 } from '../shared/types'
 import { DEFAULT_THEME, loadAppTheme, getAllowRemoteEvaluate } from '@craft-agent/shared/config'
-import { CodedError } from '@craft-agent/shared/protocol'
+import {
+  browserPaneSessionIds, CodedError, isRemoteBrowserOwner, parseRemoteBrowserOwner, type BrowserPaneOwnership,
+} from '@craft-agent/shared/protocol'
+import { privateLockedError, type PrivateSessionLookup } from '@craft-agent/server-core/sessions'
 import { getBrowserLiveFxCornerRadii } from '../shared/browser-live-fx'
 import type {
   IBrowserPaneManager,
@@ -813,7 +816,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     }
   }
 
-  private findInstanceByPageWebContentsId(senderWebContentsId: number): BrowserInstance | undefined {
+  findInstanceByPageWebContentsId(senderWebContentsId: number): BrowserInstance | undefined {
     for (const instance of this.instances.values()) {
       if (instance.pageWebContentsId === senderWebContentsId) {
         return instance
@@ -2043,9 +2046,25 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     await instance.pageView.webContents.executeJavaScript(`window.scrollBy(${deltaX}, ${deltaY})`)
   }
 
+  private sessionPrivacy: PrivateSessionLookup = () => null
+
+  setSessionPrivacyLookup(lookup: PrivateSessionLookup): void {
+    this.sessionPrivacy = lookup
+  }
+
+  private canBindToSession(pane: BrowserPaneOwnership, sessionId: string): boolean {
+    if (pane.boundSessionId && pane.boundSessionId !== sessionId) return false
+    return browserPaneSessionIds(pane).every(id =>
+      id === sessionId || (!isRemoteBrowserOwner(id) && this.sessionPrivacy(id)?.isPrivate === false),
+    )
+  }
+
   bindSession(id: string, sessionId: string, options?: { workspaceId?: string | null }): void {
     const instance = this.instances.get(id)
     if (instance) {
+      if (!this.canBindToSession(instance, sessionId)) throw privateLockedError()
+      if (instance.boundSessionId === sessionId && instance.ownerSessionId === sessionId &&
+          (options?.workspaceId === undefined || instance.workspaceId === options.workspaceId)) return
       instance.boundSessionId = sessionId
       instance.ownerType = 'session'
       instance.ownerSessionId = sessionId
@@ -2085,7 +2104,8 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
   getBoundForSession(sessionId: string): string | null {
     for (const instance of this.instances.values()) {
-      if (instance.ownerType === 'session' && instance.ownerSessionId === sessionId) {
+      if (instance.ownerType === 'session' && instance.ownerSessionId === sessionId &&
+          this.canBindToSession(instance, sessionId)) {
         if (instance.window.isDestroyed()) {
           this.cleanupDestroyedInstance(instance, `getBoundForSession(${sessionId})`)
           continue
@@ -2112,17 +2132,25 @@ export class BrowserPaneManager implements IBrowserPaneManager {
    * next turn re-binds" case as well as any future turn of any session in
    * that workspace.
    */
-  private findReusableUnboundInstance(workspaceId: string | null): BrowserInstance | null {
+  private findReusableUnboundInstance(
+    sessionId: string,
+    workspaceId: string | null,
+    allowReuseManual: boolean,
+  ): BrowserInstance | null {
     const candidates = Array.from(this.instances.values()).filter(
       (i) =>
         i.boundSessionId === null &&
         i.ownerType === 'manual' &&
-        (i.workspaceId === null || i.workspaceId === workspaceId),
+        !i.window.isDestroyed() &&
+        (i.workspaceId === null || i.workspaceId === workspaceId) &&
+        (allowReuseManual || i.ownerSessionId === sessionId) &&
+        this.canBindToSession(i, sessionId),
     )
     if (candidates.length === 0) return null
 
     // Prefer visible windows first, then fall back to first available.
-    return candidates.find((i) => i.isVisible) ?? candidates[0]
+    return candidates.find((i) => i.ownerSessionId === sessionId) ??
+      candidates.find((i) => i.isVisible) ?? candidates[0]
   }
 
   createForSession(
@@ -2147,17 +2175,14 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     // Reuse an unbound/manual window before creating a new one — local
     // sessions only. Remote agents must always get a fresh window so they
     // can never hijack a window the user opened manually.
-    const allowReuseManual = options?.allowReuseManual ?? true
-    if (allowReuseManual) {
-      const reusable = this.findReusableUnboundInstance(workspaceId)
-      if (reusable) {
-        this.bindSession(reusable.id, sessionId, { workspaceId })
-        if (options?.show) {
-          this.focus(reusable.id)
-        }
-        mainLog.info(`[browser-pane] Reused unbound instance ${reusable.id} for session ${sessionId} (workspace=${workspaceId ?? 'none'})`)
-        return reusable.id
+    const reusable = this.findReusableUnboundInstance(sessionId, workspaceId, options?.allowReuseManual ?? true)
+    if (reusable) {
+      this.bindSession(reusable.id, sessionId, { workspaceId })
+      if (options?.show) {
+        this.focus(reusable.id)
       }
+      mainLog.info(`[browser-pane] Reused unbound instance ${reusable.id} for session ${sessionId} (workspace=${workspaceId ?? 'none'})`)
+      return reusable.id
     }
 
     return this.createInstance(undefined, {
@@ -2193,7 +2218,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
   destroyForSession(sessionId: string): void {
     for (const [id, instance] of this.instances) {
-      if (instance.boundSessionId === sessionId) {
+      if (instance.boundSessionId === sessionId || instance.ownerSessionId === sessionId) {
         this.destroyInstance(id)
       }
     }
@@ -2752,36 +2777,19 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
   /** Register the `__browser:invoke` IPC handler. Call once at app startup. */
   registerCapabilityIpc(): void {
-    ipcMain.handle('__browser:invoke', async (_event, req: BrowserCapabilityRequest) => {
-      return await this.dispatchCapability(req)
+    ipcMain.handle('__browser:invoke', async (_event, req: BrowserCapabilityRequest, scope: string) => {
+      return await this.dispatchCapability(req, scope)
     })
     mainLog.info('[browser-pane] Capability IPC handler registered')
   }
 
-  /** Owner-key namespacing: remote sessions can't collide with local sessions. */
-  private toOwnerKey(workspaceId: string, sessionId: string): string {
-    return `remote:${workspaceId}:${sessionId}`
-  }
-
-  private isRemoteOwnerKey(value: string | null | undefined): value is string {
-    return typeof value === 'string' && value.startsWith('remote:')
-  }
-
-  private parseOwnerKey(value: string): { workspaceId: string; sessionId: string } | null {
-    if (!this.isRemoteOwnerKey(value)) return null
-    const rest = value.slice('remote:'.length)
-    const colon = rest.indexOf(':')
-    if (colon === -1) return null
-    return { workspaceId: rest.slice(0, colon), sessionId: rest.slice(colon + 1) }
-  }
-
-  /** Replace `remote:${ws}:${sid}` owner-keys with raw `sid` on outbound payloads. */
+  /** Replace scoped owner keys with remote session IDs for the originating agent. */
   private stripOwnerKeysInPlace<T extends Partial<BrowserInstanceInfo>>(info: T): T {
-    if (this.isRemoteOwnerKey(info.boundSessionId)) {
-      info.boundSessionId = this.parseOwnerKey(info.boundSessionId)!.sessionId
+    if (info.boundSessionId && isRemoteBrowserOwner(info.boundSessionId)) {
+      info.boundSessionId = parseRemoteBrowserOwner(info.boundSessionId)?.sessionId ?? null
     }
-    if (this.isRemoteOwnerKey(info.ownerSessionId)) {
-      info.ownerSessionId = this.parseOwnerKey(info.ownerSessionId)!.sessionId
+    if (info.ownerSessionId && isRemoteBrowserOwner(info.ownerSessionId)) {
+      info.ownerSessionId = parseRemoteBrowserOwner(info.ownerSessionId)?.sessionId ?? null
     }
     return info
   }
@@ -2795,11 +2803,15 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     if (!instance || instance.window.isDestroyed()) {
       throw new CodedError('BROWSER_INSTANCE_NOT_OWNED', `Browser instance "${instanceId}" not found.`)
     }
-    const owned = instance.boundSessionId === ownerKey || instance.ownerSessionId === ownerKey
-    if (!owned) {
+    if (!this.isOwnedBy(instance, ownerKey)) {
       throw new CodedError('BROWSER_INSTANCE_NOT_OWNED',
         `Browser instance "${instanceId}" is not owned by this session.`)
     }
+  }
+
+  private isOwnedBy(pane: BrowserPaneOwnership, ownerKey: string): boolean {
+    const ids = browserPaneSessionIds(pane)
+    return ids.length > 0 && ids.every(id => id === ownerKey)
   }
 
   /** Session-scoped listInstances — never returns workspace-wide windows to a remote agent. */
@@ -2810,8 +2822,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
         this.cleanupDestroyedInstance(instance, 'listInstancesForOwner')
         continue
       }
-      const owned = instance.boundSessionId === ownerKey || instance.ownerSessionId === ownerKey
-      if (!owned) continue
+      if (!this.isOwnedBy(instance, ownerKey)) continue
       infos.push(this.stripOwnerKeysInPlace(this.toInfo(instance)))
     }
     return infos
@@ -2848,12 +2859,13 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   /** Main dispatcher. Strongly-typed `switch` over `IBrowserPaneManager` methods. */
-  private async dispatchCapability(req: BrowserCapabilityRequest): Promise<unknown> {
-    if (!req || req.v !== 1) {
+  private async dispatchCapability(req: BrowserCapabilityRequest, scope: string): Promise<unknown> {
+    if (!req || req.v !== 1 || !/^[a-f0-9]{64}$/.test(scope) ||
+        typeof req.sessionId !== 'string' || !req.sessionId) {
       throw new CodedError('HANDLER_ERROR',
         `Unsupported browser capability request shape (v=${(req as { v?: unknown })?.v}).`)
     }
-    const ownerKey = this.toOwnerKey(req.workspaceId, req.sessionId)
+    const ownerKey = `remote:${scope}:${req.sessionId}`
     const args = req.args ?? []
 
     switch (req.method) {

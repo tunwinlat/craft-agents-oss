@@ -94,7 +94,8 @@ import { getSessionTitle } from "@/utils/session"
 import { useSetAtom } from "jotai"
 import type { Session, Workspace, FileAttachment, PermissionRequest, LoadedSource, LoadedSkill, PermissionMode, SourceFilter, AutomationFilter } from "../../../shared/types"
 import { sessionMetaMapAtom, sendToWorkspaceAtom, type SessionMeta } from "@/atoms/sessions"
-import { privateEnabledWorkspacesAtom, privateListVisibleAtom, privatePinPromptAtom, privateUnlockedWorkspacesAtom, relockedWorkspaces } from "@/atoms/private-sessions"
+import { acceptPrivateUnlockAtom, acknowledgePrivateLockAtom, pendingPrivateLocksAtom, privateEnabledWorkspacesAtom, privateListVisibleAtom, privatePinPromptAtom, privateUnlockedWorkspacesAtom } from "@/atoms/private-sessions"
+import { retryPrivateLock } from "@/lib/private-lock-retry"
 import { privateArrivalAction, privateEnabledFor, shouldRelockPrivate, type LoadedPrivateEnabled } from "@/lib/private-navigation"
 import { compactLayoutAtom } from "@/atoms/layout"
 import { PrivatePinDialog } from "@/components/private/PrivatePinDialog"
@@ -1225,6 +1226,7 @@ function AppShellContent({
   // Private list: unlocked per workspace for this window, and locked again on leaving it
   const privateUnlocked = useAtomValue(privateUnlockedWorkspacesAtom)
   const setPrivateUnlocked = useSetAtom(privateUnlockedWorkspacesAtom)
+  const acceptPrivateUnlock = useSetAtom(acceptPrivateUnlockAtom)
   const [privatePinPrompt, setPrivatePinPrompt] = useAtom(privatePinPromptAtom)
   const isPrivateUnlocked = !!activeWorkspaceId && privateUnlocked.has(activeWorkspaceId)
   const privateSessionMetas = useMemo(
@@ -1633,21 +1635,34 @@ function AppShellContent({
   // PRIVATE_LOCKED), lock it on the server for this connection too and drop private session names
   // and messages from memory (#14). Watching the atom covers every place that relocks.
   const redactLockedPrivateSessions = useSetAtom(redactLockedPrivateSessionsAtom)
-  const previousPrivateUnlockedRef = useRef(privateUnlocked)
+  const pendingPrivateLocks = useAtomValue(pendingPrivateLocksAtom)
+  const acknowledgePrivateLock = useSetAtom(acknowledgePrivateLockAtom)
+  const requestedPrivateLocks = useRef(new Map<object, () => void>())
+  useEffect(() => () => {
+    for (const cancel of requestedPrivateLocks.current.values()) cancel()
+    requestedPrivateLocks.current.clear()
+  }, [])
   useEffect(() => {
-    const previous = previousPrivateUnlockedRef.current
-    previousPrivateUnlockedRef.current = privateUnlocked
-    const relocked = relockedWorkspaces(previous, privateUnlocked)
+    const pending = new Set<object>(pendingPrivateLocks.values())
+    for (const [request, cancel] of requestedPrivateLocks.current) {
+      if (pending.has(request)) continue
+      cancel()
+      requestedPrivateLocks.current.delete(request)
+    }
+    const relocked = [...pendingPrivateLocks.values()].filter(request => !requestedPrivateLocks.current.has(request))
     if (relocked.length === 0) return
     redactLockedPrivateSessions()
     // Loaded images of private sessions must not stay in memory either (#101)
     clearFileLoaderCaches()
-    for (const workspaceId of relocked) {
-      window.electronAPI.lockPrivateSessions(workspaceId).catch((error: unknown) => {
-        console.error('[AppShell] Failed to lock Private sessions on the server:', error)
-      })
+    for (const request of relocked) {
+      requestedPrivateLocks.current.set(request, retryPrivateLock({
+        lock: () => window.electronAPI.lockPrivateSessions(request.workspaceId, request.lockGrantId),
+        isPending: () => store.get(pendingPrivateLocksAtom).get(request.workspaceId) === request,
+        onAcknowledged: () => acknowledgePrivateLock(request),
+        onFailure: (error) => console.error('[AppShell] Failed to lock Private sessions on the server, retrying:', error),
+      }))
     }
-  }, [privateUnlocked, redactLockedPrivateSessions])
+  }, [pendingPrivateLocks, acknowledgePrivateLock, redactLockedPrivateSessions, store])
 
   // After the PIN is accepted, refetch private sessions: the server only sent their names to this
   // connection once it was unlocked (#14)
@@ -3191,9 +3206,9 @@ function AppShellContent({
               navigate(routes.view.allSessions())
             }
           }}
-          onSuccess={() => {
+          onSuccess={({ lockGrantId }) => {
             const prompt = privatePinPrompt
-            setPrivateUnlocked(prev => new Set(prev).add(prompt.workspaceId))
+            acceptPrivateUnlock(prompt.workspaceId, lockGrantId)
             setPrivatePinPrompt(null)
             handlePrivateUnlocked(prompt.workspaceId)
             prompt.onUnlocked?.()

@@ -522,9 +522,9 @@ export interface ElectronAPI {
   /** Needs the PIN; private sessions move back to the regular list. */
   disablePrivateSessions(workspaceId: string, pin: string): Promise<PrivatePinResult & { moved?: number }>
   /** Checks the PIN and, on success, unlocks Private for this connection on the server (with a TTL). */
-  unlockPrivateSessions(workspaceId: string, pin: string): Promise<PrivatePinResult>
+  unlockPrivateSessions(workspaceId: string, pin: string): Promise<PrivatePinResult & { lockGrantId?: string }>
   /** Locks Private again for this connection on the server. */
-  lockPrivateSessions(workspaceId: string): Promise<void>
+  lockPrivateSessions(workspaceId: string, lockGrantId?: string): Promise<void>
   changePrivateSessionsPin(workspaceId: string, pin: string, newPin: string): Promise<PrivatePinResult>
 
   // Folder dialog

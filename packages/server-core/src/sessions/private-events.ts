@@ -16,7 +16,9 @@
  * while a private session streams stops the content mid-stream.
  */
 
-import { RPC_CHANNELS, type BrowserInstanceInfo, type SessionEvent } from '@craft-agent/shared/protocol'
+import {
+  browserPaneSessionIds, isRemoteBrowserOwner, RPC_CHANNELS, type BrowserInstanceInfo, type SessionEvent,
+} from '@craft-agent/shared/protocol'
 import { canSeeSession, privateUnlocks, type PrivateSessionRef, type PrivateUnlockStore } from './private-access'
 
 /** Who the session belongs to and whether it's private; null/undefined for an unknown id. Must be an in-memory lookup. */
@@ -64,7 +66,22 @@ export function lockedSessionEvent(event: SessionEvent): SessionEvent | null {
 
 /** A browser pane owned by / bound to a private session, without its page (url, title, icon). */
 function lockedBrowserInfo(info: BrowserInstanceInfo): BrowserInstanceInfo {
-  return { ...info, url: 'about:blank', title: '', favicon: null, themeColor: null }
+  return {
+    id: info.id,
+    workspaceId: info.workspaceId,
+    boundSessionId: info.boundSessionId,
+    ownerSessionId: info.ownerSessionId,
+    ownerType: info.ownerType,
+    url: 'about:blank',
+    title: '',
+    favicon: null,
+    themeColor: null,
+    isLoading: false,
+    canGoBack: false,
+    canGoForward: false,
+    isVisible: info.isVisible,
+    agentControlActive: false,
+  }
 }
 
 /**
@@ -103,8 +120,15 @@ export function createPrivatePushFilter(
         return hidden((args[1] as { orchestratorSessionId?: unknown } | undefined)?.orchestratorSessionId, clientId) ? null : args
       case RPC_CHANNELS.browserPane.STATE_CHANGED: {
         const info = args[0] as BrowserInstanceInfo | undefined
-        if (!info || (!hidden(info.ownerSessionId, clientId) && !hidden(info.boundSessionId, clientId))) return args
-        return [lockedBrowserInfo(info), ...args.slice(1)]
+        if (!info) return args
+        // A mirror's authority lives on another connection. The synchronous
+        // push is only a notification to refresh through the guarded LIST.
+        const restricted = browserPaneSessionIds(info).some(id => {
+          if (isRemoteBrowserOwner(id)) return true
+          const ref = lookup(id)
+          return !ref || !canSeeSession({ clientId }, ref, store)
+        })
+        return restricted ? [lockedBrowserInfo(info)] : args
       }
       default:
         return args

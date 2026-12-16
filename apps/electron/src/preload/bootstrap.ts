@@ -41,6 +41,10 @@ import type { RpcClient } from '@craft-agent/server-core/transport'
 import type { RemoteServerConfig } from '@craft-agent/core/types'
 import type { ElectronAPI } from '../shared/types'
 import type { CraftyApi, CraftyTargetState } from '../shared/crafty'
+import { parseRemoteBrowserOwner, RPC_CHANNELS } from '@craft-agent/shared/protocol'
+import {
+  AUTHORIZE_REMOTE_BROWSER, CONFIRM_REMOTE_BROWSER_AUTHORIZATION, remoteBrowserScope,
+} from '../shared/remote-browser'
 
 // ---------------------------------------------------------------------------
 // Client interface — common surface for both RoutedClient and WsRpcClient
@@ -61,6 +65,13 @@ const webContentsId: number = ipcRenderer.sendSync('__get-web-contents-id')
 const isClientOnly = !!process.env.CRAFT_SERVER_URL
 
 let client: TransportClient
+
+function registerRemoteBrowserInvoke(wsClient: WsRpcClient, url: string, workspaceId?: string): void {
+  wsClient.handleCapability(CLIENT_BROWSER_INVOKE, (req: BrowserCapabilityRequest) => {
+    if (!req?.workspaceId || (workspaceId && workspaceId !== req.workspaceId)) return
+    return ipcRenderer.invoke('__browser:invoke', req, remoteBrowserScope(url, req.workspaceId))
+  })
+}
 
 if (isClientOnly) {
   // ── Thin-client mode ───────────────────────────────────────────────────
@@ -92,6 +103,7 @@ if (isClientOnly) {
     mode: 'remote',
     clientCapabilities: [...LOCAL_CLIENT_CAPABILITIES],
   })
+  registerRemoteBrowserInvoke(wsClient, wsUrl)
   wsClient.connect()
   client = wsClient
 
@@ -110,7 +122,10 @@ if (isClientOnly) {
     webContentsId,
     autoReconnect: true,
     mode: 'local',
-    clientCapabilities: [...LOCAL_CLIENT_CAPABILITIES],
+    clientCapabilities: [
+      ...LOCAL_CLIENT_CAPABILITIES.filter(capability => capability !== CLIENT_BROWSER_INVOKE),
+      AUTHORIZE_REMOTE_BROWSER,
+    ],
   })
 
   // Check if the current workspace is remote (synchronous IPC during preload eval)
@@ -128,6 +143,7 @@ if (isClientOnly) {
       clientCapabilities: [...LOCAL_CLIENT_CAPABILITIES],
       tlsRejectUnauthorized: false,
     })
+    registerRemoteBrowserInvoke(initialWorkspaceClient, remoteConfig.url, remoteConfig.remoteWorkspaceId)
     initialWorkspaceClient.connect()
   } else {
     // Workspace is local — workspace client IS the local client
@@ -143,7 +159,7 @@ if (isClientOnly) {
 
   // Factory for creating remote workspace clients on switch
   routedClient.setClientFactory((remoteServer: RemoteServerConfig) => {
-    return new WsRpcClient(remoteServer.url, {
+    const remoteClient = new WsRpcClient(remoteServer.url, {
       token: remoteServer.token,
       workspaceId: remoteServer.remoteWorkspaceId,
       webContentsId,
@@ -152,6 +168,29 @@ if (isClientOnly) {
       clientCapabilities: [...LOCAL_CLIENT_CAPABILITIES],
       tlsRejectUnauthorized: false,
     })
+    registerRemoteBrowserInvoke(remoteClient, remoteServer.url, remoteServer.remoteWorkspaceId)
+    return remoteClient
+  })
+
+  localClient.handleCapability(AUTHORIZE_REMOTE_BROWSER, async (nonce: string, ownerIds: string[]) => {
+    const remote = routedClient.getRemoteWorkspaceConnection()
+    if (!remote || remote.client.getConnectionState().status !== 'connected') return
+    const scope = remoteBrowserScope(remote.client.getConnectionState().url, remote.workspaceId)
+    const matching = new Map<string, string>()
+    for (const id of ownerIds) {
+      const owner = parseRemoteBrowserOwner(id)
+      if (owner?.scope === scope) matching.set(owner.sessionId, id)
+    }
+    if (matching.size === 0 || !remote.client.isChannelAvailable(RPC_CHANNELS.sessions.BROWSER_PANE_ACCESS)) return
+
+    const ids = [...matching.keys()]
+    const allowed = await Promise.all(Array.from({ length: Math.ceil(ids.length / 256) }, (_, batch) =>
+      remote.client.invoke(RPC_CHANNELS.sessions.BROWSER_PANE_ACCESS, ids.slice(batch * 256, (batch + 1) * 256)),
+    ))
+    if (routedClient.getRemoteWorkspaceConnection()?.client !== remote.client ||
+        remote.client.getConnectionState().status !== 'connected') return
+    const authorized = allowed.flat().flatMap(id => matching.has(id) ? [matching.get(id)!] : [])
+    await ipcRenderer.invoke(CONFIRM_REMOTE_BROWSER_AUTHORIZATION, nonce, authorized)
   })
 
   localClient.connect()
@@ -179,14 +218,6 @@ client.handleCapability(CLIENT_CONFIRM_DIALOG, async (spec: ConfirmDialogSpec) =
 
 client.handleCapability(CLIENT_OPEN_FILE_DIALOG, async (spec: FileDialogSpec) => {
   return await ipcRenderer.invoke('__dialog:showOpenDialog', spec)
-})
-
-// Browser pane invocation. The remote server packages an IBrowserPaneManager
-// method call as a BrowserCapabilityRequest; we dispatch it to the local
-// `BrowserPaneManager` via the `__browser:invoke` IPC channel registered in
-// `apps/electron/src/main/browser-pane-manager.ts:registerCapabilityIpc()`.
-client.handleCapability(CLIENT_BROWSER_INVOKE, async (req: BrowserCapabilityRequest) => {
-  return await ipcRenderer.invoke('__browser:invoke', req)
 })
 
 // ---------------------------------------------------------------------------

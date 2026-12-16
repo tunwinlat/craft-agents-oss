@@ -98,6 +98,7 @@ import { restoreFiles } from '@craft-agent/shared/utils/bundle-files'
 import { getCredentialManager } from '@craft-agent/shared/credentials'
 import { CraftMcpClient, McpClientPool, McpPoolServer } from '@craft-agent/shared/mcp'
 import { type Session, type SessionEvent, type FileAttachment, type SendMessageOptions, type UnreadSummary, type RemoteSessionTransferPayload, type ImportRemoteSessionTransferResult, type BackgroundTaskOutput, type StopBackgroundTaskResult, type BoundPr, type PrMonitorState, type ProjectMoveEntry, type ProjectMoveResult, type SessionProjectState, type PermissionRequest, RPC_CHANNELS, generateMessageId } from '@craft-agent/shared/protocol'
+import { browserPaneSessionIds, isRemoteBrowserOwner } from '@craft-agent/shared/protocol'
 import { launchOutputFile, readBackgroundTaskOutput } from './background-task-output'
 import { messageToStored, storedToMessage, withoutRetractedMessages, type Message, type StoredAttachment, type ToolDisplayMeta, type TokenUsage } from '@craft-agent/core/types'
 import { formatPathsToRelative, formatToolInputPaths, perf, encodeIconToDataUrlAsync, getEmojiIcon, resetSummarizationClient, resolveToolIcon, readFileAttachment, selectSpreadMessages, normalizePath, mapWithConcurrency } from '@craft-agent/shared/utils'
@@ -4739,6 +4740,11 @@ export class SessionManager implements ISessionManager {
         })
 
         const workspaceId = managed.workspace.id
+        const listAgentPanes = async () => (await bpm.listInstancesAsync()).filter(pane =>
+          browserPaneSessionIds(pane).every(id =>
+            id === sid || (!isRemoteBrowserOwner(id) && this.getSessionPrivacy(id)?.isPrivate === false),
+          ),
+        )
         const resolveSessionBrowserInstance = async (toolName: string, options?: { show?: boolean }): Promise<string> => {
           const instanceId = await bpm.createForSessionAsync(sid, {
             show: options?.show ?? false,
@@ -4750,7 +4756,7 @@ export class SessionManager implements ISessionManager {
         }
 
         const resolveLifecycleWindowTarget = async (command: 'release' | 'close' | 'hide', requestedInstanceId?: string) => {
-          const windows = await bpm.listInstancesAsync()
+          const windows = await listAgentPanes()
 
           if (windows.length === 0) {
             return { windows, reason: 'No browser windows are available. Use "open" first.' }
@@ -4899,7 +4905,7 @@ export class SessionManager implements ISessionManager {
               return bpm.evaluate(instanceId, expression)
             },
             focusWindow: async (targetInstanceId) => {
-              const windows = await bpm.listInstancesAsync()
+              const windows = await listAgentPanes()
               if (windows.length === 0) {
                 throw new Error('No browser windows available to focus. Use "open" first.')
               }
@@ -4920,9 +4926,7 @@ export class SessionManager implements ISessionManager {
                 throw new Error(`Browser window "${target.id}" is locked to session ${target.boundSessionId}.`)
               }
 
-              if (!target.boundSessionId) {
-                bpm.bindSession(target.id, sid, { workspaceId })
-              }
+              bpm.bindSession(target.id, sid, { workspaceId })
 
               bpm.focus(target.id)
               const focused = await bpm.getInstanceAsync(target.id)
@@ -4934,10 +4938,10 @@ export class SessionManager implements ISessionManager {
             },
             releaseControl: async (requestedInstanceId) => {
               if (requestedInstanceId === 'all') {
-                const before = await bpm.listInstancesAsync()
+                const before = await listAgentPanes()
                 const beforeActive = before.filter((w) => !!w.agentControlActive).length
                 bpm.clearAgentControl(sid)
-                const after = await bpm.listInstancesAsync()
+                const after = await listAgentPanes()
                 const afterActive = after.filter((w) => !!w.agentControlActive).length
                 const released = afterActive < beforeActive
 
@@ -5019,7 +5023,7 @@ export class SessionManager implements ISessionManager {
               }
             },
             listWindows: async () => {
-              return bpm.listInstancesAsync()
+              return listAgentPanes()
             },
             detectChallenge: async () => {
               const instanceId = await resolveSessionBrowserInstance('browser_detect_challenge')
@@ -7136,7 +7140,7 @@ export class SessionManager implements ISessionManager {
     // Clean up session-scoped tool callbacks to prevent memory accumulation
     unregisterSessionScopedToolCallbacks(sessionId)
 
-    // Destroy browser instances bound to this session
+    // Destroy panes bound to or retained by this session.
     const sessionBpm = this.getBrowserPaneManagerForSession(sessionId)
     if (sessionBpm) {
       sessionBpm.destroyForSession(sessionId)
@@ -8473,7 +8477,7 @@ export class SessionManager implements ISessionManager {
         sessionLog.info(`Session ${sessionId} is running another turn; not reporting completion`)
       } else {
         // Session is truly done — release browser ownership.
-        // The window stays alive (hidden) and becomes reusable by future sessions.
+        // The window stays alive and retains its last owner for safe reuse.
         // On the next turn, getOrCreateForSession() will re-bind it.
         const doneBpm = this.getBrowserPaneManagerForSession(sessionId)
         if (doneBpm) {

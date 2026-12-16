@@ -131,6 +131,21 @@ function unlockedHarness() {
   return h
 }
 
+describe('sessions:browserPaneAccess', () => {
+  it('returns only IDs authorized on this remote connection and does not extend its unlock', async () => {
+    const { call, store, advance, sessions } = unlockedHarness()
+    const outside = sessions.get('pub')!
+    sessions.set('outside', { ...outside, id: 'outside', workspaceId: 'outside-workspace' })
+    store.unlock(LOCKED, 'outside-workspace')
+    advance(PRIVATE_UNLOCK_TTL_MS - 1)
+    const ids = ['priv', 'pub', 'missing', 'outside']
+    expect(await call(LOCKED, RPC_CHANNELS.sessions.BROWSER_PANE_ACCESS, ids)).toEqual(['pub'])
+    expect(await call(UNLOCKED, RPC_CHANNELS.sessions.BROWSER_PANE_ACCESS, ids)).toEqual(['priv', 'pub'])
+    advance(1)
+    expect(await call(UNLOCKED, RPC_CHANNELS.sessions.BROWSER_PANE_ACCESS, ids)).toEqual(['pub'])
+  })
+})
+
 describe('sessions:get', () => {
   it('redacts private sessions for a locked connection and returns them in full for an unlocked one', async () => {
     const { call } = unlockedHarness()
