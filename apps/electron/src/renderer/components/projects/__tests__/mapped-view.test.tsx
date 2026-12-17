@@ -56,10 +56,10 @@ describe('MappedTreeView markup', () => {
     ]))
     // orchestrator + two team nodes + the member of the second assignment
     expect((html.match(/role="treeitem"/g) ?? []).length).toBe(4)
-    expect(html).toContain('data-key="team:backend"')
+    expect(html).toContain('data-key="team:backend#l1"')
     expect(html).toContain('data-key="team:backend#l2"')
     expect(html).toContain('data-key="member:backend#l2:dev"')
-    expect(html).not.toContain('data-key="member:backend:dev"')
+    expect(html).not.toContain('data-key="member:backend#l1:dev"')
     expect((html.match(/data-testid="mapped-assignment-badge"/g) ?? []).length).toBe(2)
     expect(html).toContain('>1/2</span>')
     expect(html).toContain('>2/2</span>')
@@ -153,7 +153,7 @@ describe('MappedTreeView node-link layout', () => {
     expect(svg).toContain('aria-hidden="true"')
     expect(svg).toContain('focusable="false"')
     // orchestrator → team, team → member
-    expect(attr(html, 'data-edge').sort()).toEqual(['member:backend:dev', 'team:backend'])
+    expect(attr(html, 'data-edge').sort()).toEqual(['member:backend#l1:dev', 'team:backend#l1'])
     const edgesSvg = /<svg[^>]*data-testid="mapped-edges".*?<\/svg>/s.exec(html)![0]
     const paths = attr(edgesSvg, ' d')
     expect(paths.length).toBeGreaterThanOrEqual(2)
@@ -192,8 +192,8 @@ describe('MappedTreeView node-link layout', () => {
       member('m1', 'l1', 'dev', 'delivered', NOW - 2 * H, 'Old'),
     ]))
     const active = [...html.matchAll(/data-edge="([^"]+)" data-active="true"/g)].map(m => m[1])
-    expect(active).toEqual(['team:backend'])
-    expect(html).toContain('data-edge="member:backend:dev" fill="none"')
+    expect(active).toEqual(['team:backend#l1'])
+    expect(html).toContain('data-edge="member:backend#l1:dev" fill="none"')
   })
 
   it('keeps the history collapsed by default behind an expandable toggle with the task count', async () => {
@@ -205,7 +205,7 @@ describe('MappedTreeView node-link layout', () => {
 
   it('an expanded card lists its recent tasks and is taller than a collapsed one', async () => {
     const collapsed = await render(view(sessions()))
-    const open = await render(view(sessions(), { initialExpanded: ['member:backend:dev'] }))
+    const open = await render(view(sessions(), { initialExpanded: ['member:backend#l1:dev'] }))
     expect(open).toContain('Earlier task')
     expect(open).toContain('aria-label="Hide recent tasks"')
     expect(open).toContain('aria-label="Earlier task, Idle"')
@@ -227,7 +227,70 @@ describe('MappedTreeView node-link layout', () => {
   })
 })
 
+describe('MappedTreeView finished assignments', () => {
+  const done = (id: string, at: number, title: string, extra: Partial<SessionMeta> = {}) =>
+    lead(id, 'delivered', at, { delegation: del('team', 'delivered', at, title), ...extra })
+
+  it('a delivered assignment stays its own node: "Delivered" with a done icon, its task, muted', async () => {
+    const html = await render(view([
+      lead('l1', 'running', NOW - H, { isProcessing: true, delegation: del('team', 'running', NOW - H, 'Fix the login') }),
+      done('l0', NOW - 5 * H, 'Ship the API'),
+    ]))
+    expect((html.match(/data-key="team:/g) ?? []).length).toBe(2)
+    expect(html).toContain('Backend team, assignment 1 of 2, Delivered: Ship the API, last active 5h ago')
+    expect(html).toContain('Backend team, assignment 2 of 2, Working: Fix the login')
+    // the state text, the done icon and the task on the card
+    expect(html).toContain('Delivered</span>')
+    expect(html).toContain('lucide-circle-check')
+    expect(html).toContain('>Ship the API</p>')
+    expect((html.match(/Idle<\/span>/g) ?? []).length).toBe(1) // the orchestrator's own state only
+    // muted: the finished card only
+    expect((html.match(/data-finished="true"/g) ?? []).length).toBe(1)
+    expect(/data-key="team:backend#l0"[^>]*data-finished="true"/.test(html)).toBe(true)
+    expect(html).toContain('opacity-75')
+    // the working branch is still the only accented connector
+    expect(attr(html, 'data-edge').length).toBe(2)
+    expect((html.match(/data-active="true"/g) ?? []).length).toBe(1)
+  })
+
+  it('failed and awaiting-review nodes keep their state, icon and normal weight (not muted)', async () => {
+    const html = await render(view([
+      lead('f', 'failed', NOW - 30 * H, { delegation: { ...del('team', 'failed', NOW - 30 * H, 'Run suite'), summary: 'tests red' } }),
+      done('r', NOW - 30 * H, 'Review me', { sessionStatus: 'needs-review' }),
+    ]))
+    expect(html).toContain('Failed</span>')
+    expect(html).toContain('>tests red</p>')
+    expect(html).toContain('Needs review</span>')
+    expect(html).toContain('>Review me</p>')
+    expect(html).not.toContain('data-finished')
+    expect(html).not.toContain('Delivered')
+    expect(html).not.toContain('lucide-circle-check')
+  })
+
+  it('the 24h rule hides one old delivered node while a newer one of the same team stays; shown again it has no badge', async () => {
+    const sessions = [done('old', NOW - 30 * H, 'Old chore'), done('new', NOW - 2 * H, 'New chore')]
+    const html = await render(view(sessions))
+    expect(html).toContain('New chore')
+    expect(html).not.toContain('Old chore')
+    expect(html).toContain('Show 1 inactive team')
+    expect(html).not.toContain('mapped-assignment-badge') // one visible node: no badge
+    const shown = await render(view(sessions, { showInactive: true }))
+    expect(shown).toContain('Old chore')
+    expect(shown).not.toContain('mapped-assignment-badge') // a hidden node gets none
+    expect(shown).toContain('opacity-60') // the hidden one stays dimmed
+  })
+})
+
 describe('announcementText', () => {
+  it('says "Delivered" for a node that delivered, not "Idle"', async () => {
+    const { announcementText } = await import('../MappedView')
+    const i18n = createInstance()
+    await i18n.init({ lng: 'en', keySeparator: false, resources: { en: { translation: en as Record<string, string> } } })
+    const t = i18n.t.bind(i18n)
+    expect(announcementText({ name: 'Backend', state: 'idle', outcome: 'delivered', assignment: { index: 1, total: 2 } }, t)).toBe('Backend, assignment 1 of 2: Delivered')
+    expect(announcementText({ name: 'Backend', state: 'idle' }, t)).toBe('Backend: Idle')
+  })
+
   it('names the assignment of a concurrent team node and leaves other nodes as they were', async () => {
     const { announcementText } = await import('../MappedView')
     const i18n = createInstance()
