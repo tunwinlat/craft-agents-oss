@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import type { SessionMeta } from '@/atoms/sessions'
 import {
   buildSessionDrawer, countsAsProjectUnread, findOrchestrator, projectNeedsInputMap, projectOfSession, projectUnreadMap,
-  selectProjectSessions, sessionsNeedingInput,
+  orchestratorTitleFor, selectProjectListSessions, selectProjectSessions, sessionsNeedingInput,
 } from '../project-space'
 
 const mk = (id: string, extra: Partial<SessionMeta> = {}): SessionMeta => ({ id, workspaceId: 'w', ...extra })
@@ -131,4 +131,57 @@ test('needs-input: a hidden-from-lists team session waiting on a prompt is surfa
   expect(m.get('p2')).toBe(true)
   expect(m.get('p1')).toBe(true)
   expect(projectNeedsInputMap([old], [P2], pending).get('p2')).toBeUndefined()
+})
+
+// ── Orchestrator command centre: derived title, lists and the lossless mode switch ──
+
+const ACME = { id: 'p-acme', slug: 'acme', name: 'Acme Website', mode: 'orchestration' as const, orchestratorSessionId: 'orch' }
+const acmeSessions = () => [
+  mk('orch', { projectId: 'p-acme', name: 'plan the launch please', lastMessageAt: 5 }),
+  mk('team-1', { projectId: 'p-acme', parentSessionId: 'orch', delegation: del('running', 4), lastMessageAt: 4 }),
+  mk('chat-1', { projectId: 'p-acme', name: 'Earlier chat', lastMessageAt: 3 }),
+  mk('chat-old', { projectId: 'p-acme', name: 'Archived chat', isArchived: true, lastMessageAt: 1 }),
+  mk('priv', { projectId: 'p-acme', isPrivate: true, lastMessageAt: 9 }),
+]
+
+test('orchestratorTitleFor: "<Project> · Orchestrator" for the orchestrator in orchestration mode, whatever its stored name', () => {
+  expect(orchestratorTitleFor([ACME], { id: 'orch', projectId: 'p-acme' })).toBe('Acme Website · Orchestrator')
+  // not the orchestrator, another project, no project: a normal session title
+  expect(orchestratorTitleFor([ACME], { id: 'chat-1', projectId: 'p-acme' })).toBeUndefined()
+  expect(orchestratorTitleFor([ACME], { id: 'orch', projectId: 'elsewhere' })).toBeUndefined()
+  expect(orchestratorTitleFor([ACME], { id: 'orch' })).toBeUndefined()
+  expect(orchestratorTitleFor([ACME], undefined)).toBeUndefined()
+})
+
+test('orchestratorTitleFor: follows a project rename without any session change', () => {
+  expect(orchestratorTitleFor([{ ...ACME, name: 'Acme Web' }], { id: 'orch', projectId: 'p-acme' })).toBe('Acme Web · Orchestrator')
+})
+
+test('orchestratorTitleFor: standard mode leaves the orchestrator a normal, renamable session', () => {
+  expect(orchestratorTitleFor([{ ...ACME, mode: 'standard' }], { id: 'orch', projectId: 'p-acme' })).toBeUndefined()
+})
+
+test('selectProjectListSessions: standard mode lists every project session, orchestration only the orchestrator', () => {
+  const metas = acmeSessions()
+  expect(selectProjectListSessions(metas, { ...ACME, mode: 'standard' }, false).map(s => s.id)).toEqual(['orch', 'team-1', 'chat-1'])
+  expect(selectProjectListSessions(metas, { ...ACME, mode: 'standard' }, true).map(s => s.id)).toEqual(['chat-old'])
+  expect(selectProjectListSessions(metas, ACME, false).map(s => s.id)).toEqual(['orch'])
+})
+
+test('mode switch is lossless: standard -> orchestration -> standard shows the same sessions and the same orchestrator', () => {
+  const metas = acmeSessions()
+  const byId = new Map(metas.map(m => [m.id, m]))
+  const standard = { ...ACME, mode: 'standard' as const } // the server keeps orchestratorSessionId when leaving orchestration
+  const modes = [standard, ACME, standard]
+  const lists = modes.map(p => selectProjectListSessions(metas, p, false).map(s => s.id))
+  expect(lists[0]).toEqual(lists[2])
+  // the orchestrator is the same session in every mode, never archived, renamed or recreated
+  for (const p of [ACME]) expect(findOrchestrator(p, byId)?.id).toBe('orch')
+  expect(findOrchestrator(standard, byId)?.id).toBe('orch')
+  expect(byId.get('orch')?.name).toBe('plan the launch please')
+  expect(byId.get('orch')?.isArchived).toBeUndefined()
+  // chrome: locked title only in orchestration mode
+  expect(modes.map(p => orchestratorTitleFor([p], { id: 'orch', projectId: 'p-acme' }))).toEqual([undefined, 'Acme Website · Orchestrator', undefined])
+  // private sessions are in no mode's list (S9)
+  for (const l of lists) expect(l).not.toContain('priv')
 })

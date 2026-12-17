@@ -29,6 +29,7 @@ import type { ProjectConfig } from '@craft-agent/shared/projects/types'
 import { sessionMetaMapAtom } from '@/atoms/sessions'
 import { useTeams } from '@/atoms/teams'
 import { useAppShellContext } from '@/context/AppShellContext'
+import { orchestratorSessionName } from '@craft-agent/shared/projects/orchestrator-name'
 import { navigate, routes } from '@/lib/navigate'
 import * as storage from '@/lib/local-storage'
 import { cn } from '@/lib/utils'
@@ -56,7 +57,7 @@ const ZOOM_STEP = 0.1
 const ZOOM_MIN = 0.4
 const ZOOM_MAX = 1.5
 
-const STATE_KEY: Record<MappedNodeState, string> = {
+export const STATE_KEY: Record<MappedNodeState, string> = {
   'needs-input': 'mappedView.state.needsInput',
   working: 'mappedView.state.working',
   failed: 'mappedView.state.failed',
@@ -65,7 +66,7 @@ const STATE_KEY: Record<MappedNodeState, string> = {
   idle: 'mappedView.state.idle',
 }
 
-const STATE_TONE: Record<MappedNodeState, string> = {
+export const STATE_TONE: Record<MappedNodeState, string> = {
   'needs-input': 'text-info',
   working: 'text-accent',
   failed: 'text-destructive',
@@ -84,7 +85,7 @@ const STATE_BORDER: Record<MappedNodeState, string> = {
   idle: 'border-subtle',
 }
 
-function StateGlyph({ state }: { state: MappedNodeState }) {
+export function StateGlyph({ state }: { state: MappedNodeState }) {
   switch (state) {
     // The spinner announces itself as a status; the state text next to it already says "Working"
     case 'working': return <span aria-hidden="true" className="inline-flex"><Spinner className="size-3 motion-reduce:animate-none" /></span>
@@ -690,9 +691,14 @@ export function MappedView({ project, orchestratorSessionId, onOpenOrchestrator,
   const hasPendingPrompt = React.useCallback((id: string) => (pendingPermissions.get(id)?.length ?? 0) > 0, [pendingPermissions])
   const orchestrator = metaMap.get(orchestratorSessionId)
 
+  // The root node carries the derived title ("<Project> · Orchestrator"), not the session's stored name
+  const { t } = useTranslation()
+  const orchestratorTitle = orchestratorSessionName(project.name)
   const tree = React.useMemo(
-    () => (orchestrator ? buildMappedTree({ orchestrator, sessions: metaMap.values(), teams, hasPendingPrompt }) : null),
-    [orchestrator, metaMap, teams, hasPendingPrompt],
+    () => (orchestrator
+      ? buildMappedTree({ orchestrator: { ...orchestrator, name: orchestratorTitle }, sessions: metaMap.values(), teams, hasPendingPrompt })
+      : null),
+    [orchestrator, orchestratorTitle, metaMap, teams, hasPendingPrompt],
   )
   const split = React.useMemo(() => (tree ? filterInactiveTeams(tree, now) : { visible: [], hidden: [] }), [tree, now])
   const [showInactive, setShowInactive] = React.useState(false)
@@ -712,7 +718,6 @@ export function MappedView({ project, orchestratorSessionId, onOpenOrchestrator,
   const prevSnapshot = React.useRef<ReturnType<typeof snapshotStates> | undefined>(undefined)
   const [announcement, setAnnouncement] = React.useState('')
   const [alert, setAlert] = React.useState('')
-  const { t } = useTranslation()
   React.useEffect(() => {
     if (!tree) return
     const next = snapshotStates(tree.teams)

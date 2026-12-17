@@ -105,6 +105,8 @@ export interface CompactSessionMenuProps {
   onOpenInNewWindow: () => void
   onSendToWorkspace?: () => void
   onDelete: () => void
+  /** The title is derived (an orchestrator in orchestration mode): no Rename / Regenerate title rows. */
+  titleLocked?: boolean
   /** Adds a "Session info" row (the chat header moves its Info button in here on phones). */
   onShowInfo?: () => void
 
@@ -135,6 +137,7 @@ export function CompactSessionMenu({
   hasTransferTargets,
   onLabelsChange,
   onRename,
+  titleLocked = false,
   onFlag,
   onUnflag,
   onArchive,
@@ -275,8 +278,8 @@ export function CompactSessionMenu({
               onUnarchive={closeAfter(onUnarchive)}
               privateMove={privateMove.canMove ? { isPrivate: privateMove.isPrivate, onMove: closeAfter(() => void privateMove.move()) } : undefined}
               onMarkUnread={closeAfter(onMarkUnread)}
-              onRename={closeAfter(onRename)}
-              onRefreshTitle={closeAfter(actions.refreshTitle)}
+              onRename={titleLocked ? undefined : closeAfter(onRename)}
+              onRefreshTitle={titleLocked ? undefined : closeAfter(actions.refreshTitle)}
               onOpenInNewPanel={closeAfter(actions.openInNewPanel)}
               onOpenInNewWindow={closeAfter(onOpenInNewWindow)}
               onShowInFinder={closeAfter(actions.showInFinder)}
@@ -475,10 +478,14 @@ function RootPane({
 
       <Separator />
 
-      <Row icon={<Pencil className="h-4 w-4" />} label={t('common.rename')} onTap={onRename} />
-      <Row icon={<RefreshCw className="h-4 w-4" />} label={t('sessionMenu.regenerateTitle')} onTap={onRefreshTitle} />
+      {onRename && onRefreshTitle && (
+        <>
+          <Row icon={<Pencil className="h-4 w-4" />} label={t('common.rename')} onTap={onRename} />
+          <Row icon={<RefreshCw className="h-4 w-4" />} label={t('sessionMenu.regenerateTitle')} onTap={onRefreshTitle} />
 
-      <Separator />
+          <Separator />
+        </>
+      )}
 
       <Row icon={<Columns2 className="h-4 w-4" />} label={t('sessionMenu.openInNewPanel')} onTap={onOpenInNewPanel} />
       {onOpenInNewWindow && (

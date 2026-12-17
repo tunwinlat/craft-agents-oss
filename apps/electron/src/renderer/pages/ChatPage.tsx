@@ -22,15 +22,23 @@ import { coerceInputText } from '@/lib/input-text'
 import { deriveSessionMessagesLoadState, formatSessionLoadFailure } from '@/lib/session-load'
 import { ensureSessionMessagesLoadedAtom, forceSessionMessagesReloadAtom, loadedSessionsAtom, sessionMetaMapAtom } from '@/atoms/sessions'
 import { getSessionTitle } from '@/utils/session'
+import { projectsAtom } from '@/atoms/projects'
+import { orchestratorTitleFor } from '@/utils/project-space'
 import { usePrWatch } from '@/hooks/usePrWatch'
 // Model resolution: connection.defaultModel (no hardcoded defaults)
 import { resolveEffectiveConnectionSlug, isSessionConnectionUnavailable } from '@config/llm-connections'
 
 export interface ChatPageProps {
   sessionId: string
+  /**
+   * 'orchestrator': the project's command centre supplies the header (command bar), so the generic
+   * chat header (status glyph, rename, labels, share, PR chip, session menu) is not rendered.
+   * Default 'session': unchanged.
+   */
+  variant?: 'session' | 'orchestrator'
 }
 
-const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
+const ChatPage = React.memo(function ChatPage({ sessionId, variant = 'session' }: ChatPageProps) {
   const { t } = useTranslation()
   // Diagnostic: mark when component runs
   React.useLayoutEffect(() => {
@@ -406,7 +414,18 @@ const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
 
   // Get display title for header - use getSessionTitle for consistent fallback logic with SessionList
   // Priority: name > first user message > preview > "New chat"
-  const displayTitle = session ? getSessionTitle(session) : (sessionMeta ? getSessionTitle(sessionMeta) : t('chat.session'))
+  // The orchestrator of an orchestration project has a derived title ("<Project> · Orchestrator"), not its
+  // stored name, and no rename. In standard mode it is a normal session (isOrchestratorSession needs the mode).
+  const projects = useAtomValue(projectsAtom)
+  const fixedTitle = React.useMemo(
+    () => orchestratorTitleFor(projects.map(p => p.config), sessionMeta ?? { id: sessionId }),
+    [projects, sessionMeta, sessionId],
+  )
+  const titleLocked = fixedTitle !== undefined
+  const displayTitle = fixedTitle !== undefined
+    ? fixedTitle
+    : session ? getSessionTitle(session) : (sessionMeta ? getSessionTitle(sessionMeta) : t('chat.session'))
+  const showHeader = variant !== 'orchestrator'
   const sharedUrl = session?.sharedUrl || sessionMeta?.sharedUrl || null
   // Use isAsyncOperationOngoing for shimmer effect (sharing, updating share, revoking, title regeneration)
   const isAsyncOperationOngoing = session?.isAsyncOperationOngoing || sessionMeta?.isAsyncOperationOngoing || false
@@ -431,14 +450,17 @@ const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
 
       return (
         <div className="h-full flex flex-col">
-          <ChatHeader
-            sessionId={sessionId}
-            item={sessionMeta}
-            title={displayTitle}
-            isRegeneratingTitle={isAsyncOperationOngoing}
-            sharedUrl={sharedUrl}
-            workingDirectory={sessionMeta.workingDirectory}
-          />
+          {showHeader && (
+            <ChatHeader
+              sessionId={sessionId}
+              item={sessionMeta}
+              title={displayTitle}
+              titleLocked={titleLocked}
+              isRegeneratingTitle={isAsyncOperationOngoing}
+              sharedUrl={sharedUrl}
+              workingDirectory={sessionMeta.workingDirectory}
+            />
+          )}
           <div className="flex-1 flex flex-col min-h-0">
             <ChatDisplay
               ref={chatDisplayRef}
@@ -502,24 +524,27 @@ const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
 
   return (
     <div className="h-full flex flex-col">
-      <ChatHeader
-        sessionId={sessionId}
-        item={sessionMeta}
-        title={displayTitle}
-        isRegeneratingTitle={isAsyncOperationOngoing}
-        sharedUrl={sharedUrl}
-        workingDirectory={workingDirectory}
-        sessionFolderPath={session?.sessionFolderPath}
-        prWatch={prWatch.state}
-        prWatchNav={prWatch.nav}
-        prWatchActiveOrigin={prWatch.activeOrigin}
-        onRefreshPrWatch={prWatch.refresh}
-        onUnbindPr={prWatch.unbind}
-        onSetPrAutoMerge={prWatch.setAutoMerge}
-        prWatchAutoFix={prWatch.autoFix}
-        onSetPrAutoFix={prWatch.setAutoFix}
-        onPrCardOpenChange={prWatch.onCardOpenChange}
-      />
+      {showHeader && (
+        <ChatHeader
+          sessionId={sessionId}
+          item={sessionMeta}
+          title={displayTitle}
+          titleLocked={titleLocked}
+          isRegeneratingTitle={isAsyncOperationOngoing}
+          sharedUrl={sharedUrl}
+          workingDirectory={workingDirectory}
+          sessionFolderPath={session?.sessionFolderPath}
+          prWatch={prWatch.state}
+          prWatchNav={prWatch.nav}
+          prWatchActiveOrigin={prWatch.activeOrigin}
+          onRefreshPrWatch={prWatch.refresh}
+          onUnbindPr={prWatch.unbind}
+          onSetPrAutoMerge={prWatch.setAutoMerge}
+          prWatchAutoFix={prWatch.autoFix}
+          onSetPrAutoFix={prWatch.setAutoFix}
+          onPrCardOpenChange={prWatch.onCardOpenChange}
+        />
+      )}
       <TeamActivityStrip sessionId={sessionId} workspaceId={session.workspaceId} />
       <div className="flex-1 flex flex-col min-h-0">
         <ChatDisplay

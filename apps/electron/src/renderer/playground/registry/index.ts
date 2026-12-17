@@ -4,6 +4,7 @@ import { workspaceComponents } from './workspaces'
 import { chatComponents } from './chat'
 import { chatHeaderComponents } from './chat-header'
 import { chatPanelComponents } from './chat-panel'
+import { orchestratorConsoleComponents } from './orchestrator-console'
 import { turnCardComponents, fullscreenOverlayComponents } from './turn-card'
 import { turnCardModesComponents } from './turn-card-modes'
 import { messagesComponents } from './messages'
@@ -50,6 +51,7 @@ export const componentRegistry: ComponentEntry[] = [
   ...workspaceComponents,
   ...chatHeaderComponents,
   ...chatPanelComponents,
+  ...orchestratorConsoleComponents,
   ...chatComponents,
   ...turnCardComponents,
   ...turnCardModesComponents,

@@ -1,0 +1,206 @@
+/**
+ * OrchestratorStrip: the live team strip of an orchestration project's command centre — what the
+ * teams are doing right now, in one compact row under the command bar.
+ *
+ * - Derived from the Map's own data (`buildMappedTree` + the 24h rule via `buildStripModel`), so
+ *   strip and Map never disagree. Strings from teams are plain React text, never markup.
+ * - A summary chip ("2 working · 1 need attention") with a disclosure, then up to four team chips
+ *   (attention first; they wrap rather than clip; the task shows inline on wide panels only);
+ *   "+N more" opens the Map. A chip opens that team's newest session.
+ * - Below 40rem (the panel container) only the summary chip and the disclosure remain; the
+ *   disclosure opens the whole list vertically.
+ * - State is icon + text, never colour alone. A polite live region announces state changes (not on
+ *   first render). A failure to derive the strip leaves the chat usable (error boundary).
+ */
+import * as React from 'react'
+import { useTranslation } from 'react-i18next'
+import { useAtomValue } from 'jotai'
+import { ChevronDown } from 'lucide-react'
+import type { ProjectConfig } from '@craft-agent/shared/projects/types'
+import { sessionMetaMapAtom } from '@/atoms/sessions'
+import { useTeams } from '@/atoms/teams'
+import { useAppShellContext } from '@/context/AppShellContext'
+import { cn } from '@/lib/utils'
+import { buildMappedTree, snapshotStates, stateChanges, type MappedTree } from './mapped-tree'
+import { StateGlyph, STATE_KEY, STATE_TONE } from './MappedView'
+import { buildStripModel, type StripChip, type StripModel } from './orchestrator-console'
+
+// ── Presentational ───────────────────────────────────────────────────────────
+
+export interface OrchestratorStripViewProps {
+  model: StripModel
+  onOpenSession: (sessionId: string) => void
+  /** "+N more" and the empty line's neighbour: show the whole map */
+  onOpenMap: () => void
+  /** Polite live-region text (state changes) */
+  announcement?: string
+  /** Start expanded (fixtures and tests) */
+  initialExpanded?: boolean
+  className?: string
+}
+
+export function OrchestratorStripView({ model, onOpenSession, onOpenMap, announcement, initialExpanded = false, className }: OrchestratorStripViewProps) {
+  const { t } = useTranslation()
+  const [expanded, setExpanded] = React.useState(initialExpanded)
+  const listId = React.useId()
+  const label = t('orchestrator.strip.label')
+  const summary = t('mappedView.summary', { working: model.working, attention: model.attention })
+
+  return (
+    <section role="region" aria-label={label} className={cn('shrink-0 border-b border-subtle px-3 py-1.5 text-label', className)}>
+      <div role="status" aria-live="polite" className="sr-only">{announcement}</div>
+      {model.empty ? (
+        <p className="m-0 text-tertiary">{t('orchestrator.strip.empty')}</p>
+      ) : (
+        <>
+          <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
+            <button
+              type="button"
+              aria-expanded={expanded}
+              aria-controls={expanded ? listId : undefined}
+              aria-label={`${summary}. ${expanded ? t('orchestrator.strip.collapse') : t('orchestrator.strip.expand')}`}
+              onClick={() => setExpanded(v => !v)}
+              className={cn(
+                'inline-flex min-h-6 shrink-0 items-center gap-1 rounded-md border px-2 font-medium focus-visible:outline focus-visible:outline-2',
+                model.attention > 0 ? 'border-info/50 bg-info/10 text-info' : 'border-subtle text-secondary hover:bg-fill-hover',
+              )}
+            >
+              <span>{summary}</span>
+              <ChevronDown aria-hidden="true" className={cn('size-3.5 transition-transform motion-reduce:transition-none', expanded && 'rotate-180')} />
+            </button>
+            {/* Narrow panels keep the summary only; the disclosure opens the list below */}
+            <ul className="m-0 flex min-w-0 list-none flex-wrap items-center gap-1.5 p-0 @max-[40rem]/panel:hidden">
+              {model.inline.map(chip => (
+                <li key={chip.key} className="min-w-0 max-w-full">
+                  <Chip chip={chip} onOpenSession={onOpenSession} />
+                </li>
+              ))}
+              {model.overflow > 0 && (
+                <li className="shrink-0">
+                  <button
+                    type="button"
+                    onClick={onOpenMap}
+                    className="min-h-6 rounded-md px-2 text-tertiary hover:bg-fill-hover hover:text-foreground focus-visible:outline focus-visible:outline-2"
+                  >
+                    {t('orchestrator.strip.more', { count: model.overflow })}
+                  </button>
+                </li>
+              )}
+            </ul>
+          </div>
+          {expanded && (
+            <ul id={listId} aria-label={label} className="m-0 mt-1.5 flex list-none flex-col gap-1 p-0">
+              {model.all.map(chip => (
+                <li key={chip.key}>
+                  <Chip chip={chip} onOpenSession={onOpenSession} full />
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+    </section>
+  )
+}
+
+function Chip({ chip, onOpenSession, full }: { chip: StripChip; onOpenSession: (id: string) => void; full?: boolean }) {
+  const { t } = useTranslation()
+  const state = t(STATE_KEY[chip.state])
+  const name = chip.task
+    ? t('orchestrator.strip.chipLabel', { name: chip.name, state, task: chip.task })
+    : t('orchestrator.strip.chipLabelIdle', { name: chip.name, state })
+  return (
+    <button
+      type="button"
+      disabled={!chip.sessionId}
+      aria-label={name}
+      title={chip.task ? `${chip.name}: ${chip.task}` : chip.name}
+      onClick={() => chip.sessionId && onOpenSession(chip.sessionId)}
+      className={cn(
+        'flex min-h-6 min-w-0 max-w-full items-center gap-1.5 overflow-hidden rounded-md border px-2 text-left hover:bg-fill-hover focus-visible:outline focus-visible:outline-2',
+        chip.attention ? 'border-info/40' : 'border-subtle',
+        full && 'w-full',
+      )}
+    >
+      <span className={cn('inline-flex shrink-0 items-center gap-1 font-medium', STATE_TONE[chip.state])}>
+        <StateGlyph state={chip.state} />
+      </span>
+      <span className="min-w-0 max-w-[20ch] truncate font-medium text-foreground">{chip.icon ? `${chip.icon} ` : ''}{chip.name}</span>
+      {/* Visible state text, in addition to the glyph: never colour or icon alone */}
+      <span aria-hidden="true" className={cn('shrink-0 text-label-sm', STATE_TONE[chip.state])}>{state}</span>
+      {/* Inline chips show the task only when the panel is wide; the title, the accessible name and the expanded list always have it */}
+      {chip.task && <span aria-hidden="true" className={cn('min-w-0 truncate text-tertiary', !full && 'hidden max-w-[24ch] @min-[80rem]/panel:inline')}>{chip.task}</span>}
+    </button>
+  )
+}
+
+// ── Live-region announcements ────────────────────────────────────────────────
+
+/** Announce teams whose state changed since the last tree (never on first render). */
+function useStateAnnouncement(tree: MappedTree | null): string {
+  const { t } = useTranslation()
+  const prev = React.useRef<ReturnType<typeof snapshotStates> | undefined>(undefined)
+  const [text, setText] = React.useState('')
+  React.useEffect(() => {
+    if (!tree) return
+    const next = snapshotStates(tree.teams)
+    const changes = stateChanges(prev.current, next)
+    prev.current = next
+    if (changes.length === 0) return
+    setText(changes.slice(0, 3).map(c => t('mappedView.announce', { name: c.name, state: t(STATE_KEY[c.state]) })).join('. '))
+  }, [tree, t])
+  return text
+}
+
+function useMinute(): number {
+  const [now, setNow] = React.useState(() => Date.now())
+  React.useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 60_000)
+    return () => clearInterval(timer)
+  }, [])
+  return now
+}
+
+// ── Connected ────────────────────────────────────────────────────────────────
+
+export interface OrchestratorStripProps {
+  project: Pick<ProjectConfig, 'id' | 'slug'>
+  orchestratorSessionId: string
+  onOpenSession: (sessionId: string) => void
+  onOpenMap: () => void
+}
+
+class StripBoundary extends React.Component<{ fallback: React.ReactNode; children: React.ReactNode }, { failed: boolean }> {
+  state = { failed: false }
+  static getDerivedStateFromError() { return { failed: true } }
+  componentDidCatch(error: unknown) { console.error('[OrchestratorStrip] failed:', error) }
+  render() { return this.state.failed ? this.props.fallback : this.props.children }
+}
+
+function ConnectedStrip({ orchestratorSessionId, onOpenSession, onOpenMap }: OrchestratorStripProps) {
+  const { activeWorkspaceId, pendingPermissions } = useAppShellContext()
+  const metaMap = useAtomValue(sessionMetaMapAtom)
+  const teams = useTeams(activeWorkspaceId)
+  const now = useMinute()
+  const hasPendingPrompt = React.useCallback((id: string) => (pendingPermissions.get(id)?.length ?? 0) > 0, [pendingPermissions])
+  const orchestrator = metaMap.get(orchestratorSessionId)
+
+  const tree = React.useMemo(
+    () => (orchestrator ? buildMappedTree({ orchestrator, sessions: metaMap.values(), teams, hasPendingPrompt }) : null),
+    [orchestrator, metaMap, teams, hasPendingPrompt],
+  )
+  const model = React.useMemo(() => (tree ? buildStripModel(tree, now) : null), [tree, now])
+  const announcement = useStateAnnouncement(tree)
+
+  if (!model) return null
+  return <OrchestratorStripView model={model} onOpenSession={onOpenSession} onOpenMap={onOpenMap} announcement={announcement} />
+}
+
+export function OrchestratorStrip(props: OrchestratorStripProps) {
+  const { t } = useTranslation()
+  return (
+    <StripBoundary fallback={<div role="status" className="shrink-0 border-b border-subtle px-3 py-1.5 text-label text-tertiary">{t('orchestrator.strip.error')}</div>}>
+      <ConnectedStrip {...props} />
+    </StripBoundary>
+  )
+}

@@ -46,6 +46,7 @@ import { cn } from "@/lib/utils"
 import { isMac } from "@/lib/platform"
 import { Button } from "@/components/ui/button"
 import { HeaderIconButton } from "@/components/ui/HeaderIconButton"
+import { ProjectListModeMenu } from "@/components/projects/ProjectListModeMenu"
 import { resolveInheritedFilterParams, type FilterMode } from "./inherited-filter-params"
 import { Separator } from "@/components/ui/separator"
 import { Tooltip, TooltipTrigger, TooltipContent, DocumentFormattedMarkdownOverlay } from "@craft-agent/ui"
@@ -104,7 +105,7 @@ import { inPrimaryFilter, isPrivateSession, isAutomationRun } from "@/utils/sess
 import { isProjectScoped } from "@craft-agent/shared/projects/visibility"
 import { projectMoveLock } from "@/lib/project-move-lock"
 import {
-  isOrchestrationProject, projectNeedsInputMap, projectUnreadMap, selectProjectSessions,
+  isOrchestrationProject, projectNeedsInputMap, projectUnreadMap, selectProjectListSessions, selectProjectSessions,
 } from "@/utils/project-space"
 import { sourcesAtom } from "@/atoms/sources"
 import { DECISION_SETTINGS_CHANGED_EVENT, guardedModeAvailableAtom } from "@/atoms/permission-modes"
@@ -1417,8 +1418,7 @@ function AppShellContent({
         // A project space: the project's own sessions (archived ones are shown by the space's
         // archive toggle). An orchestration project shows only its orchestrator chat.
         if (!projectSpaceConfig) { result = []; break }
-        result = selectProjectSessions(workspaceSessionMetas, projectSpaceConfig.id, { includeArchived: projectSpaceArchived })
-          .filter(s => (isOrchestrationProject(projectSpaceConfig) ? s.id === projectSpaceConfig.orchestratorSessionId : projectSpaceArchived ? s.isArchived === true : true))
+        result = selectProjectListSessions(workspaceSessionMetas, projectSpaceConfig, projectSpaceArchived)
         break
       }
       case 'view': {
@@ -2752,6 +2752,10 @@ function AppShellContent({
                       className={projectSpaceArchived ? "bg-accent-tint text-accent hover:bg-accent-tint hover:text-accent" : undefined}
                       onClick={() => setProjectSpaceArchived(v => !v)}
                     />
+                  )}
+                  {/* Standard-mode project: switch to orchestration mode in place (lossless) */}
+                  {sessionFilter?.kind === 'project' && projectSpaceConfig && !isOrchestrationSpace && (
+                    <ProjectListModeMenu project={projectSpaceConfig} />
                   )}
                   {/* Filter dropdown - available in ALL chat views.
                       Shows user-added filters (removable) and pinned filters (non-removable, derived from route).
