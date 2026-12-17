@@ -1,3 +1,5 @@
+import { FEATURE_FLAGS } from '../feature-flags.ts'
+
 export type CliDomainNamespace = 'label' | 'source' | 'skill' | 'automation' | 'permission' | 'theme'
 
 export interface CliDomainPolicy {
@@ -168,18 +170,66 @@ export function getCliDomainPolicy(namespace: CliDomainNamespace): CliDomainPoli
 }
 
 /**
- * Representative invocations of a CLI binary, derived from the domain policies.
- * Used to test (by behaviour, not by prefix) whether a user/default bash pattern
- * would auto-allow the CLI under the given command name.
+ * Whether a command word names a CLI that must never be auto-allowed by a bash allow pattern.
+ *
+ * - `muskeg-hub` is never auto-allowed (the bare name collides with the desktop launcher),
+ *   regardless of the feature flag.
+ * - `craft-agent` (the legacy alias) is never auto-allowed while the CLI feature flag is off.
+ *
+ * The word is normalised first: basename after the last `/` or `\`, lowercased, surrounding
+ * quotes and trailing dots/spaces removed (Windows ignores them), and a `.cmd|.bat|.exe|.ps1`
+ * extension stripped. This is applied at match time by the bash and PowerShell validators, so
+ * it cannot be bypassed by the shape of a user regex.
  */
-export function getCliProbeCommands(binary: string): string[] {
-  const probes = [binary, `${binary} x`, `${binary} --help`, `${binary} --version`, `${binary} --discover`]
-  for (const policy of Object.values(POLICIES)) {
-    const { namespace } = policy
-    probes.push(`${binary} ${namespace}`, `${binary} ${namespace} --help`, `${binary} ${namespace} x`)
-    for (const action of [...policy.readActions, 'create', 'update', 'delete']) {
-      probes.push(`${binary} ${namespace} ${action}`)
+export function isNeverAutoAllowedCli(word: string): boolean {
+  const base = normalizeCommandWord(word)
+  if (base === 'muskeg-hub') return true
+  if (base === 'craft-agent') return !FEATURE_FLAGS.craftAgentsCli
+  return false
+}
+
+function normalizeCommandWord(word: string): string {
+  const unquoted = word.trim().replace(/^['"]+|['"]+$/g, '')
+  const base = unquoted.slice(Math.max(unquoted.lastIndexOf('/'), unquoted.lastIndexOf('\\')) + 1)
+  return base.toLowerCase().replace(/[. ]+$/, '').replace(/\.(cmd|bat|exe|ps1)$/, '')
+}
+
+/** Commands that run another command given as an argument. */
+const WRAPPER_COMMANDS = new Set([
+  'command', 'builtin', 'exec', 'env', 'nice', 'nohup', 'timeout', 'time', 'stdbuf', 'xargs', 'sudo', 'doas',
+  // Beyond the required set: shells with -c, and a few more launchers
+  'eval', 'setsid', 'ionice', 'watch', 'bash', 'sh', 'zsh', 'dash', 'ksh',
+])
+
+/**
+ * If `words` (command name followed by its arguments) invokes a never-auto-allowed CLI, return
+ * the offending command name; otherwise null.
+ *
+ * Checks the command name itself. When the name is a wrapper (`env`, `sudo`, `timeout`, `xargs`,
+ * `bash -c` ...), also checks the wrapped command. This is deliberately conservative: instead of
+ * working out which option takes a value (`nice -n 5 CMD`, `timeout -s KILL 5 CMD`, `sudo -u bob CMD`),
+ * it tests every argument that is not an option (`-x`) or a `K=V` assignment, and every
+ * whitespace-separated token inside one (so `bash -c 'muskeg-hub x'` is caught). That covers
+ * the duration of `timeout` as well. The cost is a rare false positive such as `xargs grep muskeg-hub`,
+ * which then needs approval instead of being auto-allowed — the safe direction.
+ */
+export function findNeverAutoAllowedCli(words: string[]): string | null {
+  const [name, ...args] = words
+  if (!name) return null
+  if (isNeverAutoAllowedCli(name)) return normalizeCommandWord(name)
+  if (!WRAPPER_COMMANDS.has(normalizeCommandWord(name))) return null
+  for (const arg of args) {
+    if (arg.startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(arg)) continue
+    for (const token of arg.split(/\s+/)) {
+      if (token && isNeverAutoAllowedCli(token)) return normalizeCommandWord(token)
     }
   }
-  return probes
+  return null
+}
+
+/** Explanation shown when a command is refused because it names a never-auto-allowed CLI. */
+export function neverAutoAllowedCliReason(cli: string): string {
+  return cli === 'muskeg-hub'
+    ? 'muskeg-hub always requires approval'
+    : 'craft-agent (legacy alias) requires approval while the CLI feature is disabled'
 }

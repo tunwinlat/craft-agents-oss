@@ -1,2 +1,8 @@
 @echo off
-call "%~dp0muskeg-hub.cmd" %*
+rem Legacy alias: craft-agent behaves exactly like muskeg-hub (same body, no forwarding).
+set "CRAFT_BUN_BIN=%CRAFT_BUN%"
+if "%CRAFT_BUN_BIN%"=="" set "CRAFT_BUN_BIN=bun"
+set "CRAFT_COMMANDS_BIN=%CRAFT_COMMANDS_ENTRY%"
+if "%CRAFT_COMMANDS_BIN%"=="" set "CRAFT_COMMANDS_BIN=%CRAFT_CLI_ENTRY%"
+if "%CRAFT_CLI_JSON_ONLY%"=="" set "CRAFT_CLI_JSON_ONLY=1"
+"%CRAFT_BUN_BIN%" run "%CRAFT_COMMANDS_BIN%" %*

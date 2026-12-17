@@ -1491,6 +1491,31 @@ function validatePermissionsFile(filePath: string, displayFile: string): Validat
   return validatePermissionsContent(raw, displayFile);
 }
 
+export const MUSKEG_HUB_INERT_PATTERN_WARNING =
+  'muskeg-hub is never auto-allowed; this pattern has no effect for it.';
+
+const MUSKEG_HUB_WARNING_PROBES = [
+  'muskeg-hub',
+  'muskeg-hub x',
+  'muskeg-hub --version',
+  'muskeg-hub label list',
+  'muskeg-hub source get x',
+];
+
+/** True if the bash allow pattern would match a muskeg-hub invocation (case-sensitive or not). */
+function bashPatternMatchesMuskegHub(pattern: string): boolean {
+  for (const flags of ['', 'i']) {
+    let regex: RegExp;
+    try {
+      regex = new RegExp(pattern, flags);
+    } catch {
+      return false; // invalid regexes are reported as errors elsewhere
+    }
+    if (MUSKEG_HUB_WARNING_PROBES.some(probe => regex.test(probe))) return true;
+  }
+  return false;
+}
+
 /**
  * Validate permissions config from a JSON string (no disk reads).
  * Used by PreToolUse hook to validate before writing to disk.
@@ -1537,10 +1562,24 @@ export function validatePermissionsContent(jsonString: string, displayFile: stri
     });
   }
 
+  // Warn (never reject) about allow patterns that cannot have any effect on muskeg-hub
+  const warnings: ValidationIssue[] = [];
+  (result.data.allowedBashPatterns ?? []).forEach((entry, i) => {
+    const patternStr = typeof entry === 'string' ? entry : entry?.pattern;
+    if (patternStr && bashPatternMatchesMuskegHub(patternStr)) {
+      warnings.push({
+        file: displayFile,
+        path: `allowedBashPatterns[${i}]`,
+        message: MUSKEG_HUB_INERT_PATTERN_WARNING,
+        severity: 'warning',
+      });
+    }
+  });
+
   return {
     valid: errors.length === 0,
     errors,
-    warnings: [],
+    warnings,
   };
 }
 

@@ -18,6 +18,7 @@
 import bashParser from 'bash-parser';
 import { debug } from '../utils/debug.ts';
 import type { CompiledBashPattern } from './mode-types.ts';
+import { findNeverAutoAllowedCli, neverAutoAllowedCliReason } from '../config/cli-domains.ts';
 
 // ============================================================
 // Types
@@ -629,6 +630,19 @@ function validateCommand(
 
   // Build the command string and check against patterns
   const commandStr = commandParts.join(' ');
+
+  // muskeg-hub (and craft-agent while the CLI flag is off) is never auto-allowed, whatever the
+  // patterns say. Decided here, on the command name, so no user regex can allow it.
+  // Runs for every simple command, including each node of pipelines and compound commands.
+  const refusedCli = findNeverAutoAllowedCli(commandParts);
+  if (refusedCli) {
+    const explanation = neverAutoAllowedCliReason(refusedCli);
+    results.push({ command: commandStr, allowed: false, reason: explanation });
+    return {
+      allowed: false,
+      reason: { type: 'unsafe_command', command: commandStr, explanation },
+    };
+  }
 
   // Check if command matches any safe pattern
   const matchesPattern = patterns.some(pattern => pattern.regex.test(commandStr));

@@ -18,6 +18,7 @@ import { spawnSync } from 'child_process';
 import { join } from 'path';
 import { debug } from '../utils/debug.ts';
 import type { CompiledBashPattern } from './mode-types.ts';
+import { findNeverAutoAllowedCli, neverAutoAllowedCliReason } from '../config/cli-domains.ts';
 
 // ============================================================
 // Module Root (set at Electron startup)
@@ -643,6 +644,18 @@ function validateCommand(
         command: commandStr,
         explanation: `Cmdlet "${cmdletName}" can modify system state`,
       },
+    };
+  }
+
+  // muskeg-hub (and craft-agent while the CLI flag is off) is never auto-allowed, whatever the
+  // patterns say. Checked on the command name, so the case-insensitive retry below cannot allow it.
+  const refusedCli = findNeverAutoAllowedCli(commandParts);
+  if (refusedCli) {
+    const explanation = neverAutoAllowedCliReason(refusedCli);
+    results.push({ command: commandStr, allowed: false, reason: explanation });
+    return {
+      allowed: false,
+      reason: { type: 'unsafe_command', command: commandStr, explanation },
     };
   }
 

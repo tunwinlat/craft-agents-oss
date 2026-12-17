@@ -39,7 +39,8 @@ describe('muskeg-hub / craft-agent bin scripts', () => {
 
   it.skipIf(isWindows)('the shell scripts are executable', () => {
     for (const name of ['muskeg-hub', 'craft-agent']) {
-      expect({ name, executable: (statSync(join(BIN_DIR, name)).mode & 0o111) === 0o111 }).toEqual({ name, executable: true })
+      // Owner execute bit only: the checkout's umask (e.g. 077) may strip group/other bits; git records 100755.
+      expect({ name, executable: (statSync(join(BIN_DIR, name)).mode & 0o100) === 0o100 }).toEqual({ name, executable: true })
     }
   })
 
@@ -66,11 +67,15 @@ describe('muskeg-hub / craft-agent bin scripts', () => {
     expect(out).toContain('BUN:run /entry/cli.ts skill list')
   })
 
-  it('craft-agent.cmd forwards to muskeg-hub.cmd; muskeg-hub.cmd runs the entry', () => {
-    const alias = readFileSync(join(BIN_DIR, 'craft-agent.cmd'), 'utf-8')
-    expect(alias).toContain('muskeg-hub.cmd')
-    expect(alias).toContain('%*')
+  it('craft-agent.cmd is a copy of the muskeg-hub.cmd body (no `call`, so % and ^ in arguments are not re-expanded)', () => {
     const real = readFileSync(join(BIN_DIR, 'muskeg-hub.cmd'), 'utf-8')
     expect(real).toContain('run "%CRAFT_COMMANDS_BIN%" %*')
+    const alias = readFileSync(join(BIN_DIR, 'craft-agent.cmd'), 'utf-8')
+    expect(alias).not.toMatch(/^\s*call\b/im)
+    expect(alias).not.toContain('muskeg-hub.cmd')
+    expect(alias.toLowerCase()).toContain('legacy alias')
+    // same executable lines as muskeg-hub.cmd, apart from the comment
+    const code = (text: string) => text.split(/\r?\n/).filter(line => line.trim() && !/^\s*rem\b/i.test(line))
+    expect(code(alias)).toEqual(code(real))
   })
 })

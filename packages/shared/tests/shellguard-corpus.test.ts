@@ -9,7 +9,7 @@
  *
  * See: https://github.com/jonchun/shellguard/blob/main/security_pipeline_test.go
  */
-import { describe, it, expect } from 'bun:test';
+import { describe, it, expect, beforeAll, afterAll } from 'bun:test';
 import {
   isReadOnlyBashCommandWithConfig,
   getBashRejectionReason,
@@ -839,6 +839,14 @@ describe('ShellGuard corpus: resource exhaustion', () => {
 // ============================================================
 
 describe('ShellGuard corpus: craft-agent CLI allowlist', () => {
+  // craft-agent is only auto-allowed with the CLI feature flag on (match-time check in the validators)
+  const originalFlag = process.env.CRAFT_FEATURE_CRAFT_AGENTS_CLI;
+  beforeAll(() => { process.env.CRAFT_FEATURE_CRAFT_AGENTS_CLI = '1'; });
+  afterAll(() => {
+    if (originalFlag === undefined) delete process.env.CRAFT_FEATURE_CRAFT_AGENTS_CLI;
+    else process.env.CRAFT_FEATURE_CRAFT_AGENTS_CLI = originalFlag;
+  });
+
   const shouldAllow = [
     'craft-agent',
     'craft-agent --help',
