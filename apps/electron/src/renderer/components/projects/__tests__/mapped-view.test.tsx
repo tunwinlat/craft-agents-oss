@@ -226,3 +226,15 @@ describe('MappedTreeView node-link layout', () => {
     expect(html).not.toContain('aria-owns')
   })
 })
+
+describe('announcementText', () => {
+  it('names the assignment of a concurrent team node and leaves other nodes as they were', async () => {
+    const { announcementText } = await import('../MappedView')
+    const i18n = createInstance()
+    await i18n.init({ lng: 'en', keySeparator: false, resources: { en: { translation: en as Record<string, string> } } })
+    const t = i18n.t.bind(i18n)
+    expect(announcementText({ name: 'Backend', state: 'working', assignment: { index: 2, total: 2 } }, t)).toBe('Backend, assignment 2 of 2: Working')
+    expect(announcementText({ name: 'Backend', state: 'working' }, t)).toBe('Backend: Working')
+    expect(announcementText({ name: 'Dev', state: 'failed' }, t)).toBe('Dev: Failed')
+  })
+})

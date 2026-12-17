@@ -35,7 +35,7 @@ import * as storage from '@/lib/local-storage'
 import { cn } from '@/lib/utils'
 import { formatAge } from '../teams/chat/team-chat-helpers'
 import {
-  buildMappedTree, filterInactiveTeams, isBranchActive, snapshotStates, stateChanges,
+  buildMappedTree, filterInactiveTeams, isBranchActive, snapshotStates, stateChanges, type StateChange,
   type MappedNodeState, type MappedTask, type MappedTeamNode, type MappedTree,
 } from './mapped-tree'
 import {
@@ -529,6 +529,12 @@ function TeamBranch(props: CardCommon & {
 
 type TFn = TFunction
 
+/** Live-region text for one changed node; concurrent assignments of a team are told apart by number. */
+export function announcementText(change: Pick<StateChange, 'name' | 'state' | 'assignment'>, t: TFn): string {
+  const name = change.assignment ? t('mappedView.assignmentOf', { name: change.name, ...change.assignment }) : change.name
+  return t('mappedView.announce', { name, state: t(STATE_KEY[change.state]) })
+}
+
 function timeText(node: { lastActiveAt: number }, now: number, t: TFn): string {
   if (node.lastActiveAt === 0) return t('mappedView.neverActive')
   const age = formatAge(now - node.lastActiveAt)
@@ -745,7 +751,7 @@ export function MappedView({ project, orchestratorSessionId, onOpenOrchestrator,
     const changes = stateChanges(prevSnapshot.current, next)
     prevSnapshot.current = next
     if (changes.length === 0) return
-    const text = (c: { name: string; state: MappedNodeState }) => t('mappedView.announce', { name: c.name, state: t(STATE_KEY[c.state]) })
+    const text = (c: StateChange) => announcementText(c, t)
     setAnnouncement(changes.filter(c => c.state !== 'failed').slice(0, 3).map(text).join('. '))
     setAlert(changes.filter(c => c.state === 'failed').map(text).join('. '))
   }, [tree, t])

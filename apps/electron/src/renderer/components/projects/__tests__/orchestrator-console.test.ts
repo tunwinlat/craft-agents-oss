@@ -38,6 +38,10 @@ describe('buildStripModel', () => {
     // a lone running lead (plus a finished one) stays a single plain chip
     const single = model([a, finished])
     expect(single.all.map(c => [c.key, c.sessionId, c.assignment])).toEqual([['backend', a.id, undefined]])
+    // the running lead is older than a finished one: the chip still shows and opens the running lead
+    const newerDone = lead('backend', 'delivered', NOW - 1 * H, 'Quick chore')
+    const older = model([a, newerDone])
+    expect(older.all.map(c => [c.key, c.task, c.sessionId, c.state])).toEqual([['backend', 'Build the API', a.id, 'working']])
   })
 
   it('is empty with no delegations', () => {

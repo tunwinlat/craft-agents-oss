@@ -184,6 +184,13 @@ function isActiveLead(s: DelegatedSession, hasPendingPrompt?: (id: string) => bo
   return st === 'working' || st === 'needs-input'
 }
 
+const activeLeadsOldestFirst = (leads: readonly DelegatedSession[], hasPendingPrompt?: (id: string) => boolean): DelegatedSession[] =>
+  leads.filter(s => isActiveLead(s, hasPendingPrompt))
+    .sort((a, b) => (a.delegation.startedAt - b.delegation.startedAt) || a.id.localeCompare(b.id))
+
+const oldestActiveLead = (leads: readonly DelegatedSession[], hasPendingPrompt?: (id: string) => boolean): DelegatedSession | undefined =>
+  activeLeadsOldestFirst(leads, hasPendingPrompt)[0]
+
 interface ActiveLeadSplit {
   /** The oldest active lead: it stays in the node keyed by the plain slug */
   primaryLead: DelegatedSession
@@ -211,8 +218,7 @@ function splitActiveLeads(
   hasPendingPrompt?: (id: string) => boolean,
 ): ActiveLeadSplit | undefined {
   if (slug === '') return undefined
-  const active = bucket.lead.filter(s => isActiveLead(s, hasPendingPrompt))
-    .sort((a, b) => (a.delegation.startedAt - b.delegation.startedAt) || a.id.localeCompare(b.id))
+  const active = activeLeadsOldestFirst(bucket.lead, hasPendingPrompt)
   if (active.length < 2) return undefined
   const [primaryLead, ...others] = active as [DelegatedSession, ...DelegatedSession[]]
   const extraIds = new Set(others.map(s => s.id))
@@ -313,7 +319,9 @@ export function buildMappedTree(input: BuildMappedTreeInput): MappedTree {
 
     const split = splitActiveLeads(slug, bucket, hasPendingPrompt)
     if (!split) {
-      teamNodes.push(buildTeamNode(slug, bucket.lead, bucket.members, undefined, undefined))
+      // A lone active lead is the node's current work even when a newer lead already finished
+      const active = slug === '' ? undefined : oldestActiveLead(bucket.lead, hasPendingPrompt)
+      teamNodes.push(buildTeamNode(slug, bucket.lead, bucket.members, active, undefined))
       continue
     }
     // Each assignment is a node of its own, so the strip and the Map count one per assignment
@@ -381,19 +389,24 @@ export function filterInactiveTeams(
 
 // ── Live-region announcements ───────────────────────────────────────────────
 
-export interface StateSnapshotEntry { name: string; state: MappedNodeState }
+export interface StateSnapshotEntry {
+  name: string
+  state: MappedNodeState
+  /** Team nodes only, while the team has concurrent assignments: which one this is */
+  assignment?: { index: number; total: number }
+}
 
 /** node key → name + state for every node of the tree (teams and members), for change detection. */
 export function snapshotStates(teams: readonly MappedTeamNode[]): Map<string, StateSnapshotEntry> {
   const out = new Map<string, StateSnapshotEntry>()
   for (const t of teams) {
-    out.set(`team:${t.key}`, { name: t.name, state: t.state })
+    out.set(`team:${t.key}`, { name: t.name, state: t.state, ...(t.assignment ? { assignment: t.assignment } : {}) })
     for (const m of t.members) out.set(`member:${t.key}:${m.key}`, { name: m.name, state: m.state })
   }
   return out
 }
 
-export interface StateChange { key: string; name: string; state: MappedNodeState }
+export interface StateChange { key: string; name: string; state: MappedNodeState; assignment?: { index: number; total: number } }
 
 /**
  * Nodes whose state changed since `prev` (new nodes count when they are not idle). A first render
@@ -404,7 +417,7 @@ export function stateChanges(prev: ReadonlyMap<string, StateSnapshotEntry> | und
   const out: StateChange[] = []
   for (const [key, entry] of next) {
     const before = prev.get(key)
-    if (before ? before.state !== entry.state : entry.state !== 'idle') out.push({ key, name: entry.name, state: entry.state })
+    if (before ? before.state !== entry.state : entry.state !== 'idle') out.push({ key, name: entry.name, state: entry.state, ...(entry.assignment ? { assignment: entry.assignment } : {}) })
   }
   return out
 }

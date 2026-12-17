@@ -22,7 +22,7 @@ import { useTeams } from '@/atoms/teams'
 import { useAppShellContext } from '@/context/AppShellContext'
 import { cn } from '@/lib/utils'
 import { buildMappedTree, snapshotStates, stateChanges, type MappedTree } from './mapped-tree'
-import { StateGlyph, STATE_KEY, STATE_TONE } from './MappedView'
+import { announcementText, StateGlyph, STATE_KEY, STATE_TONE } from './MappedView'
 import { buildStripModel, type StripChip, type StripModel } from './orchestrator-console'
 
 // ── Presentational ───────────────────────────────────────────────────────────
@@ -159,7 +159,7 @@ function useStateAnnouncement(tree: MappedTree | null): string {
     const changes = stateChanges(prev.current, next)
     prev.current = next
     if (changes.length === 0) return
-    setText(changes.slice(0, 3).map(c => t('mappedView.announce', { name: c.name, state: t(STATE_KEY[c.state]) })).join('. '))
+    setText(changes.slice(0, 3).map(c => announcementText(c, t)).join('. '))
   }, [tree, t])
   return text
 }

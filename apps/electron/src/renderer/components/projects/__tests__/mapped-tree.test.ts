@@ -284,7 +284,7 @@ test('keys stay unique across teams, members and snapshot keys; no key is a plai
 test('live region: a second assignment announces only its own node; the oldest finishing announces nothing new', () => {
   const one = snapshotStates(build([running('b1', 'backend', NOW - 3 * H)]).teams)
   const two = snapshotStates(build([running('b1', 'backend', NOW - 3 * H), running('b2', 'backend', NOW - 1 * H)]).teams)
-  expect(stateChanges(one, two)).toEqual([{ key: 'team:backend#b2', name: 'Backend', state: 'working' }])
+  expect(stateChanges(one, two)).toEqual([{ key: 'team:backend#b2', name: 'Backend', state: 'working', assignment: { index: 2, total: 2 } }])
   // b1 finishes: b2 slides into the plain slug and is still working; the extra key just disappears
   const after = snapshotStates(build([lead('b1', 'backend', 'delivered', NOW - 3 * H), running('b2', 'backend', NOW - 1 * H)]).teams)
   expect(after.get('team:backend')).toEqual({ name: 'Backend', state: 'working' })
@@ -300,4 +300,42 @@ test('when the oldest assignment finishes the node folds back: one node, the fin
 test('extra assignment nodes are running, so the 24h rule keeps them visible', () => {
   const tree = build([running('b1', 'backend', NOW - 40 * H), running('b2', 'backend', NOW - 30 * H, { lastMessageAt: NOW - 30 * H })])
   expect(filterInactiveTeams(tree, NOW).visible.map(t => t.key).sort()).toEqual(['backend', 'backend#b2'])
+})
+
+test('a lone running lead older than a finished lead is the node\'s current work; the finished lead is in recent', () => {
+  const tree = build([
+    running('old', 'backend', NOW - 10 * H, { delegation: del('team', 'running', NOW - 10 * H, { title: 'Long migration' }) }),
+    lead('quick', 'backend', 'delivered', NOW - 2 * H),
+  ])
+  expect(tree.teams).toHaveLength(1)
+  const t = tree.teams[0]!
+  expect([t.key, t.state, t.currentTask, t.latestSessionId, t.assignment]).toEqual(['backend', 'working', 'Long migration', 'old', undefined])
+  expect(t.recent.map(r => r.sessionId)).toEqual(['quick'])
+  expect(t.moreTasks).toBe(0)
+  // blocked on a prompt counts as active too
+  const blocked = build([running('old', 'backend', NOW - 10 * H), lead('quick', 'backend', 'delivered', NOW - 2 * H)], id => id === 'old')
+  expect([blocked.teams[0]!.state, blocked.teams[0]!.latestSessionId]).toEqual(['needs-input', 'old'])
+  // no active lead: today's behaviour, the newest session is the latest and nothing is current
+  const idle = build([lead('a', 'backend', 'delivered', NOW - 10 * H), lead('b', 'backend', 'delivered', NOW - 2 * H)]).teams[0]!
+  expect([idle.latestSessionId, idle.currentTask]).toEqual(['b', undefined])
+})
+
+test('the newer assignment finishing first leaves the older one as the node, not an extra', () => {
+  const both = build([running('a', 'backend', NOW - 3 * H), running('b', 'backend', NOW - 1 * H)])
+  expect(both.teams.map(t => t.key)).toEqual(['backend', 'backend#b'])
+  const after = build([running('a', 'backend', NOW - 3 * H), lead('b', 'backend', 'delivered', NOW - 1 * H)])
+  expect(after.teams.map(t => [t.key, t.latestSessionId, t.state, t.assignment])).toEqual([['backend', 'a', 'working', undefined]])
+  expect(stateChanges(snapshotStates(both.teams), snapshotStates(after.teams))).toEqual([])
+})
+
+test('snapshot entries and changes carry the assignment of a team node, and members never do', () => {
+  const tree = build([
+    running('a', 'backend', NOW - 3 * H), running('b', 'backend', NOW - 1 * H),
+    member('m', 'b', 'backend', 'dev', 'running', NOW - 1 * H, { isProcessing: true }),
+  ])
+  const snap = snapshotStates(tree.teams)
+  expect(snap.get('team:backend')!.assignment).toEqual({ index: 1, total: 2 })
+  expect(snap.get('member:backend#b:dev')!.assignment).toBeUndefined()
+  const changes = stateChanges(new Map(), snap)
+  expect(changes.find(c => c.key === 'member:backend#b:dev')).toEqual({ key: 'member:backend#b:dev', name: 'Dev', state: 'working' })
 })
