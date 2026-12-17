@@ -731,7 +731,7 @@ export class WorkersRuntime {
     const taskTitle = (title?.trim() || task.split('\n')[0]!.trim()).slice(0, 80) || worker.name
     try {
       const created = await this.host.createSession(c.workspaceId, {
-        name: `${worker.name}: ${taskTitle}`,
+        name: `${worker.name} · ${taskTitle}`,
         llmConnection: model.connection,
         model: model.model,
         thinkingLevel: WORKER_THINKING_LEVEL,

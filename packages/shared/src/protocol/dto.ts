@@ -118,6 +118,8 @@ export interface Session {
     totalTokens: number
     contextTokens: number
     costUsd: number
+    /** Some turn reported tokens without a price: costUsd is a lower bound. */
+    costUnknown?: true
     cacheReadTokens?: number
     cacheCreationTokens?: number
     /** Model's context window size in tokens (from SDK modelUsage) */

@@ -148,7 +148,8 @@ describe('team workers: server runtime', () => {
       const w = seed()
       const started = await start(member, w.id)
       expect(started).toMatchObject({ workerId: w.id, workerName: 'Changelog formatter', connection: 'claude', model: 'claude-haiku-5-5', effectiveMode: 'guarded' })
-      expect(createdOptions[0]).toMatchObject({
+      expect(createdOptions[0]!.name).toBe('Changelog formatter · Format these commits')
+    expect(createdOptions[0]).toMatchObject({
         llmConnection: 'claude', model: 'claude-haiku-5-5', thinkingLevel: 'low', permissionMode: 'guarded', parentSessionId: 'member', enabledSourceSlugs: ['gh'],
       })
       const child = (sm as any).sessions.get(started.sessionId) as Managed
@@ -745,5 +746,30 @@ describe('worker-result parsing (§7)', () => {
   it('formats unknown cost honestly', () => {
     const text = formatWorkerReport({ ok: true, result: { outcome: 'pass' } }, undefined, { workerName: 'w', costUnknown: true })
     expect(text).toContain('Task cost: unknown')
+  })
+})
+
+describe('worker task sessions as the client sees them', () => {
+  it('carry a readable name, and the meta projection keeps delegation.worker and tokenUsage.costUnknown', async () => {
+    const { pickSessionFields } = await import('@craft-agent/shared/sessions')
+    const sm = new SessionManager()
+    const root = mkdtempSync(join(tmpdir(), 'sm-worker-meta-'))
+    try {
+      const m = createManagedSession({ id: 'w1', name: 'Changelog formatter · Format these commits' }, { id: 'ws', name: 'W', rootPath: root, createdAt: 1 } as never, { messagesLoaded: true })
+      m.delegation = {
+        kind: 'worker', title: 't', task: 'x', status: 'running', startedAt: 1, updatedAt: 1, depth: 3, rounds: 0,
+        worker: { teamSlug: 'research', memberId: 'ecologist', workerId: 'w', connection: 'c', model: 'm', modeCeiling: 'ask', sourceCeiling: ['gh'] },
+      }
+      m.tokenUsage = { inputTokens: 1, outputTokens: 1, totalTokens: 2, contextTokens: 1, costUsd: 0, costUnknown: true }
+      sm.setEventSink(() => {})
+      ;(sm as any).sessions.set('w1', m)
+      const dto = (sm as any).getSessions('ws').find((s: { id: string }) => s.id === 'w1')
+      expect(dto.name).toBe('Changelog formatter · Format these commits')
+      expect(dto.delegation.worker).toMatchObject({ workerId: 'w', modeCeiling: 'ask', sourceCeiling: ['gh'] })
+      expect(dto.tokenUsage.costUnknown).toBe(true)
+      expect((pickSessionFields(m) as { delegation?: { worker?: { workerId: string } } }).delegation?.worker?.workerId).toBe('w')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 })
