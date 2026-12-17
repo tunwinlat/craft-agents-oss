@@ -222,7 +222,6 @@ export const subSessionsComponents: ComponentEntry[] = [
       { name: 'By date', props: { groupingMode: 'date' } },
       { name: 'By status', props: { groupingMode: 'status' } },
       { name: 'By unread', props: { groupingMode: 'unread' } },
-      { name: 'By project', props: { groupingMode: 'project' } },
       { name: 'Compact', props: { compact: true } },
       { name: 'Search (flat)', props: { searchQuery: 'release' } },
     ],

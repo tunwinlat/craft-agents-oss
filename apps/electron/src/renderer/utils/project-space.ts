@@ -6,7 +6,7 @@
  * never belong to one (private wins), so a locked private session can't leak into a project.
  */
 import type { ProjectConfig } from '@craft-agent/shared/projects/types'
-import { isProjectScoped } from '@craft-agent/shared/projects'
+import { isProjectScoped } from '@craft-agent/shared/projects/visibility'
 import type { SessionMeta } from '@/atoms/sessions'
 
 type ProjectLike = Pick<ProjectConfig, 'id' | 'slug'> & Partial<Pick<ProjectConfig, 'mode' | 'orchestratorSessionId'>>

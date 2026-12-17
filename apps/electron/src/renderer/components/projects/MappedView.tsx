@@ -54,7 +54,8 @@ const STATE_TONE: Record<MappedNodeState, string> = {
 
 function StateGlyph({ state }: { state: MappedNodeState }) {
   switch (state) {
-    case 'working': return <Spinner className="size-3 motion-reduce:animate-none" />
+    // The spinner announces itself as a status; the state text next to it already says "Working"
+    case 'working': return <span aria-hidden="true" className="inline-flex"><Spinner className="size-3 motion-reduce:animate-none" /></span>
     case 'needs-input': return <Hand aria-hidden="true" className="size-3" />
     case 'needs-review': return <Flag aria-hidden="true" className="size-3" />
     case 'failed': return <AlertTriangle aria-hidden="true" className="size-3" />

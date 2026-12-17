@@ -14,7 +14,7 @@
  * Separation is presentational only: the session stays reachable by id, search RPCs and tools.
  */
 
-import { isProjectScoped } from '@craft-agent/shared/projects'
+import { isProjectScoped } from '@craft-agent/shared/projects/visibility'
 
 export interface BucketedSession {
   isArchived?: boolean

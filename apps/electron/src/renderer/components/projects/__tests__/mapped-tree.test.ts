@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { MAPPED_VIEW_TEAM_IDLE_HIDE_MS } from '@craft-agent/shared/projects'
+import { MAPPED_VIEW_TEAM_IDLE_HIDE_MS } from '@craft-agent/shared/projects/types'
 import type { AgentTeam, SessionDelegation } from '@craft-agent/shared/teams/types'
 import type { SessionMeta } from '@/atoms/sessions'
 import { buildMappedTree, filterInactiveTeams, oneLine } from '../mapped-tree'

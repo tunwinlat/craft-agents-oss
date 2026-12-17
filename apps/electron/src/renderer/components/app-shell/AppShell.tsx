@@ -101,7 +101,7 @@ import { privateArrivalAction, privateEnabledFor, shouldRelockPrivate, type Load
 import { compactLayoutAtom } from "@/atoms/layout"
 import { PrivatePinDialog } from "@/components/private/PrivatePinDialog"
 import { inPrimaryFilter, isPrivateSession, isAutomationRun } from "@/utils/session-buckets"
-import { isProjectScoped } from "@craft-agent/shared/projects"
+import { isProjectScoped } from "@craft-agent/shared/projects/visibility"
 import {
   isOrchestrationProject, projectNeedsInputMap, projectUnreadMap, selectProjectSessions,
 } from "@/utils/project-space"

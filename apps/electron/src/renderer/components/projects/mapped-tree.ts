@@ -10,8 +10,8 @@
  *   view renders them as plain text.
  * - The 24h rule is a view filter (`filterInactiveTeams`); nothing is deleted or written.
  */
-import { MAPPED_VIEW_TEAM_IDLE_HIDE_MS } from '@craft-agent/shared/projects'
-import { isProjectScoped } from '@craft-agent/shared/projects'
+import { MAPPED_VIEW_TEAM_IDLE_HIDE_MS } from '@craft-agent/shared/projects/types'
+import { isProjectScoped } from '@craft-agent/shared/projects/visibility'
 import type { AgentTeam, SessionDelegation } from '@craft-agent/shared/teams/types'
 import type { SessionMeta } from '@/atoms/sessions'
 import { lastActivityOf } from '@/utils/project-space'
