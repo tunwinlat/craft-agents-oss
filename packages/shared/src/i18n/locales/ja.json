@@ -759,6 +759,8 @@
   "labels.addNewLabel": "新しいラベル{{prefill}}を追加",
   "labels.selectDate": "日付を選択",
   "mappedView.announce": "{{name}}：{{state}}",
+  "mappedView.assignmentBadgeTitle": "割り当て {{index}}/{{total}}",
+  "mappedView.assignmentOf": "{{name}}、割り当て {{index}}/{{total}}",
   "mappedView.error": "プロジェクトマップを読み込めませんでした。",
   "mappedView.hideInactive": "非アクティブなチームを隠す",
   "mappedView.hideRecentTasks": "最近のタスクを隠す",
