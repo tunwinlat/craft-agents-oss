@@ -42,7 +42,7 @@ export interface CollapsedGroupMeta {
   count: number
 }
 
-export type SessionGroupingMode = 'date' | 'status' | 'unread' | 'project'
+export type SessionGroupingMode = 'date' | 'status' | 'unread'
 
 export interface UseSessionSearchOptions {
   items: SessionMeta[]
@@ -50,6 +50,8 @@ export interface UseSessionSearchOptions {
   searchQuery: string
   workspaceId?: string
   currentFilter?: SessionFilter
+  /** Id of the project behind a `project` filter */
+  projectId?: string
   evaluateViews?: (meta: SessionMeta) => ViewConfig[]
   statusFilter?: Map<string, FilterMode>
   labelFilterMap?: Map<string, FilterMode>
@@ -102,19 +104,18 @@ export interface UseSessionSearchResult {
 function getCollapseGroupKey(item: SessionMeta, groupingMode?: SessionGroupingMode): string {
   if (groupingMode === 'status') return `status-${getSessionStatus(item)}`
   if (groupingMode === 'unread') return item.hasUnread ? 'unread-yes' : 'unread-no'
-  if (groupingMode === 'project') return `project-${(item as { projectId?: string }).projectId ?? '__none__'}`
   return startOfDay(new Date(item.lastMessageAt || 0)).toISOString()
 }
 
 /**
  * Date groups follow the newest-first order of the list, so one global window that grows on
- * scroll shows every group in turn. Status, unread and project groups don't: an old To-do sits
+ * scroll shows every group in turn. Status and unread groups don't: an old To-do sits
  * past the window and vanished from its group until the user scrolled far enough (#501). Those
  * modes window each group separately, so small groups show in full and big ones (Done) stay
  * bounded; `displayLimit` still grows on scroll.
  */
 function paginatesPerGroup(groupingMode?: SessionGroupingMode): boolean {
-  return groupingMode === 'status' || groupingMode === 'unread' || groupingMode === 'project'
+  return groupingMode === 'status' || groupingMode === 'unread'
 }
 
 /** How many sessions an item stands for (a family view: the family's size) */
@@ -235,6 +236,8 @@ interface FilterMatchOptions {
   statusFilter?: Map<string, 'include' | 'exclude'>
   labelFilterMap?: Map<string, 'include' | 'exclude'>
   labelConfigs?: LabelConfig[]
+  /** Id of the project behind a `project` filter (the route carries only the slug) */
+  projectId?: string
 }
 
 export function sessionMatchesCurrentFilter(
@@ -242,7 +245,7 @@ export function sessionMatchesCurrentFilter(
   currentFilter: SessionFilter | undefined,
   options: FilterMatchOptions = {}
 ): boolean {
-  const { evaluateViews, statusFilter, labelFilterMap, labelConfigs } = options
+  const { evaluateViews, statusFilter, labelFilterMap, labelConfigs, projectId } = options
 
   const passesStatusFilter = (): boolean => {
     if (!statusFilter || statusFilter.size === 0) return true
@@ -300,6 +303,9 @@ export function sessionMatchesCurrentFilter(
       // sync with AppShell's filtered set by construction, not by copy.
       return matchesLabelFilter(session, currentFilter, labelConfigs ?? [])
     }
+
+    case 'project':
+      return !!projectId && session.projectId === projectId
 
     case 'view':
       if (!evaluateViews) return true
@@ -386,7 +392,7 @@ export function hasActiveSearchFilters(
  * out unless `includePrivate`.
  */
 export function groupSearchResults(items: SessionMeta[], options: GroupSearchResultsOptions): GroupedSearchResults {
-  const { currentFilter, isSearchMode, includePrivate, evaluateViews, statusFilter, labelFilterMap, labelConfigs } = options
+  const { currentFilter, isSearchMode, includePrivate, evaluateViews, statusFilter, labelFilterMap, labelConfigs, projectId } = options
   const visible = includePrivate ? items : items.filter(item => !isPrivateSession(item))
   const exceeded = visible.length > MAX_SEARCH_RESULTS
 
@@ -398,7 +404,7 @@ export function groupSearchResults(items: SessionMeta[], options: GroupSearchRes
   const others: SessionMeta[] = []
   for (const item of visible) {
     if (matching.length + others.length >= MAX_SEARCH_RESULTS) break
-    if (sessionMatchesCurrentFilter(item, currentFilter, { evaluateViews, statusFilter, labelFilterMap, labelConfigs })) {
+    if (sessionMatchesCurrentFilter(item, currentFilter, { evaluateViews, statusFilter, labelFilterMap, labelConfigs, projectId })) {
       matching.push(item)
     } else {
       others.push(item)
@@ -417,6 +423,7 @@ export function useSessionSearch({
   searchQuery,
   workspaceId,
   currentFilter,
+  projectId,
   evaluateViews,
   statusFilter,
   labelFilterMap,
@@ -533,7 +540,7 @@ export function useSessionSearch({
   const searchFilteredItems = useMemo(() => {
     if (!isSearchMode) {
       return sortedItems.filter(item =>
-        sessionMatchesCurrentFilter(item, currentFilter, { evaluateViews, statusFilter, labelFilterMap, labelConfigs })
+        sessionMatchesCurrentFilter(item, currentFilter, { evaluateViews, statusFilter, labelFilterMap, labelConfigs, projectId })
       )
     }
 
@@ -551,13 +558,13 @@ export function useSessionSearch({
         const countB = contentSearchResults.get(b.id)?.matchCount || 0
         return countB - countA
       })
-  }, [sortedItems, isSearchMode, searchQuery, contentSearchResults, includePrivate, currentFilter, evaluateViews, statusFilter, labelFilterMap, labelConfigs])
+  }, [sortedItems, isSearchMode, searchQuery, contentSearchResults, includePrivate, currentFilter, projectId, evaluateViews, statusFilter, labelFilterMap, labelConfigs])
 
   // Split search results: matching current filter vs others (never private ones outside the
   // unlocked Private list, whether or not a filter is active)
   const { matchingFilterItems, otherResultItems, exceededSearchLimit } = useMemo(() => {
     const grouped = groupSearchResults(searchFilteredItems, {
-      currentFilter, isSearchMode, includePrivate, evaluateViews, statusFilter, labelFilterMap, labelConfigs,
+      currentFilter, isSearchMode, includePrivate, evaluateViews, statusFilter, labelFilterMap, labelConfigs, projectId,
     })
 
     if (isSearchMode && searchQuery.trim() && searchFilteredItems.length > 0) {
@@ -573,7 +580,7 @@ export function useSessionSearch({
     }
 
     return grouped
-  }, [searchFilteredItems, currentFilter, evaluateViews, isSearchMode, includePrivate, statusFilter, labelFilterMap, labelConfigs, searchQuery])
+  }, [searchFilteredItems, currentFilter, projectId, evaluateViews, isSearchMode, includePrivate, statusFilter, labelFilterMap, labelConfigs, searchQuery])
 
   // --- Pagination ---
 

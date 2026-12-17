@@ -40,7 +40,7 @@ import { useListReorderFlip } from "@/hooks/useListReorderFlip"
 export type { SessionListRow }
 
 /** Grouping mode for chat list */
-export type ChatGroupingMode = 'date' | 'status' | 'unread' | 'project'
+export type ChatGroupingMode = 'date' | 'status' | 'unread'
 
 interface SessionListProps {
   items: SessionMeta[]
@@ -187,6 +187,10 @@ export function SessionList({
 
   // Get current filter from navigation state (for preserving context in tab routes)
   const currentFilter = isSessionsNavigation(navState) ? navState.filter : undefined
+  // A project space's filter carries the slug; membership is by project id
+  const currentProjectId = currentFilter?.kind === 'project'
+    ? projects?.find(p => p.slug === currentFilter.projectSlug)?.id
+    : undefined
 
   const [renameDialogOpen, setRenameDialogOpen] = useState(false)
   const [renameSessionId, setRenameSessionId] = useState<string | null>(null)
@@ -208,6 +212,7 @@ export function SessionList({
     currentFilter && 'stateId' in currentFilter ? currentFilter.stateId : undefined,
     currentFilter && 'labelId' in currentFilter ? currentFilter.labelId : undefined,
     currentFilter && 'viewId' in currentFilter ? currentFilter.viewId : undefined,
+    currentFilter && 'projectSlug' in currentFilter ? currentFilter.projectSlug : undefined,
   ])
 
   const readCollapsedGroupsForScope = useCallback((scopeSuffix: string): Set<string> => {
@@ -292,6 +297,7 @@ export function SessionList({
     searchQuery,
     workspaceId,
     currentFilter,
+    projectId: currentProjectId,
     evaluateViews,
     statusFilter,
     labelFilterMap,
@@ -432,66 +438,6 @@ export function SessionList({
       }
     }
 
-    if (groupingMode === 'project') {
-      // Build groups from visible items, bucketed by projectId.
-      // Sessions without a projectId (or with an unknown projectId) go to the
-      // "no-project" bucket so they're never silently dropped from the list.
-      const projectOrder = new Map<string, number>()
-      ;(projects ?? []).forEach((p, index) => projectOrder.set(p.id, index))
-      const projectNameById = new Map<string, string>()
-      ;(projects ?? []).forEach(p => projectNameById.set(p.id, p.name))
-
-      const groupsByKey = new Map<string, { rows: SessionListRow[], projectId: string | null }>()
-      for (const row of rows) {
-        const rawProjectId = row.groupItem.projectId
-        const resolvedProjectId = rawProjectId && projectNameById.has(rawProjectId) ? rawProjectId : null
-        const key = resolvedProjectId ? `project-${resolvedProjectId}` : 'project-__none__'
-        if (!groupsByKey.has(key)) groupsByKey.set(key, { rows: [], projectId: resolvedProjectId })
-        groupsByKey.get(key)!.rows.push(row)
-      }
-
-      // Insert collapsed placeholder groups (header-only, items: [])
-      for (const meta of collapsedGroupsMeta) {
-        if (!groupsByKey.has(meta.key)) {
-          const idPart = meta.key.replace('project-', '')
-          const projectId = idPart === '__none__' ? null : idPart
-          groupsByKey.set(meta.key, { rows: [], projectId })
-        }
-      }
-
-      const orderedGroups: EntityListGroup<SessionListRow>[] = []
-      for (const [key, { rows: groupRows, projectId }] of groupsByKey) {
-        groupRows.sort((a, b) => (b.groupItem.lastMessageAt || 0) - (a.groupItem.lastMessageAt || 0))
-        const collapsedMeta = collapsedGroupsMeta.find(m => m.key === key)
-        const label = projectId
-          ? (projectNameById.get(projectId) ?? t('sidebar.unknownProject', { defaultValue: 'Unknown project' }))
-          : t('sidebar.noProject', { defaultValue: 'No project' })
-        orderedGroups.push({
-          key,
-          label,
-          items: groupRows,
-          collapsible: true,
-          ...(collapsedMeta ? { collapsedCount: collapsedMeta.count } : {}),
-        })
-      }
-      orderedGroups.sort((a, b) => {
-        // No-project bucket sinks to the bottom, configured projects in registration order
-        if (a.key === 'project-__none__') return 1
-        if (b.key === 'project-__none__') return -1
-        const aOrder = projectOrder.get(a.key.replace('project-', '')) ?? 999
-        const bOrder = projectOrder.get(b.key.replace('project-', '')) ?? 999
-        return aOrder - bOrder
-      })
-
-      if (orderedGroups.length === 1) {
-        orderedGroups[0].collapsible = false
-      }
-
-      return {
-        rows: orderedGroups.flatMap(g => g.items),
-        groups: orderedGroups,
-      }
-    }
 
     // Default: group by date
     const groupsByKey = new Map<string, EntityListGroup<SessionListRow>>()
@@ -544,7 +490,7 @@ export function SessionList({
       rows,
       groups: orderedGroups,
     }
-  }, [isSearchMode, matchingFilterItems, otherResultItems, visibleRows, groupingMode, sessionStatuses, projects, collapsedGroupsMeta, families, t, i18n.resolvedLanguage])
+  }, [isSearchMode, matchingFilterItems, otherResultItems, visibleRows, groupingMode, sessionStatuses, collapsedGroupsMeta, families, t, i18n.resolvedLanguage])
 
   const flatRows = rowData.rows
 
@@ -555,20 +501,13 @@ export function SessionList({
     } else if (groupingMode === 'unread') {
       const allKeys = new Set(items.map(item => item.hasUnread ? 'unread-yes' : 'unread-no'))
       setCollapsedGroups(allKeys)
-    } else if (groupingMode === 'project') {
-      const knownProjectIds = new Set((projects ?? []).map(p => p.id))
-      const allKeys = new Set(items.map(item => {
-        const pid = (item as { projectId?: string }).projectId
-        return pid && knownProjectIds.has(pid) ? `project-${pid}` : 'project-__none__'
-      }))
-      setCollapsedGroups(allKeys)
     } else {
       const allKeys = new Set(items.map(item =>
         startOfDay(new Date(item.lastMessageAt || 0)).toISOString()
       ))
       setCollapsedGroups(allKeys)
     }
-  }, [items, groupingMode, projects])
+  }, [items, groupingMode])
   const expandAllGroups = useCallback(() => {
     setCollapsedGroups(new Set())
   }, [])
@@ -892,7 +831,7 @@ export function SessionList({
     }
 
     const isPrivateList = emptyState === 'private'
-    const newSessionParams = emptyStateNewSessionParams(currentFilter)
+    const newSessionParams = emptyStateNewSessionParams(currentFilter, currentProjectId)
     return (
       <EntityListEmptyScreen
         icon={isPrivateList ? <Lock /> : <Inbox />}

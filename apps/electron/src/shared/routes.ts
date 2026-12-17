@@ -113,6 +113,12 @@ export const routes = {
     private: (sessionId?: string) =>
       sessionId ? `private/session/${sessionId}` as const : 'private' as const,
 
+    /** A project space: the project's own sessions (`project/<slug>`), optionally with a session open */
+    projectSpace: (projectSlug: string, sessionId?: string) =>
+      sessionId
+        ? `project/${encodeURIComponent(projectSlug)}/session/${sessionId}` as const
+        : `project/${encodeURIComponent(projectSlug)}` as const,
+
     /** Todo state filter view (sessions navigator, state filter) */
     state: (stateId: string, sessionId?: string) =>
       sessionId

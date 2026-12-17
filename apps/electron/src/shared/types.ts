@@ -804,6 +804,8 @@ export interface ElectronAPI {
   listProjectAssets(workspaceId: string, projectSlug: string): Promise<unknown>
   uploadProjectAsset(workspaceId: string, projectSlug: string, input: { filename: string; base64?: string; text?: string; sourcePath?: string }): Promise<import('@craft-agent/shared/projects/types').ProjectAsset>
   deleteProjectAsset(workspaceId: string, projectSlug: string, filename: string): Promise<void>
+  /** Switch a project between 'standard' and 'orchestration'. Entering orchestration ensures a live orchestrator session. */
+  setProjectMode(workspaceId: string, projectSlug: string, mode: import('@craft-agent/shared/projects/types').ProjectMode): Promise<import('@craft-agent/shared/projects/types').ProjectConfig>
   onProjectsChanged(callback: (workspaceId: string, projects: unknown) => void): () => void
 
   // Pages (workspace-scoped mini dashboards)
@@ -1003,6 +1005,8 @@ export type SessionFilter =
   | { kind: 'automationRuns' }
   /** The workspace's PIN-guarded Private list */
   | { kind: 'private' }
+  /** A project space: the project's own sessions (route `project/<slug>[/session/<id>]`) */
+  | { kind: 'project'; projectSlug: string }
 
 /**
  * Settings subpage options - re-exported from settings-registry (single source of truth)
@@ -1193,6 +1197,7 @@ export const getNavigationStateKey = (state: NavigationState): string => {
   if (f.kind === 'state') base = `state:${f.stateId}`
   else if (f.kind === 'label') base = `label:${f.labelId}`
   else if (f.kind === 'view') base = `view:${f.viewId}`
+  else if (f.kind === 'project') base = `project:${f.projectSlug}`
   else base = f.kind
   if (state.details) {
     return `${base}/chat/${state.details.sessionId}`
@@ -1268,6 +1273,11 @@ export const parseNavigationStateKey = (key: string): NavigationState | null => 
     else if (filterKey === 'archived') filter = { kind: 'archived' }
     else if (filterKey === 'automationRuns') filter = { kind: 'automationRuns' }
     else if (filterKey === 'private') filter = { kind: 'private' }
+    else if (filterKey.startsWith('project:')) {
+      const projectSlug = filterKey.slice(8)
+      if (!projectSlug) return null
+      filter = { kind: 'project', projectSlug }
+    }
     else if (filterKey.startsWith('state:')) {
       const stateId = filterKey.slice(6)
       if (!stateId) return null

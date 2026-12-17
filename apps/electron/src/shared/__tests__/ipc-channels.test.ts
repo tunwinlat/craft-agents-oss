@@ -256,6 +256,7 @@ const EXPECTED_CHANNELS: string[] = [
   'projects:get',
   'projects:getOne',
   'projects:listAssets',
+  'projects:setMode',
   'projects:update',
   'projects:uploadAsset',
   'releaseNotes:get',

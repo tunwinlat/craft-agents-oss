@@ -19,10 +19,11 @@ const includeKeys = <K extends string>(m: Map<K, FilterMode>): K[] =>
  * include filter is active across statuses + labels + projects; otherwise return
  * null and let the caller fall back to the workspace default status.
  */
-export function resolveInheritedFilterParams<S extends string, L extends string, P extends string>(
+export function resolveInheritedFilterParams<S extends string, L extends string, P extends string = string>(
   statusFilter: Map<S, FilterMode>,
   labelFilter: Map<L, FilterMode>,
-  projectFilter: Map<P, FilterMode>
+  /** The main list has no project filter any more (a project is a space); kept for old callers */
+  projectFilter: Map<P, FilterMode> = new Map()
 ): InheritedNewSessionParams | null {
   const statusIncludes = includeKeys(statusFilter)
   const labelIncludes = includeKeys(labelFilter)
