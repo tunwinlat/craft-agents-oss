@@ -5,7 +5,7 @@
  */
 
 import { MAX_PROJECT_MOVE_SESSIONS, type SessionProjectState } from '@craft-agent/shared/protocol'
-import type { ProjectConfig } from '@craft-agent/shared/projects'
+import { isOrchestratorSession, type ProjectConfig } from '@craft-agent/shared/projects'
 
 /** What a move needs to know about a session of the workspace. */
 export interface ProjectMoveNode {
@@ -101,7 +101,11 @@ export type MoveProjectInfo = Pick<ProjectConfig, 'name' | 'archivedAt' | 'mode'
 /**
  * Why a move may not happen, or `undefined` (message for the person, shown as the command's error):
  * - the destination project is archived (UX spec P8): "Restore <name> first";
- * A move that leaves every chat where it is changes nothing and is never refused.
+ * - a selected chat is its project's orchestrator, or delegated team/member work whose parent is in
+ *   the same project (P6), and the move would take it to another project or out of its own. The
+ *   orchestrator would leave its project space empty; delegated work belongs with the session that
+ *   assigned it. Chats nested under a moved chat follow it as before: only what is selected counts.
+ * A move that leaves a chat where it is changes nothing and is never refused.
  */
 export function checkProjectMove(
   sessions: Iterable<ProjectMoveNode>,
@@ -119,6 +123,18 @@ export function checkProjectMove(
     if (target?.archivedAt) return `Restore ${target.name} first. An archived project doesn't take new sessions.`
   }
 
+  for (const node of leaving) {
+    if (!node.projectId) continue
+    const source = getProject(node.projectId)
+    if (!source) continue
+    if (isOrchestratorSession(source, node.id)) {
+      return `This is the orchestrator chat of ${source.name}. It stays in the project: change the project's mode instead of moving it.`
+    }
+    const parent = node.parentSessionId ? byId.get(node.parentSessionId) : undefined
+    if (node.delegated && parent && parent.projectId === node.projectId) {
+      return `This session is team work started from another session in ${source.name}. It stays in the project with that session: move the session that assigned it instead, or change the project's mode.`
+    }
+  }
   return undefined
 }
 

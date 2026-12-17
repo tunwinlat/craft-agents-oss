@@ -200,3 +200,69 @@ describe('checkProjectMove: archived destination (P8)', () => {
     expect(checkProjectMove(nodes, ['plain'], 'missing', get)).toBeUndefined()
   })
 })
+
+describe('checkProjectMove: orchestrator and delegated work stay in their project (P6)', () => {
+  const projects: Record<string, { name: string; mode?: 'standard' | 'orchestration'; orchestratorSessionId?: string }> = {
+    atlas: { name: 'Atlas', mode: 'orchestration', orchestratorSessionId: 'orch' },
+    plain: { name: 'Plain', mode: 'standard', orchestratorSessionId: 'old-orch' },
+    other: { name: 'Other' },
+  }
+  const get = (id: string) => projects[id]
+  const nodes: ProjectMoveNode[] = [
+    { id: 'orch', projectId: 'atlas' },
+    { id: 'lead', projectId: 'atlas', parentSessionId: 'orch', listParentId: 'orch', delegated: true },
+    { id: 'member', projectId: 'atlas', parentSessionId: 'lead', listParentId: 'lead', delegated: true },
+    { id: 'earlier', projectId: 'atlas' },
+    { id: 'chat', projectId: 'plain' },
+    { id: 'chat-team', projectId: 'plain', parentSessionId: 'chat', listParentId: 'chat', delegated: true },
+    { id: 'old-orch', projectId: 'plain' },
+    { id: 'apart', projectId: 'atlas', parentSessionId: 'orch', listParentId: 'orch', delegated: true, projectOverride: true },
+    { id: 'strayed', projectId: 'other', parentSessionId: 'orch', listParentId: 'orch', delegated: true },
+  ]
+
+  it('refuses to move an orchestrator to another project or out of its project', () => {
+    for (const destination of ['other', undefined]) {
+      const error = checkProjectMove(nodes, ['orch'], destination, get)
+      expect(error).toBe("This is the orchestrator chat of Atlas. It stays in the project: change the project's mode instead of moving it.")
+    }
+    // anywhere in a multi-selection
+    expect(checkProjectMove(nodes, ['earlier', 'orch'], 'other', get)).toMatch(/orchestrator chat of Atlas/)
+  })
+
+  it('refuses to move delegated team and member sessions whose parent is in the same project', () => {
+    for (const id of ['lead', 'member']) {
+      expect(checkProjectMove(nodes, [id], 'other', get)).toMatch(/team work started from another session in Atlas/)
+      expect(checkProjectMove(nodes, [id], undefined, get)).toMatch(/change the project's mode/)
+    }
+  })
+
+  it('still lets a plain earlier session of an orchestration project move', () => {
+    expect(checkProjectMove(nodes, ['earlier'], 'other', get)).toBeUndefined()
+    expect(checkProjectMove(nodes, ['earlier'], undefined, get)).toBeUndefined()
+  })
+
+  it('after the project left orchestration its old orchestrator is a normal session again', () => {
+    expect(checkProjectMove(nodes, ['old-orch'], 'other', get)).toBeUndefined()
+  })
+
+  it('delegated work in a standard project is refused when selected, but follows a parent that is moved', () => {
+    expect(checkProjectMove(nodes, ['chat-team'], 'other', get)).toMatch(/team work started from another session in Plain/)
+    // moving the parent chat takes its team sessions along (planProjectMove), and that is allowed
+    expect(checkProjectMove(nodes, ['chat'], 'other', get)).toBeUndefined()
+    expect(moved(nodes.filter(n => n.projectId === 'plain'), ['chat'], 'other')).toEqual(['chat', 'chat-team'])
+  })
+
+  it('does not hold delegated work whose parent is in another project, or whose parent is missing', () => {
+    expect(checkProjectMove(nodes, ['strayed'], undefined, get)).toBeUndefined()
+    expect(checkProjectMove([{ id: 'x', projectId: 'atlas', parentSessionId: 'gone', delegated: true }], ['x'], 'other', get)).toBeUndefined()
+  })
+
+  it('a move that leaves the session where it is changes nothing and is not refused', () => {
+    expect(checkProjectMove(nodes, ['orch'], 'atlas', get)).toBeUndefined()
+    expect(checkProjectMove(nodes, ['lead'], 'atlas', get)).toBeUndefined()
+  })
+
+  it('an unknown source project is not a reason to refuse', () => {
+    expect(checkProjectMove([{ id: 's', projectId: 'deleted' }], ['s'], 'other', get)).toBeUndefined()
+  })
+})
