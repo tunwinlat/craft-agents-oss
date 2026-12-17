@@ -14,13 +14,14 @@
  */
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
-import { useAtomValue } from 'jotai'
+import { atom, useAtomValue } from 'jotai'
 import { selectAtom } from 'jotai/utils'
 import { AlertCircle, ArrowUpRight, Check, ChevronRight, CircleDashed, CircleSlash, Hand, MessageSquare, Send, Square, Users, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Spinner } from '@craft-agent/ui'
 import type { AgentTeam } from '@craft-agent/shared/teams/types'
 import { sessionMetaMapAtom } from '@/atoms/sessions'
+import { projectsAtom } from '@/atoms/projects'
 import { useTeams } from '@/atoms/teams'
 import { useAppShellContext } from '@/context/AppShellContext'
 import { Button } from '@/components/ui/button'
@@ -28,7 +29,7 @@ import { navigate, routes } from '@/lib/navigate'
 import { cn } from '@/lib/utils'
 import {
   activeDelegationCount,
-  buildDelegationRows,
+  buildVisibleDelegationRows,
   canStopDelegation,
   countDelegations,
   delegationDisplayStatus,
@@ -49,10 +50,22 @@ export interface TeamActivityStripProps {
   workspaceId?: string
 }
 
+/** Session ids of the workspace's orchestration-project orchestrators. */
+function orchestratorIdsOf(projects: ReadonlyArray<{ config: { mode?: string; orchestratorSessionId?: string } }>): ReadonlySet<string> {
+  const ids = new Set<string>()
+  for (const p of projects) if (p.config.mode === 'orchestration' && p.config.orchestratorSessionId) ids.add(p.config.orchestratorSessionId)
+  return ids
+}
+
 /** Re-renders only when a delegated session's shown fields change, not on every streamed delta. */
 function useDelegationRows(sessionId: string): DelegationRow[] {
   const rowsAtom = React.useMemo(
-    () => selectAtom(sessionMetaMapAtom, map => buildDelegationRows(sessionId, map.values()), sameDelegationRows),
+    () => selectAtom(
+      // Orchestrator ids (one per orchestration project) decide whether private children are left out
+      atom(get => ({ map: get(sessionMetaMapAtom), ids: orchestratorIdsOf(get(projectsAtom)) })),
+      ({ map, ids }) => buildVisibleDelegationRows(sessionId, map.values(), ids),
+      sameDelegationRows,
+    ),
     [sessionId],
   )
   return useAtomValue(rowsAtom)

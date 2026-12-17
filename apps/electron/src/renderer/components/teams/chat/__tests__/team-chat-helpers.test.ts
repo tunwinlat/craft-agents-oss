@@ -2,6 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import type { AgentTeam, SessionDelegation, TeamProfile } from '@craft-agent/shared/teams/types'
 import type { SessionMeta } from '@/atoms/sessions'
 import {
+  buildVisibleDelegationRows,
   buildDelegationRows,
   canChangeTeam,
   canSelectTeam,
@@ -235,5 +236,27 @@ describe('time formatting', () => {
     expect(formatAge(4 * 60_000)).toBe('4m')
     expect(formatAge(3 * 3_600_000)).toBe('3h')
     expect(formatAge(49 * 3_600_000)).toBe('2d')
+  })
+})
+
+describe('buildVisibleDelegationRows (project orchestrators, S9)', () => {
+  const del = (status: SessionDelegation['status'], at: number): SessionDelegation =>
+    ({ kind: 'team', status, title: 't', task: 't', startedAt: at, updatedAt: at })
+  const mk = (id: string, extra: Partial<SessionMeta> = {}): SessionMeta => ({ id, workspaceId: 'w', ...extra })
+  const sessions = [
+    mk('orch', { projectId: 'p' }),
+    mk('pub', { projectId: 'p', parentSessionId: 'orch', delegation: del('delivered', 1) }),
+    mk('priv', { projectId: 'p', isPrivate: true, parentSessionId: 'orch', delegation: del('running', 2) }),
+    mk('privChild', { projectId: 'p', parentSessionId: 'priv', delegation: del('running', 3) }),
+  ]
+
+  it('leaves private children (and what they delegated) out under a project orchestrator, even when unlocked', () => {
+    const rows = buildVisibleDelegationRows('orch', sessions, new Set(['orch']))
+    expect(rows.map(r => r.session.id)).toEqual(['pub'])
+  })
+
+  it('is unchanged for any other session', () => {
+    const rows = buildVisibleDelegationRows('orch', sessions, new Set())
+    expect(rows.map(r => r.session.id)).toEqual(['pub', 'priv', 'privChild'])
   })
 })
