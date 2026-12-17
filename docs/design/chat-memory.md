@@ -19,13 +19,13 @@ This doc records what we measured, compares the options and recommends a phased 
 | Layer | Behaviour | Where |
 |---|---|---|
 | Open a session | `sessions:getMessages` returns **every message in one response**. No paging, cursor or tail argument exists. | `packages/server-core/src/handlers/rpc/sessions.ts`, `SessionManager.getSession` |
-| Reconnect | Within 60 s and 500 events: only missed events are replayed. Otherwise ("stale", including every server restart and a laptop sleep over a minute): the renderer refetches the **full history** of the selected session and of every running session. | `packages/server-core/src/transport/server.ts`, `apps/electron/src/renderer/App.tsx` |
+| Reconnect | Within 60 s, at most 500 missed events, each under 30 s old: only missed events are replayed. Otherwise ("stale", including every server restart and a laptop sleep over a minute): the renderer refetches the **full history** of the selected session and of every running session. | `packages/server-core/src/transport/server.ts`, `apps/electron/src/renderer/App.tsx` |
 | Server memory | Messages load lazily on first open, then stay in memory until the process exits. No eviction. | `SessionManager.loadMessagesFromDisk` (`messagesLoaded` is never reset) |
 | Persistence | Every persist re-serialises and rewrites the whole `session.jsonl` (500 ms debounce), after every tool completion. | `packages/shared/src/sessions/persistence-queue.ts` |
 | Streaming | Text deltas are batched every 50 ms and carry only the new text (fine). Events go to **every client in the workspace**, whichever session they are viewing. | `SessionManager.sendEvent` |
 | Images | Stored as files in the session folder. Pasted images also keep `thumbnailBase64` (~20 KB) and `resizedBase64` (up to ~430 KB) inline in the message. `resizedBase64` is used once, at send time, and never read again. Generated images reach the renderer as **full-size base64 data URLs** over RPC. | `handlers/rpc/files.ts`, `UserMessageBubble.tsx`, `MarkdownImageBlock.tsx` |
 | Turn list | Not virtualized, but has **one-way reverse pagination**: mounts the last 20 turns and adds 20 each time the user nears the top. Turns are never unmounted until a session switch. | `ChatDisplay.tsx` (`TURNS_PER_PAGE`, `handleScroll`) |
-| Renderer atoms | Every session ever opened keeps its full `messages` (including full `toolResult` strings) in Jotai until reload. | `atoms/sessions.ts` (`loadedSessionsAtom` only grows) |
+| Renderer atoms | Every session ever opened keeps its full `messages` (including full `toolResult` strings) in Jotai until reload. | `atoms/sessions.ts`: `loadedSessionsAtom` has no eviction; entries leave only on Private lock, session removal or a metadata overwrite |
 | Markdown, code | `ReactMarkdown` re-parses on every re-render (the answer body uses `Markdown`, not `MemoizedMarkdown`). Shiki output is cached by entry count (200), not bytes. | `packages/ui/src/components/markdown/` |
 | Jump to message | Search and follow-up chips compute a turn index from data, grow the page count, then `scrollIntoView` through a `turnRefs` map. No message-level deep links exist. | `ChatDisplay.tsx` |
 
@@ -62,8 +62,8 @@ all of this is fork work.
 - **Bytes in a 400-turn open frame:** tool results 46%, text 15%, JSON keys and metadata 13%,
   `resizedBase64` 11%, tool input 10%, thumbnails 4%. Tool results over 8 KB are half of the
   tool-result bytes.
-- **Tail window:** the last 50 turns are about **1.1 MB** however long the session grows (8x smaller
-  than a full open at 400 turns, 17x at 800).
+- **Tail window:** the last 50 turns are about **1.1–1.6 MB** however long the session grows (3.3 MB
+  with large tool results); 8x smaller than a full open at 400 turns, 17x at 800.
 - **Server RSS with N long sessions opened once:** idle 249 MB, 1 → 309 MB, 5 → 352 MB, 20 → 516 MB.
   About 11–12 MB per extra 9.3 MB session, never released.
 - **No wire compression.** gzip of the fixture jsonl is about 3x smaller (indicative; the fixture's
@@ -106,18 +106,18 @@ all of this is fork work.
 
 ## 4. Options
 
-| # | Option | Gain (from the measurements) | Cost and risk |
+| # | Option | Projected gain (from the measurements) | Cost and risk |
 |---|---|---|---|
-| A | **Two-way windowing of turns** (`@tanstack/react-virtual`) | DOM and per-delta cost stop depending on scroll depth: ~60 mounted turns ≈ 15K nodes, ≈ 35–60 MB RSS above baseline instead of 790 MB at 800 turns; streaming cost stays near the 20-turn row | Scroll anchoring and height estimation, lost local state in unmounted turns, native Ctrl+F and select-all only see mounted turns, accessibility. Touches heavily-patched scroll code. Renderer-only |
-| B | **Tail-first paged history** (`getMessages` with `tail`/`before`/`around`) | Open and stale reconnect: 9–18 MB → ~1.1 MB. Renderer heap and parse time follow | New optional RPC arguments; renderer must merge pages at turn boundaries; search and jump-to need server help. No file format change |
+| A | **Two-way windowing of turns** (`@tanstack/react-virtual`) | DOM and per-delta cost stop depending on scroll depth: ~60 mounted turns ≈ 15K nodes, ≈ 35–60 MB RSS above baseline instead of 792 MB at 400 user turns (800 mounted turns); streaming cost stays near the 20-turn row | Scroll anchoring and height estimation, lost local state in unmounted turns, native Ctrl+F and select-all only see mounted turns, accessibility. Touches heavily-patched scroll code. Renderer-only |
+| B | **Tail-first paged history** (`getMessages` with `tail`/`before`/`around`) | Open and stale reconnect: 9–18 MB → ~1.1–1.6 MB. Renderer heap and parse time follow | New optional RPC arguments; renderer must merge pages at turn boundaries; search and jump-to need server help. No file format change |
 | C | **Stop storing and sending `resizedBase64`** (strip on write and on read) | 11% of a 400-turn frame, ~26% at 100 turns, up to half of a screenshot-heavy session; shrinks disk, server RAM, wire and renderer together | Needs a test that no backend (Claude, Pi, Codex) rebuilds model input from stored attachments. None found |
-| D | **Images by preview**: the existing `file:readPreviewDataUrl` at ~720 px for inline images, full size only in the lightbox; `loading="lazy"`, `decoding="async"`, decoded-size cap | A 5 MB retina PNG becomes ~100–300 KB and ~2 MB decoded | Lossy inline copy (annotation keeps the original path); send the aspect ratio to avoid layout shift. No new HTTP route |
+| D | **Images by preview**: the existing `file:readPreviewDataUrl` at ~720 px for inline images, full size only in the lightbox; `loading="lazy"`, `decoding="async"`, decoded-size cap | A 5 MB retina PNG becomes ~100–300 KB and ~2 MB decoded | Needs a server change: raise the preview clamp (today 256 px, always PNG), or add a ~720 px tier encoded as WebP/JPEG. It still goes through `validateFilePath` + `guardPath` before `thumbnailCache`. No new HTTP route. Lossy inline copy (annotation keeps the original path); send the aspect ratio to avoid layout shift |
 | E | **Tool-output offload**: keep a head (~4–8 KB) plus a reference in the message; fetch the full text on expand | Tool results are 46% of bytes; in the stress session, 54 of 77 MB renderer heap | Changes `StoredMessage`; search, export, share viewer, branching and Pi/Codex replay must handle a truncated result. Biggest behaviour surface |
 | F | **Renderer LRU of inactive sessions**: keep messages for the open sessions plus the last 2–3, drop the rest to metadata | Frees +8 to +45 MB heap per long session; heap stays flat across visits | Re-open refetch (cheap after B); races with running sessions and the stale-message merge rules in `atoms/sessions.ts` |
-| G | **Server LRU unload** of idle sessions | Caps server RAM at the working set (20 sessions: +214 to +267 MB today) | Many synchronous readers of `managed.messages`; must pin sessions that are running, queued, persisting or delegated |
-| H | **Append-only persistence** with compaction on idle | Removes the 75–210 ms stall and the 9–45 MB write per tool completion | Reader change; an older build reading an uncompacted file would see duplicate lines (rollback risk) |
-| I | **Per-session event subscription** | Stops 200 KB tool results going to windows that aren't showing that session, and shrinks replay buffers | Protocol change across desktop, Web UI, CLI and messaging gateway |
-| J | **`permessage-deflate` for remote clients** | ~3x fewer bytes on the Web UI path | Main-thread CPU per frame; use a size threshold; no memory gain |
+| G | **Server LRU unload** of idle sessions | Caps server RAM at the working set (20 sessions: +214 to +267 MB today) | Many synchronous readers of `managed.messages`; must pin sessions that are running, queued, persisting or delegated. Fix first the known bug where a metadata write on a cold session replays an orphaned queued message |
+| H | **Append-only persistence** with compaction on idle | Removes the 75–210 ms stall and the 3–25 MB write per tool completion | Reader change; an older build reading an uncompacted file would see duplicate lines (rollback risk) |
+| I | **Per-session event subscription** | Stops 200 KB tool results going to windows that aren't showing that session, and shrinks replay buffers | Protocol change across desktop, Web UI, CLI and messaging gateway. Subscribe calls `guardSession`; `createPrivatePushFilter` still runs at push time (Private can lock after subscribing); non-subscribers get only redacted metadata; cap subscriptions per connection |
+| J | **`permessage-deflate` for remote clients** | ~3x fewer bytes on the Web UI path | Main-thread CPU per frame; no memory gain. Compression side channel (CRIME/BREACH-style: attacker-influenced tool output and secrets in one context): use `serverNoContextTakeover` and `clientNoContextTakeover`, compress only history/page responses above a threshold, never negotiate on loopback |
 | K | **Cheap render fixes**: structurally shared `groupMessagesByTurn`, O(n) `isLastResponse`, `MemoizedMarkdown` for answer bodies, byte-bounded Shiki cache, find the remaining per-delta re-render | ~25% of streaming time measured for the first; the rest unmeasured | Low risk |
 | L | `content-visibility: auto` on turns | Skips layout and paint offscreen | Doesn't reduce DOM or heap; scrollbar jitter. A stop-gap at best |
 
@@ -130,9 +130,9 @@ Considered and not recommended:
   fights the existing Radix `ScrollArea`, fade mask and stick-to-bottom logic. **`react-window`**
   needs known sizes. A hand-rolled measurer would re-solve what `@tanstack/react-virtual` already
   handles (React 18.3 compatible, headless, `measureElement`, `scrollToIndex`).
-- **A new HTTP route for session images** would be cache-friendly, but a cookie-authenticated
-  `<img src>` needs origin checks or signed short-lived URLs and the same path and Private-session
-  guards as the RPCs. Option D gets most of the gain with no new trust boundary. Revisit only if
+- **A new HTTP route for session images** would be cache-friendly, but it needs its own token
+  handling for the desktop app, the same path and Private-session guards as the RPCs, and
+  `Cache-Control: no-store`, or the browser cache keeps Private images after lock. Option D gets most of the gain with no new trust boundary. Revisit only if
   remote image latency still hurts.
 - **A rendered-markdown cache** holds large element trees. It is only worth it once windowing makes
   re-mounting common, and then it must be byte-bounded and cleared on Private lock.
@@ -153,10 +153,10 @@ Considered and not recommended:
 
 | Scenario | Today | After phases 0–2 |
 |---|---|---|
-| Open a 400 / 800-turn session (bytes) | 9.3 / 18.5 MB | ~1.1 MB (less again once `resizedBase64` is gone) |
-| Stale reconnect, per open or running session | full history | ~1.1 MB tail |
-| Renderer RSS scrolled to the top of 800 turns | 792 MB | ~370–390 MB (baseline + ~35–60 MB window) |
-| DOM nodes, same | 129K | ~15K |
+| Open a 400 / 800-user-turn session (bytes) | 9.3 / 18.5 MB | ~1.1–1.6 MB (less again once `resizedBase64` is gone) |
+| Stale reconnect, per open or running session | full history | ~1.1–1.6 MB tail |
+| Renderer RSS scrolled to the top: 400 user turns (800 mounted) / 800 user turns | 792 MB / 1.26 GB | ~370–390 MB either way (baseline + ~35–60 MB window) |
+| DOM nodes, same | 129K / 257K | ~15K |
 | Script time per streamed delta with deep scroll-back | 0.9–2.8 s | near the 20-turn figure (0.2–0.3 s under load), less after K |
 | Heap after visiting five long sessions | +91 MB | bounded by the LRU size (2–3 sessions' tails) |
 | Server RSS, 20 sessions opened once | +267 MB | unchanged until phase 3 (G) |
@@ -168,10 +168,11 @@ prototype. Phase 1 must re-run the bench to confirm them.
 
 Each phase ships on its own and is reversible without touching stored sessions.
 
-**Phase 0: quick wins (renderer + one server line). Low risk.**
+**Phase 0: quick wins (renderer + small server changes). Low risk.**
 - C: strip `resizedBase64` when storing the user message, and on read for existing files. Test on
   Claude, Pi and Codex that a branched or resumed session still sends images correctly.
-- D: inline `image-preview` blocks use `readFilePreviewDataUrl` (~720 px) with
+- D: raise the preview RPC's 256 px clamp or add a ~720 px WebP/JPEG tier; inline `image-preview`
+  blocks use it with
   `loading="lazy"`/`decoding="async"`; full size on click. Send the aspect ratio with the preview.
 - K: structurally shared `groupMessagesByTurn`, O(n) `isLastResponse`, `MemoizedMarkdown` for the
   answer body, byte-bounded Shiki cache. Run one React Profiler pass to find the remaining per-delta
@@ -192,6 +193,8 @@ Each phase ships on its own and is reversible without touching stored sessions.
 - Find: route Ctrl+F (and Cmd+F) inside the chat to the existing data-driven in-app search, which
   already covers the full message list. Copy of a selection that spans unmounted turns is a known
   limitation; "Copy conversation" stays data-driven.
+- Ship behind a renderer kill switch for one release (fall back to today's pagination), since scroll
+  regressions are the likely failure.
 - Exit check: a scroll regression test (Playwright or the CDP harness) for open-at-bottom,
   scroll-to-top, jump-to-match, expand/collapse above the viewport and streaming while scrolled up.
 
@@ -225,8 +228,15 @@ Each phase ships on its own and is reversible without touching stored sessions.
 - **Stored sessions:** phases 0–2 don't change the file format. Stripping `resizedBase64` on read is
   in memory only; files lose the field only when next rewritten, and nothing reads it. Phase 3 (E, H)
   changes the format and follows the reader-first rule above.
-- **Older clients:** every new RPC argument is optional. A client that doesn't send `tail` gets the
-  full history as today.
+- **Older clients and servers:** every new RPC argument is optional. A client that doesn't send `tail`
+  gets the full history as today. A new client talking to an old server also gets the full history
+  (`tail` is ignored) and treats a missing `hasMore` as complete.
+- **Access checks:** `tail`/`before`/`around`, the expand-tool-output fetch and a server-side "copy
+  conversation" all go through `guardSession` (Private lock). Message ids and tool-output references
+  are looked up inside that session only, never turned into paths. Today `sessions:getMessages`
+  checks Private but not that the session belongs to the caller's workspace, and
+  `sessions:searchContent` trusts the client's `workspaceId`; the new paths should add the workspace
+  check (this matches the open question on workspace scoping of project RPCs).
 - **Backends:** Claude, Pi and Codex keep their own model context; the transcript paging is a view
   concern. Phase 0 tests the one place that could rebuild model input from stored attachments.
 - **Upstream merges:** upstream has nothing in this area. To keep merges easy, put new logic in new
@@ -246,6 +256,8 @@ Each phase ships on its own and is reversible without touching stored sessions.
 | Screen readers lose unmounted turns | `role="log"`, set size and position, focus management, explicit load buttons |
 | Lost in-turn state (open popovers, drafts, diagram zoom) on unmount | Lift what users notice into the existing per-turn state store; accept the rest for far-away turns |
 | Jump into history that isn't loaded yet | Always id → server `around` page → index; never DOM lookup |
+| A page response in flight when Private locks refills cleared atoms | Drop page and search-around responses for sessions locked since the request (generation counter) |
+| Server-side search logs more user queries | Log query length, not text, when search moves server-side |
 | Projection doesn't hold | Phase 1 and 2 exits re-run the bench; stop or adjust before phase 3 |
 
 ## 6. Open questions for the user
