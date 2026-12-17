@@ -435,3 +435,58 @@ it('projects:getState returns the ledger from the project folder, or null', asyn
   await expect(h.call(projects.GET_STATE, h.workspace.id, 42)).resolves.toEqual({ markdown: null })
   await expect(h.call(projects.GET_STATE, 'no-such-workspace', project.slug)).resolves.toEqual({ markdown: null })
 })
+
+// Race regressions (security re-check): the rename patch for a cold orchestrator is queued, not yet
+// applied, when something else touches the session. None of these may lose the name, drop history or
+// start a turn.
+it('RACE: a lazy load started right after a cold rename sees the new name and the full history', async () => {
+  const h = harness('race1')
+  const { project, orchestratorId, file } = await coldOrchestratorWithQueuedMessage(h, 'Atlas · Orchestrator')
+  const before = messageLines(file)
+  const restarted = await reload()
+  trapTurns(restarted)
+  const cold = restarted.sessions.get(orchestratorId)!
+  updateProject(h.workspace.rootPath, project.slug, { name: 'Atlas Prime' })
+  restarted.syncOrchestratorNames(h.workspace.id, { projectId: project.id, previousName: 'Atlas' })
+  await restarted.getSession(orchestratorId) // no delay: the patch is still in flight
+  expect(cold.name).toBe('Atlas Prime · Orchestrator')
+  expect(cold.messages).toHaveLength(3)
+  await restarted.flushAllSessions()
+  expect(messageLines(file)).toHaveLength(before.length)
+  expect(readSessionHeader(file)!.name).toBe('Atlas Prime · Orchestrator')
+  cold.messageQueue.length = 0
+})
+
+it('RACE: a cold persist right after a rename is queued keeps the new name and every message', async () => {
+  const h = harness('race2')
+  const { project, orchestratorId, file } = await coldOrchestratorWithQueuedMessage(h, 'Atlas · Orchestrator')
+  const before = messageLines(file)
+  const restarted = await reload()
+  trapTurns(restarted)
+  const cold = restarted.sessions.get(orchestratorId)!
+  updateProject(h.workspace.rootPath, project.slug, { name: 'Atlas Prime' })
+  restarted.syncOrchestratorNames(h.workspace.id, { projectId: project.id, previousName: 'Atlas' })
+  ;(restarted as unknown as { persistSession(m: unknown): void }).persistSession(cold) // another metadata change
+  await new Promise(resolve => setTimeout(resolve, 50))
+  await restarted.flushAllSessions()
+  expect(readSessionHeader(file)!.name).toBe('Atlas Prime · Orchestrator')
+  expect(messageLines(file)).toHaveLength(before.length)
+  cold.messageQueue.length = 0
+})
+
+it('RACE: two renames back to back with a load in between end on the last name, in memory and on disk', async () => {
+  const h = harness('race3')
+  const { project, orchestratorId, file } = await coldOrchestratorWithQueuedMessage(h, 'Atlas · Orchestrator')
+  const restarted = await reload()
+  trapTurns(restarted)
+  const cold = restarted.sessions.get(orchestratorId)!
+  updateProject(h.workspace.rootPath, project.slug, { name: 'B' })
+  restarted.syncOrchestratorNames(h.workspace.id, { projectId: project.id, previousName: 'Atlas' })
+  updateProject(h.workspace.rootPath, project.slug, { name: 'C' })
+  restarted.syncOrchestratorNames(h.workspace.id, { projectId: project.id, previousName: 'B' })
+  await restarted.getSession(orchestratorId)
+  await restarted.flushAllSessions()
+  expect(cold.name).toBe('C · Orchestrator')
+  expect(readSessionHeader(file)!.name).toBe('C · Orchestrator')
+  cold.messageQueue.length = 0
+})
