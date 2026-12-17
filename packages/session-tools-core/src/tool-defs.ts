@@ -135,6 +135,7 @@ export const CheckDelegationsSchema = z.object({});
 export const ReadSessionSchema = z.object({
   sessionId: z.string().describe('Session id (from assign_team/delegate_to_member, check_delegations or list_sessions)'),
   limit: z.number().int().min(1).max(200).optional().describe('How many of the latest messages to return (default 40)'),
+  maxCharsPerMessage: z.number().int().min(100).max(6000).optional().describe('Cut each message to this many characters (default 1500, max 6000). Raise it only for a message you need in full.'),
 });
 
 export const GenerateVideoSchema = z.object({
@@ -427,6 +428,8 @@ export const ListSessionsSchema = z.object({
   sortBy: z.enum(['recent', 'name', 'status']).optional().describe('Sort order (default: recent)'),
   limit: z.number().optional().describe('Max sessions to return (default 20, max 100)'),
   offset: z.number().optional().describe('Skip first N results (for pagination)'),
+  project: z.string().optional().describe('Project id or slug, or "*" for all projects. Default: your own project if you are in one, otherwise only sessions outside projects.'),
+  parentSessionId: z.string().optional().describe('Only the direct sub-sessions of this session (e.g. the sessions a team lead started)'),
 });
 
 export const ListBackgroundTasksSchema = z.object({
@@ -503,7 +506,7 @@ Include the returned image-preview block in your reply.`,
   delegate_to_member: `(Team leads) Give a task to a member of your team. The member works in its own session (a sub-session of yours) with its own model, sources and skills. Returns immediately; the member's result arrives later as a message here and wakes you, and so does a failure. Delegate independent pieces in parallel; use check_delegations to see who is still working or has failed.`,
   handover_to_team: `Hand the current work over to another agent team: starts that team's lead with your summary and the next task. The new team reports back to the session that assigned you (the chief) when there is one, otherwise to this session.`,
   check_delegations: `Status of everything this session delegated (assign_team, delegate_to_member, handover_to_team): running, delivered, failed or stopped, whether it is working right now, and result or failure summaries. Use it when waiting on results, and to catch work that stopped without delivering — failed work will never report back, so retry or reassign it.`,
-  read_session: `Read another session's conversation (latest messages, final answers and tool steps in short form) — for example a team's session, or work to continue from. Private sessions can't be read from outside the Private list.`,
+  read_session: `Read another session's conversation (latest messages, final answers and tool steps in short form) — for example a team's session, or work to continue from. Each message is cut to maxCharsPerMessage characters (default 1500) so a detail fetch stays small; raise it for one message you need in full. Private sessions can't be read from outside the Private list.`,
   generate_video: `Generate a video with the user's video models and wait until it is ready (usually 1–5 minutes). With "image" (a path, or "last" for the most recent generated image) it animates that image (image→video); without it, text→video. Describe motion and camera in the prompt; set duration etc. in options.
 Include the returned video-preview block in your reply.`,
   mermaid_validate: `Validate Mermaid diagram syntax before outputting.
@@ -795,14 +798,15 @@ This changes state on GitHub and can lead to the PR merging without further acti
 
   get_session_info: `Get metadata about the current session or a specific session by ID.
 
-Returns labels, status, name, permission mode, projectId (if the session is bound to a project), parentSessionId (for a sub-session), workingDirectory, and other details.
+Returns labels, status, name, permission mode, projectId and projectSlug (if the session is bound to a project), parentSessionId (for a sub-session), team and delegation (for a session a team started: kind, status, updatedAt), workingDirectory, and other details. A private session can only be inspected from a private session.
 For a task's session (a Tasks board item, e.g. one create_task made), \`task\` holds the task itself: goal, acceptance criteria, subtasks and the path of its task.yaml. Read it before working on a task.
 Call with no arguments to introspect your own session state.`,
 
   list_sessions: `List sessions in the workspace. Returns total count + paginated results.
 
-Use filters (status, label, search) to narrow results instead of fetching everything. Default limit is 20 sessions.
-Sessions of a Tasks board item carry taskSlug; sub-sessions carry parentSessionId.
+Use filters (status, label, search, project, parentSessionId) to narrow results instead of fetching everything. Default limit is 20 sessions.
+Projects: sessions that live inside a project are not in the main list. Without \`project\`, a session outside any project sees only sessions outside projects (the result says how many are hidden in \`projectSessionsHidden\`), and a session inside a project sees its own project. Pass \`project\` (slug or id) for another project, or "*" for all. Project sessions are not private: read_session works on them.
+Sessions of a Tasks board item carry taskSlug; sub-sessions carry parentSessionId (filter with \`parentSessionId\`); items also carry projectSlug, team and delegation {kind, status, updatedAt}.
 Use get_session_info for full details on a specific session (list-then-detail pattern), including a task's goal and subtasks.`,
 
   list_background_tasks: `List background agents/tasks tracked for a session (running, finished, or orphaned).

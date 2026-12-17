@@ -142,7 +142,9 @@ import {
   describeResolutionFailure, effectiveProfileId, envelopeUntrusted, formatTranscript, neutralizeReportText, isDelegationStalled, leadOf, MAX_DELEGATION_DEPTH, MAX_HANDOVER_CHAIN, MAX_REPORT_ROUNDS, PRIVATE_DELEGATION_NAME, privateDelegationReportHeader, readDelegationReportHeader, resolveProfile, resolveTeam, safeTitle, summarize, TEAM_REPORT_TRUST_LINE, type SkillRef,
 } from './teams-runtime'
 import { planProjectMove, type ProjectChange, type ProjectMoveNode } from './project-move'
+import { listSessionsForCaller, sessionInfoExtras, type QueryProject } from './session-query'
 import { canInspectSession } from './session-access'
+import { loadWorkspaceProjects } from '@craft-agent/shared/projects'
 import { runGit } from '../services/git'
 import { addTurnUsage, branchStartTotals, type BranchParent } from './turn-usage'
 
@@ -3374,6 +3376,16 @@ export class SessionManager implements ISessionManager {
     return result
   }
 
+  /** The workspace's projects as id/slug pairs, for the session tools' project filter. */
+  private queryProjects(workspaceRootPath: string): QueryProject[] {
+    try {
+      return loadWorkspaceProjects(workspaceRootPath).map(p => ({ id: p.config.id, slug: p.config.slug }))
+    } catch (error) {
+      sessionLog.warn('[projects] Could not load projects for a session tool:', error)
+      return []
+    }
+  }
+
   getSessions(workspaceId?: string): Session[] {
     // Returns session metadata only - messages are NOT included to save memory
     // Use getSession(id) to load messages for a specific session
@@ -5566,6 +5578,7 @@ export class SessionManager implements ISessionManager {
             createdAt: session.createdAt ?? 0,
             workingDirectory: session.workingDirectory,
             projectId: session.projectId,
+            ...sessionInfoExtras(session, this.queryProjects(session.workspace.rootPath)),
             parentSessionId: session.parentSessionId,
             llmConnection: session.llmConnection,
             model: session.model,
@@ -5574,58 +5587,13 @@ export class SessionManager implements ISessionManager {
             task: this.taskInfoForSession(session),
           }
         },
-        listSessionsFn: (options) => {
-          const DEFAULT_LIMIT = 20
-          const MAX_LIMIT = 100
-          const limit = Math.min(options?.limit ?? DEFAULT_LIMIT, MAX_LIMIT)
-          const offset = options?.offset ?? 0
-
-          // Private sessions stay out of the agent's listing (only the session itself is exempt)
-          let sessions = this.getSessions(managed.workspace.id).filter(s => !s.isPrivate || s.id === managed.id)
-
-          // Filter
-          if (options?.status) {
-            sessions = sessions.filter(s => s.sessionStatus === options.status)
-          }
-          if (options?.label) {
-            // By label id: valued entries (`priority::3`) carry the id before the separator
-            sessions = sessions.filter(s => s.labels?.some(entry => entry === options.label || extractLabelId(entry) === options.label))
-          }
-          if (options?.search) {
-            const needle = options.search.toLowerCase()
-            sessions = sessions.filter(s => s.name?.toLowerCase().includes(needle))
-          }
-
-          // Sort
-          const sortBy = options?.sortBy ?? 'recent'
-          if (sortBy === 'recent') {
-            sessions.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
-          } else if (sortBy === 'name') {
-            sessions.sort((a, b) => (a.name ?? '').localeCompare(b.name ?? ''))
-          } else if (sortBy === 'status') {
-            sessions.sort((a, b) => (a.sessionStatus ?? '').localeCompare(b.sessionStatus ?? ''))
-          }
-
-          const total = sessions.length
-
-          // Paginate
-          const page = sessions.slice(offset, offset + limit)
-
-          return {
-            total,
-            returned: page.length,
-            sessions: page.map(s => ({
-              id: s.id,
-              name: s.name ?? s.id,
-              labels: s.labels ?? [],
-              status: s.sessionStatus ?? 'todo',
-              createdAt: s.createdAt ?? 0,
-              projectId: s.projectId,
-              parentSessionId: s.parentSessionId,
-              taskSlug: s.taskSlug,
-            })),
-          }
-        },
+        listSessionsFn: (options) => listSessionsForCaller(
+          this.getSessions(managed.workspace.id),
+          { id: managed.id, isPrivate: managed.isPrivate, projectId: managed.projectId },
+          this.queryProjects(managed.workspace.rootPath),
+          options,
+          extractLabelId,
+        ),
         listBackgroundTasksFn: (sessionId?: string) => {
           const targetId = sessionId ?? managed.id
           const now = Date.now()
@@ -9744,12 +9712,12 @@ export class SessionManager implements ISessionManager {
         this.checkStalledDelegations()
         return this.delegationReports(managed.id)
       },
-      readSession: async ({ sessionId, limit }) => {
+      readSession: async ({ sessionId, limit, maxCharsPerMessage }) => {
         const target = this.sessions.get(sessionId)
         if (!target || target.workspace.id !== managed.workspace.id) throw new Error(`Session ${sessionId} not found in this workspace.`)
         if (target.isPrivate && !managed.isPrivate) throw new Error('That session is private and can only be read from inside the Private list.')
         await this.ensureMessagesLoaded(target)
-        return formatTranscript(target.name ?? target.id, target.messages as never[], limit ?? 40)
+        return formatTranscript(target.name ?? target.id, target.messages as never[], limit ?? 40, maxCharsPerMessage)
       },
     }
   }

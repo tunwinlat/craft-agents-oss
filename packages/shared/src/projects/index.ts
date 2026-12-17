@@ -20,6 +20,18 @@ export {
   MAPPED_VIEW_TEAM_IDLE_HIDE_MS,
 } from './types.ts';
 
+export {
+  validateProjectPatch,
+  validateOrchestrationSettings,
+  isProjectMode,
+  clampOrchestrationValue,
+  ProjectPatchError,
+  PROJECT_MODES,
+  ORCHESTRATION_COMPACT_WINDOW_RANGE,
+  ORCHESTRATION_REPORT_MAX_CHARS_RANGE,
+} from './validation.ts';
+export type { ProjectPatch } from './validation.ts';
+
 export { isProjectScoped } from './visibility.ts';
 export type { ProjectScopedSessionLike } from './visibility.ts';
 

@@ -55,6 +55,7 @@ export function registerProjectsHandlers(server: RpcServer, deps: HandlerDeps): 
       workingDirectory: input.workingDirectory,
       details: input.details,
       colorTheme: input.colorTheme,
+      color: input.color,
     })
     await broadcastChanged(workspaceId, workspace.rootPath)
     log.info(`Created project: ${project.slug}`)
@@ -70,8 +71,11 @@ export function registerProjectsHandlers(server: RpcServer, deps: HandlerDeps): 
   ) => {
     const workspace = getWorkspaceByNameOrId(workspaceId)
     if (!workspace) throw new Error(`Workspace not found: ${workspaceId}`)
-    const { updateProject } = await import('@craft-agent/shared/projects')
-    const updated = updateProject(workspace.rootPath, projectSlug, patch)
+    const { updateProject, loadProjectConfig, validateProjectPatch } = await import('@craft-agent/shared/projects')
+    const existing = loadProjectConfig(workspace.rootPath, projectSlug)
+    if (!existing) throw new Error(`Project not found: ${projectSlug}`)
+    // Mode and orchestrator are server-owned (see projects:setMode); the rest is checked here
+    const updated = updateProject(workspace.rootPath, projectSlug, validateProjectPatch(patch, existing))
     await broadcastChanged(workspaceId, workspace.rootPath)
     return updated
   })

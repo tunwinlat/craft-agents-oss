@@ -326,6 +326,7 @@ export function createProject(
     workingDirectory: input.workingDirectory,
     details: input.details,
     colorTheme: input.colorTheme,
+    color: input.color,
     createdAt: now,
     updatedAt: now,
   };
