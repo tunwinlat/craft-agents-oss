@@ -102,9 +102,14 @@ export function buildSessionDrawer(sessions: readonly SessionMeta[], orchestrato
 }
 
 /**
- * Whether a session counts toward its project's unread dot. In an orchestration project,
- * delegation sessions whose parent is in the same project do not count: their reports wake the
- * orchestrator, which does (design §4).
+ * Whether a session counts toward its project's unread dot. In an orchestration project, a session
+ * started by another session of the same project (`parentSessionId` in the project) is background
+ * work and does not count: the delegation tools' reports wake the orchestrator, which does count,
+ * and sessions the orchestrator spawned itself (`spawn_session`, no `delegation`) are summarised in
+ * its messages. Gating on `delegation` alone left such a child's NEW state lighting a dot that the
+ * user clears only by finding that session in the Sessions drawer (design §4).
+ * Sessions the user started (no parent) and orphaned children (parent elsewhere) still count, and
+ * the "needs your input" signal is separate (`projectNeedsInputMap`).
  */
 export function countsAsProjectUnread(
   s: SessionMeta,
@@ -113,7 +118,6 @@ export function countsAsProjectUnread(
 ): boolean {
   if (!s.hasUnread || s.isArchived || s.hidden) return false
   if (!isOrchestrationProject(project as ProjectConfig | undefined)) return true
-  if (!s.delegation) return true
   const parent = s.parentSessionId ? metaById.get(s.parentSessionId) : undefined
   return !(parent && parent.projectId === s.projectId)
 }

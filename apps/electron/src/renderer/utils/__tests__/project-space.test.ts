@@ -77,6 +77,28 @@ test('unread: standard projects count everything; orchestration projects skip de
   expect(projectUnreadMap([{ ...orch, hasUnread: true }], [P2], meta2).get('p2')).toBe(true)
 })
 
+test('orchestration: a child the orchestrator spawned without a delegation does not light the dot (live regression)', () => {
+  // Shape of the live stuck dot: spawn_session child, parentSessionId = orchestrator, no delegation/team, hasUnread.
+  const orch = mk('orch', { projectId: 'p2', hasUnread: false })
+  const spawned = mk('kid', { projectId: 'p2', parentSessionId: 'orch', hasUnread: true })
+  const grandchild = mk('gk', { projectId: 'p2', parentSessionId: 'kid', hasUnread: true })
+  const orphan = mk('orp', { projectId: 'p2', parentSessionId: 'elsewhere', hasUnread: true })
+  const userOwn = mk('own', { projectId: 'p2', hasUnread: true })
+  const map = metaMap(orch, spawned, grandchild, orphan, userOwn)
+  expect(countsAsProjectUnread(spawned, P2, map)).toBe(false)
+  expect(countsAsProjectUnread(grandchild, P2, map)).toBe(false)
+  expect(countsAsProjectUnread(orphan, P2, map)).toBe(true)
+  expect(countsAsProjectUnread(userOwn, P2, map)).toBe(true)
+  // standard projects keep counting every unread session
+  expect(countsAsProjectUnread({ ...spawned, projectId: 'p1' }, P1, metaMap(mk('orch', { projectId: 'p1' }), { ...spawned, projectId: 'p1' }))).toBe(true)
+  // only background children unread: no dot; reading the orchestrator is then enough; unread orchestrator lights it
+  expect(projectUnreadMap([orch, spawned, grandchild], [P2], map).get('p2')).toBeUndefined()
+  expect(projectUnreadMap([{ ...orch, hasUnread: true }, spawned], [P2], map).get('p2')).toBe(true)
+  // a parent in another project does not mute
+  const crossParent = mk('x', { projectId: 'p2', parentSessionId: 'main', hasUnread: true })
+  expect(countsAsProjectUnread(crossParent, P2, metaMap(mk('main', { projectId: 'p1' }), crossParent))).toBe(true)
+})
+
 test('private sessions never reach the drawer, the unread dot or the needs-input surfaces, even with Private unlocked', () => {
   const priv = mk('priv', {
     projectId: 'p2', isPrivate: true, hasUnread: true, parentSessionId: 'orch', team: { teamSlug: 'backend', profileId: 'dev' },
