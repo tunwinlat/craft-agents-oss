@@ -28,3 +28,38 @@ export {
   getEffectiveDefaultConnection,
   type TeamSetupInfoOptions,
 } from './setup-info.ts';
+export {
+  WORKERS_DIR_NAME,
+  WORKER_STATS_FILE,
+  WORKERS_DEFAULTS,
+  WORKERS_CEILINGS,
+  WORKER_LIMITS,
+  WORKERS_CLAMPED_SUFFIX,
+  parseWorkersConfig,
+  serializeWorkersConfig,
+  listMemberWorkers,
+  listTeamWorkers,
+  loadWorker,
+  createWorker,
+  updateWorker,
+  deleteWorker,
+  archiveMemberWorkers,
+  readWorkerStats,
+  updateWorkerStats,
+  emptyWorkerStats,
+  revisionOf,
+  capChanges,
+  type WorkerLoadResult,
+  type CreateWorkerInput,
+  type WorkerPatch,
+} from './workers-storage.ts';
+export { resolveWorkerModel, type ResolveWorkerModelInput } from './workers-tier.ts';
+export {
+  findDuplicateCandidates,
+  checkDuplicate,
+  takeWorkerChangeAttempt,
+  type DuplicateCandidate,
+  type DuplicateDecider,
+  type DuplicateVerdict,
+} from './workers-duplicate.ts';
+export { rollupCost, type CostMeta, type CostRollup } from './cost.ts';

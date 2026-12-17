@@ -4,6 +4,8 @@ import type { AgentEventUsage } from '@craft-agent/core/types'
 export interface CumulativeUsage {
   outputTokens: number
   costUsd: number
+  /** Some turn reported output tokens without a price: `costUsd` is a lower bound. */
+  costUnknown?: true
   lastRunningTotals?: { costUsd: number; outputTokens: number }
 }
 
@@ -15,12 +17,17 @@ export interface CumulativeUsage {
  * earlier turn again on each new one. Totals below the last ones mean the backend started counting
  * again (/clear, a new SDK session) and count in full; all-zero totals (crash/startup results) carry
  * nothing and are skipped.
+ *
+ * A turn with output tokens but neither `costUsd` nor running totals has an unknown price: it adds 0
+ * and sets `costUnknown`, so "free" and "not reported" stay distinguishable (cost rollups show n/a).
  */
 export function addTurnUsage(target: CumulativeUsage, usage: AgentEventUsage): void {
   const totals = usage.runningTotals
   if (!totals) {
     target.outputTokens += usage.outputTokens
     target.costUsd += usage.costUsd ?? 0
+    // A backend that reports tokens but no price (native Codex, Pi) would otherwise look free.
+    if (usage.outputTokens > 0 && usage.costUsd === undefined) target.costUnknown = true
     return
   }
   if (totals.costUsd <= 0 && totals.outputTokens <= 0) return
