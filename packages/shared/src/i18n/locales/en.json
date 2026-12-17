@@ -780,6 +780,7 @@
   "mappedView.showInactive_one": "Show {{count}} inactive team",
   "mappedView.showInactive_other": "Show {{count}} inactive teams",
   "mappedView.showRecentTasks": "Show recent tasks ({{count}})",
+  "mappedView.state.delivered": "Delivered",
   "mappedView.state.failed": "Failed",
   "mappedView.state.idle": "Idle",
   "mappedView.state.needsInput": "Needs your input",
