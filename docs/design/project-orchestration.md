@@ -219,5 +219,8 @@ Descoped from the UX spec's acceptance examples, with the reason. Each is additi
 | L2/L5 | Visible "summarised" divider after compaction; handover summary when starting a fresh orchestrator | The state ledger already carries continuity; UI polish |
 | S14 (rest) | Restrict MEMORY.md appends from unattended team sessions | MEMORY.md is now framed as data, not instructions; revisit once orchestration is out of preview |
 | S16/S17/S20 | `spawn_session` working-directory hardening, `archive_session` on private sessions, warning before making an orchestrator private | Pre-existing or low risk; tracked from the security review |
+| O11 | Mark team sessions read when opened from the Map/drawer | Existing read tracking applies on open; verify in live use |
+| Move undo | `restoreProjectIds` (undo) skips the P6/P8 move guards (security F4) | Only the user's own client sends it; consistency fix |
+| Path hygiene | Refuse control/bidi characters in agent-bound folder names (F1), widen the invisible-character set in prompt single-lining (F2), platform-injectable ADS check (F3), Windows `~/Documents/PowerShell` profile dirs | Informational; every rule already runs on the real resolved path |
 | Context | Provider-native context editing (clearing old tool results), measured token telemetry for orchestrators | Measure §7 first |
 | Stretch | Persistent per-agent threads | See §9: later, team leads first |

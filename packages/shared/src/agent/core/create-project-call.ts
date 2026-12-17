@@ -33,7 +33,6 @@ export interface CreateProjectCallSummary {
  * zero-width characters): text the agent controls must not be able to start a new line in a prompt
  * a person reads, or fake a header or a "Folder:" line.
  */
-// eslint-disable-next-line no-control-regex
 const LINE_BREAKERS_AND_INVISIBLES = /[\u0000-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]+/g;
 
 export function oneLine(value: string): string {
