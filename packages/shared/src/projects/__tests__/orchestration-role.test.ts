@@ -47,6 +47,8 @@ describe('resolveAutoCompactWindow', () => {
     expect(resolveAutoCompactWindow({ ...orch, orchestration: { compactWindow: 9e9 } }, 'o1', undefined)).toBe(AUTO_COMPACT_WINDOW_MAX);
     expect(resolveAutoCompactWindow({ ...orch, orchestration: { compactWindow: -1 } }, 'o1', undefined)).toBe(ORCHESTRATOR_DEFAULT_COMPACT_WINDOW);
     expect(resolveAutoCompactWindow({ ...orch, orchestration: { compactWindow: NaN } }, 'o1', undefined)).toBe(ORCHESTRATOR_DEFAULT_COMPACT_WINDOW);
+    expect(resolveAutoCompactWindow({ ...orch, orchestration: { compactWindow: '160000' as never } }, 'o1', undefined)).toBe(ORCHESTRATOR_DEFAULT_COMPACT_WINDOW);
+    expect(resolveAutoCompactWindow({ ...orch, orchestration: { compactWindow: 32_000 } }, 'o1', undefined)).toBe(AUTO_COMPACT_WINDOW_MIN);
   });
 });
 
@@ -59,6 +61,13 @@ describe('resolveReportMaxChars', () => {
   it('uses the default, or the project value, for the orchestrator', () => {
     expect(resolveReportMaxChars(orch, 'o1', 12_000)).toBe(ORCHESTRATOR_DEFAULT_REPORT_MAX_CHARS);
     expect(resolveReportMaxChars({ ...orch, orchestration: { reportMaxChars: 800 } }, 'o1', 12_000)).toBe(800);
+  });
+  it('clamps a hand-edited value where it is used, and ignores junk', () => {
+    const report = (reportMaxChars: unknown) => resolveReportMaxChars({ ...orch, orchestration: { reportMaxChars: reportMaxChars as number } }, 'o1', 12_000);
+    expect(report(1e9)).toBe(12_000); // the cap cannot be removed through config.json
+    expect(report(50_000)).toBe(12_000);
+    expect(report(5)).toBe(200);
+    for (const junk of [-1, 0, NaN, Infinity, '800', null]) expect(report(junk)).toBe(ORCHESTRATOR_DEFAULT_REPORT_MAX_CHARS);
   });
 });
 
