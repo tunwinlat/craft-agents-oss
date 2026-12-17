@@ -1,19 +1,19 @@
-# Muskeg Hub CLI Guide (`craft-agent`)
+# Muskeg Hub CLI Guide (`muskeg-hub`)
 
-`craft-agent` is the preferred interface for managing workspace config domains such as labels, sources, skills, and automations.
+`muskeg-hub` is the preferred interface for managing workspace config domains such as labels, sources, skills, and automations.
 
-> **Names.** `craft-agent` is the executable that exists inside agent sessions. Its name is unchanged, so every example below uses it as written. It is not the terminal client for a running server, `muskeg-cli` (alias `craft-cli`), which has no `label`/`source`/`skill`/`automation` commands. This guide used to have a different file name; the old path now holds only a pointer to this file.
+> **Names and approval.** `muskeg-hub` is the executable that exists inside agent sessions; every example below uses it. `craft-agent` is kept as a legacy alias that forwards to it, so older scripts and muscle memory keep working. `muskeg-hub` commands are not auto-approved: expect an approval prompt in Ask to Edit mode, and they are blocked in Explore mode. It is not the terminal client for a running server, `muskeg-cli` (alias `craft-cli`), which has no `label`/`source`/`skill`/`automation` commands, and it is not the desktop launcher that may share the `muskeg-hub` name on your `PATH`. This guide used to have a different file name; the old path now holds only a pointer to this file.
 
 ## Usage
 
 ```bash
-craft-agent <entity> <action> [args] [--flags] [--json '<json>'] [--stdin]
+muskeg-hub <entity> <action> [args] [--flags] [--json '<json>'] [--stdin]
 ```
 
 ### Global flags
-- `craft-agent --help`
-- `craft-agent --version`
-- `craft-agent --discover`
+- `muskeg-hub --help`
+- `muskeg-hub --version`
+- `muskeg-hub --discover`
 
 ### Input modes
 - Flat flags for simple values
@@ -28,34 +28,34 @@ craft-agent <entity> <action> [args] [--flags] [--json '<json>'] [--stdin]
 Manage workspace labels stored under `labels/`.
 
 ### Commands
-- `craft-agent label list`
-- `craft-agent label get <id>`
-- `craft-agent label create --name "<name>" [--color "<color>"] [--parent-id <id|root>] [--value-type string|number|date]`
-- `craft-agent label update <id> [--name "<name>"] [--color "<color>"] [--value-type string|number|date|none] [--clear-value-type]`
-- `craft-agent label delete <id>`
-- `craft-agent label move <id> --parent <id|root>`
-- `craft-agent label reorder [--parent <id|root>] <ordered-id-1> <ordered-id-2> ...`
-- `craft-agent label auto-rule-list <id>`
-- `craft-agent label auto-rule-add <id> --pattern "<regex>" [--flags "gi"] [--value-template "$1"] [--description "..."]`
-- `craft-agent label auto-rule-add <id> --semantic "<yes/no question>" [--threshold 0.9] [--value "..."] [--description "..."]` (semantic rule; needs the decision model enabled in Settings > AI)
-- `craft-agent label auto-rule-remove <id> --index <n>`
-- `craft-agent label auto-rule-clear <id>`
-- `craft-agent label auto-rule-validate <id>`
+- `muskeg-hub label list`
+- `muskeg-hub label get <id>`
+- `muskeg-hub label create --name "<name>" [--color "<color>"] [--parent-id <id|root>] [--value-type string|number|date]`
+- `muskeg-hub label update <id> [--name "<name>"] [--color "<color>"] [--value-type string|number|date|none] [--clear-value-type]`
+- `muskeg-hub label delete <id>`
+- `muskeg-hub label move <id> --parent <id|root>`
+- `muskeg-hub label reorder [--parent <id|root>] <ordered-id-1> <ordered-id-2> ...`
+- `muskeg-hub label auto-rule-list <id>`
+- `muskeg-hub label auto-rule-add <id> --pattern "<regex>" [--flags "gi"] [--value-template "$1"] [--description "..."]`
+- `muskeg-hub label auto-rule-add <id> --semantic "<yes/no question>" [--threshold 0.9] [--value "..."] [--description "..."]` (semantic rule; needs the decision model enabled in Settings > AI)
+- `muskeg-hub label auto-rule-remove <id> --index <n>`
+- `muskeg-hub label auto-rule-clear <id>`
+- `muskeg-hub label auto-rule-validate <id>`
 
 ### Examples
 
 ```bash
-craft-agent label list
-craft-agent label get bug
-craft-agent label create --name "Bug" --color "accent"
-craft-agent label create --name "Priority" --value-type number
-craft-agent label update bug --json '{"name":"Bug Report","color":"destructive"}'
-craft-agent label update priority --value-type none
-craft-agent label move bug --parent root
-craft-agent label reorder --parent root development content bug
-craft-agent label auto-rule-add linear-issue --pattern "\\b([A-Z]{2,5}-\\d+)\\b" --value-template "$1"
-craft-agent label auto-rule-list linear-issue
-craft-agent label auto-rule-validate linear-issue
+muskeg-hub label list
+muskeg-hub label get bug
+muskeg-hub label create --name "Bug" --color "accent"
+muskeg-hub label create --name "Priority" --value-type number
+muskeg-hub label update bug --json '{"name":"Bug Report","color":"destructive"}'
+muskeg-hub label update priority --value-type none
+muskeg-hub label move bug --parent root
+muskeg-hub label reorder --parent root development content bug
+muskeg-hub label auto-rule-add linear-issue --pattern "\\b([A-Z]{2,5}-\\d+)\\b" --value-template "$1"
+muskeg-hub label auto-rule-list linear-issue
+muskeg-hub label auto-rule-validate linear-issue
 ```
 
 ### Notes
@@ -72,16 +72,16 @@ craft-agent label auto-rule-validate linear-issue
 Manage workspace sources stored under `sources/{slug}/`.
 
 ### Commands
-- `craft-agent source list`
-- `craft-agent source get <slug>`
-- `craft-agent source create` (see flags below)
-- `craft-agent source update <slug> --json '{...}'`
-- `craft-agent source delete <slug>`
-- `craft-agent source validate <slug>`
-- `craft-agent source test <slug>`
-- `craft-agent source init-guide <slug> [--template generic|mcp|api|local]`
-- `craft-agent source init-permissions <slug> [--mode read-only]`
-- `craft-agent source auth-help <slug>`
+- `muskeg-hub source list`
+- `muskeg-hub source get <slug>`
+- `muskeg-hub source create` (see flags below)
+- `muskeg-hub source update <slug> --json '{...}'`
+- `muskeg-hub source delete <slug>`
+- `muskeg-hub source validate <slug>`
+- `muskeg-hub source test <slug>`
+- `muskeg-hub source init-guide <slug> [--template generic|mcp|api|local]`
+- `muskeg-hub source init-permissions <slug> [--mode read-only]`
+- `muskeg-hub source auth-help <slug>`
 
 ### Flags for `source create`
 
@@ -105,22 +105,22 @@ Manage workspace sources stored under `sources/{slug}/`.
 ### Examples
 
 ```bash
-craft-agent source list
-craft-agent source get linear
+muskeg-hub source list
+muskeg-hub source get linear
 # MCP source with flat flags
-craft-agent source create --name "Linear" --provider "linear" --type mcp --url "https://mcp.linear.app/sse" --auth-type oauth
+muskeg-hub source create --name "Linear" --provider "linear" --type mcp --url "https://mcp.linear.app/sse" --auth-type oauth
 # MCP source with --json for nested config
-craft-agent source create --name "Linear" --provider "linear" --type mcp --json '{"mcp":{"transport":"http","url":"https://mcp.linear.app/sse","authType":"oauth"}}'
+muskeg-hub source create --name "Linear" --provider "linear" --type mcp --json '{"mcp":{"transport":"http","url":"https://mcp.linear.app/sse","authType":"oauth"}}'
 # API source
-craft-agent source create --name "Exa" --provider "exa" --type api --base-url "https://api.exa.ai/" --auth-type header
+muskeg-hub source create --name "Exa" --provider "exa" --type api --base-url "https://api.exa.ai/" --auth-type header
 # Local source
-craft-agent source create --name "Docs Folder" --provider "filesystem" --type local --path "~/Documents"
-craft-agent source update linear --json '{"enabled":false}'
-craft-agent source validate linear
-craft-agent source test linear
-craft-agent source init-guide linear --template mcp
-craft-agent source init-permissions linear --mode read-only
-craft-agent source auth-help linear
+muskeg-hub source create --name "Docs Folder" --provider "filesystem" --type local --path "~/Documents"
+muskeg-hub source update linear --json '{"enabled":false}'
+muskeg-hub source validate linear
+muskeg-hub source test linear
+muskeg-hub source init-guide linear --template mcp
+muskeg-hub source init-permissions linear --mode read-only
+muskeg-hub source auth-help linear
 ```
 
 ### Notes
@@ -139,13 +139,13 @@ craft-agent source auth-help linear
 Manage workspace skills stored under `skills/{slug}/SKILL.md`.
 
 ### Commands
-- `craft-agent skill list [--workspace-only] [--project-root <path>]`
-- `craft-agent skill get <slug> [--project-root <path>]`
-- `craft-agent skill where <slug> [--project-root <path>]`
-- `craft-agent skill create` (see flags below)
-- `craft-agent skill update <slug> --json '{...}' [--project-root <path>]`
-- `craft-agent skill delete <slug>`
-- `craft-agent skill validate <slug> [--source workspace|project|global] [--project-root <path>]`
+- `muskeg-hub skill list [--workspace-only] [--project-root <path>]`
+- `muskeg-hub skill get <slug> [--project-root <path>]`
+- `muskeg-hub skill where <slug> [--project-root <path>]`
+- `muskeg-hub skill create` (see flags below)
+- `muskeg-hub skill update <slug> --json '{...}' [--project-root <path>]`
+- `muskeg-hub skill delete <slug>`
+- `muskeg-hub skill validate <slug> [--source workspace|project|global] [--project-root <path>]`
 
 ### Flags for `skill create`
 
@@ -163,15 +163,15 @@ Manage workspace skills stored under `skills/{slug}/SKILL.md`.
 ### Examples
 
 ```bash
-craft-agent skill list
-craft-agent skill list --workspace-only
-craft-agent skill where commit-helper
-craft-agent skill create --name "Commit Helper" --description "Generate conventional commits" --slug commit-helper
-craft-agent skill create --name "Code Review" --description "Review PRs" --globs "*.ts,*.tsx" --always-allow "Bash" --required-sources "github"
-craft-agent skill update commit-helper --json '{"requiredSources":["github"],"body":"Use concise, imperative commit messages."}'
-craft-agent skill validate commit-helper
-craft-agent skill validate commit-helper --source global
-craft-agent skill delete commit-helper
+muskeg-hub skill list
+muskeg-hub skill list --workspace-only
+muskeg-hub skill where commit-helper
+muskeg-hub skill create --name "Commit Helper" --description "Generate conventional commits" --slug commit-helper
+muskeg-hub skill create --name "Code Review" --description "Review PRs" --globs "*.ts,*.tsx" --always-allow "Bash" --required-sources "github"
+muskeg-hub skill update commit-helper --json '{"requiredSources":["github"],"body":"Use concise, imperative commit messages."}'
+muskeg-hub skill validate commit-helper
+muskeg-hub skill validate commit-helper --source global
+muskeg-hub skill delete commit-helper
 ```
 
 ### Notes
@@ -188,19 +188,19 @@ craft-agent skill delete commit-helper
 Manage workspace automations stored in `automations.json`.
 
 ### Commands
-- `craft-agent automation list`
-- `craft-agent automation get <id>`
-- `craft-agent automation create` (see flags below)
-- `craft-agent automation update <id>` (same flags as create, all optional)
-- `craft-agent automation delete <id>`
-- `craft-agent automation enable <id>`
-- `craft-agent automation disable <id>`
-- `craft-agent automation duplicate <id>`
-- `craft-agent automation history [<id>] [--limit <n>]`
-- `craft-agent automation last-executed <id>`
-- `craft-agent automation test <id> [--match "..."]`
-- `craft-agent automation lint`
-- `craft-agent automation validate`
+- `muskeg-hub automation list`
+- `muskeg-hub automation get <id>`
+- `muskeg-hub automation create` (see flags below)
+- `muskeg-hub automation update <id>` (same flags as create, all optional)
+- `muskeg-hub automation delete <id>`
+- `muskeg-hub automation enable <id>`
+- `muskeg-hub automation disable <id>`
+- `muskeg-hub automation duplicate <id>`
+- `muskeg-hub automation history [<id>] [--limit <n>]`
+- `muskeg-hub automation last-executed <id>`
+- `muskeg-hub automation test <id> [--match "..."]`
+- `muskeg-hub automation lint`
+- `muskeg-hub automation validate`
 
 ### Flags for `automation create` / `update`
 
@@ -224,23 +224,23 @@ Fields without a flag of their own — `conditions`, `semanticCondition` (decisi
 ### Examples
 
 ```bash
-craft-agent automation list
-craft-agent automation validate
+muskeg-hub automation list
+muskeg-hub automation validate
 # Simple prompt automation with flat flags
-craft-agent automation create --event LabelAdd --matcher "^urgent$" --prompt "Review this urgent session and summarise the issue"
+muskeg-hub automation create --event LabelAdd --matcher "^urgent$" --prompt "Review this urgent session and summarise the issue"
 # Scheduled automation with flat flags
-craft-agent automation create --event SchedulerTick --cron "0 9 * * 1-5" --timezone "Europe/Budapest" --prompt "Give me a morning briefing" --labels "Scheduled" --permission-mode safe
+muskeg-hub automation create --event SchedulerTick --cron "0 9 * * 1-5" --timezone "Europe/Budapest" --prompt "Give me a morning briefing" --labels "Scheduled" --permission-mode safe
 # Complex automation with --json
-craft-agent automation create --event SchedulerTick --json '{"cron":"0 9 * * 1-5","actions":[{"type":"prompt","prompt":"Daily summary"}]}'
-craft-agent automation update abc123 --name "Morning Report" --prompt "Updated prompt"
-craft-agent automation update abc123 --enabled false
-craft-agent automation enable abc123
-craft-agent automation duplicate abc123
-craft-agent automation history abc123 --limit 10
-craft-agent automation last-executed abc123
-craft-agent automation test abc123 --match "urgent"
-craft-agent automation lint
-craft-agent automation delete abc123
+muskeg-hub automation create --event SchedulerTick --json '{"cron":"0 9 * * 1-5","actions":[{"type":"prompt","prompt":"Daily summary"}]}'
+muskeg-hub automation update abc123 --name "Morning Report" --prompt "Updated prompt"
+muskeg-hub automation update abc123 --enabled false
+muskeg-hub automation enable abc123
+muskeg-hub automation duplicate abc123
+muskeg-hub automation history abc123 --limit 10
+muskeg-hub automation last-executed abc123
+muskeg-hub automation test abc123 --match "urgent"
+muskeg-hub automation lint
+muskeg-hub automation delete abc123
 ```
 
 ### Notes
@@ -259,16 +259,16 @@ craft-agent automation delete abc123
 Manage Explore mode permissions stored in `permissions.json` (workspace-level and per-source).
 
 ### Commands
-- `craft-agent permission list`
-- `craft-agent permission get [--source <slug>]`
-- `craft-agent permission set [--source <slug>] --json '{...}'`
-- `craft-agent permission add-mcp-pattern "<pattern>" [--comment "..."] [--source <slug>]`
-- `craft-agent permission add-api-endpoint --method GET|POST|... --path "<regex>" [--comment "..."] [--source <slug>]`
-- `craft-agent permission add-bash-pattern "<pattern>" [--comment "..."] [--source <slug>]`
-- `craft-agent permission add-write-path "<glob>" [--source <slug>]`
-- `craft-agent permission remove <index> --type mcp|api|bash|write-path|blocked [--source <slug>]`
-- `craft-agent permission validate [--source <slug>]`
-- `craft-agent permission reset [--source <slug>]`
+- `muskeg-hub permission list`
+- `muskeg-hub permission get [--source <slug>]`
+- `muskeg-hub permission set [--source <slug>] --json '{...}'`
+- `muskeg-hub permission add-mcp-pattern "<pattern>" [--comment "..."] [--source <slug>]`
+- `muskeg-hub permission add-api-endpoint --method GET|POST|... --path "<regex>" [--comment "..."] [--source <slug>]`
+- `muskeg-hub permission add-bash-pattern "<pattern>" [--comment "..."] [--source <slug>]`
+- `muskeg-hub permission add-write-path "<glob>" [--source <slug>]`
+- `muskeg-hub permission remove <index> --type mcp|api|bash|write-path|blocked [--source <slug>]`
+- `muskeg-hub permission validate [--source <slug>]`
+- `muskeg-hub permission reset [--source <slug>]`
 
 ### Scope
 
@@ -279,31 +279,31 @@ With `--source <slug>`: operates on that source's `permissions.json` (auto-scope
 
 ```bash
 # List all permissions files (workspace + sources)
-craft-agent permission list
+muskeg-hub permission list
 # Get workspace permissions
-craft-agent permission get
+muskeg-hub permission get
 # Get source-specific permissions
-craft-agent permission get --source linear
+muskeg-hub permission get --source linear
 # Add read-only MCP patterns for a source
-craft-agent permission add-mcp-pattern "list" --comment "List operations" --source linear
-craft-agent permission add-mcp-pattern "get" --comment "Get operations" --source linear
-craft-agent permission add-mcp-pattern "search" --comment "Search operations" --source linear
+muskeg-hub permission add-mcp-pattern "list" --comment "List operations" --source linear
+muskeg-hub permission add-mcp-pattern "get" --comment "Get operations" --source linear
+muskeg-hub permission add-mcp-pattern "search" --comment "Search operations" --source linear
 # Add API endpoint rules
-craft-agent permission add-api-endpoint --method GET --path ".*" --comment "All GET requests" --source stripe
+muskeg-hub permission add-api-endpoint --method GET --path ".*" --comment "All GET requests" --source stripe
 # Add bash patterns
-craft-agent permission add-bash-pattern "^ls\\s" --comment "Allow ls"
+muskeg-hub permission add-bash-pattern "^ls\\s" --comment "Allow ls"
 # Add write path globs
-craft-agent permission add-write-path "/tmp/**"
+muskeg-hub permission add-write-path "/tmp/**"
 # Remove a rule by index and type
-craft-agent permission remove 1 --type mcp --source linear
+muskeg-hub permission remove 1 --type mcp --source linear
 # Replace entire config
-craft-agent permission set --source github --json '{"allowedMcpPatterns":[{"pattern":"list","comment":"List ops"}]}'
+muskeg-hub permission set --source github --json '{"allowedMcpPatterns":[{"pattern":"list","comment":"List ops"}]}'
 # Validate all permissions
-craft-agent permission validate
+muskeg-hub permission validate
 # Validate source-specific
-craft-agent permission validate --source linear
+muskeg-hub permission validate --source linear
 # Delete permissions file (revert to defaults)
-craft-agent permission reset --source linear
+muskeg-hub permission reset --source linear
 ```
 
 ### Notes
@@ -321,47 +321,47 @@ craft-agent permission reset --source linear
 Manage app-level and workspace-level theme settings.
 
 ### Commands
-- `craft-agent theme get`
-- `craft-agent theme validate [--preset <id>]`
-- `craft-agent theme list-presets`
-- `craft-agent theme get-preset <id>`
-- `craft-agent theme set-color-theme <id>`
-- `craft-agent theme set-workspace-color-theme <id|default>`
-- `craft-agent theme set-override --json '{...}'`
-- `craft-agent theme reset-override`
+- `muskeg-hub theme get`
+- `muskeg-hub theme validate [--preset <id>]`
+- `muskeg-hub theme list-presets`
+- `muskeg-hub theme get-preset <id>`
+- `muskeg-hub theme set-color-theme <id>`
+- `muskeg-hub theme set-workspace-color-theme <id|default>`
+- `muskeg-hub theme set-override --json '{...}'`
+- `muskeg-hub theme reset-override`
 
 ### Examples
 
 ```bash
 # Inspect current theme state
-craft-agent theme get
+muskeg-hub theme get
 
 # Validate app override file
-craft-agent theme validate
+muskeg-hub theme validate
 
 # Validate one preset file
-craft-agent theme validate --preset nord
+muskeg-hub theme validate --preset nord
 
 # List available presets
-craft-agent theme list-presets
+muskeg-hub theme list-presets
 
 # Inspect a specific preset
-craft-agent theme get-preset dracula
+muskeg-hub theme get-preset dracula
 
 # Set app default preset
-craft-agent theme set-color-theme nord
+muskeg-hub theme set-color-theme nord
 
 # Set workspace override
-craft-agent theme set-workspace-color-theme dracula
+muskeg-hub theme set-workspace-color-theme dracula
 
 # Clear workspace override (inherit app default)
-craft-agent theme set-workspace-color-theme default
+muskeg-hub theme set-workspace-color-theme default
 
 # Replace app-level theme.json override
-craft-agent theme set-override --json '{"accent":"oklch(0.62 0.21 293)","dark":{"accent":"oklch(0.68 0.21 293)"}}'
+muskeg-hub theme set-override --json '{"accent":"oklch(0.62 0.21 293)","dark":{"accent":"oklch(0.68 0.21 293)"}}'
 
 # Remove app-level override file
-craft-agent theme reset-override
+muskeg-hub theme reset-override
 ```
 
 ### Notes

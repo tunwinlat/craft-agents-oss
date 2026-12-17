@@ -2,8 +2,8 @@
 
 This guide explains how to create and configure skills in Muskeg Hub.
 
-> **CLI-first workflow (recommended):** Use `craft-agent skill ...` commands instead of editing `SKILL.md` files directly.
-> - `craft-agent skill --help`
+> **CLI-first workflow (recommended):** Use `muskeg-hub skill ...` commands instead of editing `SKILL.md` files directly.
+> - `muskeg-hub skill --help`
 > - Canonical command reference: [muskeg-cli.md](./muskeg-cli.md)
 
 ## What Are Skills?

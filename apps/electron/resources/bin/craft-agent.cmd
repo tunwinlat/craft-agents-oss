@@ -1,4 +1,5 @@
 @echo off
+rem Legacy alias: craft-agent behaves exactly like muskeg-hub (same body, no forwarding).
 set "CRAFT_BUN_BIN=%CRAFT_BUN%"
 if "%CRAFT_BUN_BIN%"=="" set "CRAFT_BUN_BIN=bun"
 set "CRAFT_COMMANDS_BIN=%CRAFT_COMMANDS_ENTRY%"

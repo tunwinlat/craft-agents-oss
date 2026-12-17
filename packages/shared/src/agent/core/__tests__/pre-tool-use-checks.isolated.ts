@@ -542,8 +542,8 @@ describe('runPreToolUseChecks', () => {
 
       expect(result.type).toBe('block');
       if (result.type === 'block') {
-        expect(result.reason).toContain('craft-agent label');
-        expect(result.reason).toContain('craft-agent label --help');
+        expect(result.reason).toContain('muskeg-hub label');
+        expect(result.reason).toContain('muskeg-hub label --help');
         expect(result.reason).toContain('labels/');
       }
     });
@@ -559,8 +559,8 @@ describe('runPreToolUseChecks', () => {
 
       expect(result.type).toBe('block');
       if (result.type === 'block') {
-        expect(result.reason).toContain('craft-agent label');
-        expect(result.reason).toContain('craft-agent label --help');
+        expect(result.reason).toContain('muskeg-hub label');
+        expect(result.reason).toContain('muskeg-hub label --help');
       }
     });
 
@@ -615,7 +615,7 @@ describe('runPreToolUseChecks', () => {
 
       expect(result.type).toBe('block');
       if (result.type === 'block') {
-        expect(result.reason).toContain('craft-agent automation');
+        expect(result.reason).toContain('muskeg-hub automation');
         expect(result.reason).toContain('automations.json');
       }
     });
@@ -639,7 +639,7 @@ describe('runPreToolUseChecks', () => {
 
       expect(result.type).toBe('block');
       if (result.type === 'block') {
-        expect(result.reason).toContain('craft-agent source');
+        expect(result.reason).toContain('muskeg-hub source');
         expect(result.reason).toContain('sources/linear/config.json');
       }
     });
@@ -663,7 +663,7 @@ describe('runPreToolUseChecks', () => {
 
       expect(result.type).toBe('block');
       if (result.type === 'block') {
-        expect(result.reason).toContain('craft-agent skill');
+        expect(result.reason).toContain('muskeg-hub skill');
         expect(result.reason).toContain('skills/commit-helper/SKILL.md');
       }
     });
@@ -679,12 +679,12 @@ describe('runPreToolUseChecks', () => {
 
       expect(result.type).toBe('block');
       if (result.type === 'block') {
-        expect(result.reason).toContain('craft-agent label --help');
-        expect(result.reason).toContain('craft-agent label');
+        expect(result.reason).toContain('muskeg-hub label --help');
+        expect(result.reason).toContain('muskeg-hub label');
       }
     });
 
-    it('allows bash craft-agent label commands through labels guard', () => {
+    it('allows bash craft-agent label commands through labels guard (legacy alias)', () => {
       const result = runPreToolUseChecks(createInput({
         toolName: 'Bash',
         input: { command: 'craft-agent label list' },
@@ -693,6 +693,43 @@ describe('runPreToolUseChecks', () => {
 
       expect(result.type).toBe('allow');
     });
+
+    for (const cli of ['craft-agent', 'muskeg-hub']) {
+      it(`allows a single plain ${cli} label/source/skill/automation command through the labels guard`, () => {
+        mockCraftAgentsCliFlag = true;
+        for (const ns of ['label', 'source', 'skill', 'automation']) {
+          const result = runPreToolUseChecks(createInput({
+            toolName: 'Bash',
+            input: { command: `${cli} ${ns} list` },
+            permissionMode: 'allow-all',
+          }));
+          expect(result.type).toBe('allow');
+        }
+      });
+
+      it(`still redirects a chained ${cli} command that touches a guarded path`, () => {
+        mockCraftAgentsCliFlag = true;
+
+        for (const command of [
+          `${cli} label list; cat labels/x.json`,
+          `${cli} label list && cat labels/x.json`,
+          `${cli} label list | tee labels/x.json`,
+          `${cli} label list > labels/x.json`,
+          `${cli} label list $(cat labels/x.json)`,
+        ]) {
+          const result = runPreToolUseChecks(createInput({
+            toolName: 'Bash',
+            input: { command },
+            permissionMode: 'allow-all',
+          }));
+
+          expect(result.type).toBe('block');
+          if (result.type === 'block') {
+            expect(result.reason).toContain('muskeg-hub label --help');
+          }
+        }
+      });
+    }
 
     it('blocks bash commands touching automations files and points to craft-agent automation --help when feature is enabled', () => {
       mockCraftAgentsCliFlag = true;
@@ -705,8 +742,8 @@ describe('runPreToolUseChecks', () => {
 
       expect(result.type).toBe('block');
       if (result.type === 'block') {
-        expect(result.reason).toContain('craft-agent automation --help');
-        expect(result.reason).toContain('craft-agent automation');
+        expect(result.reason).toContain('muskeg-hub automation --help');
+        expect(result.reason).toContain('muskeg-hub automation');
       }
     });
 

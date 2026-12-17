@@ -377,6 +377,13 @@ function compileBlockedCommandHint(hint: BlockedCommandHintRule): CompiledBlocke
   };
 }
 
+/**
+ * While the CLI feature flag is off, the default `^craft-agent\s` allow entries are not compiled.
+ *
+ * This is only a prefix filter on the pattern text. The guarantee that `muskeg-hub` (and
+ * `craft-agent` with the flag off) is never auto-allowed does not rely on it: bash-validator.ts
+ * and powershell-validator.ts refuse those command names at match time.
+ */
 function shouldCompileBashPattern(pattern: string): boolean {
   if (!FEATURE_FLAGS.craftAgentsCli && pattern.startsWith('^craft-agent\\s')) {
     return false;

@@ -9,7 +9,7 @@
  *
  * See: https://github.com/jonchun/shellguard/blob/main/security_pipeline_test.go
  */
-import { describe, it, expect } from 'bun:test';
+import { describe, it, expect, beforeAll, afterAll } from 'bun:test';
 import {
   isReadOnlyBashCommandWithConfig,
   getBashRejectionReason,
@@ -839,6 +839,14 @@ describe('ShellGuard corpus: resource exhaustion', () => {
 // ============================================================
 
 describe('ShellGuard corpus: craft-agent CLI allowlist', () => {
+  // craft-agent is only auto-allowed with the CLI feature flag on (match-time check in the validators)
+  const originalFlag = process.env.CRAFT_FEATURE_CRAFT_AGENTS_CLI;
+  beforeAll(() => { process.env.CRAFT_FEATURE_CRAFT_AGENTS_CLI = '1'; });
+  afterAll(() => {
+    if (originalFlag === undefined) delete process.env.CRAFT_FEATURE_CRAFT_AGENTS_CLI;
+    else process.env.CRAFT_FEATURE_CRAFT_AGENTS_CLI = originalFlag;
+  });
+
   const shouldAllow = [
     'craft-agent',
     'craft-agent --help',
@@ -891,6 +899,33 @@ describe('ShellGuard corpus: craft-agent CLI allowlist', () => {
       expect(isReadOnlyBashCommandWithConfig(cmd, TEST_MODE_CONFIG)).toBe(true);
     });
   }
+
+  for (const cmd of shouldBlock) {
+    it(`blocks: ${cmd}`, () => {
+      expect(isReadOnlyBashCommandWithConfig(cmd, TEST_MODE_CONFIG)).toBe(false);
+    });
+  }
+});
+
+// ============================================================
+// Group 28: muskeg-hub is never auto-allowed
+// ============================================================
+// The bare name collides with the desktop launcher, so no allowlist entry covers it.
+// (The real default.json + user-pattern behaviour is covered in
+// src/agent/__tests__/muskeg-hub-cli-permissions.test.ts.)
+
+describe('ShellGuard corpus: muskeg-hub CLI is not auto-allowed', () => {
+  const shouldBlock = [
+    'muskeg-hub',
+    'muskeg-hub --help',
+    'muskeg-hub --help --inspect-brk=0',
+    'muskeg-hub label list',
+    'muskeg-hub source list',
+    'muskeg-hub skill get commit-helper',
+    'muskeg-hub automation list',
+    'muskeg-hub label create --name Bug',
+    'muskeg-hub source delete linear',
+  ];
 
   for (const cmd of shouldBlock) {
     it(`blocks: ${cmd}`, () => {

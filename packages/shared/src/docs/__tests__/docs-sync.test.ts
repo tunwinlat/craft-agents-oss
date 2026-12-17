@@ -37,6 +37,26 @@ describe('shipped docs references', () => {
     }
   });
 
+  it('bundled docs name the in-session CLI muskeg-hub and mention craft-agent only as the alias', () => {
+    // `craft-agent` as a command word (not the `~/.craft-agent` data folder, `@craft-agent/*` packages or paths)
+    const commandWord = /(?<![.\w@/-])craft-agent(?![\w/.-])/g;
+    const mentions: Record<string, number> = {};
+    for (const [name, text] of Object.entries(bundled)) {
+      const count = text.match(commandWord)?.length ?? 0;
+      if (count > 0) mentions[name] = count;
+    }
+    // Only the CLI guide's single alias note may name it.
+    expect(mentions).toEqual({ 'muskeg-cli.md': 1 });
+    const guide = bundled['muskeg-cli.md']!;
+    expect(guide.match(/^[^\n]*craft-agent[^\n]*$/m)?.[0]).toMatch(/legacy alias/);
+    expect(guide).toContain('# Muskeg Hub CLI Guide (`muskeg-hub`)');
+    expect(guide).toMatch(/not auto-approved/);
+    // CLI-first docs point at muskeg-hub
+    for (const [name, ns] of [['labels.md', 'label'], ['sources.md', 'source'], ['skills.md', 'skill'], ['automations.md', 'automation'], ['permissions.md', 'permission']] as const) {
+      expect({ name, ok: bundled[name]!.includes(`muskeg-hub ${ns} --help`) }).toEqual({ name, ok: true });
+    }
+  });
+
   it('every DOC_REFS path points at a bundled doc', () => {
     for (const [key, value] of Object.entries(DOC_REFS)) {
       if (!value.endsWith('.md')) continue;

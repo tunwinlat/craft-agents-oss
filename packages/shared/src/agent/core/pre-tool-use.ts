@@ -61,6 +61,7 @@ import { MEDIA_INPUT_ROOT_CLASSES, mediaInputAllowedDirs, type MediaInputRootCla
 import { resolveMediaConnection, sanitizeMediaSelection } from '../../media/service.ts';
 import type { MediaRole } from '../../media/types.ts';
 import type { SessionInfo } from '@craft-agent/session-tools-core';
+import { parseSimpleCommand } from '../bash-validator.ts';
 
 // ============================================================
 // TYPES
@@ -435,7 +436,7 @@ function buildCliDomainBlockMessage(namespace: CliDomainNamespace, context: stri
 
   return [
     `${context}`,
-    `Use \`craft-agent ${namespace} ...\` instead.`,
+    `Use \`muskeg-hub ${namespace} ...\` instead.`,
     `Run \`${policy.helpCommand}\` for the full ${noun} command reference.`,
     '',
     quickExamplesHeading,
@@ -532,8 +533,11 @@ export function getConfigCliRedirect(
   }
 }
 
+const CLI_BASH_GUARD_EXEMPT_NAMESPACES = new Set(['label', 'automation', 'source', 'skill']);
+
 /**
- * Block bash commands that operate on guarded config paths unless they use craft-agent commands.
+ * Block bash commands that operate on guarded config paths unless they use Muskeg Hub CLI commands
+ * (`muskeg-hub`, or the legacy `craft-agent` alias).
  * Current guarded domains in Bash are declared in shared CLI domain policy.
  */
 export function getConfigDomainBashRedirect(
@@ -544,7 +548,14 @@ export function getConfigDomainBashRedirect(
   const command = typeof input.command === 'string' ? input.command.trim() : '';
   if (!command) return null;
 
-  if (/^craft-agent\s+(label|automation|source|skill)\b/.test(command)) {
+  // Exempt only a single plain CLI command. Chained/compound commands
+  // (`craft-agent label list; cat labels/x.json`) must still be checked.
+  const simple = parseSimpleCommand(command);
+  if (
+    simple
+    && (simple[0] === 'muskeg-hub' || simple[0] === 'craft-agent')
+    && CLI_BASH_GUARD_EXEMPT_NAMESPACES.has(simple[1] ?? '')
+  ) {
     return null;
   }
 
@@ -909,7 +920,7 @@ export function runPreToolUseChecks(ctx: PreToolUseInput): PreToolUseCheckResult
     wasModified = true;
   }
 
-  // 5b. Config-domain Bash guard (block direct labels/automations path operations unless using craft-agent)
+  // 5b. Config-domain Bash guard (block direct labels/automations path operations unless using the Muskeg Hub CLI)
   if (FEATURE_FLAGS.craftAgentsCli && toolName === 'Bash') {
     const configDomainBashRedirect = getConfigDomainBashRedirect(currentInput, workspaceRootPath, workingDirectory);
     if (configDomainBashRedirect) {

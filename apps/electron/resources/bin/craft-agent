@@ -1,4 +1,12 @@
 #!/bin/sh
-ENTRY="${CRAFT_COMMANDS_ENTRY:-$CRAFT_CLI_ENTRY}"
-export CRAFT_CLI_JSON_ONLY="${CRAFT_CLI_JSON_ONLY:-1}"
-exec "${CRAFT_BUN:-bun}" run "$ENTRY" "$@"
+# Legacy alias: `craft-agent` forwards to `muskeg-hub` (same directory, symlinks resolved).
+SELF="$0"
+while [ -L "$SELF" ]; do
+  LINK="$(readlink "$SELF")"
+  case "$LINK" in
+    /*) SELF="$LINK" ;;
+    *) SELF="$(dirname "$SELF")/$LINK" ;;
+  esac
+done
+DIR="$(CDPATH= cd -- "$(dirname -- "$SELF")" && pwd)"
+exec "$DIR/muskeg-hub" "$@"
