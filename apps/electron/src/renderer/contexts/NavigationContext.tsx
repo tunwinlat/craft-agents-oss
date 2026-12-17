@@ -57,6 +57,9 @@ import { NAVIGATE_EVENT, type NavigateOptions } from '../lib/navigate'
 import { normalizePanelRouteForReconcile } from './navigation-reconcile'
 import { buildSemanticHistoryKey, canRunInitialRestore } from './navigation-history'
 import { sessionRouteForFilter } from '@/lib/private-navigation'
+import { projectSpaceAutoSelection, projectSpaceRedirect } from '@/lib/project-navigation'
+import { projectsAtom } from '@/atoms/projects'
+import { selectProjectSessions } from '@/utils/project-space'
 import { keepPendingLink, planDeepLink, type IncomingDeepLink } from '@/lib/deep-link-trust'
 import { UntrustedLinkDialog, type UntrustedLinkRequest } from '@/components/app-shell/UntrustedLinkDialog'
 import * as storage from '@/lib/local-storage'
@@ -176,6 +179,8 @@ export function NavigationProvider({
   // Read session metadata directly from atom (reactive to session changes)
   const sessionMetaMap = useAtomValue(sessionMetaMapAtom)
   const sessionMetas = useMemo(() => Array.from(sessionMetaMap.values()), [sessionMetaMap])
+  // Projects (slug → id for a project space's filter; kept fresh by useProjects)
+  const projects = useAtomValue(projectsAtom)
   const updateSessionMeta = useSetAtom(updateSessionMetaAtom)
   // Label tree for filter matching (auto-select must agree with the visible list).
   const { labels: labelConfigs } = useLabels(workspaceId)
@@ -516,6 +521,20 @@ export function NavigationProvider({
   }, [panelStack, onAutoDeleteEmptySession, store, getDraft])
 
   // =========================================================================
+  // PROJECT SPACE REDIRECT (late: projects/sessions load after the route did)
+  // =========================================================================
+
+  // A restored URL or deep link can name a project session before the project list has loaded;
+  // once it has, move the focused panel into that session's project space.
+  useEffect(() => {
+    if (!isReady || projects.length === 0) return
+    if (!isSessionsNavigation(navigationState) || !navigationState.details) return
+    const redirected = projectSpaceRedirect(navigationState, sessionMetaMap, projects.map(p => p.config))
+    if (!redirected) return
+    store.set(updateFocusedPanelRouteAtom, buildRouteFromNavigationState(redirected) as ViewRoute)
+  }, [isReady, navigationState, sessionMetaMap, projects, store])
+
+  // =========================================================================
   // SESSION SELECTION SYNC
   // =========================================================================
 
@@ -548,8 +567,17 @@ export function NavigationProvider({
         s => !s.hidden && (!workspaceId || s.workspaceId === workspaceId)
       )
 
+      if (filter.kind === 'project') {
+        const project = projects.find(p => p.config.slug === filter.projectSlug)
+        if (!project) return []
+        const inSpace = selectProjectSessions(visibleSessions, project.config.id)
+        if (project.config.mode !== 'orchestration') return inSpace
+        // An orchestration space is its orchestrator chat: nothing else to auto-select
+        return inSpace.filter(s => s.id === project.config.orchestratorSessionId)
+      }
+
       return visibleSessions.filter((session) => {
-        // Private / automation-run / archived membership (shared with the list and search)
+        // Private / automation-run / project / archived membership (shared with the list and search)
         if (!inPrimaryFilter(session, filter.kind)) return false
         switch (filter.kind) {
           case 'allSessions':
@@ -573,7 +601,7 @@ export function NavigationProvider({
         }
       })
     },
-    [sessionMetas, workspaceId, labelConfigs]
+    [sessionMetas, workspaceId, labelConfigs, projects]
   )
 
   const getFirstSessionId = useCallback(
@@ -640,6 +668,35 @@ export function NavigationProvider({
         if (!meta || !matchesWorkspace) {
           nextState = { ...nextState, details: null }
         }
+      }
+
+      // Any session id still opens; a project's session opens inside its project space
+      if (isSessionsNavigation(nextState) && nextState.details) {
+        const redirected = projectSpaceRedirect(
+          nextState,
+          store.get(sessionMetaMapAtom),
+          store.get(projectsAtom).map(p => p.config),
+        )
+        if (redirected) nextState = redirected
+      }
+
+      // A project space opened without a session: an orchestration project always shows its
+      // orchestrator chat (there is no list to pick from)
+      if (
+        isSessionsNavigation(nextState) &&
+        nextState.filter.kind === 'project' &&
+        !nextState.details &&
+        !options?.skipAutoSelect
+      ) {
+        const pick = projectSpaceAutoSelection(
+          nextState.filter.projectSlug,
+          store.get(sessionMetaMapAtom),
+          store.get(projectsAtom).map(p => p.config),
+        )
+        if (pick.kind === 'orchestrator') {
+          return { ...nextState, details: { type: 'session', sessionId: pick.sessionId } }
+        }
+        if (pick.kind === 'none-yet') return nextState
       }
 
       // Sessions: auto-select last/first session.
@@ -742,8 +799,13 @@ export function NavigationProvider({
             await window.electronAPI.sessionCommand(session.id, { type: 'setLabels', labels: [parsed.params.label] })
           }
           // Determine navigation filter
+          // A session created in a project opens in that project's space (its list is the project's)
+          const newSessionProject = !isPrivate && parsed.params.project
+            ? store.get(projectsAtom).find(p => p.config.id === parsed.params.project)?.config
+            : undefined
           const filter: import('../../shared/types').SessionFilter =
             isPrivate ? { kind: 'private' } :
+            newSessionProject ? { kind: 'project', projectSlug: newSessionProject.slug } :
             parsed.params.status ? { kind: 'state', stateId: parsed.params.status } :
             parsed.params.label ? { kind: 'label', labelId: parsed.params.label } :
             { kind: 'allSessions' }
@@ -1276,6 +1338,9 @@ export function NavigationProvider({
         break
       case 'view':
         navigate(routes.view.view(filter.viewId, sessionId))
+        break
+      case 'project':
+        navigate(routes.view.projectSpace(filter.projectSlug, sessionId))
         break
       default:
         navigate(routes.view.allSessions(sessionId))

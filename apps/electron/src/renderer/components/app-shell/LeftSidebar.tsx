@@ -85,6 +85,8 @@ export interface LinkItem {
   sortable?: SortableConfig
   // Optional element rendered after the title (e.g., label type icon), revealed on hover
   afterTitle?: React.ReactNode
+  /** Attention dot after the title (e.g. a project with unread sessions); the text is its accessible name */
+  attention?: { label: string }
   // Drag-and-drop onto other rows (e.g. pages onto pages and folders): see SidebarRowDnd
   dnd?: SidebarRowDnd
 }
@@ -550,6 +552,14 @@ const SidebarButton = React.forwardRef<HTMLButtonElement, SidebarButtonProps & R
           <span data-touch-reveal="true" className="shrink-0 opacity-0 transition-opacity duration-micro group-hover/section:opacity-100 group-data-[state=open]:opacity-100 group-data-[edit-active=true]:opacity-100">
             {link.afterTitle}
           </span>
+        )}
+        {link.attention && (
+          <span
+            role="img"
+            aria-label={link.attention.label}
+            title={link.attention.label}
+            className="size-1.5 shrink-0 rounded-full bg-accent-solid"
+          />
         )}
         {/* Count — quiet (12px tertiary, tabular); an empty row shows none rather than a column of 0s */}
         {link.label && link.label !== '0' && (

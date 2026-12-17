@@ -1,0 +1,76 @@
+/**
+ * useProjectMode — switch a project between standard and orchestration mode, (re)start its
+ * orchestrator and start a fresh one. The server owns the orchestrator session: entering
+ * orchestration (again) ensures `orchestratorSessionId` points at a live session, and broadcasts
+ * `projects:changed`, which refreshes the sidebar and the space (no optimistic state here).
+ * A busy guard keeps a double click from submitting twice.
+ */
+import { useCallback, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
+import type { ProjectConfig, ProjectMode } from '@craft-agent/shared/projects/types'
+import { useAppShellContext } from '@/context/AppShellContext'
+
+export interface UseProjectModeResult {
+  busy: boolean
+  /** Resolves true when the server accepted the change; errors are shown as a toast. */
+  setMode: (project: Pick<ProjectConfig, 'slug'>, mode: ProjectMode) => Promise<boolean>
+  /** Empty state: (re)enter orchestration, which creates an orchestrator when none is live. */
+  startOrchestrator: (project: Pick<ProjectConfig, 'slug'>) => Promise<boolean>
+  /**
+   * "Start fresh orchestrator": after a confirmation, archive the current orchestrator (it stays
+   * readable under Sessions) and enter orchestration again, which creates a new one.
+   */
+  startFresh: (project: Pick<ProjectConfig, 'slug' | 'orchestratorSessionId'>) => Promise<boolean>
+}
+
+export function useProjectMode(): UseProjectModeResult {
+  const { t } = useTranslation()
+  const { activeWorkspaceId } = useAppShellContext()
+  const [busy, setBusy] = useState(false)
+  const busyRef = useRef(false)
+
+  const guarded = useCallback(async (failureKey: string, work: (workspaceId: string) => Promise<void>): Promise<boolean> => {
+    if (!activeWorkspaceId || busyRef.current) return false
+    busyRef.current = true
+    setBusy(true)
+    try {
+      await work(activeWorkspaceId)
+      return true
+    } catch (err) {
+      console.error('[useProjectMode] failed:', err)
+      toast.error(t(failureKey), { description: err instanceof Error ? err.message : undefined })
+      return false
+    } finally {
+      busyRef.current = false
+      setBusy(false)
+    }
+  }, [activeWorkspaceId, t])
+
+  const setMode = useCallback(
+    (project: Pick<ProjectConfig, 'slug'>, mode: ProjectMode) =>
+      guarded('projectInfo.orchestrationFailed', async ws => { await window.electronAPI.setProjectMode(ws, project.slug, mode) }),
+    [guarded],
+  )
+
+  const startOrchestrator = useCallback(
+    (project: Pick<ProjectConfig, 'slug'>) =>
+      guarded('projectSpace.startFailed', async ws => { await window.electronAPI.setProjectMode(ws, project.slug, 'orchestration') }),
+    [guarded],
+  )
+
+  const startFresh = useCallback(
+    async (project: Pick<ProjectConfig, 'slug' | 'orchestratorSessionId'>) => {
+      if (!window.confirm(`${t('projectSpace.startFreshTitle')}\n\n${t('projectSpace.startFreshDesc')}`)) return false
+      return guarded('projectSpace.startFailed', async ws => {
+        if (project.orchestratorSessionId) {
+          await window.electronAPI.sessionCommand(project.orchestratorSessionId, { type: 'archive' })
+        }
+        await window.electronAPI.setProjectMode(ws, project.slug, 'orchestration')
+      })
+    },
+    [guarded, t],
+  )
+
+  return { busy, setMode, startOrchestrator, startFresh }
+}
