@@ -1,0 +1,252 @@
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createProject, loadProject, updateProject } from '@craft-agent/shared/projects'
+import type { CreateSessionOptions } from '@craft-agent/shared/protocol'
+import {
+  deleteBlockedByDelegationsMessage,
+  isMutedDelegationSession,
+  isUsableOrchestrator,
+  orchestrationProjectIds,
+  OrchestrationError,
+  ProjectOrchestration,
+  runningDelegationsInProject,
+  toOrchestrationSession,
+  type OrchestrationSessionLike,
+} from './orchestration'
+
+const WS = 'ws_test'
+
+describe('ProjectOrchestration', () => {
+  let root: string
+  let sessions: Map<string, OrchestrationSessionLike>
+  let created: Array<{ workspaceId: string; options: CreateSessionOptions }>
+  let gate: Promise<void> | undefined
+  let orch: ProjectOrchestration
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'orchestration-'))
+    sessions = new Map()
+    created = []
+    gate = undefined
+    orch = new ProjectOrchestration({
+      getSession: id => sessions.get(id),
+      createSession: async (workspaceId, options) => {
+        await gate
+        created.push({ workspaceId, options })
+        const id = `orch_${created.length}`
+        sessions.set(id, { id, workspaceId, projectId: options.projectId })
+        return { id }
+      },
+    })
+  })
+  afterEach(() => rmSync(root, { recursive: true, force: true }))
+
+  const project = (name = 'Atlas', extra: Parameters<typeof updateProject>[2] = {}) => {
+    const p = createProject(root, { name, workingDirectory: '/tmp/atlas' })
+    return Object.keys(extra).length ? updateProject(root, p.slug, extra) : p
+  }
+
+  it('entering orchestration creates a default-profile, project-bound orchestrator and persists it', async () => {
+    const p = project()
+    const config = await orch.setMode(WS, root, p.slug, 'orchestration')
+    expect(config.mode).toBe('orchestration')
+    expect(config.orchestratorSessionId).toBe('orch_1')
+    expect(loadProject(root, p.slug)!.config).toMatchObject({ mode: 'orchestration', orchestratorSessionId: 'orch_1' })
+    expect(created).toHaveLength(1)
+    const o = created[0]!.options
+    expect(o).toMatchObject({ name: 'Atlas orchestrator', projectId: p.id, codingMode: false })
+    expect(o.parentSessionId).toBeUndefined()
+    // Project working dir comes from createSession's project resolution: nothing overrides it here
+    expect(o.workingDirectory).toBeUndefined()
+    // A user action: workspace defaults, no mode/connection pinned
+    expect(o.permissionMode).toBeUndefined()
+    expect(o.llmConnection).toBeUndefined()
+  })
+
+  it('a requester caps the permission mode and passes its connection, model and thinking level', async () => {
+    const p = project()
+    await orch.ensureOrchestratorSession(WS, root, p.slug, { permissionMode: 'ask', llmConnection: 'conn', model: 'm', thinkingLevel: 'low' })
+    expect(created[0]!.options).toMatchObject({ permissionMode: 'ask', llmConnection: 'conn', model: 'm', thinkingLevel: 'low', codingMode: false })
+  })
+
+  it('reuses a valid existing orchestrator', async () => {
+    const p = project()
+    const first = await orch.setMode(WS, root, p.slug, 'orchestration')
+    await orch.setMode(WS, root, p.slug, 'standard')
+    const again = await orch.setMode(WS, root, p.slug, 'orchestration')
+    expect(created).toHaveLength(1)
+    expect(again.orchestratorSessionId).toBe(first.orchestratorSessionId)
+    expect(again.mode).toBe('orchestration')
+  })
+
+  it('leaving keeps the orchestrator id; leaving twice is a no-op', async () => {
+    const p = project()
+    await orch.setMode(WS, root, p.slug, 'orchestration')
+    const left = await orch.setMode(WS, root, p.slug, 'standard')
+    expect(left).toMatchObject({ mode: 'standard', orchestratorSessionId: 'orch_1' })
+    const updatedAt = left.updatedAt
+    expect((await orch.setMode(WS, root, p.slug, 'standard')).updatedAt).toBe(updatedAt)
+  })
+
+  it.each([
+    ['archived', { isArchived: true }],
+    ['private', { isPrivate: true }],
+    ['in another project', { projectId: 'proj_other' }],
+    ['a sub-session', { parentSessionId: 'x' }],
+    ['in another workspace', { workspaceId: 'ws_other' }],
+  ] as const)('replaces an orchestrator that is %s', async (_label, patch) => {
+    const p = project()
+    await orch.setMode(WS, root, p.slug, 'orchestration')
+    sessions.set('orch_1', { ...sessions.get('orch_1')!, ...patch })
+    const again = await orch.setMode(WS, root, p.slug, 'orchestration')
+    expect(again.orchestratorSessionId).toBe('orch_2')
+    expect(created).toHaveLength(2)
+  })
+
+  it('replaces an orchestrator whose session was deleted', async () => {
+    const p = project()
+    await orch.setMode(WS, root, p.slug, 'orchestration')
+    sessions.delete('orch_1')
+    expect((await orch.setMode(WS, root, p.slug, 'orchestration')).orchestratorSessionId).toBe('orch_2')
+  })
+
+  it('coalesces concurrent calls into one orchestrator', async () => {
+    const p = project()
+    let release!: () => void
+    gate = new Promise<void>(r => { release = r })
+    const calls = [
+      orch.setMode(WS, root, p.slug, 'orchestration'),
+      orch.setMode(WS, root, p.slug, 'orchestration'),
+      orch.ensureOrchestratorSession(WS, root, p.id),
+      orch.ensureOrchestratorSession(WS, root, p.slug),
+    ]
+    release()
+    const results = await Promise.all(calls)
+    expect(created).toHaveLength(1)
+    expect(new Set(results.map(r => ('sessionId' in r ? r.sessionId : r.orchestratorSessionId))).size).toBe(1)
+  })
+
+  it('a call for the other mode waits for the one in flight and the last one wins', async () => {
+    const p = project()
+    let release!: () => void
+    gate = new Promise<void>(r => { release = r })
+    const enter = orch.setMode(WS, root, p.slug, 'orchestration')
+    const leave = orch.setMode(WS, root, p.slug, 'standard')
+    release()
+    await Promise.all([enter, leave])
+    expect(loadProject(root, p.slug)!.config).toMatchObject({ mode: 'standard', orchestratorSessionId: 'orch_1' })
+    expect(created).toHaveLength(1)
+  })
+
+  it('a failed creation leaves the project untouched and does not wedge later calls', async () => {
+    const p = project()
+    let fail = true
+    const flaky = new ProjectOrchestration({
+      getSession: id => sessions.get(id),
+      createSession: async (workspaceId, options) => {
+        if (fail) throw new Error('no connection')
+        const id = 'orch_ok'
+        sessions.set(id, { id, workspaceId, projectId: options.projectId })
+        return { id }
+      },
+    })
+    await expect(flaky.setMode(WS, root, p.slug, 'orchestration')).rejects.toThrow('no connection')
+    expect(loadProject(root, p.slug)!.config.mode).toBeUndefined()
+    fail = false
+    expect((await flaky.setMode(WS, root, p.slug, 'orchestration')).orchestratorSessionId).toBe('orch_ok')
+  })
+
+  it('refuses an archived project without creating anything', async () => {
+    const p = project('Old', { archivedAt: 1 })
+    await expect(orch.setMode(WS, root, p.slug, 'orchestration')).rejects.toThrow(/archived/)
+    expect(created).toHaveLength(0)
+    expect(loadProject(root, p.slug)!.config.mode).toBeUndefined()
+    // Leaving the mode stays possible
+    const orchestrating = project('Older', { mode: 'orchestration', archivedAt: 1 })
+    expect((await orch.setMode(WS, root, orchestrating.slug, 'standard')).mode).toBe('standard')
+  })
+
+  it('refuses a private requester', async () => {
+    const p = project()
+    await expect(orch.ensureOrchestratorSession(WS, root, p.slug, { permissionMode: 'ask', isPrivate: true })).rejects.toThrow(/private/)
+    expect(created).toHaveLength(0)
+  })
+
+  it('rejects an unknown mode and an unknown project', async () => {
+    const p = project()
+    for (const bad of ['orchestrate', '', undefined, null, 3]) {
+      await expect(orch.setMode(WS, root, p.slug, bad)).rejects.toThrow(OrchestrationError)
+    }
+    await expect(orch.setMode(WS, root, 'nope', 'orchestration')).rejects.toThrow(/Project not found/)
+    expect(created).toHaveLength(0)
+  })
+
+  it('isUsableOrchestrator needs the id to name a live, public, top-level session of the project', () => {
+    sessions.set('s', { id: 's', workspaceId: WS, projectId: 'p' })
+    const host = { getSession: (id: string) => sessions.get(id) }
+    expect(isUsableOrchestrator(host, { id: 'p', orchestratorSessionId: 's' }, WS)).toBe(true)
+    expect(isUsableOrchestrator(host, { id: 'p' }, WS)).toBe(false)
+    expect(isUsableOrchestrator(host, { id: 'p', orchestratorSessionId: 'missing' }, WS)).toBe(false)
+    expect(isUsableOrchestrator(host, { id: 'q', orchestratorSessionId: 's' }, WS)).toBe(false)
+  })
+})
+
+describe('delete guard and unread rule helpers', () => {
+  const sess = (id: string, extra: Partial<OrchestrationSessionLike> = {}): OrchestrationSessionLike => ({ id, workspaceId: WS, projectId: 'p', ...extra })
+
+  it('finds running delegations of one project only', () => {
+    const all = [
+      sess('a', { delegation: { status: 'running' } }),
+      sess('b', { delegation: { status: 'delivered' } }),
+      sess('c', { delegation: { status: 'failed' } }),
+      sess('d'),
+      sess('e', { projectId: 'other', delegation: { status: 'running' } }),
+      sess('f', { workspaceId: 'ws2', delegation: { status: 'running' } }),
+      sess('g', { delegation: { status: 'running' } }),
+    ]
+    expect(runningDelegationsInProject(all, WS, 'p')).toEqual(['a', 'g'])
+    expect(runningDelegationsInProject([], WS, 'p')).toEqual([])
+    expect(deleteBlockedByDelegationsMessage('Atlas', ['a'])).toMatch(/Atlas.*1 running delegation \(a\)/)
+    expect(deleteBlockedByDelegationsMessage('Atlas', ['a', 'b', 'c', 'd', 'e', 'f'])).toContain('6 running delegations')
+  })
+
+  it('mutes a delegated session whose parent is in the same orchestration project', () => {
+    const parent = sess('parent')
+    const lookup = (id: string) => (id === 'parent' ? parent : id === 'foreign' ? sess('foreign', { projectId: 'other' }) : undefined)
+    const orchestrating = new Set(['p'])
+    const child = sess('child', { parentSessionId: 'parent', delegation: { status: 'delivered' } })
+    expect(isMutedDelegationSession(child, lookup, orchestrating)).toBe(true)
+    // standard project: counts as today
+    expect(isMutedDelegationSession(child, lookup, new Set())).toBe(false)
+    // not delegated work
+    expect(isMutedDelegationSession(sess('plain', { parentSessionId: 'parent' }), lookup, orchestrating)).toBe(false)
+    // parent elsewhere / missing / no parent
+    expect(isMutedDelegationSession(sess('x', { parentSessionId: 'foreign', delegation: { status: 'running' } }), lookup, orchestrating)).toBe(false)
+    expect(isMutedDelegationSession(sess('y', { parentSessionId: 'gone', delegation: { status: 'running' } }), lookup, orchestrating)).toBe(false)
+    expect(isMutedDelegationSession(sess('z', { delegation: { status: 'running' } }), lookup, orchestrating)).toBe(false)
+    // the orchestrator itself is not a delegation
+    expect(isMutedDelegationSession(parent, lookup, orchestrating)).toBe(false)
+  })
+
+  it('orchestrationProjectIds lists only orchestration-mode projects', () => {
+    const root = mkdtempSync(join(tmpdir(), 'orchestration-ids-'))
+    try {
+      const a = createProject(root, { name: 'A' })
+      const b = createProject(root, { name: 'B' })
+      createProject(root, { name: 'C' })
+      updateProject(root, a.slug, { mode: 'orchestration' })
+      updateProject(root, b.slug, { mode: 'standard' })
+      expect([...orchestrationProjectIds(root)]).toEqual([a.id])
+      expect(orchestrationProjectIds(join(root, 'missing')).size).toBe(0)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('toOrchestrationSession flattens the store session', () => {
+    expect(toOrchestrationSession({ id: 'i', workspace: { id: WS }, projectId: 'p', isPrivate: true, delegation: { status: 'running' } }))
+      .toMatchObject({ id: 'i', workspaceId: WS, projectId: 'p', isPrivate: true, delegation: { status: 'running' } })
+  })
+})

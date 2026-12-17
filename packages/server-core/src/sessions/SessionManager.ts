@@ -142,6 +142,7 @@ import {
   describeResolutionFailure, effectiveProfileId, envelopeUntrusted, formatTranscript, neutralizeReportText, isDelegationStalled, leadOf, MAX_DELEGATION_DEPTH, MAX_HANDOVER_CHAIN, MAX_REPORT_ROUNDS, PRIVATE_DELEGATION_NAME, privateDelegationReportHeader, readDelegationReportHeader, resolveProfile, resolveTeam, safeTitle, summarize, TEAM_REPORT_TRUST_LINE, type SkillRef,
 } from './teams-runtime'
 import { planProjectMove, type ProjectChange, type ProjectMoveNode } from './project-move'
+import { ProjectOrchestration, toOrchestrationSession, runningDelegationsInProject, isMutedDelegationSession, orchestrationProjectIds, type OrchestratorRequester } from './orchestration'
 import { listSessionsForCaller, sessionInfoExtras, type QueryProject } from './session-query'
 import { canInspectSession } from './session-access'
 import { loadWorkspaceProjects } from '@craft-agent/shared/projects'
@@ -1460,6 +1461,14 @@ export class SessionManager implements ISessionManager {
   /** Test seam for HANDOFF_SUMMARY_WAIT_MS. */
   private handoffSummaryWaitMs = HANDOFF_SUMMARY_WAIT_MS
   // Delta batching for performance - reduces IPC events from 50+/sec to ~20/sec
+  /** Orchestration mode of projects: orchestrator creation, with concurrent calls coalesced (sessions/orchestration.ts). */
+  private readonly orchestration = new ProjectOrchestration({
+    getSession: (id) => {
+      const m = this.sessions.get(id)
+      return m ? toOrchestrationSession(m) : undefined
+    },
+    createSession: (workspaceId, options) => this.createSession(workspaceId, options),
+  })
   private pendingDeltas: Map<string, PendingDelta> = new Map()
   private deltaFlushTimers: Map<string, NodeJS.Timeout> = new Map()
   // Config watchers for live updates (sources, etc.) - one per workspace
@@ -3376,6 +3385,27 @@ export class SessionManager implements ISessionManager {
     return result
   }
 
+  /**
+   * Switch a project's mode (the `projects:setMode` RPC and `create_project`). Entering orchestration
+   * makes sure an orchestrator session exists. Without a requester (a user action) the orchestrator
+   * gets the workspace defaults; with one it is never looser than the requester's permission mode.
+   * The caller broadcasts `projects:changed`.
+   */
+  async setProjectMode(workspaceId: string, projectSlug: string, mode: import('@craft-agent/shared/projects').ProjectMode, requester?: OrchestratorRequester): Promise<import('@craft-agent/shared/projects').ProjectConfig> {
+    const workspace = getWorkspaceByNameOrId(workspaceId)
+    if (!workspace) throw new Error(`Workspace not found: ${workspaceId}`)
+    return this.orchestration.setMode(workspace.id, workspace.rootPath, projectSlug, mode, requester)
+  }
+
+  getRunningProjectDelegations(workspaceId: string, projectId: string): string[] {
+    return runningDelegationsInProject(Array.from(this.sessions.values(), toOrchestrationSession), workspaceId, projectId)
+  }
+
+  private broadcastProjectsChanged(workspaceId: string, workspaceRootPath: string): void {
+    if (!this.eventSink) return
+    this.eventSink(RPC_CHANNELS.projects.CHANGED, { to: 'workspace', workspaceId }, workspaceId, loadWorkspaceProjects(workspaceRootPath))
+  }
+
   /** The workspace's projects as id/slug pairs, for the session tools' project filter. */
   private queryProjects(workspaceRootPath: string): QueryProject[] {
     try {
@@ -3447,9 +3477,24 @@ export class SessionManager implements ISessionManager {
       hasUnreadByWorkspace[workspace.id] = false
     }
 
+    // Orchestration projects per workspace, read lazily: only a delegated session with unread work needs it
+    const orchestrationProjects = new Map<string, Set<string>>()
+    const getOrchestrationProjects = (rootPath: string): Set<string> => {
+      let ids = orchestrationProjects.get(rootPath)
+      if (!ids) { ids = orchestrationProjectIds(rootPath); orchestrationProjects.set(rootPath, ids) }
+      return ids
+    }
+    const lookup = (id: string) => {
+      const m = this.sessions.get(id)
+      return m ? toOrchestrationSession(m) : undefined
+    }
+
     for (const session of this.sessions.values()) {
       if (session.hidden || session.isArchived || isPrivateSession(session)) continue
       if (!session.hasUnread) continue
+      // Orchestration projects: a delegated session's report wakes the orchestrator, which counts instead
+      if (session.delegation && session.projectId
+        && isMutedDelegationSession(toOrchestrationSession(session), lookup, getOrchestrationProjects(session.workspace.rootPath))) continue
 
       const workspaceId = session.workspace.id
       byWorkspace[workspaceId] = (byWorkspace[workspaceId] ?? 0) + 1

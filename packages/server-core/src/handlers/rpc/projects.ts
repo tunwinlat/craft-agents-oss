@@ -13,6 +13,7 @@ export const HANDLED_CHANNELS = [
   RPC_CHANNELS.projects.LIST_ASSETS,
   RPC_CHANNELS.projects.UPLOAD_ASSET,
   RPC_CHANNELS.projects.DELETE_ASSET,
+  RPC_CHANNELS.projects.SET_MODE,
 ] as const
 
 export function registerProjectsHandlers(server: RpcServer, deps: HandlerDeps): void {
@@ -80,6 +81,22 @@ export function registerProjectsHandlers(server: RpcServer, deps: HandlerDeps): 
     return updated
   })
 
+  // Switch a project between standard and orchestration mode. Entering orchestration makes sure the
+  // orchestrator session exists (workspace defaults: this is a user action).
+  server.handle(RPC_CHANNELS.projects.SET_MODE, async (
+    _ctx,
+    workspaceId: string,
+    projectSlug: string,
+    mode: import('@craft-agent/shared/projects').ProjectMode,
+  ) => {
+    const workspace = getWorkspaceByNameOrId(workspaceId)
+    if (!workspace) throw new Error(`Workspace not found: ${workspaceId}`)
+    const updated = await deps.sessionManager.setProjectMode(workspace.id, projectSlug, mode)
+    await broadcastChanged(workspaceId, workspace.rootPath)
+    log.info(`Project ${projectSlug} mode → ${updated.mode ?? 'standard'}`)
+    return updated
+  })
+
   // Delete a project; unbinds projectId from any sessions, pages and automations that referenced it.
   server.handle(RPC_CHANNELS.projects.DELETE, async (_ctx, workspaceId: string, projectSlug: string) => {
     const workspace = getWorkspaceByNameOrId(workspaceId)
@@ -90,6 +107,13 @@ export function registerProjectsHandlers(server: RpcServer, deps: HandlerDeps): 
     if (!project) {
       log.warn(`PROJECTS_DELETE: project ${projectSlug} not found`)
       return
+    }
+
+    // Unbinding would flood the main list with team sessions and orphan work in progress
+    const running = deps.sessionManager.getRunningProjectDelegations?.(workspace.id, project.config.id) ?? []
+    if (running.length > 0) {
+      const { deleteBlockedByDelegationsMessage } = await import('../../sessions/orchestration')
+      throw new Error(deleteBlockedByDelegationsMessage(project.config.name, running))
     }
 
     const { unbindProjectFromSessions } = await import('@craft-agent/shared/sessions')
