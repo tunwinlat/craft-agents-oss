@@ -107,6 +107,11 @@ it('keeps the orchestrator unbranchable only while its project is in orchestrati
   const roleEvents = () => h.events.filter(e => e.event.type === 'connection_changed' && e.event.sessionId === orchestratorId)
   expect(roleEvents().at(-1)?.event.supportsBranching).toBe(false)
 
+  // A session on the workspace default connection has none stored: the refresh sends an empty slug
+  // ("unchanged"), never a made-up one, which the renderer would show as the session's connection
+  expect(h.runtime.sessions.get(orchestratorId)!.llmConnection).toBeUndefined()
+  expect(roleEvents().every(e => (e.event as { connectionSlug?: string }).connectionSlug === '')).toBe(true)
+
   // Back to standard mode: the same chat is an ordinary one again
   await h.manager.setProjectMode(h.workspace.id, project.slug, 'standard')
   expect(h.supportsBranching(orchestratorId)).toBe(true)

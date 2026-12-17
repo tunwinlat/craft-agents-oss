@@ -370,6 +370,7 @@ export interface SessionModelChangedEvent {
 export interface LLMConnectionChangedEvent {
   type: 'connection_changed'
   sessionId: string
+  /** Empty = the connection did not change (only `supportsBranching` is refreshed). */
   connectionSlug: string
   supportsBranching?: boolean
 }
