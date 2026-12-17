@@ -759,6 +759,8 @@
   "labels.addNewLabel": "Új címke hozzáadása {{prefill}}",
   "labels.selectDate": "Dátum kiválasztása",
   "mappedView.announce": "{{name}}: {{state}}",
+  "mappedView.assignmentBadgeTitle": "{{index}}. megbízás a(z) {{total}} közül",
+  "mappedView.assignmentOf": "{{name}}, {{index}}. megbízás a(z) {{total}} közül",
   "mappedView.error": "Nem sikerült betölteni a projekttérképet.",
   "mappedView.hideInactive": "Inaktív csapatok elrejtése",
   "mappedView.hideRecentTasks": "Legutóbbi feladatok elrejtése",

@@ -262,13 +262,16 @@ export function MappedTreeView(props: MappedTreeViewProps) {
   }, [orientation])
   const zoomBy = (delta: number) => setZoom(Math.round(Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, scale + delta)) * 100) / 100)
 
-  const sessionIdOf = (key: string): string | undefined => {
-    if (key === MAPPED_ORCHESTRATOR_ID) return tree.orchestrator.sessionId
-    const [kind, teamKey, memberKey] = key.split(':') as [string, string, string | undefined]
-    const team = shownTeams.find(x => x.key === teamKey)
-    if (kind === 'team') return team?.latestSessionId
-    return team?.members.find(m => m.key === memberKey)?.latestSessionId
-  }
+  // Session each tree item opens, by tree key (no parsing of the key: it may carry a `#lead-id` suffix)
+  const sessionIds = React.useMemo(() => {
+    const out = new Map<string, string | undefined>([[MAPPED_ORCHESTRATOR_ID, tree.orchestrator.sessionId]])
+    for (const team of shownTeams) {
+      out.set(mappedTeamId(team.key), team.latestSessionId)
+      for (const m of team.members) out.set(mappedMemberId(team.key, m.key), m.latestSessionId)
+    }
+    return out
+  }, [shownTeams, tree.orchestrator.sessionId])
+  const sessionIdOf = (key: string): string | undefined => sessionIds.get(key)
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
     // Only the treeitem itself reacts; its buttons keep native Enter/Space behaviour
@@ -463,6 +466,10 @@ function TeamBranch(props: CardCommon & {
   const key = mappedTeamId(team.key)
   const groupId = `mapped-members-${team.key || 'direct'}`
   const name = team.unassigned ? t('mappedView.unassignedTeam') : team.name
+  // Concurrent assignments of one team look alike (same name): say which one this is
+  const teamLabel = team.assignment
+    ? t('mappedView.assignmentOf', { name: t('mappedView.teamLabel', { name }), ...team.assignment })
+    : t('mappedView.teamLabel', { name })
   const common = { now: props.now, register: props.register, onFocusKey: props.onFocusKey, onOpenSession: props.onOpenSession, onToggleExpanded: props.onToggleExpanded }
   const sessionLine = (n: typeof team) => cardLine(n, props.now, t)
   return (
@@ -476,7 +483,8 @@ function TeamBranch(props: CardCommon & {
         line={sessionLine(team)}
         recent={team.recent}
         moreTasks={team.moreTasks}
-        accessibleName={nodeAccessibleName(t('mappedView.teamLabel', { name }), team, props.now, t)}
+        assignment={team.assignment}
+        accessibleName={nodeAccessibleName(teamLabel, team, props.now, t)}
         treeKey={key}
         level={2}
         ownsId={team.members.length > 0 ? groupId : undefined}
@@ -554,6 +562,8 @@ function NodeCard(props: CardCommon & {
   recent: readonly MappedTask[]
   moreTasks: number
   accessibleName: string
+  /** Set on a team node that is one of several assignments working at once */
+  assignment?: { index: number; total: number }
   treeKey: string
   level: number
   ownsId?: string
@@ -597,6 +607,17 @@ function NodeCard(props: CardCommon & {
       <div className="flex h-5 shrink-0 items-center gap-2">
         {props.icon}
         <span className="min-w-0 flex-1 truncate font-medium text-foreground" title={props.name}>{props.name}</span>
+        {props.assignment && (
+          // Visible n/N; the card's accessible name carries the spelled-out version
+          <span
+            aria-hidden="true"
+            data-testid="mapped-assignment-badge"
+            title={t('mappedView.assignmentBadgeTitle', props.assignment)}
+            className="shrink-0 rounded border border-subtle px-1 text-label-sm tabular-nums text-tertiary"
+          >
+            {`${props.assignment.index}/${props.assignment.total}`}
+          </span>
+        )}
       </div>
 
       <div className="mt-0.5 flex h-5 shrink-0 items-center gap-2">

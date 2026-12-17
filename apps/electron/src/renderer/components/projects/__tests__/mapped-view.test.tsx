@@ -48,6 +48,33 @@ const lead = (id: string, status: SessionDelegation['status'], at: number, extra
   mk(id, { parentSessionId: 'orch', team: { teamSlug: 'backend', profileId: 'lead' }, delegation: del('team', status, at), lastMessageAt: at, ...extra })
 
 describe('MappedTreeView markup', () => {
+  it('concurrent assignments of one team are two nodes with their own task, badge and label', async () => {
+    const html = await render(view([
+      lead('l1', 'running', NOW - 3 * H, { isProcessing: true, delegation: del('team', 'running', NOW - 3 * H, 'Build the API') }),
+      lead('l2', 'running', NOW - H, { isProcessing: true, delegation: del('team', 'running', NOW - H, 'Fix the login') }),
+      mk('m2', { parentSessionId: 'l2', team: { teamSlug: 'backend', profileId: 'dev' }, delegation: del('member', 'running', NOW - H, 'Write tests'), isProcessing: true, lastMessageAt: NOW - H }),
+    ]))
+    // orchestrator + two team nodes + the member of the second assignment
+    expect((html.match(/role="treeitem"/g) ?? []).length).toBe(4)
+    expect(html).toContain('data-key="team:backend"')
+    expect(html).toContain('data-key="team:backend#l2"')
+    expect(html).toContain('data-key="member:backend#l2:dev"')
+    expect(html).not.toContain('data-key="member:backend:dev"')
+    expect((html.match(/data-testid="mapped-assignment-badge"/g) ?? []).length).toBe(2)
+    expect(html).toContain('>1/2</span>')
+    expect(html).toContain('>2/2</span>')
+    expect(html).toContain('Backend team, assignment 1 of 2, Working: Build the API')
+    expect(html).toContain('Backend team, assignment 2 of 2, Working: Fix the login')
+    // the member group of the second assignment hangs under its own node
+    expect(html).toContain('aria-owns="mapped-members-backend#l2"')
+    expect(html).toContain('id="mapped-members-backend#l2"')
+    // one connector per node (orchestrator → 2 teams, → 1 member)
+    expect((html.match(/data-edge=/g) ?? []).length).toBe(3)
+    // a single assignment shows no badge
+    const single = await render(view([lead('l1', 'running', NOW - H, { isProcessing: true })]))
+    expect(single).not.toContain('mapped-assignment-badge')
+  })
+
   it('is an ARIA tree with one tab stop, levels, labelled nodes and live regions', async () => {
     const html = await render(view([
       lead('l1', 'running', NOW - H, { isProcessing: true }),

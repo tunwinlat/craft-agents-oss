@@ -24,6 +24,7 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 
 ## Bug Fixes
 
+- **Concurrent assignments of one team show up in the orchestrator strip and Map** — When the orchestrator gave two tasks to the same team at once, only one appeared in the strip above the chat and in the Mapped view. Each running assignment now has its own chip and Map node with its own task and a small `1/2`-style badge, and opens its own lead session. Members appear under the assignment that started them, and a finished assignment folds back into the team's history.
 - **Google AI Studio setup works again** — Gemini 2.5 Flash and 2.5 Pro were shut down by Google on December 1, so setting up a Google AI Studio key failed with "Model not found". Setup now starts with Google's current models, skips ones your key can't use, and names the model in any error. Connections and chats still set to Gemini 2.5 Flash/Pro move to Gemini 3.5 Flash Lite and Gemini 3.8 Flash, and web search with a Gemini key uses the chat's model.
 - **Rename puts the cursor in the name field** — Choosing **Rename** in a Page's ⋯ menu now focuses the name field.
 - **Agents can no longer inspect private or other-workspace sessions** — `get_session_info` now answers "not found" for a private session (unless asked from a private session) and for a session in another workspace, as `read_session` already did.

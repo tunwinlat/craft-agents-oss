@@ -24,6 +24,22 @@ function model(sessions: SessionMeta[], opts: { pending?: string[]; now?: number
 }
 
 describe('buildStripModel', () => {
+  it('concurrent assignments of one team: one chip each, opening its own lead, counted per assignment', () => {
+    const a = lead('backend', 'running', NOW - 3 * H, 'Build the API', { isProcessing: true })
+    const b = lead('backend', 'running', NOW - 1 * H, 'Fix the login', { isProcessing: true })
+    const finished = lead('backend', 'delivered', NOW - 5 * H, 'Old chore')
+    const m = model([a, b, finished])
+    expect(m.all.map(c => [c.key, c.task, c.sessionId, c.assignment])).toEqual([
+      ['backend', 'Build the API', a.id, { index: 1, total: 2 }],
+      [`backend#${b.id}`, 'Fix the login', b.id, { index: 2, total: 2 }],
+    ])
+    expect(m.working).toBe(2)
+    expect(new Set(m.all.map(c => c.key)).size).toBe(2)
+    // a lone running lead (plus a finished one) stays a single plain chip
+    const single = model([a, finished])
+    expect(single.all.map(c => [c.key, c.sessionId, c.assignment])).toEqual([['backend', a.id, undefined]])
+  })
+
   it('is empty with no delegations', () => {
     const m = model([])
     expect(m.empty).toBe(true)

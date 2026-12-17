@@ -759,6 +759,8 @@
   "labels.addNewLabel": "Neues Label {{prefill}} hinzufügen",
   "labels.selectDate": "Datum auswählen",
   "mappedView.announce": "{{name}}: {{state}}",
+  "mappedView.assignmentBadgeTitle": "Auftrag {{index}} von {{total}}",
+  "mappedView.assignmentOf": "{{name}}, Auftrag {{index}} von {{total}}",
   "mappedView.error": "Die Projektkarte konnte nicht geladen werden.",
   "mappedView.hideInactive": "Inaktive Teams ausblenden",
   "mappedView.hideRecentTasks": "Letzte Aufgaben ausblenden",
