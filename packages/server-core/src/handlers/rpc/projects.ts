@@ -14,6 +14,7 @@ export const HANDLED_CHANNELS = [
   RPC_CHANNELS.projects.UPLOAD_ASSET,
   RPC_CHANNELS.projects.DELETE_ASSET,
   RPC_CHANNELS.projects.SET_MODE,
+  RPC_CHANNELS.projects.GET_STATE,
 ] as const
 
 export function registerProjectsHandlers(server: RpcServer, deps: HandlerDeps): void {
@@ -72,13 +73,28 @@ export function registerProjectsHandlers(server: RpcServer, deps: HandlerDeps): 
   ) => {
     const workspace = getWorkspaceByNameOrId(workspaceId)
     if (!workspace) throw new Error(`Workspace not found: ${workspaceId}`)
-    const { updateProject, loadProjectConfig, validateProjectPatch } = await import('@craft-agent/shared/projects')
-    const existing = loadProjectConfig(workspace.rootPath, projectSlug)
+    const { updateProject, loadProject, validateProjectPatch } = await import('@craft-agent/shared/projects')
+    // loadProject refuses a project folder that is a symlink or outside projects/, so config.json is never written through one
+    const existing = loadProject(workspace.rootPath, projectSlug)?.config
     if (!existing) throw new Error(`Project not found: ${projectSlug}`)
     // Mode and orchestrator are server-owned (see projects:setMode); the rest is checked here
     const updated = updateProject(workspace.rootPath, projectSlug, validateProjectPatch(patch, existing))
+    // A rename carries over to the orchestrator's fixed name ("<Project> · Orchestrator")
+    if (updated.name !== existing.name) deps.sessionManager.syncOrchestratorNames(workspace.id, { projectId: existing.id, previousName: existing.name })
     await broadcastChanged(workspaceId, workspace.rootPath)
     return updated
+  })
+
+  // The project's STATE.md ledger, read-only. The folder comes from the project config (by id or slug),
+  // never from the caller, and readProjectState refuses symlinks and oversized files.
+  server.handle(RPC_CHANNELS.projects.GET_STATE, async (_ctx, workspaceId: string, projectIdOrSlug: string): Promise<{ markdown: string | null }> => {
+    const workspace = getWorkspaceByNameOrId(workspaceId)
+    if (!workspace) return { markdown: null }
+    const { loadProject, loadProjectById, readProjectState } = await import('@craft-agent/shared/projects')
+    if (typeof projectIdOrSlug !== 'string') return { markdown: null }
+    const project = loadProject(workspace.rootPath, projectIdOrSlug) ?? loadProjectById(workspace.rootPath, projectIdOrSlug)
+    if (!project) return { markdown: null }
+    return { markdown: readProjectState(project.folderPath).state }
   })
 
   // Switch a project between standard and orchestration mode. Entering orchestration makes sure the

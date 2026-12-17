@@ -69,6 +69,11 @@ export interface SessionMenuProps {
   onSetProjectId?: (projectId: string | null) => void
   /** Set for a project's orchestrator or a session it delegated: it can't be moved (UX P6) */
   projectMoveLock?: ProjectMoveLock | null
+  /**
+   * The session's title is derived, not its own (an orchestrator in orchestration mode shows
+   * "<Project> · Orchestrator"): Rename and Regenerate title are not offered.
+   */
+  titleLocked?: boolean
   /** Callbacks */
   onRename: () => void
   onFlag: () => void
@@ -105,6 +110,7 @@ export function SessionMenu({
   projects = [],
   onSetProjectId,
   projectMoveLock,
+  titleLocked = false,
 }: SessionMenuProps) {
   const { t } = useTranslation()
 
@@ -283,19 +289,23 @@ export function SessionMenu({
 
       <Separator />
 
-      {/* Rename */}
-      <MenuItem onClick={onRename}>
-        <Pencil className="h-3.5 w-3.5" />
-        <span className="flex-1">{t("common.rename")}</span>
-      </MenuItem>
+      {!titleLocked && (
+        <>
+          {/* Rename */}
+          <MenuItem onClick={onRename}>
+            <Pencil className="h-3.5 w-3.5" />
+            <span className="flex-1">{t("common.rename")}</span>
+          </MenuItem>
 
-      {/* Regenerate Title - AI-generate based on recent messages */}
-      <MenuItem onClick={actions.refreshTitle}>
-        <RefreshCw className="h-3.5 w-3.5" />
-        <span className="flex-1">{t("sessionMenu.regenerateTitle")}</span>
-      </MenuItem>
+          {/* Regenerate Title - AI-generate based on recent messages */}
+          <MenuItem onClick={actions.refreshTitle}>
+            <RefreshCw className="h-3.5 w-3.5" />
+            <span className="flex-1">{t("sessionMenu.regenerateTitle")}</span>
+          </MenuItem>
 
-      <Separator />
+          <Separator />
+        </>
+      )}
 
       {/* Open in New Panel */}
       <MenuItem onClick={actions.openInNewPanel}>

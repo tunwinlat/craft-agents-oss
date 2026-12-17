@@ -42,6 +42,8 @@
     "./projects": "./src/projects/index.ts",
     "./projects/types": "./src/projects/types.ts",
     "./projects/visibility": "./src/projects/visibility.ts",
+    "./projects/orchestration-role": "./src/projects/orchestration-role.ts",
+    "./projects/orchestrator-name": "./src/projects/orchestrator-name.ts",
     "./pages": "./src/pages/index.ts",
     "./pages/types": "./src/pages/types.ts",
     "./pages/protocol": "./src/pages/protocol.ts",

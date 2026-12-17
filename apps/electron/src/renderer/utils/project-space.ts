@@ -7,6 +7,7 @@
  */
 import type { ProjectConfig } from '@craft-agent/shared/projects/types'
 import { isProjectScoped } from '@craft-agent/shared/projects/visibility'
+import { fixedOrchestratorName } from '@craft-agent/shared/projects/orchestrator-name'
 import type { SessionMeta } from '@/atoms/sessions'
 
 type ProjectLike = Pick<ProjectConfig, 'id' | 'slug'> & Partial<Pick<ProjectConfig, 'mode' | 'orchestratorSessionId'>>
@@ -55,6 +56,36 @@ export function findOrchestrator(
   const s = metaById.get(project.orchestratorSessionId)
   if (!s || s.hidden || s.isArchived || s.projectId !== project.id || !isProjectScoped(s)) return undefined
   return s
+}
+
+/**
+ * The sessions a project's list shows. Standard mode: every project session (active, or only the
+ * archived ones with the archive toggle). Orchestration mode: only the orchestrator chat, which the
+ * space itself shows (there is no list). Nothing is hidden or deleted by a mode change: switching back
+ * and forth shows the same sessions.
+ */
+export function selectProjectListSessions(
+  metas: Iterable<SessionMeta>,
+  project: ProjectLike,
+  showArchived: boolean,
+): SessionMeta[] {
+  return selectProjectSessions(metas, project.id, { includeArchived: showArchived })
+    .filter(s => (isOrchestrationProject(project as ProjectConfig) ? s.id === project.orchestratorSessionId : showArchived ? s.isArchived === true : true))
+}
+
+/**
+ * The derived title of a session ("<Project> · Orchestrator") when it is the orchestrator of an
+ * orchestration-mode project, else undefined: in standard mode it is a normal, renamable session
+ * with its stored name. The title is derived at render time from the project's current name, so it
+ * survives a project rename and does not depend on the stored session name.
+ */
+export function orchestratorTitleFor(
+  projects: readonly (Pick<ProjectConfig, 'id' | 'name'> & ProjectLike)[],
+  session: Pick<SessionMeta, 'id' | 'projectId'> | undefined,
+): string | undefined {
+  if (!session?.projectId) return undefined
+  const project = projects.find(p => p.id === session.projectId)
+  return project ? fixedOrchestratorName(project as ProjectConfig, session.id) : undefined
 }
 
 export interface SessionDrawerTeamGroup {

@@ -43,6 +43,11 @@ export interface ChatHeaderProps {
   /** Session metadata. Without it the header shows only the title. */
   item?: SessionMeta
   title: string
+  /**
+   * The title is derived, not the session's own (an orchestrator in orchestration mode): shown as
+   * plain text, with no rename (click or menu) and no title regeneration.
+   */
+  titleLocked?: boolean
   /** Shimmer while the title is being regenerated */
   isRegeneratingTitle?: boolean
   /** Published viewer link; the loaded session can know it before the metadata does */
@@ -83,6 +88,7 @@ function sameFields<T extends object>(a: T | undefined, b: T | undefined): boole
 function sameHeaderProps(prev: ChatHeaderProps, next: ChatHeaderProps): boolean {
   return prev.sessionId === next.sessionId
     && prev.title === next.title
+    && prev.titleLocked === next.titleLocked
     && prev.isRegeneratingTitle === next.isRegeneratingTitle
     && prev.sharedUrl === next.sharedUrl
     && prev.workingDirectory === next.workingDirectory
@@ -103,6 +109,7 @@ export const ChatHeader = React.memo(function ChatHeader({
   sessionId,
   item: metaItem,
   title,
+  titleLocked = false,
   isRegeneratingTitle,
   sharedUrl,
   workingDirectory,
@@ -242,6 +249,9 @@ export const ChatHeader = React.memo(function ChatHeader({
       {/* After the status glyph the title starts 10px from it, as row text does after a row glyph
           (-ml-2 absorbs the flex gap and the glyph button's inner padding) */}
       <h1 className={cn('min-w-0 shrink font-sans text-label-lg font-semibold', item && sessionStatuses.length > 0 && '-ml-2')}>
+        {titleLocked ? (
+          <span className="flex h-control in-data-compact:h-11 max-w-full items-center px-1.5" title={title}><span className="truncate">{title}</span></span>
+        ) : (
         <button
           type="button"
           onClick={openRename}
@@ -254,6 +264,7 @@ export const ChatHeader = React.memo(function ChatHeader({
         >
           <span className={cn(isRegeneratingTitle && 'animate-shimmer-text')}>{title}</span>
         </button>
+        )}
       </h1>
       {/* Truncates first: the title keeps its room until the meta has none left */}
       {meta && !compact && (
@@ -322,6 +333,7 @@ export const ChatHeader = React.memo(function ChatHeader({
               sessionStatuses={sessionStatuses}
               labels={labels}
               onLabelsChange={handleLabelsChange}
+              titleLocked={titleLocked}
               onRename={openRename}
               onFlag={handleFlag}
               onUnflag={handleUnflag}
@@ -363,6 +375,7 @@ export const ChatHeader = React.memo(function ChatHeader({
             sessionStatuses={sessionStatuses}
             labels={labels}
             onLabelsChange={handleLabelsChange}
+            titleLocked={titleLocked}
             onRename={openRename}
             onFlag={handleFlag}
             onUnflag={handleUnflag}

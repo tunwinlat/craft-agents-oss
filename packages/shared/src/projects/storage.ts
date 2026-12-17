@@ -12,14 +12,16 @@ import {
   appendFileSync,
   existsSync,
   mkdirSync,
+  lstatSync,
   readdirSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
   unlinkSync,
   readFileSync,
 } from 'fs';
-import { basename, extname, join } from 'path';
+import { basename, extname, join, sep } from 'path';
 import { randomUUID } from 'crypto';
 import { atomicWriteFileSync, readJsonFileSync, getMimeType } from '../utils/files.ts';
 import { generateUniqueSlug } from '../utils/slug.ts';
@@ -232,12 +234,38 @@ export function appendProjectMemoryEntry(
 // ============================================================
 
 /**
- * Load a single project by slug.
+ * Whether the project folder for `projectSlug` is a real folder under `projects/`: not a symlink,
+ * and (after resolving every link on the way) inside the resolved `projects/` folder. A project
+ * folder that links elsewhere would point config, MEMORY.md, STATE.md and assets at files this
+ * workspace doesn't own. A missing folder is `true` (nothing to refuse; the config read finds none).
+ */
+function isContainedProjectFolder(workspaceRootPath: string, projectSlug: string): boolean {
+  const folder = getProjectPath(workspaceRootPath, projectSlug);
+  try {
+    if (lstatSync(folder).isSymbolicLink()) return false;
+    const projectsRoot = realpathSync(getWorkspaceProjectsPath(workspaceRootPath));
+    const resolved = realpathSync(folder);
+    return resolved.startsWith(projectsRoot.endsWith(sep) ? projectsRoot : projectsRoot + sep);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
+    debug('[loadProject] Could not resolve the project folder:', projectSlug, error);
+    return false;
+  }
+}
+
+/**
+ * Load a single project by slug. A folder that is a symlink, or resolves outside `projects/`, is
+ * refused (`null`), like an unknown project.
  */
 export function loadProject(
   workspaceRootPath: string,
   projectSlug: string,
 ): LoadedProject | null {
+  if (!isValidProjectSlug(projectSlug)) return null;
+  if (!isContainedProjectFolder(workspaceRootPath, projectSlug)) {
+    debug('[loadProject] Refused a project folder that is a symlink or outside projects/:', projectSlug);
+    return null;
+  }
   const config = loadProjectConfig(workspaceRootPath, projectSlug);
   if (!config) return null;
 

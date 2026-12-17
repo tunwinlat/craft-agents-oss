@@ -496,6 +496,8 @@ export const RPC_CHANNELS = {
     DELETE_ASSET: 'projects:deleteAsset',
     /** (workspaceId, projectSlug, mode: ProjectMode) → ProjectConfig. Entering 'orchestration' ensures an orchestrator session exists. */
     SET_MODE: 'projects:setMode',
+    /** (workspaceId, projectIdOrSlug) → { markdown: string | null }. Read-only STATE.md ledger of the project; null when there is none (or it can't be read safely). The path comes from the project config only. */
+    GET_STATE: 'projects:getState',
     CHANGED: 'projects:changed',
   },
   pages: {

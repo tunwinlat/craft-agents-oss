@@ -3,7 +3,7 @@
  * (security retest S14): never follow a planted symlink, never read an unbounded file.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { appendProjectMemoryEntry, createProject, getProjectMemoryPath, loadProjectMemory } from '../storage.ts';
@@ -35,6 +35,14 @@ describe('loadProjectMemory', () => {
     symlinkSync(victim, memory);
     expect(loadProjectMemory(root, slug)).toBeNull();
     expect(readTextNoFollow(memory)).toEqual({ text: null, problem: 'symlink' });
+  });
+
+  it('does not read a hard link to a file elsewhere (nlink > 1)', () => {
+    linkSync(victim, memory);
+    expect(loadProjectMemory(root, slug)).toBeNull();
+    expect(readTextNoFollow(memory)).toEqual({ text: null, problem: 'hardlink' });
+    rmSync(victim);
+    expect(loadProjectMemory(root, slug)).toBe('SECRET-FROM-ELSEWHERE\n');
   });
 
   it('does not read a dangling symlink, a directory or a FIFO-like non-file', () => {
@@ -81,6 +89,14 @@ describe('appendProjectMemoryEntry', () => {
     expect(() => appendProjectMemoryEntry(root, slug, 'h', 'note')).toThrow(UnsafeFileError);
     expect(() => appendProjectMemoryEntry(root, slug, 'h', 'note')).toThrow(/symbolic link/);
     expect(readFileSync(victim, 'utf-8')).toBe('SECRET-FROM-ELSEWHERE\n');
+  });
+
+  it('refuses a hard-linked MEMORY.md and leaves the linked file unchanged', () => {
+    linkSync(victim, memory);
+    expect(() => appendProjectMemoryEntry(root, slug, 'h', 'note')).toThrow(UnsafeFileError);
+    expect(() => appendProjectMemoryEntry(root, slug, 'h', 'note')).toThrow(/hard link/);
+    expect(readFileSync(victim, 'utf-8')).toBe('SECRET-FROM-ELSEWHERE\n');
+    expect(readFileSync(memory, 'utf-8')).toBe('SECRET-FROM-ELSEWHERE\n');
   });
 
   it('refuses a dangling symlink without creating its target', () => {

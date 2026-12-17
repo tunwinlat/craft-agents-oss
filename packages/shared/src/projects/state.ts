@@ -48,12 +48,12 @@ export interface ProjectStateRead {
   /** The ledger, or null when missing, blank or refused. */
   state: string | null;
   /** Why an existing file was not read. */
-  problem?: 'symlink' | 'not_file' | 'too_large' | 'unreadable';
+  problem?: 'symlink' | 'hardlink' | 'not_file' | 'too_large' | 'unreadable';
 }
 
 /**
- * Read STATE.md without following a symlink (lstat, then O_NOFOLLOW where the platform has it) and
- * without reading more than {@link PROJECT_STATE_MAX_READ_BYTES}. A missing file is `{ state: null }`.
+ * Read STATE.md without following a symlink (lstat, then O_NOFOLLOW where the platform has it), refusing
+ * a hard-linked file (`nlink > 1`), and without reading more than {@link PROJECT_STATE_MAX_READ_BYTES}. A missing file is `{ state: null }`.
  */
 export function readProjectState(projectFolderPath: string): ProjectStateRead {
   const path = getProjectStatePath(projectFolderPath);
@@ -72,6 +72,9 @@ export function readProjectState(projectFolderPath: string): ProjectStateRead {
     fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
     const opened = fstatSync(fd);
     if (!opened.isFile()) return { state: null, problem: 'not_file' };
+    // A hard link to a file elsewhere (e.g. one an agent made with a shell) is not a ledger this
+    // folder owns: reading it would surface that file's content as project state
+    if (opened.nlink > 1) return { state: null, problem: 'hardlink' };
     if (opened.size > PROJECT_STATE_MAX_READ_BYTES) return { state: null, problem: 'too_large' };
     const buffer = Buffer.alloc(opened.size);
     let offset = 0;

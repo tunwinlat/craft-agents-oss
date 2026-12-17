@@ -97,7 +97,7 @@ export function renderProjectStateDigestBody(input: {
   if (state) {
     lines.push(`State ledger (${input.statePath}):`, '<ledger>', inert(state), '</ledger>')
   } else if (input.ledger.problem) {
-    lines.push(`The state ledger (${input.statePath}) was not read: ${input.ledger.problem === 'too_large' ? 'it is over the size limit' : input.ledger.problem === 'symlink' ? 'it is a symbolic link' : 'it is not a readable regular file'}. Replace it with project_state_update.`)
+    lines.push(`The state ledger (${input.statePath}) was not read: ${input.ledger.problem === 'too_large' ? 'it is over the size limit' : input.ledger.problem === 'symlink' ? 'it is a symbolic link' : input.ledger.problem === 'hardlink' ? 'it is a hard link to another file' : 'it is not a readable regular file'}. Replace it with project_state_update.`)
   } else {
     lines.push('No state ledger written yet.')
   }
@@ -186,6 +186,7 @@ export interface OrchestratorCandidate {
   id: string
   projectId?: string
   isPrivate?: boolean
+  parentSessionId?: string
   delegation?: unknown
 }
 
@@ -194,14 +195,14 @@ type ProjectLoader = (workspaceRootPath: string, projectId: string) => LoadedPro
 /**
  * The loaded project when `session` is the orchestrator of its orchestration-mode project, else
  * `null`. Re-checked at every use: the session must be the project's `orchestratorSessionId`, in
- * that project, not private and not itself a delegation. A private orchestrator counts as missing.
+ * that project, not private and not itself a delegation (neither a `delegation` record nor a parent session, the same test `orchestration.ts` applies). A private orchestrator counts as missing.
  */
 export function loadOrchestratorProject(
   workspaceRootPath: string,
   session: OrchestratorCandidate,
   load: ProjectLoader = loadProjectById,
 ): LoadedProject | null {
-  if (!session.projectId || session.isPrivate || session.delegation) return null
+  if (!session.projectId || session.isPrivate || session.delegation || session.parentSessionId) return null
   let project: LoadedProject | null = null
   try {
     project = load(workspaceRootPath, session.projectId)

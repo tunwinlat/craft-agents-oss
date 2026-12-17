@@ -1,5 +1,5 @@
 import { afterAll, expect, it, mock } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { HandlerDeps } from '../handlers/handler-deps'
@@ -78,7 +78,7 @@ it('setMode creates a default-profile orchestrator bound to the project, reuses 
   const entered = await call(projects.SET_MODE, workspace.id, project.slug, 'orchestration')
   expect(entered).toMatchObject({ mode: 'orchestration', slug: project.slug })
   const orchestrator = runtime.sessions.get(entered.orchestratorSessionId)!
-  expect(orchestrator).toMatchObject({ name: 'Atlas orchestrator', projectId: project.id, workingDirectory: configDir })
+  expect(orchestrator).toMatchObject({ name: 'Atlas · Orchestrator', projectId: project.id, workingDirectory: configDir })
   expect(orchestrator.parentSessionId).toBeUndefined()
   expect(orchestrator.codingMode).not.toBe(true)
   expect(manager.getSessions(workspace.id)).toHaveLength(1)
@@ -234,7 +234,7 @@ it('list_sessions / get_session_info / read_session: project scope, private chec
   expect(def.hint).toBeDefined()
 
   const forAtlas = outside.listSessionsFn!({ project: 'atlas' })
-  expect(names(forAtlas)).toEqual(['Atlas notes', 'Atlas orchestrator', 'Team lead'])
+  expect(names(forAtlas)).toEqual(['Atlas notes', 'Atlas · Orchestrator', 'Team lead'])
   expect(forAtlas.sessions.find(s => s.name === 'Team lead')).toMatchObject({
     projectSlug: 'atlas', parentSessionId: entered.orchestratorSessionId,
     team: { teamSlug: 'sec', profileId: 'lead' }, delegation: { kind: 'team', status: 'running', updatedAt: 5 },
@@ -249,7 +249,7 @@ it('list_sessions / get_session_info / read_session: project scope, private chec
 
   // Inside a project the default is the project itself
   const inside = await start(inProject.id)
-  expect(names(inside.listSessionsFn!())).toEqual(['Atlas notes', 'Atlas orchestrator', 'Team lead'])
+  expect(names(inside.listSessionsFn!())).toEqual(['Atlas notes', 'Atlas · Orchestrator', 'Team lead'])
 
   // get_session_info: extras, and the missing checks
   expect(outside.getSessionInfoFn!(child.id)).toMatchObject({
@@ -309,7 +309,7 @@ it('create_project through the session tool: caller gates, folder binding, orche
   const orch = await tools.createProjectFn!({ name: 'Hub', mode: 'orchestration', workingDirectory: '~/src/atlas' })
   expect(orch).toMatchObject({ mode: 'orchestration' })
   const orchestrator = runtime.sessions.get(orch.orchestratorSessionId!)!
-  expect(orchestrator).toMatchObject({ name: 'Hub orchestrator', projectId: orch.id })
+  expect(orchestrator).toMatchObject({ name: 'Hub · Orchestrator', projectId: orch.id })
   expect(orchestrator.parentSessionId).toBeUndefined()
   expect(getPermissionMode(orchestrator.id)).toBe('ask')
   expect(orchestrator.messages).toHaveLength(0)
@@ -383,4 +383,18 @@ it('project_memory_append is refused from a private session and writes nothing',
   expect(readFileSync(memoryPath, 'utf-8')).toContain('public note')
   expect(readFileSync(memoryPath, 'utf-8')).not.toContain('private thought')
   await manager.flushAllSessions()
+})
+
+it('projects:update refuses a symlinked project folder and never writes config.json through it', async () => {
+  const { workspace, call } = harness('update-symlink')
+  const project = await call(projects.CREATE, workspace.id, { name: 'Linked' })
+  const folder = loadProject(workspace.rootPath, project.slug)!.folderPath
+  // Move the real folder away and plant a symlink to it in projects/
+  const elsewhere = join(fakeHome, 'elsewhere-linked')
+  renameSync(folder, elsewhere)
+  symlinkSync(elsewhere, folder)
+  const configBefore = readFileSync(join(elsewhere, 'config.json'), 'utf-8')
+
+  await expect(call(projects.UPDATE, workspace.id, project.slug, { name: 'Hijacked' })).rejects.toThrow(/Project not found/)
+  expect(readFileSync(join(elsewhere, 'config.json'), 'utf-8')).toBe(configBefore)
 })
