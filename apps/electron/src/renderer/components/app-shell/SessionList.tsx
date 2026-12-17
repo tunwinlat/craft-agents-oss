@@ -82,6 +82,7 @@ interface SessionListProps {
   projects?: Array<{ id: string; slug: string; name: string; color?: string }>
   /** Callback to bind/unbind a session to a project (null = unbind) */
   onSetProjectId?: (sessionId: string, projectId: string | null) => void
+  getProjectMoveLock?: (sessionId: string) => import('@/lib/project-move-lock').ProjectMoveLock | null
   /** How to group sessions: 'date' (default) or 'status' */
   groupingMode?: ChatGroupingMode
   /** Workspace ID for content search (optional - if not provided, content search is disabled) */
@@ -154,6 +155,7 @@ export function SessionList({
   onLabelsChange,
   projects,
   onSetProjectId,
+  getProjectMoveLock,
   groupingMode = 'date',
   workspaceId,
   statusFilter,
@@ -188,6 +190,7 @@ export function SessionList({
   // Get current filter from navigation state (for preserving context in tab routes)
   const currentFilter = isSessionsNavigation(navState) ? navState.filter : undefined
   // A project space's filter carries the slug; membership is by project id
+  const currentProjectSlug = currentFilter?.kind === 'project' ? currentFilter.projectSlug : undefined
   const currentProjectId = currentFilter?.kind === 'project'
     ? projects?.find(p => p.slug === currentFilter.projectSlug)?.id
     : undefined
@@ -212,7 +215,7 @@ export function SessionList({
     currentFilter && 'stateId' in currentFilter ? currentFilter.stateId : undefined,
     currentFilter && 'labelId' in currentFilter ? currentFilter.labelId : undefined,
     currentFilter && 'viewId' in currentFilter ? currentFilter.viewId : undefined,
-    currentFilter && 'projectSlug' in currentFilter ? currentFilter.projectSlug : undefined,
+    currentProjectSlug,
   ])
 
   const readCollapsedGroupsForScope = useCallback((scopeSuffix: string): Set<string> => {
@@ -741,6 +744,7 @@ export function SessionList({
     onLabelsChange,
     projects,
     onSetProjectId,
+    getProjectMoveLock,
     onSelectSessionById: handleSelectSessionById,
     onOpenInNewWindow: handleOpenInNewWindow,
     onOpenInNewPanel: handleOpenInNewPanel,
@@ -762,7 +766,7 @@ export function SessionList({
     onFlag, handleFlagWithToast, onUnflag, handleUnflagWithToast,
     onArchive, handleArchiveWithToast, onUnarchive, handleUnarchiveWithToast,
     onMarkUnread, handleDeleteWithToast, onLabelsChange,
-    projects, onSetProjectId,
+    projects, onSetProjectId, getProjectMoveLock,
     handleSelectSessionById, handleOpenInNewWindow, handleOpenInNewPanel, setSendToWorkspace, handleFocusZone, handleKeyDown,
     sessionStatuses, flatLabels, labels, resolvedSearchQuery,
     highlightedSessionId, isMultiSelectActive,

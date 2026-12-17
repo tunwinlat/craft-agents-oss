@@ -102,6 +102,7 @@ import { compactLayoutAtom } from "@/atoms/layout"
 import { PrivatePinDialog } from "@/components/private/PrivatePinDialog"
 import { inPrimaryFilter, isPrivateSession, isAutomationRun } from "@/utils/session-buckets"
 import { isProjectScoped } from "@craft-agent/shared/projects/visibility"
+import { projectMoveLock } from "@/lib/project-move-lock"
 import {
   isOrchestrationProject, projectNeedsInputMap, projectUnreadMap, selectProjectSessions,
 } from "@/utils/project-space"
@@ -654,7 +655,7 @@ function AppShellContent({
   usePageGroups(activeWorkspaceId)
   const pageGroups = useAtomValue(pageGroupsAtom)
   const projectMenuOptions = useMemo(
-    () => projects.map(p => ({ id: p.config.id, slug: p.config.slug, name: p.config.name, color: p.config.color })),
+    () => projects.map(p => ({ id: p.config.id, slug: p.config.slug, name: p.config.name, color: p.config.color, archived: !!p.config.archivedAt })),
     [projects],
   )
   // Single-chat menu and multi-select "Move to Project": the chats nested under the moved ones follow
@@ -672,14 +673,15 @@ function AppShellContent({
           onClick: () => {
             undoProjectMove(send, moved).catch((err: unknown) => {
               console.error('[AppShell] Failed to undo the project move:', err)
-              toast.error(t('toast.failedToUpdateProject'))
+              toast.error(t('toast.failedToUpdateProject'), { description: err instanceof Error ? err.message : undefined })
             })
           },
         },
       })
     } catch (err) {
       console.error('[AppShell] Failed to update session project:', err)
-      toast.error(t('toast.failedToUpdateProject'))
+      // The server refuses some moves (an orchestrator, a delegated session, an archived project): show why
+      toast.error(t('toast.failedToUpdateProject'), { description: err instanceof Error ? err.message : undefined })
     }
   }, [t])
 
@@ -1166,6 +1168,12 @@ function AppShellContent({
   // This prevents closures from retaining full message arrays
   const sessionMetaMap = useAtomValue(sessionMetaMapAtom)
   const setSessionMetaMap = useSetAtom(sessionMetaMapAtom)
+
+  // Orchestrators and the sessions they delegated can't be moved to or from a project (UX P6)
+  const getProjectMoveLock = React.useCallback(
+    (sessionId: string) => projectMoveLock(sessionMetaMap.get(sessionId), projects.map(p => p.config), sessionMetaMap),
+    [sessionMetaMap, projects],
+  )
 
   const hasPendingPrompt = React.useCallback((sessionId: string) => {
     return (pendingPermissions.get(sessionId)?.length ?? 0) > 0
@@ -2943,6 +2951,7 @@ function AppShellContent({
                   onLabelsChange={handleSessionLabelsChange}
                   projects={projectMenuOptions}
                   onSetProjectId={handleSessionProjectChange}
+                  getProjectMoveLock={getProjectMoveLock}
                   groupingMode={chatGroupingMode}
                   workspaceId={activeWorkspaceId ?? undefined}
                   statusFilter={listFilter}

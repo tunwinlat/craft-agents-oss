@@ -125,7 +125,10 @@ export function MappedTreeView(props: MappedTreeViewProps) {
   const { tree, visibleTeams, hiddenTeams, showInactive, orientation, now, onOpenSession } = props
   const { t } = useTranslation()
   const horizontal = orientation === 'horizontal'
-  const shownTeams = showInactive ? [...visibleTeams, ...hiddenTeams] : visibleTeams
+  const shownTeams = React.useMemo(
+    () => (showInactive ? [...visibleTeams, ...hiddenTeams] : visibleTeams),
+    [showInactive, visibleTeams, hiddenTeams],
+  )
   const hiddenKeys = React.useMemo(() => new Set(hiddenTeams.map(h => h.key)), [hiddenTeams])
 
   const items = React.useMemo(() => mappedTreeItems(shownTeams), [shownTeams])

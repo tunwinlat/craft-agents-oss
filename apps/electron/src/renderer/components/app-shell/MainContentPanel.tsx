@@ -57,6 +57,7 @@ import { canSetAutomationProject, type ExecutionEntry } from '../automations/typ
 import { automationsAtom } from '@/atoms/automations'
 import { SendResourceToWorkspaceDialog, type SendResourceType } from './SendResourceToWorkspaceDialog'
 import { sharedProjectId } from '@/lib/project-move'
+import { selectionMoveLock } from '@/lib/project-move-lock'
 
 export interface MainContentPanelProps {
   /** Whether both sidebar and navigator are hidden (focus mode / CMD+.) */
@@ -212,6 +213,11 @@ export function MainContentPanel({
   const activeProjectId = useMemo(() => sharedProjectId(selectedMetas, selectedIds.size), [selectedMetas, selectedIds])
 
   // One command for the whole selection: the server moves the chats nested under them too
+  const projectMoveLock = useMemo(
+    () => selectionMoveLock(selectedMetas, projects.map(p => p.config), sessionMetaMap),
+    [selectedMetas, projects, sessionMetaMap],
+  )
+
   const handleBatchSetProject = useCallback((projectId: string | null) => {
     onSetSessionProjects?.([...selectedIds], projectId)
   }, [selectedIds, onSetSessionProjects])
@@ -456,6 +462,7 @@ export function MainContentPanel({
             projects={projectMenuOptions}
             activeProjectId={activeProjectId}
             onSetProject={onSetSessionProjects ? handleBatchSetProject : undefined}
+            projectMoveLock={projectMoveLock}
             onArchive={handleBatchArchive}
             onClearSelection={clearMultiSelect}
           />

@@ -18,6 +18,8 @@ export interface SessionListContextValue {
   onLabelsChange?: (sessionId: string, labels: string[]) => void
   /** Set or clear the project binding for a session (null = unbind) */
   onSetProjectId?: (sessionId: string, projectId: string | null) => void
+  /** Why a session can't be moved to or from a project (orchestrator, delegated), or null */
+  getProjectMoveLock?: (sessionId: string) => import('@/lib/project-move-lock').ProjectMoveLock | null
   /** Available workspace projects for the context-menu submenu */
   projects?: Array<{ id: string; slug: string; name: string; color?: string }>
   onSelectSessionById: (sessionId: string) => void

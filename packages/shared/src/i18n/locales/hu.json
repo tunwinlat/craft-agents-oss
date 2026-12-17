@@ -1323,6 +1323,8 @@
   "sessionMenu.openInBrowser": "Megnyitás böngészőben",
   "sessionMenu.openInNewPanel": "Megnyitás új panelben",
   "sessionMenu.openInNewWindow": "Megnyitás új ablakban",
+  "sessionMenu.projectLockedDelegated": "A projekt orkesztrátora delegálta. A saját orkesztrációjával együtt mozog.",
+  "sessionMenu.projectLockedOrchestrator": "Ennek a projektnek az orkesztrációjához tartozik. Inkább állítsa a projektet normál módba.",
   "sessionMenu.projects": "Projektek",
   "sessionMenu.regenerateTitle": "Cím újragenerálása",
   "sessionMenu.sendCraftyHere": "Muskie ide küldjön",

@@ -1339,6 +1339,8 @@
   "sessionMenu.openInBrowser": "Otwórz w przeglądarce",
   "sessionMenu.openInNewPanel": "Otwórz w nowym panelu",
   "sessionMenu.openInNewWindow": "Otwórz w nowym oknie",
+  "sessionMenu.projectLockedDelegated": "Delegowana przez orkiestratora projektu. Przenosi się razem ze swoją orkiestracją.",
+  "sessionMenu.projectLockedOrchestrator": "Część orkiestracji tego projektu. Zamiast tego przełącz projekt na tryb standardowy.",
   "sessionMenu.projects": "Projekty",
   "sessionMenu.regenerateTitle": "Wygeneruj tytuł ponownie",
   "sessionMenu.sendCraftyHere": "Wysyłaj Muskie tutaj",
