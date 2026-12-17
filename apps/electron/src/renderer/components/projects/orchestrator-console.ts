@@ -2,12 +2,12 @@
  * Pure models behind an orchestration project's command centre (the strip of live teams and the
  * ledger line). No React, no window: unit-tested in __tests__/orchestrator-console.test.ts.
  *
- * - The strip is derived from the same `MappedTree` the Map uses, after the same 24h rule, so the
- *   two always agree. It adds ordering (attention first) and a cap on the chips shown inline.
+ * - The strip is derived from the same `MappedTree` the Map uses, after the same 24h rule, in the
+ *   same order (`compareTeamNodes`), so the two always agree. It adds a cap on the chips shown inline.
  * - The ledger line is the project's STATE.md, shown as plain text. It is untrusted data written
  *   by agents: nothing here produces markup, links or images.
  */
-import { filterInactiveTeams, type MappedNodeState, type MappedTeamNode, type MappedTree } from './mapped-tree'
+import { displayTier, filterInactiveTeams, type MappedNodeState, type MappedTeamNode, type MappedTree } from './mapped-tree'
 
 /** Chips shown inline in the strip; the rest is "+N more" (opens the Map) and the expanded list. */
 export const STRIP_MAX_CHIPS = 4
@@ -23,23 +23,22 @@ export const LEDGER_PREVIEW_LINE_MAX_CHARS = 160
 
 // ── Strip ────────────────────────────────────────────────────────────────────
 
-/** Attention first (they wait on the user), then work in flight, then everything quiet. */
-const STRIP_RANK: Record<MappedNodeState, number> = {
-  'needs-input': 0, failed: 1, 'needs-review': 2, working: 3, stopped: 4, idle: 5,
-}
-
 export interface StripChip {
-  /** Team slug (identity); `${slug}#${leadSessionId}` for an extra concurrent assignment of the team */
+  /** The node's key: `${slug}#${leadSessionId}` per assignment, the plain slug for direct member delegations */
   key: string
   name: string
   icon?: string
   state: MappedNodeState
-  /** One line: what the team works on now, or why it failed. Absent when idle. */
+  /** `delivered` when the assignment finished and delivered: read as "Delivered", not "Idle" */
+  outcome?: 'delivered'
+  /** One line: what the assignment works on, or why it failed; kept after it finished */
   task?: string
-  /** The session the chip opens: the team's newest session, or the lead of this chip's assignment */
+  /** The session the chip opens: the lead of this chip's assignment (the newest session of a direct-delegation chip) */
   sessionId?: string
-  /** Set when the team has several assignments working at once: this chip is number `index` of `total` */
+  /** Set when the team has several visible assignments: this chip is number `index` of `total`, in start order */
   assignment?: { index: number; total: number }
+  /** Nothing is running and nothing waits on the user (delivered, idle, stopped): shown muted */
+  finished: boolean
   /** Waits on the user (needs input, failed, needs review) */
   attention: boolean
   /** Something of the team is running right now (a blocked or failing member can sit beside it) */
@@ -47,17 +46,17 @@ export interface StripChip {
 }
 
 export interface StripModel {
-  /** Every team that passes the 24h rule, in display order */
+  /** Every assignment that passes the 24h rule, in the Map's order (attention, running, finished) */
   all: StripChip[]
   /** The first STRIP_MAX_CHIPS of `all` */
   inline: StripChip[]
   /** `all.length - inline.length` */
   overflow: number
   /**
-   * Teams waiting on the user, and the other teams that are working. Each team counts once: a team
-   * blocked on a prompt is still "processing", but it needs you; it is not also "working". (The
-   * Map's own summary counts such a team in both; this one is meant to be read as a to-do.)
-   * A team with several assignments working at once has one chip, and counts once, per assignment.
+   * Assignments waiting on the user, and the other assignments that are working. Each chip counts
+   * once: a node blocked on a prompt is still "processing", but it needs you; it is not also
+   * "working". (The Map's own summary counts such a node in both; this one is meant to be read as a
+   * to-do.) A finished chip (delivered, idle, stopped) counts in neither.
    */
   working: number
   attention: number
@@ -71,18 +70,19 @@ function chipOf(team: MappedTeamNode): StripChip {
     name: team.name,
     ...(team.icon ? { icon: team.icon } : {}),
     state: team.state,
+    ...(team.outcome ? { outcome: team.outcome } : {}),
     ...(team.currentTask ? { task: team.currentTask } : {}),
     ...(team.latestSessionId ? { sessionId: team.latestSessionId } : {}),
     ...(team.assignment ? { assignment: team.assignment } : {}),
     attention: team.state === 'needs-input' || team.state === 'failed' || team.state === 'needs-review' || team.attention,
     running: team.running,
+    finished: displayTier(team) === 2,
   }
 }
 
 export function buildStripModel(tree: MappedTree, now: number, maxInline: number = STRIP_MAX_CHIPS): StripModel {
-  const { visible } = filterInactiveTeams(tree, now)
-  // Array.prototype.sort is stable: equal ranks keep the tree's own order (most recently active first)
-  const all = visible.map(chipOf).sort((a, b) => STRIP_RANK[a.state] - STRIP_RANK[b.state])
+  // The visible nodes already come in display order, numbered `n/N` per team: no sorting of our own
+  const all = filterInactiveTeams(tree, now).visible.map(chipOf)
   const inline = all.slice(0, Math.max(0, maxInline))
   return {
     all,
