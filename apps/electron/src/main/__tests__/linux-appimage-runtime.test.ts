@@ -43,6 +43,13 @@ describe('electron-builder AppRun (what linux-sandbox.ts relies on)', () => {
     expect(appRun).toContain('unshare -Ur true')
   })
 
+  it('does not pass --no-sandbox unless the probe fails', () => {
+    // The default must be empty, so an unconditional --no-sandbox is caught.
+    expect(appRun).toContain('NO_SANDBOX=()')
+    expect(appRun.indexOf('NO_SANDBOX=()')).toBeLessThan(appRun.indexOf('unshare -Ur true 2>'))
+    expect(appRun.match(/NO_SANDBOX=\(--no-sandbox\)/g)).toHaveLength(1)
+  })
+
   it('adds --no-sandbox itself when the probe fails, and not when the caller already passed it', () => {
     expect(appRun).toContain('NO_SANDBOX=(--no-sandbox)')
     expect(appRun).toMatch(/\[ \$HAVE_NO_SANDBOX -eq 0 \] && ! unshare -Ur true/)
