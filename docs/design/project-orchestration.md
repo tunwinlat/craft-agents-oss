@@ -202,3 +202,22 @@ Rough costs below are estimates, not measurements, for a Claude-class model with
 - Codex orchestrators depend on the server-queued `/compact`.
 - `loadProjectById` is O(n) per call; cache if orchestration makes it hot.
 - `SessionManager.ts` is very large: new logic goes in new files (`projects/visibility.ts`, `sessions/orchestration.ts`, `sessions/project-state.ts`) with only hook calls in `SM`.
+
+## 12. Follow-ups (not in this pass)
+
+Descoped from the UX spec's acceptance examples, with the reason. Each is additive; none blocks the phases above.
+
+| Item | What | Why later |
+|---|---|---|
+| O3 | Breadcrumb from a team/member session back to its project space | Navigation already selects the project space around any session; cosmetic |
+| O4/O5 | Confirmation dialogs explaining what happens to existing sessions on a mode switch | Switching is non-destructive both ways; the settings text explains it |
+| O6 | "Make this the orchestrator" on an existing session | Needs server validation of an arbitrary session as orchestrator; "Start fresh orchestrator" covers the need |
+| O8 | Dedicated delete-orchestrator dialog | Archive guard + "Start orchestrator" empty state cover recovery |
+| O9 | Failure banner in the orchestrator space | Failed nodes stay pinned in the Mapped view (exempt from the 24h rule) |
+| P4 | "Also use the folder" option when moving a session into a project | Existing move keeps the session's own working directory |
+| P7 | "No new delegations while archived" and a "Stop N running tasks?" prompt on archive | Archiving is rare; delete is already guarded |
+| L2/L5 | Visible "summarised" divider after compaction; handover summary when starting a fresh orchestrator | The state ledger already carries continuity; UI polish |
+| S14 (rest) | Restrict MEMORY.md appends from unattended team sessions | MEMORY.md is now framed as data, not instructions; revisit once orchestration is out of preview |
+| S16/S17/S20 | `spawn_session` working-directory hardening, `archive_session` on private sessions, warning before making an orchestrator private | Pre-existing or low risk; tracked from the security review |
+| Context | Provider-native context editing (clearing old tool results), measured token telemetry for orchestrators | Measure §7 first |
+| Stretch | Persistent per-agent threads | See §9: later, team leads first |
