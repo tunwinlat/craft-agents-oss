@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import {
-  layoutTree, mappedNodeHeight, MAPPED_NODE_COLLAPSED_HEIGHT,
+  layoutTree, mappedLayoutInput, mappedMemberId, mappedNodeHeight, mappedTeamId, MAPPED_NODE_COLLAPSED_HEIGHT,
+  MAPPED_NODE_WIDTH, MAPPED_ORCHESTRATOR_ID,
   type LayoutInputNode, type LayoutOptions, type PositionedNode, type TreeLayout,
 } from '../mapped-layout'
 
@@ -200,5 +201,153 @@ describe('mappedNodeHeight', () => {
     expect(one).toBeGreaterThan(MAPPED_NODE_COLLAPSED_HEIGHT)
     expect(mappedNodeHeight(3, 0, true) - one).toBe(2 * 24)
     expect(mappedNodeHeight(3, 2, true) - mappedNodeHeight(3, 0, true)).toBe(20)
+  })
+})
+
+// ── Independent verification: fuzz + degenerate shapes + layout input ───────────
+
+/** Small deterministic PRNG (mulberry32) so a failing seed is reproducible */
+function rng(seed: number) {
+  let a = seed >>> 0
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0
+    let t = a
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+function randomTree(seed: number): LayoutInputNode {
+  const next = rng(seed)
+  let n = 0
+  const make = (depth: number): LayoutInputNode => {
+    const kids = depth >= 3 ? 0 : Math.floor(next() * (depth === 0 ? 8 : 5)) // 0..7 teams, 0..4 members, no deeper
+    return {
+      id: `n${n++}`,
+      width: 20 + Math.floor(next() * 300),
+      height: 20 + Math.floor(next() * 260),
+      ...(kids > 0 ? { children: Array.from({ length: kids }, () => make(depth + 1)) } : {}),
+    }
+  }
+  return make(0)
+}
+
+const count = (n: LayoutInputNode): number => 1 + (n.children ?? []).reduce((s, c) => s + count(c), 0)
+
+/** Axis-aligned segments of an edge path. Q control points are used as vertices: the curve lies inside that hull. */
+function pathSegments(d: string): Array<[number, number, number, number]> {
+  const nums = d.match(/-?\d+(?:\.\d+)?/g)!.map(Number)
+  const pts: Array<[number, number]> = []
+  for (let i = 0; i < nums.length; i += 2) pts.push([nums[i]!, nums[i + 1]!])
+  return pts.slice(1).map((p, i) => [pts[i]![0], pts[i]![1], p[0], p[1]])
+}
+
+describe('layoutTree: randomised invariants (200 seeded trees, both orientations)', () => {
+  for (const orientation of ['vertical', 'horizontal'] as const) {
+    it(`${orientation}: no overlap, one edge per parent→child, canvas contains everything, connectors avoid unrelated cards, deterministic`, () => {
+      for (let seed = 1; seed <= 200; seed++) {
+        const input = randomTree(seed)
+        const o = opts(orientation)
+        const l = layoutTree(input, o)
+        const ctx = `seed ${seed}`
+        expect(l.nodes.length, ctx).toBe(count(input))
+        expect(l.edges.length, ctx).toBe(count(input) - 1)
+        expect(new Set(l.nodes.map(n => n.id)).size, ctx).toBe(l.nodes.length)
+        for (let i = 0; i < l.nodes.length; i++) {
+          const a = l.nodes[i]!
+          expect(a.x >= o.padding && a.y >= o.padding && a.x + a.width <= l.width - o.padding && a.y + a.height <= l.height - o.padding, `${ctx} inside canvas ${a.id}`).toBe(true)
+          for (let j = i + 1; j < l.nodes.length; j++) expect(overlaps(a, l.nodes[j]!), `${ctx} overlap ${a.id}/${l.nodes[j]!.id}`).toBe(false)
+        }
+        // every edge matches the input parent link
+        const parentOf = new Map<string, string>()
+        const walk = (n: LayoutInputNode) => n.children?.forEach(c => { parentOf.set(c.id, n.id); walk(c) })
+        walk(input)
+        for (const e of l.edges) expect(parentOf.get(e.to), `${ctx} edge ${e.id}`).toBe(e.from)
+        // connectors never cut through a card other than their two ends (strict interior test)
+        for (const e of l.edges) {
+          for (const [x0, y0, x1, y1] of pathSegments(e.d)) {
+            const sx0 = Math.min(x0, x1), sx1 = Math.max(x0, x1), sy0 = Math.min(y0, y1), sy1 = Math.max(y0, y1)
+            for (const n of l.nodes) {
+              if (n.id === e.from || n.id === e.to) continue
+              const hit = sx0 < n.x + n.width && sx1 > n.x && sy0 < n.y + n.height && sy1 > n.y
+              expect(hit, `${ctx} edge ${e.id} crosses ${n.id}`).toBe(false)
+            }
+          }
+        }
+        expect(JSON.stringify(layoutTree(randomTree(seed), o)), ctx).toBe(JSON.stringify(l))
+      }
+    })
+  }
+})
+
+describe('layoutTree: degenerate shapes', () => {
+  it('a very wide card (long name) widens its own breadth, nothing overlaps (vertical)', () => {
+    const t = node('orch', [node('t1', [leaf('m1')], 900), leaf('t2')])
+    const l = layoutTree(t, opts('vertical'))
+    for (const a of l.nodes) for (const b of l.nodes) if (a !== b) expect(overlaps(a, b)).toBe(false)
+    expect(at(l, 't2').x).toBeGreaterThanOrEqual(at(l, 't1').x + 900 + 10)
+  })
+
+  it('a team with zero members is a leaf with an edge to the root only', () => {
+    const l = layoutTree(node('orch', [node('t1', [])]), opts('horizontal'))
+    expect(l.edges.map(e => e.id)).toEqual(['t1'])
+    expect(l.nodes.map(n => n.id)).toEqual(['orch', 't1'])
+  })
+
+  it('40 teams x 5 members lay out without overlap and in input order (both orientations)', () => {
+    const big = node('orch', Array.from({ length: 40 }, (_, i) => node(`t${i}`, Array.from({ length: 5 }, (_, j) => leaf(`m${i}-${j}`)))))
+    for (const orientation of ['vertical', 'horizontal'] as const) {
+      const l = layoutTree(big, opts(orientation))
+      expect(l.nodes).toHaveLength(1 + 40 + 200)
+      expect(l.edges).toHaveLength(240)
+      const axis = orientation === 'vertical' ? 'x' : 'y'
+      const teamPos = Array.from({ length: 40 }, (_, i) => at(l, `t${i}`)[axis])
+      expect([...teamPos].sort((a, b) => a - b)).toEqual(teamPos)
+      for (let i = 0; i < l.nodes.length; i++) for (let j = i + 1; j < l.nodes.length; j++) if (overlaps(l.nodes[i]!, l.nodes[j]!)) throw new Error(`overlap ${l.nodes[i]!.id}/${l.nodes[j]!.id}`)
+    }
+  })
+
+  it('zero gaps and zero padding still produce a valid, overlap-free layout and finite paths', () => {
+    const l = layoutTree(tree, { orientation: 'vertical', siblingGap: 0, levelGap: 0, padding: 0 })
+    for (const a of l.nodes) for (const b of l.nodes) if (a !== b) expect(overlaps(a, b)).toBe(false)
+    for (const e of l.edges) expect(e.d).not.toMatch(/NaN|Infinity/)
+  })
+})
+
+describe('mappedLayoutInput', () => {
+  const sized = (key: string, recent: number, moreTasks: number, members: Array<{ key: string; recent: number; moreTasks: number }> = []) =>
+    ({ key, recent: Array.from({ length: recent }), moreTasks, members: members.map(m => ({ key: m.key, recent: Array.from({ length: m.recent }), moreTasks: m.moreTasks })) })
+
+  it('orchestrator alone: a lone root', () => {
+    const input = mappedLayoutInput([], new Set())
+    expect(input).toEqual({ id: MAPPED_ORCHESTRATOR_ID, width: MAPPED_NODE_WIDTH, height: MAPPED_NODE_COLLAPSED_HEIGHT, children: [] })
+    expect(layoutTree(input, opts('horizontal')).edges).toEqual([])
+  })
+
+  it('ids match the tree-keynav / data-key scheme and only expanded cards grow', () => {
+    const teams = [sized('backend', 3, 2, [{ key: 'dev', recent: 3, moreTasks: 0 }, { key: 'qa', recent: 1, moreTasks: 0 }]), sized('', 0, 0)]
+    const input = mappedLayoutInput(teams, new Set([mappedMemberId('backend', 'dev')]))
+    expect(input.children!.map(c => c.id)).toEqual(['team:backend', 'team:'])
+    expect(input.children![0]!.children!.map(c => c.id)).toEqual(['member:backend:dev', 'member:backend:qa'])
+    const [dev, qa] = input.children![0]!.children!
+    expect(dev!.height).toBe(mappedNodeHeight(3, 0, true))
+    expect(qa!.height).toBe(MAPPED_NODE_COLLAPSED_HEIGHT)
+    expect(input.children![0]!.height).toBe(MAPPED_NODE_COLLAPSED_HEIGHT)
+    expect(mappedTeamId('backend')).toBe('team:backend')
+  })
+
+  it('an expanded history never overlaps neighbours or the next level, in both orientations', () => {
+    const teams = [
+      sized('a', 3, 5, [{ key: 'm1', recent: 3, moreTasks: 4 }, { key: 'm2', recent: 1, moreTasks: 0 }]),
+      sized('b', 1, 0, [{ key: 'm3', recent: 3, moreTasks: 0 }]),
+      sized('c', 0, 0),
+    ]
+    const expanded = new Set(['team:a', 'member:a:m1', 'team:b', 'member:b:m3'])
+    for (const orientation of ['vertical', 'horizontal'] as const) {
+      const l = layoutTree(mappedLayoutInput(teams, expanded), { orientation, siblingGap: 20, levelGap: 64, padding: 16 })
+      expect(l.nodes).toHaveLength(1 + 3 + 3)
+      for (let i = 0; i < l.nodes.length; i++) for (let j = i + 1; j < l.nodes.length; j++) expect(overlaps(l.nodes[i]!, l.nodes[j]!)).toBe(false)
+    }
   })
 })
