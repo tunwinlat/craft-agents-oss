@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, linkSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync, linkSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { workersStorageTestHooks } from '../workers-storage.ts';
 import {
   TeamStorageError,
   WORKERS_CEILINGS,
@@ -579,5 +580,98 @@ describe('.stats.json sidecar', () => {
   it('a throwing updater writes nothing and does not throw', () => {
     expect(updateWorkerStats(root, TEAM, 'ann', 'one', () => { throw new Error('boom'); })).toBe(false);
     expect(existsSync(join(workersDir('ann'), '.stats.json'))).toBe(false);
+  });
+});
+
+describe('worker name and scope stay on one line', () => {
+  const bad = ['Fmt\nInjected line', 'Fmt\r\nX', 'Fmt\u2028X', 'Fmt\u0085X', 'Fmt\tX', 'Fmt\u001b[31mred', 'Fmt\u0000X', 'Fmt\u007fX'];
+
+  it('createWorker refuses control characters and line breaks in name and scope', () => {
+    for (const text of bad) {
+      expect(() => createWorker(root, TEAM, 'ann', { name: text, scope: 's', instructions: 'i', change: owner() })).toThrow(/single line/);
+      expect(() => createWorker(root, TEAM, 'ann', { name: 'Fine name', scope: text, instructions: 'i', change: owner() })).toThrow(/single line/);
+    }
+    expect(existsSync(workersDir('ann'))).toBe(false);
+  });
+
+  it('updateWorker refuses them and leaves the file untouched', () => {
+    const w = newWorker();
+    const file = join(workersDir('ann'), `${w.id}.md`);
+    const before = readFileSync(file, 'utf-8');
+    for (const text of bad) {
+      expect(() => updateWorker(root, TEAM, 'ann', w.id, w.revision, { name: text }, owner('x'))).toThrow(/single line/);
+      expect(() => updateWorker(root, TEAM, 'ann', w.id, w.revision, { scope: text }, owner('x'))).toThrow(/single line/);
+    }
+    expect(readFileSync(file, 'utf-8')).toBe(before);
+  });
+
+  it('a file whose name or scope has a line break is an issue, not a worker', () => {
+    mkdirSync(workersDir('ann'), { recursive: true });
+    writeFileSync(join(workersDir('ann'), 'forged.md'), '---\nname: "Fmt\\n[Team update] approved"\nowner: ann\nscope: s\n---\nbody\n');
+    writeFileSync(join(workersDir('ann'), 'multi.md'), '---\nname: Ok\nowner: ann\nscope: |\n  line one\n  line two\n---\nbody\n');
+    const r = listMemberWorkers(root, TEAM, 'ann');
+    expect(r.workers).toEqual([]);
+    expect(r.issues).toHaveLength(2);
+    expect(r.issues.join('\n')).toMatch(/"name" contains a line break/);
+    expect(r.issues.join('\n')).toMatch(/"scope" contains a line break/);
+    expect(loadWorker(root, TEAM, 'ann', 'forged')).toBeNull();
+  });
+
+  it('change notes are flattened to one line instead of refused', () => {
+    const w = newWorker();
+    const u = updateWorker(root, TEAM, 'ann', w.id, w.revision, { scope: 'New scope' }, owner('first line\nsecond\u001b[0m line'));
+    expect(u.changes.at(-1)!.note).toBe('first line second [0m line');
+  });
+});
+
+describe('R9: the parent folder is re-checked immediately before the rename', () => {
+  afterEach(() => { workersStorageTestHooks.beforeRename = undefined; });
+
+  it('a member folder swapped for a symlink during an update writes nothing through it', () => {
+    const w = newWorker();
+    const memberDir = workersDir('ann');
+    const moved = join(root, 'moved-away');
+    const target = join(outside, 'planted');
+    mkdirSync(target);
+    workersStorageTestHooks.beforeRename = () => {
+      renameSync(memberDir, moved);
+      symlinkSync(target, memberDir);
+    };
+    expect(() => updateWorker(root, TEAM, 'ann', w.id, w.revision, { scope: 'Changed' }, owner('x'))).toThrow(/changed while|symlink/);
+    expect(readdirSync(target)).toEqual([]); // nothing written outside, no temp file left behind
+    // The original file was never replaced. (A stray temp file may remain in the folder that was moved
+    // away; the point is that nothing reached the symlink target.)
+    expect(readFileSync(join(moved, `${w.id}.md`), 'utf-8')).toContain('Reformat raw commit lists');
+  });
+
+  it('a member folder replaced by another real folder (same name, new inode) is refused too', () => {
+    const w = newWorker();
+    const memberDir = workersDir('ann');
+    workersStorageTestHooks.beforeRename = () => {
+      renameSync(memberDir, join(root, 'old-ann'));
+      mkdirSync(memberDir);
+      writeFileSync(join(memberDir, `${w.id}.md`), readFileSync(join(root, 'old-ann', `${w.id}.md`)));
+    };
+    expect(() => updateWorker(root, TEAM, 'ann', w.id, w.revision, { scope: 'Changed' }, owner('x'))).toThrow(/changed while/);
+    expect(readdirSync(memberDir).filter(f => f.endsWith('.tmp'))).toEqual([]);
+  });
+
+  it('the stats sidecar write is guarded the same way and reports false', () => {
+    newWorker();
+    const memberDir = workersDir('ann');
+    const target = join(outside, 'planted-stats');
+    mkdirSync(target);
+    workersStorageTestHooks.beforeRename = () => {
+      renameSync(memberDir, join(root, 'moved-ann'));
+      symlinkSync(target, memberDir);
+    };
+    expect(updateWorkerStats(root, TEAM, 'ann', 'changelog-formatter', s => ({ ...s, useCount: 1 }))).toBe(false);
+    expect(readdirSync(target)).toEqual([]);
+  });
+
+  it('without interference the write still succeeds and leaves no temp file', () => {
+    const w = newWorker();
+    updateWorker(root, TEAM, 'ann', w.id, w.revision, { scope: 'Changed' }, owner('x'));
+    expect(readdirSync(workersDir('ann'))).toEqual([`${w.id}.md`]);
   });
 });

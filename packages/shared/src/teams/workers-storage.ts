@@ -23,14 +23,15 @@ import {
   readFileSync,
   readdirSync,
   realpathSync,
+  renameSync,
   unlinkSync,
   writeFileSync,
   type Stats,
 } from 'fs';
 import { createHash } from 'crypto';
 import { join, sep } from 'path';
-import matter from 'gray-matter';
-import { atomicWriteFileSync } from '../utils/files.ts';
+import { parseFrontmatter } from '../utils/frontmatter.ts';
+import { randomBytes } from 'crypto';
 import {
   isPermissionMode,
   parsePermissionMode,
@@ -274,12 +275,50 @@ function ensureMemberDir(teamDir: string, memberId: string): void {
   }
 }
 
-/** Atomic overwrite of an existing regular file (or creation of a missing one when `allowCreate`). */
+/** Tests only: runs between the temp-file write and the final parent-folder check of `writeSafe`. */
+export const workersStorageTestHooks: { beforeRename?: () => void } = {};
+
+/**
+ * Atomic overwrite of an existing regular file (or creation of a missing one when `allowCreate`).
+ *
+ * The temp file is written next to the target and renamed over it. A rename follows symlinks in the
+ * parent path, so the parent folder is lstat-ed again immediately before it and must be the same
+ * folder (dev/ino) the path check saw, and still not a symlink. If it changed, nothing is renamed and
+ * the temp file is removed.
+ */
 function writeSafe(teamDir: string, rel: string[], data: string, allowCreate: boolean): void {
   const chain = inspectChain(teamDir, rel);
   if (chain.exists) assertRegularFile(rel, chain.stat);
   else if (!allowCreate) throw new TeamStorageError(`${rel.join('/')} not found`);
-  atomicWriteFileSync(chain.abs, data);
+
+  const parentRel = rel.slice(0, -1);
+  const parent = inspectChain(teamDir, parentRel);
+  if (!parent.exists || !parent.stat?.isDirectory()) refuse(`${parentRel.join('/')} is not a folder`);
+  const parentStat = parent.stat;
+
+  const parentUnchanged = (): void => {
+    let now: Stats;
+    try {
+      now = lstatSync(parent.abs);
+    } catch {
+      refuse(`${parentRel.join('/')} disappeared while ${rel[rel.length - 1]} was being written`);
+    }
+    if (now.isSymbolicLink() || !now.isDirectory() || now.dev !== parentStat.dev || now.ino !== parentStat.ino) {
+      refuse(`${parentRel.join('/')} changed while ${rel[rel.length - 1]} was being written`);
+    }
+  };
+
+  const tmp = `${chain.abs}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+  try {
+    parentUnchanged();
+    writeFileSync(tmp, data, { flag: 'wx', mode: 0o644 });
+    workersStorageTestHooks.beforeRename?.();
+    parentUnchanged();
+    renameSync(tmp, chain.abs);
+  } catch (error) {
+    try { unlinkSync(tmp); } catch { /* best effort */ }
+    throw error;
+  }
   inspectChain(teamDir, rel); // a swap during the write is reported, not silently accepted
 }
 
@@ -363,9 +402,9 @@ function parseWorkerRaw(raw: string, memberId: string, workerId: string, abs: st
   let data: Record<string, unknown>;
   let body: string;
   try {
-    // Options object so gray-matter does not use its shared cache.
-    const parsed = matter(raw, {});
-    data = parsed.data && typeof parsed.data === 'object' ? { ...(parsed.data as Record<string, unknown>) } : {};
+    // YAML only: a `---js` block is refused (an issue), never evaluated.
+    const parsed = parseFrontmatter(raw);
+    data = parsed.data;
     body = parsed.content.trim();
   } catch (error) {
     return { issue: `${where}: invalid frontmatter: ${(error as Error).message}` };
@@ -373,10 +412,12 @@ function parseWorkerRaw(raw: string, memberId: string, workerId: string, abs: st
 
   const name = asString(data.name);
   if (!name) return { issue: `${where}: missing "name"`, data };
+  if (CONTROL_CHARS.test(name)) return { issue: `${where}: "name" contains a line break or control character`, data };
   const owner = asString(data.owner);
   if (owner !== memberId) return { issue: `${where}: "owner" is ${owner ? `"${owner}"` : 'missing'} but the file is in ${memberId}'s folder`, data };
   const scope = asString(data.scope);
   if (!scope) return { issue: `${where}: missing "scope"`, data };
+  if (CONTROL_CHARS.test(scope)) return { issue: `${where}: "scope" contains a line break or control character`, data };
   if (!body) return { issue: `${where}: instructions (body) are empty`, data };
 
   const rawStatus = data.status === undefined ? 'active' : asString(data.status);
@@ -531,15 +572,22 @@ export interface CreateWorkerInput {
   change: Omit<WorkerChange, 'at'>;
 }
 
-function checkText(label: string, value: string | undefined, max: number): string {
+/** Control characters (C0, DEL, C1) and Unicode line/paragraph separators: no line breaks or terminal escapes. */
+const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+
+function checkText(label: string, value: string | undefined, max: number, singleLine = false): string {
   const text = (value ?? '').trim();
   if (!text) throw new TeamStorageError(`Worker ${label} is required`);
   if (text.length > max) throw new TeamStorageError(`Worker ${label} is too long (${text.length} of at most ${max} characters)`);
+  if (singleLine && CONTROL_CHARS.test(text)) {
+    throw new TeamStorageError(`Worker ${label} must be a single line: no line breaks or control characters`);
+  }
   return text;
 }
 
 function checkChange(change: Omit<WorkerChange, 'at'>): WorkerChange {
-  const note = change.note.trim().slice(0, WORKER_LIMITS.changeNote);
+  // A log line is data for people to read: control characters and line breaks become spaces.
+  const note = change.note.replace(new RegExp(CONTROL_CHARS.source, 'g'), ' ').trim().slice(0, WORKER_LIMITS.changeNote);
   if (!note) throw new TeamStorageError('A change note is required');
   const entry: WorkerChange = { at: new Date().toISOString(), by: change.by === 'user' ? 'user' : 'owner', note };
   if (change.sessionId) entry.sessionId = change.sessionId;
@@ -575,8 +623,8 @@ function returnsOrThrow(value: unknown): WorkerReturnKind {
 /** Exclusive create; id derived from name (toKebabId). Throws TeamStorageError if it exists or input is invalid. */
 export function createWorker(workspaceRoot: string, teamSlug: string, memberId: string, input: CreateWorkerInput): TeamWorker {
   assertIds(teamSlug, memberId);
-  const name = checkText('name', input.name, WORKER_LIMITS.name);
-  const scope = checkText('scope', input.scope, WORKER_LIMITS.scope);
+  const name = checkText('name', input.name, WORKER_LIMITS.name, true);
+  const scope = checkText('scope', input.scope, WORKER_LIMITS.scope, true);
   const instructions = checkText('instructions', input.instructions, WORKER_LIMITS.instructions);
   const id = toKebabId(name);
   if (!id) throw new TeamStorageError('Worker name must contain letters or digits');
@@ -610,8 +658,8 @@ export type WorkerPatch = Partial<
 function applyPatch(current: TeamWorker, data: Record<string, unknown>, patch: WorkerPatch, change: WorkerChange): { data: Record<string, unknown>; instructions: string } {
   const next = { ...data };
   let instructions = current.instructions;
-  if (patch.name !== undefined) next.name = checkText('name', patch.name, WORKER_LIMITS.name);
-  if (patch.scope !== undefined) next.scope = checkText('scope', patch.scope, WORKER_LIMITS.scope);
+  if (patch.name !== undefined) next.name = checkText('name', patch.name, WORKER_LIMITS.name, true);
+  if (patch.scope !== undefined) next.scope = checkText('scope', patch.scope, WORKER_LIMITS.scope, true);
   if (patch.instructions !== undefined) instructions = checkText('instructions', patch.instructions, WORKER_LIMITS.instructions);
   if (patch.permissionMode !== undefined) next.permissionMode = toCanonicalPermissionMode(modeOrThrow(patch.permissionMode));
   if (patch.sources !== undefined) next.sources = asStringList(patch.sources);

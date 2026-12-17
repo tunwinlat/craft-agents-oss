@@ -177,3 +177,34 @@ describe('updateLlmConnection – media models', () => {
     expect(readConnection('custom-compat')).toMatchObject({ name: 'Venice', mediaModels, mediaApi })
   })
 })
+
+describe('updateLlmConnection – tierList marker', () => {
+  const dropdown = () => makeConnection({
+    providerType: 'pi', authType: 'api_key', modelSelectionMode: 'userDefined3Tier', tierList: true,
+    models: ['big-model', 'mid-model', 'small-model'], defaultModel: 'big-model',
+  })
+
+  it('keeps the marker across unrelated saves', () => {
+    const { runUpdate, readConnection } = setup([dropdown()])
+    expect(runUpdate('custom-compat', { name: 'Renamed' })).toBe(true)
+    expect(readConnection('custom-compat').tierList).toBe(true)
+  })
+
+  it('drops the marker when the models are saved without asserting it again', () => {
+    const { runUpdate, readConnection } = setup([dropdown()])
+    expect(runUpdate('custom-compat', { models: ['a-1', 'b-2', 'c-3'], modelSelectionMode: 'userDefined3Tier' })).toBe(true)
+    expect(readConnection('custom-compat').tierList).toBeUndefined()
+  })
+
+  it('drops the marker when only the selection mode changes', () => {
+    const { runUpdate, readConnection } = setup([dropdown()])
+    expect(runUpdate('custom-compat', { modelSelectionMode: 'automaticallySyncedFromProvider' })).toBe(true)
+    expect(readConnection('custom-compat').tierList).toBeUndefined()
+  })
+
+  it('sets the marker when the dropdown flow asserts it with the models', () => {
+    const { runUpdate, readConnection } = setup([makeConnection({ providerType: 'pi', authType: 'api_key' })])
+    expect(runUpdate('custom-compat', { models: ['a-1', 'b-2', 'c-3'], modelSelectionMode: 'userDefined3Tier', tierList: true })).toBe(true)
+    expect(readConnection('custom-compat').tierList).toBe(true)
+  })
+})

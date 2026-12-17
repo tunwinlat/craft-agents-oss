@@ -45,6 +45,8 @@ export interface ApiKeySubmitData {
   models?: string[]
   piAuthProvider?: string
   modelSelectionMode?: 'automaticallySyncedFromProvider' | 'userDefined3Tier'
+  /** Set only by the Best/Balanced/Fast dropdowns: `models` is [Best, Balanced, Fast] in that order. */
+  tierList?: true
   /** Custom endpoint protocol — set when user configures an arbitrary API endpoint */
   customEndpoint?: CustomEndpointConfig
   /** IAM credentials for Pi+Bedrock (piAuthProvider='amazon-bedrock') setup */
@@ -364,6 +366,7 @@ export function ApiKeyInput({
         models,
         piAuthProvider: effectivePiAuthProvider,
         modelSelectionMode: 'userDefined3Tier',
+        tierList: true,
       })
       return
     }

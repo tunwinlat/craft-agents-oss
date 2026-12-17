@@ -120,6 +120,7 @@ const LlmConnectionSchema = z.object({
   models: z.array(z.union([z.string(), z.object({ id: z.string() }).passthrough()])).optional(),
   defaultModel: z.string().optional(),
   modelSelectionMode: z.enum(['automaticallySyncedFromProvider', 'userDefined3Tier']).optional(),
+  tierList: z.literal(true).optional(),
   customEndpoint: CustomEndpointSchema.optional(),
   createdAt: z.number(),
   // Allow additional legacy fields (codexPath, awsRegion, gcpProjectId, etc.)
@@ -703,7 +704,7 @@ export function validateAllSources(workspaceId: string): ValidationResult {
 // Skill Validators
 // ============================================================
 
-import matter from 'gray-matter';
+import { parseFrontmatter } from '../utils/frontmatter.ts';
 import { getWorkspaceSkillsPath } from '../workspaces/storage.ts';
 import { basename, extname } from 'path';
 
@@ -860,7 +861,7 @@ export function validateSkillContent(markdownContent: string, slug: string): Val
   let frontmatter: unknown;
   let body: string;
   try {
-    const parsed = matter(markdownContent);
+    const parsed = parseFrontmatter(markdownContent);
     frontmatter = parsed.data;
     body = parsed.content;
   } catch (e) {

@@ -9,7 +9,7 @@
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync } from 'fs';
 import { join, resolve, sep } from 'path';
-import matter from 'gray-matter';
+import { parseFrontmatter } from '../utils/frontmatter.ts';
 import { stringify as stringifyYaml } from 'yaml';
 import { atomicWriteFileSync } from '../utils/files.ts';
 import { THINKING_LEVEL_IDS, isValidThinkingLevel, type ThinkingLevel } from '../agent/thinking-levels.ts';
@@ -108,10 +108,9 @@ export function readMarkdownFile(filePath: string): ParsedFile {
     return { data: {}, body: '', error: `cannot read file: ${(error as Error).message}` };
   }
   try {
-    // Pass options so gray-matter does not cache (its cache returns shared mutable objects).
-    const parsed = matter(raw, {});
-    const data = parsed.data && typeof parsed.data === 'object' ? (parsed.data as Record<string, unknown>) : {};
-    return { data: { ...data }, body: parsed.content.trim() };
+    // YAML only: a `---js` block is refused here, never evaluated.
+    const parsed = parseFrontmatter(raw);
+    return { data: parsed.data, body: parsed.content.trim() };
   } catch (error) {
     return { data: {}, body: raw.trim(), error: `invalid frontmatter: ${(error as Error).message}` };
   }

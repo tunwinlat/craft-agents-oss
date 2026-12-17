@@ -10,7 +10,8 @@ import type { LlmConnection } from '../config/llm-connections.ts';
 import {
   isStrictlyLowerTier,
   pickAutoWorkerModel,
-  resolveModelTier,
+  resolveMemberTier,
+  resolveWorkerTier,
   type ModelTier,
 } from '../config/model-tiers.ts';
 import { getConnectionModelIds } from './setup-info.ts';
@@ -59,7 +60,7 @@ export function resolveWorkerModel(input: ResolveWorkerModelInput): WorkerTierCh
       message: `The member's connection "${memberConn.slug}" has no model selected, so its model tier can't be determined and no worker can be started.`,
     };
   }
-  const memberTier = resolveModelTier(memberModelId, memberConn);
+  const memberTier = resolveMemberTier(memberModelId, memberConn);
   const memberModel = { connection: memberConn.slug, model: memberModelId, ...(memberTier ? { tier: memberTier } : {}) };
   if (!memberTier) {
     return {
@@ -85,7 +86,7 @@ export function resolveWorkerModel(input: ResolveWorkerModelInput): WorkerTierCh
           : `This team's worker model ${wModelId} isn't available on connection "${wSlug}". Pick another worker model in the team's settings.`,
       };
     }
-    const workerTier = resolveModelTier(wModelId, wConn);
+    const workerTier = resolveWorkerTier(wModelId, wConn);
     const workerModel = { connection: wSlug, model: wModelId, ...(workerTier ? { tier: workerTier } : {}) };
     if (!workerTier) {
       return {

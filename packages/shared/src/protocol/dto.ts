@@ -734,6 +734,8 @@ export interface LlmConnectionSetup {
   models?: string[] | null
   piAuthProvider?: string
   modelSelectionMode?: 'automaticallySyncedFromProvider' | 'userDefined3Tier'
+  /** Best/Balanced/Fast dropdown setup only: `models` is [Best, Balanced, Fast] (see LlmConnection.tierList). */
+  tierList?: true
   /** When true, reject setup if the connection doesn't already exist (reauth guard). */
   updateOnly?: boolean
   /** Custom endpoint protocol for arbitrary OpenAI/Anthropic-compatible APIs */
