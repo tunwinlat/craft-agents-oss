@@ -780,6 +780,7 @@
   "mappedView.showInactive_one": "非アクティブなチーム {{count}} 件を表示",
   "mappedView.showInactive_other": "非アクティブなチーム {{count}} 件を表示",
   "mappedView.showRecentTasks": "最近のタスクを表示（{{count}}）",
+  "mappedView.state.delivered": "引き渡し済み",
   "mappedView.state.failed": "失敗",
   "mappedView.state.idle": "待機中",
   "mappedView.state.needsInput": "入力待ち",

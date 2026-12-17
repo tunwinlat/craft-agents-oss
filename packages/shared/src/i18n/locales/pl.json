@@ -792,6 +792,7 @@
   "mappedView.showInactive_one": "Pokaż {{count}} nieaktywny zespół",
   "mappedView.showInactive_other": "Pokaż {{count}} nieaktywnych zespołów",
   "mappedView.showRecentTasks": "Pokaż ostatnie zadania ({{count}})",
+  "mappedView.state.delivered": "Dostarczono",
   "mappedView.state.failed": "Niepowodzenie",
   "mappedView.state.idle": "Bezczynny",
   "mappedView.state.needsInput": "Czeka na Twoją odpowiedź",

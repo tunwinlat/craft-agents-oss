@@ -780,6 +780,7 @@
   "mappedView.showInactive_one": "{{count}} inaktives Team anzeigen",
   "mappedView.showInactive_other": "{{count}} inaktive Teams anzeigen",
   "mappedView.showRecentTasks": "Letzte Aufgaben anzeigen ({{count}})",
+  "mappedView.state.delivered": "Abgeliefert",
   "mappedView.state.failed": "Fehlgeschlagen",
   "mappedView.state.idle": "Inaktiv",
   "mappedView.state.needsInput": "Braucht Ihre Eingabe",
