@@ -26,6 +26,8 @@ import type { SessionStatusId, SessionStatus } from '@/config/session-status-con
 import type { LabelConfig } from '@craft-agent/shared/labels'
 import { LabelMenuItems, StatusMenuItems } from './SessionMenuParts'
 import { ProjectMenuItems, type SessionMenuProjectOption } from './ProjectMenuItems'
+import { projectMoveLockKey } from './project-move-lock-text'
+import type { ProjectMoveLock } from '@/lib/project-move-lock'
 
 type MultiSelectEntityType = 'automation' | 'session' | 'skill' | 'source'
 
@@ -52,6 +54,8 @@ export interface MultiSelectPanelProps {
   activeProjectId?: string | null
   /** Callback when moving all selected (and the chats nested under them) to a project, `null` = none */
   onSetProject?: (projectId: string | null) => void
+  /** Set when the selection holds a project's orchestrator or a session it delegated: moving is disabled (UX P6) */
+  projectMoveLock?: ProjectMoveLock | null
   /** Callback when archiving all selected */
   onArchive?: () => void
   /** Callback when sending selected to another workspace */
@@ -74,6 +78,7 @@ export function MultiSelectPanel({
   projects = [],
   activeProjectId,
   onSetProject,
+  projectMoveLock,
   onArchive,
   onSendToWorkspace,
   onClearSelection,
@@ -182,7 +187,21 @@ export function MultiSelectPanel({
             </StyledDropdownMenuContent>
           </DropdownMenu>
         )}
-        {onSetProject && projects.length > 0 && (
+        {onSetProject && projects.length > 0 && projectMoveLock && (
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled
+            title={t(projectMoveLockKey(projectMoveLock))}
+            aria-describedby="project-move-lock-reason"
+            className="gap-2 bg-background shadow-minimal"
+          >
+            <FolderKanban aria-hidden="true" className="w-4 h-4" />
+            {t('multiSelect.moveToProject')}
+            <span id="project-move-lock-reason" className="sr-only">{t(projectMoveLockKey(projectMoveLock))}</span>
+          </Button>
+        )}
+        {onSetProject && projects.length > 0 && !projectMoveLock && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button

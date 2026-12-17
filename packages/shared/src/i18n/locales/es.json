@@ -1323,6 +1323,8 @@
   "sessionMenu.openInBrowser": "Abrir en el navegador",
   "sessionMenu.openInNewPanel": "Abrir en nuevo panel",
   "sessionMenu.openInNewWindow": "Abrir en nueva ventana",
+  "sessionMenu.projectLockedDelegated": "Delegada por el orquestador del proyecto. Se mueve junto con su orquestación.",
+  "sessionMenu.projectLockedOrchestrator": "Forma parte de la orquestación de este proyecto. Cambia el proyecto al modo estándar.",
   "sessionMenu.projects": "Proyectos",
   "sessionMenu.regenerateTitle": "Regenerar título",
   "sessionMenu.sendCraftyHere": "Enviar Muskie aquí",

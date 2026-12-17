@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next"
 import { Check } from "lucide-react"
 import type { MenuComponents } from "@/components/ui/menu-context"
+import { selectableProjects } from "@/lib/project-move-lock"
 
 // Kept apart from SessionMenuParts (whose label menus pull in the theme context) so the picker
 // renders in a plain test.
@@ -9,6 +10,8 @@ export interface SessionMenuProjectOption {
   id: string
   slug: string
   name: string
+  /** Archived projects are not offered as a destination (unless it is the current one) */
+  archived?: boolean
 }
 
 export interface ProjectMenuItemsProps {
@@ -33,7 +36,7 @@ export function ProjectMenuItems({ projects, activeProjectId, onSelect, menu }: 
         </span>
       </MenuItem>
       <Separator />
-      {projects.map(project => (
+      {selectableProjects(projects, activeProjectId).map(project => (
         <MenuItem key={project.id} onClick={() => onSelect(project.id)}>
           {activeProjectId === project.id && <Check className="h-3.5 w-3.5" />}
           <span className={activeProjectId === project.id ? 'flex-1' : 'flex-1 ml-[18px]'}>{project.name}</span>

@@ -1323,6 +1323,8 @@
   "sessionMenu.openInBrowser": "ブラウザで開く",
   "sessionMenu.openInNewPanel": "新しいパネルで開く",
   "sessionMenu.openInNewWindow": "新しいウィンドウで開く",
+  "sessionMenu.projectLockedDelegated": "プロジェクトのオーケストレーターから委任されたセッションです。オーケストレーションと一緒に移動します。",
+  "sessionMenu.projectLockedOrchestrator": "このプロジェクトのオーケストレーションの一部です。代わりにプロジェクトを標準モードに切り替えてください。",
   "sessionMenu.projects": "プロジェクト",
   "sessionMenu.regenerateTitle": "タイトルを再生成",
   "sessionMenu.sendCraftyHere": "Muskie の送信先にする",
