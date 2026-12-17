@@ -13,7 +13,7 @@ loadShellEnv()
   if (warning) console.warn(warning)
 }
 
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, nativeTheme, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, nativeTheme, session as electronSession, shell } from 'electron'
 import { lstatSync } from 'fs'
 import { applyAppIdentity, lstatPathKind, getDeepLinkSchemesToRegister, releaseOwnedLegacySchemes, findDeepLinkArg } from './app-identity'
 import { getAppDeepLinkSchemes, getPrimaryDeepLinkScheme, PRODUCT_NAME } from '@craft-agent/shared/branding'
@@ -131,6 +131,7 @@ import { initRendererTransport, type RendererTransportManager } from './renderer
 import { OAuthFlowStore } from '@craft-agent/shared/auth'
 import { registerThumbnailScheme, registerThumbnailHandler } from './thumbnail-protocol'
 import log, { isDebugMode, mainLog, getLogFilePath, getMessagingGatewayLogFilePath, messagingGatewayLog, autoUpdateLog } from './logger'
+import { installAppSessionPermissions } from './session-permissions'
 import { setPerfEnabled, enableDebug } from '@craft-agent/shared/utils'
 import { registerPiModelResolver } from '@craft-agent/shared/config'
 import { getPiModelsForAuthProvider, getAllPiModels } from '@craft-agent/shared/config'
@@ -472,6 +473,12 @@ app.whenReady().then(async () => {
   // Re-apply proxy settings now that Electron sessions are available
   // (first call before app.whenReady only configured Node-level proxy)
   await applyConfiguredProxySettings()
+
+  // Deny-by-default web permissions for every app window (they all use the default session);
+  // blocks navigator.clipboard.readText() from a compromised renderer. See session-permissions.ts.
+  installAppSessionPermissions(electronSession.defaultSession, (kind, permission, origin) => {
+    mainLog.info(`[permissions] denied ${kind} ${permission} for ${origin}`)
+  })
 
   // Note: electron-updater handles pending updates internally via autoInstallOnAppQuit
 
