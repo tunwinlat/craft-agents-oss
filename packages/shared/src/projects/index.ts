@@ -32,6 +32,15 @@ export {
 } from './validation.ts';
 export type { ProjectPatch } from './validation.ts';
 
+export {
+  validateProjectWorkingDirectory,
+  createValidatedWorkingDirectory,
+  expandWorkingDirectoryInput,
+  WorkingDirectoryError,
+  MAX_CREATED_LEVELS,
+} from './working-directory.ts';
+export type { WorkingDirectoryContext, ValidatedWorkingDirectory } from './working-directory.ts';
+
 export { isProjectScoped } from './visibility.ts';
 export type { ProjectScopedSessionLike } from './visibility.ts';
 
