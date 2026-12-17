@@ -150,3 +150,20 @@ it('a branch of a delegated session inherits the project but none of the delegat
   expect(created.taskSlug).toBeUndefined()
   expect(h.supportsBranching(branch.id)).toBe(true)
 })
+
+it('refreshes the branching capability of a chat that moves into or out of a project', async () => {
+  const h = harness('moved')
+  const project = createProject(h.workspace.rootPath, { name: 'Movers' })
+  const chat = await h.chat()
+  const refreshes = () => h.events.filter(e => e.event.type === 'connection_changed' && e.event.sessionId === chat.id)
+  expect(refreshes()).toHaveLength(0)
+
+  await h.manager.setSessionProjectId(chat.id, project.id)
+  expect(refreshes()).toHaveLength(1)
+  expect(refreshes()[0]!.event.supportsBranching).toBe(true)
+  expect((refreshes()[0]!.event as { connectionSlug?: string }).connectionSlug).toBe('') // "unchanged", never a made-up slug
+
+  await h.manager.setSessionProjectId(chat.id, null)
+  expect(refreshes()).toHaveLength(2)
+  expect(h.supportsBranching(chat.id)).toBe(true)
+})
