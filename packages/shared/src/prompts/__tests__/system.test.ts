@@ -426,3 +426,43 @@ describe('agent self-identity (Muskeg Hub rebrand)', () => {
     })
   }
 })
+
+describe('Muskeg Hub CLI block (muskeg-hub, legacy alias craft-agent)', () => {
+  const original = process.env.CRAFT_FEATURE_CRAFT_AGENTS_CLI
+  const restore = () => {
+    if (original === undefined) delete process.env.CRAFT_FEATURE_CRAFT_AGENTS_CLI
+    else process.env.CRAFT_FEATURE_CRAFT_AGENTS_CLI = original
+  }
+
+  it('names muskeg-hub, says it asks for approval, and mentions craft-agent only as the alias', () => {
+    process.env.CRAFT_FEATURE_CRAFT_AGENTS_CLI = '1'
+    try {
+      const prompt = getSystemPrompt(undefined, undefined, '/tmp/workspace', '/tmp/workspace')
+      const start = prompt.indexOf('## Muskeg Hub CLI')
+      expect(start).toBeGreaterThan(-1)
+      const block = prompt.slice(start, prompt.indexOf('## User preferences', start))
+      for (const ns of ['label', 'source', 'skill', 'automation']) {
+        expect(block).toContain(`\`muskeg-hub ${ns} --help\``)
+      }
+      expect(block).toMatch(/not auto-approved/)
+      // (not counting the `~/.craft-agent` data folder in the doc path)
+      expect(block.match(/(?<![.\w@/-])craft-agent(?![\w/.-])/g)?.length).toBe(1)
+      expect(block).toContain('legacy alias')
+      // The doc table row also uses the new name
+      expect(prompt).toContain('via `muskeg-hub`')
+      expect(prompt).not.toMatch(/`craft-agent (label|source|skill|automation)/)
+    } finally {
+      restore()
+    }
+  })
+
+  it('has no CLI block when the feature is off', () => {
+    process.env.CRAFT_FEATURE_CRAFT_AGENTS_CLI = '0'
+    try {
+      const prompt = getSystemPrompt(undefined, undefined, '/tmp/workspace', '/tmp/workspace')
+      expect(prompt).not.toContain('## Muskeg Hub CLI')
+    } finally {
+      restore()
+    }
+  })
+})

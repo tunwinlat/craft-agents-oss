@@ -3,7 +3,7 @@
  *
  * Validators for automations.json configuration files.
  * Used by the automation runtime (lenient load), config_validate, the
- * craft-agent CLI and the config-file write checks (strict).
+ * Muskeg Hub CLI (`muskeg-hub`) and the config-file write checks (strict).
  */
 
 import { readFileSync, existsSync } from 'node:fs';
@@ -67,7 +67,7 @@ export function validateAutomationsConfig(content: unknown): AutomationsValidati
  * same schema and semantic checks — and issues carry the matcher's RAW event
  * name and index so the screen can mark the row it shows.
  *
- * Writers (the craft-agent CLI, resource import) keep using the strict
+ * Writers (the Muskeg Hub CLI (`muskeg-hub`), resource import) keep using the strict
  * validator, so nothing ever saves an invalid file.
  */
 export function loadAutomationsConfigLenient(raw: unknown): AutomationsLenientLoadResult {

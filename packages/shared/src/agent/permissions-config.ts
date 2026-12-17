@@ -22,6 +22,7 @@ import { getBundledAssetsDir } from '../utils/paths.ts';
 import { getSourcePath } from '../sources/storage.ts';
 import { isValidPermissionsFile } from '../config/validators.ts';
 import { FEATURE_FLAGS } from '../feature-flags.ts';
+import { getCliProbeCommands } from '../config/cli-domains.ts';
 import {
   SAFE_MODE_CONFIG,
   PermissionsConfigSchema,
@@ -377,10 +378,23 @@ function compileBlockedCommandHint(hint: BlockedCommandHintRule): CompiledBlocke
   };
 }
 
+/**
+ * Decide whether a bash allow pattern may be compiled, by behaviour rather than prefix.
+ *
+ * - `muskeg-hub` is never auto-allowed through patterns: the bare name collides with the
+ *   desktop launcher, so any pattern matching a `muskeg-hub ...` invocation is dropped
+ *   (flag on or off).
+ * - While the CLI feature flag is off, any pattern matching a `craft-agent ...` invocation
+ *   is dropped too.
+ */
+const MUSKEG_HUB_PROBES = getCliProbeCommands('muskeg-hub');
+const CRAFT_AGENT_PROBES = getCliProbeCommands('craft-agent');
+
 function shouldCompileBashPattern(pattern: string): boolean {
-  if (!FEATURE_FLAGS.craftAgentsCli && pattern.startsWith('^craft-agent\\s')) {
-    return false;
-  }
+  const regex = validateRegex(pattern);
+  if (!regex) return true; // invalid patterns are reported by the caller
+  if (MUSKEG_HUB_PROBES.some(probe => regex.test(probe))) return false;
+  if (!FEATURE_FLAGS.craftAgentsCli && CRAFT_AGENT_PROBES.some(probe => regex.test(probe))) return false;
   return true;
 }
 
@@ -738,7 +752,7 @@ class PermissionsConfigCache {
     // Add allowed bash patterns (as CompiledBashPattern with metadata for error messages)
     for (const patternEntry of config.allowedBashPatterns) {
       if (!shouldCompileBashPattern(patternEntry.pattern)) {
-        debug(`[Permissions] Skipping craft-agent bash pattern (feature disabled): ${patternEntry.pattern}`);
+        debug(`[Permissions] Skipping CLI bash pattern (feature disabled or muskeg-hub not auto-allowed): ${patternEntry.pattern}`);
         continue;
       }
 
@@ -799,7 +813,7 @@ class PermissionsConfigCache {
     // Add allowed bash patterns (making config more permissive)
     for (const patternEntry of custom.allowedBashPatterns) {
       if (!shouldCompileBashPattern(patternEntry.pattern)) {
-        debug(`[Permissions] Skipping craft-agent bash pattern (feature disabled): ${patternEntry.pattern}`);
+        debug(`[Permissions] Skipping CLI bash pattern (feature disabled or muskeg-hub not auto-allowed): ${patternEntry.pattern}`);
         continue;
       }
 
@@ -885,7 +899,7 @@ class PermissionsConfigCache {
     // Bash patterns - apply normally (not source-specific)
     for (const patternEntry of custom.allowedBashPatterns) {
       if (!shouldCompileBashPattern(patternEntry.pattern)) {
-        debug(`[Permissions] Skipping craft-agent bash pattern (feature disabled): ${patternEntry.pattern}`);
+        debug(`[Permissions] Skipping CLI bash pattern (feature disabled or muskeg-hub not auto-allowed): ${patternEntry.pattern}`);
         continue;
       }
 

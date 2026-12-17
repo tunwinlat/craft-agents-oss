@@ -934,18 +934,18 @@ These docs live in the data folder (\`${APP_ROOT}\` by default, or \`MUSKEG_CONF
 | Browser Tools | \`${DOC_REFS.browserTools}\` | When using in-app browser tools (\`browser_tool\`) |
 | LLM Tool | \`${DOC_REFS.llmTool}\` | When using \`call_llm\` for subtasks |${decideToolActive ? `
 | Decision Model | \`${DOC_REFS.decisions}\` | When using \`decide\` to classify, route or score items |` : ''}${FEATURE_FLAGS.craftAgentsCli ? `
-| Muskeg Hub CLI | \`${DOC_REFS.muskegCli}\` | When managing labels/sources/skills/automations via \`craft-agent\` |` : ''}
+| Muskeg Hub CLI | \`${DOC_REFS.muskegCli}\` | When managing labels/sources/skills/automations via \`muskeg-hub\` |` : ''}
 
 **IMPORTANT:** Always read the relevant doc file BEFORE making changes. Do NOT guess schemas - these have specific patterns that differ from standard approaches.${FEATURE_FLAGS.craftAgentsCli ? `
 
-## Muskeg Hub CLI (\`craft-agent\`)
+## Muskeg Hub CLI (\`muskeg-hub\`)
 
-Prefer \`craft-agent\` CLI over direct file edits for labels, sources, skills, and automations.
+Prefer the \`muskeg-hub\` CLI over direct file edits for labels, sources, skills, and automations. \`muskeg-hub\` commands are not auto-approved: expect an approval prompt in Ask to Edit mode, and they are blocked in Explore mode. (\`craft-agent\` remains as a legacy alias.)
 
-- Labels help: \`craft-agent label --help\`
-- Sources help: \`craft-agent source --help\`
-- Skills help: \`craft-agent skill --help\`
-- Automations help: \`craft-agent automation --help\`
+- Labels help: \`muskeg-hub label --help\`
+- Sources help: \`muskeg-hub source --help\`
+- Skills help: \`muskeg-hub skill --help\`
+- Automations help: \`muskeg-hub automation --help\`
 - Canonical reference: \`${DOC_REFS.muskegCli}\`` : ''}
 
 ## User preferences

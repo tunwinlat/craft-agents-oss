@@ -898,3 +898,30 @@ describe('ShellGuard corpus: craft-agent CLI allowlist', () => {
     });
   }
 });
+
+// ============================================================
+// Group 28: muskeg-hub is never auto-allowed
+// ============================================================
+// The bare name collides with the desktop launcher, so no allowlist entry covers it.
+// (The real default.json + user-pattern behaviour is covered in
+// src/agent/__tests__/muskeg-hub-cli-permissions.test.ts.)
+
+describe('ShellGuard corpus: muskeg-hub CLI is not auto-allowed', () => {
+  const shouldBlock = [
+    'muskeg-hub',
+    'muskeg-hub --help',
+    'muskeg-hub --help --inspect-brk=0',
+    'muskeg-hub label list',
+    'muskeg-hub source list',
+    'muskeg-hub skill get commit-helper',
+    'muskeg-hub automation list',
+    'muskeg-hub label create --name Bug',
+    'muskeg-hub source delete linear',
+  ];
+
+  for (const cmd of shouldBlock) {
+    it(`blocks: ${cmd}`, () => {
+      expect(isReadOnlyBashCommandWithConfig(cmd, TEST_MODE_CONFIG)).toBe(false);
+    });
+  }
+});

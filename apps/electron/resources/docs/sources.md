@@ -2,8 +2,8 @@
 
 This guide explains how to configure sources (MCP servers, APIs, local filesystems) in Muskeg Hub.
 
-> **CLI-first workflow (recommended):** Use `craft-agent source ...` commands instead of editing source config files directly.
-> - `craft-agent source --help`
+> **CLI-first workflow (recommended):** Use `muskeg-hub source ...` commands instead of editing source config files directly.
+> - `muskeg-hub source --help`
 > - Canonical command reference: [muskeg-cli.md](./muskeg-cli.md)
 
 ## Source Setup Process
@@ -15,7 +15,7 @@ When a user wants to add a new source, follow this conversational setup process 
 **Before researching or configuring anything**, look for instructions that already cover this service, in this order.
 
 **a) A matching skill.** Skills hold setup instructions for a team's own services and conventions, and they take precedence over this generic workflow.
-1. Run `craft-agent skill list`: it lists workspace, global and project skills with their descriptions. Without the CLI, read the `description` in the frontmatter of each `SKILL.md` under `{workspace}/skills/`, `~/.agents/skills/` and the project's `.agents/skills/`.
+1. Run `muskeg-hub skill list`: it lists workspace, global and project skills with their descriptions. Without the CLI, read the `description` in the frontmatter of each `SKILL.md` under `{workspace}/skills/`, `~/.agents/skills/` and the project's `.agents/skills/`.
 2. If a skill's description covers setting up this service or source, read its `SKILL.md` and follow it. Where it differs from the steps below, the skill wins.
 3. A skill doesn't replace the checks that keep a source safe: still trigger the right auth flow, write the Explore mode `permissions.json` (step 4) and run `source_test` (step 6).
 4. If no skill matches, continue; there is no need to mention the check to the user.
@@ -894,7 +894,7 @@ Transport: `stdio`, Command: `npx -y @modelcontextprotocol/server-memory`, no au
 
 **Always follow the conversational setup process** (see above). The key steps:
 
-1. **Follow a matching skill first**: If `craft-agent skill list` shows a skill that covers this service, read its `SKILL.md` and follow it
+1. **Follow a matching skill first**: If `muskeg-hub skill list` shows a skill that covers this service, read its `SKILL.md` and follow it
 2. **Ask before creating**: Understand user intent, scope, and common tasks
 3. **Choose the right path**: Confirm if this should be a source or a browser-first one-off workflow
 4. **Research before configuring**: Use WebSearch/WebFetch and browser tools as needed
