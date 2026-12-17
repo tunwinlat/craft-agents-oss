@@ -142,6 +142,7 @@ import {
   describeResolutionFailure, effectiveProfileId, envelopeUntrusted, formatTranscript, neutralizeReportText, isDelegationStalled, leadOf, MAX_DELEGATION_DEPTH, MAX_HANDOVER_CHAIN, MAX_REPORT_ROUNDS, PRIVATE_DELEGATION_NAME, privateDelegationReportHeader, readDelegationReportHeader, resolveProfile, resolveTeam, safeTitle, summarize, TEAM_REPORT_TRUST_LINE, type SkillRef,
 } from './teams-runtime'
 import { planProjectMove, type ProjectChange, type ProjectMoveNode } from './project-move'
+import { canInspectSession } from './session-access'
 import { runGit } from '../services/git'
 import { addTurnUsage, branchStartTotals, type BranchParent } from './turn-usage'
 
@@ -5550,7 +5551,12 @@ export class SessionManager implements ISessionManager {
         getSessionInfoFn: (sessionId?: string) => {
           const targetId = sessionId ?? managed.id
           const session = this.sessions.get(targetId)
-          if (!session) return null
+          // Same workspace, and a private session only from a private one (as read_session):
+          // anything else looks like "not found", so existence doesn't leak.
+          if (!session || !canInspectSession(
+            { isPrivate: managed.isPrivate, workspaceId: managed.workspace.id },
+            { isPrivate: session.isPrivate, workspaceId: session.workspace.id },
+          )) return null
           return {
             id: session.id,
             name: session.name ?? session.id,
