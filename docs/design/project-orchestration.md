@@ -67,7 +67,7 @@ One predicate, `isProjectScoped(s) = !!s.projectId && !s.isPrivate` (`packages/s
 | Server `sessions:get`, push events, RPC search, Kanban data, navigate-by-id | **Unchanged.** Hiding at these layers would break Kanban, session trees, parent lookups and deep links. |
 | Session deep link / `navigate(sessionId)` | Always opens, wherever the session lives (the project space is selected around it). |
 | Main-list filter UI | The Projects filter submenu and the project grouping mode go away; the sidebar's project rows open project spaces. |
-| Unread / app badge | Standard project sessions count as today and roll up to a dot on the project's sidebar row. In orchestration projects, delegation sessions (`delegation` set, parent in the same project) do **not** count; their reports wake the orchestrator, which does. |
+| Unread / app badge | Standard project sessions count as today and roll up to a dot on the project's sidebar row. In orchestration projects, background sessions (parent in the same project, with or without `delegation`) do **not** count: delegation reports wake the orchestrator, and sessions it spawned itself are summarised in its messages. The orchestrator, sessions the user started and sessions needing input still count. |
 
 **Agent tools** (server, same predicate):
 
