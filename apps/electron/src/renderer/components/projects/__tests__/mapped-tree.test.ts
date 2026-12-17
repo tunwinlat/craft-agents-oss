@@ -2,7 +2,8 @@ import { expect, test } from 'bun:test'
 import { MAPPED_VIEW_TEAM_IDLE_HIDE_MS } from '@craft-agent/shared/projects/types'
 import type { AgentTeam, SessionDelegation } from '@craft-agent/shared/teams/types'
 import type { SessionMeta } from '@/atoms/sessions'
-import { buildMappedTree, filterInactiveTeams, isBranchActive, oneLine } from '../mapped-tree'
+import { buildStripModel } from '../orchestrator-console'
+import { ASSIGNMENT_KEY_SEPARATOR, buildMappedTree, filterInactiveTeams, isBranchActive, oneLine } from '../mapped-tree'
 
 const H = 60 * 60 * 1000
 const NOW = 1_000 * H
@@ -177,4 +178,246 @@ test('active branch: a working node, and a team while any of its members runs; i
   expect(isBranchActive(by('backend').members[0]!)).toBe(true)
   expect(isBranchActive(by('design'))).toBe(false)
   expect(isBranchActive(by('ops'))).toBe(false)
+})
+
+// ── Concurrent assignments of one team ───────────────────────────────────────
+
+const running = (id: string, slug: string, at: number, extra: Partial<SessionMeta> = {}) =>
+  lead(id, slug, 'running', at, { isProcessing: true, ...extra })
+
+test('two running leads of one team are two nodes: own task, state, session and assignment n/N', () => {
+  const tree = build([
+    running('b1', 'backend', NOW - 3 * H, { delegation: del('team', 'running', NOW - 3 * H, { title: 'Build the API' }) }),
+    running('b2', 'backend', NOW - 1 * H, { delegation: del('team', 'running', NOW - 1 * H, { title: 'Fix the login' }) }),
+  ], id => id === 'b2')
+  expect(tree.teams).toHaveLength(2)
+  const primary = tree.teams.find(t => t.key === 'backend')!
+  const extra = tree.teams.find(t => t.key === 'backend#b2')!
+  expect([primary.teamSlug, primary.name, primary.state, primary.currentTask, primary.latestSessionId, primary.assignment])
+    .toEqual(['backend', 'Backend', 'working', 'Build the API', 'b1', { index: 1, total: 2 }])
+  expect([extra.teamSlug, extra.name, extra.state, extra.currentTask, extra.latestSessionId, extra.assignment])
+    .toEqual(['backend', 'Backend', 'needs-input', 'Fix the login', 'b2', { index: 2, total: 2 }])
+  expect(primary.recent).toEqual([])
+  expect(extra.recent).toEqual([])
+  // counters are per node (per assignment)
+  expect(tree.orchestrator).toMatchObject({ teamsWorking: 2, needsInput: 1 })
+})
+
+test('three concurrent leads: indexes run oldest → newest, the oldest keeps the plain slug', () => {
+  const tree = build([running('c', 'backend', NOW - 1 * H), running('a', 'backend', NOW - 3 * H), running('b', 'backend', NOW - 2 * H)])
+  const byKey = new Map(tree.teams.map(t => [t.key, t]))
+  expect([...byKey.keys()].sort()).toEqual(['backend', 'backend#b', 'backend#c'])
+  expect(byKey.get('backend')!.assignment).toEqual({ index: 1, total: 3 })
+  expect(byKey.get('backend#b')!.assignment).toEqual({ index: 2, total: 3 })
+  expect(byKey.get('backend#c')!.assignment).toEqual({ index: 3, total: 3 })
+})
+
+test('one running + one finished lead: a single node, the finished one in recent, no assignment', () => {
+  const tree = build([running('b1', 'backend', NOW - 1 * H), lead('b0', 'backend', 'delivered', NOW - 5 * H)])
+  expect(tree.teams).toHaveLength(1)
+  const t = tree.teams[0]!
+  expect([t.key, t.latestSessionId, t.assignment]).toEqual(['backend', 'b1', undefined])
+  expect(t.recent.map(r => r.sessionId)).toEqual(['b0'])
+})
+
+test('the primary node\'s current task is its active lead even when a newer finished lead exists', () => {
+  const tree = build([
+    running('old', 'backend', NOW - 10 * H, { delegation: del('team', 'running', NOW - 10 * H, { title: 'Long migration' }) }),
+    lead('done', 'backend', 'delivered', NOW - 5 * H),
+    running('new', 'backend', NOW - 1 * H, { delegation: del('team', 'running', NOW - 1 * H, { title: 'Quick fix' }) }),
+  ])
+  const primary = tree.teams.find(t => t.key === 'backend')!
+  const extra = tree.teams.find(t => t.key === 'backend#new')!
+  expect([primary.currentTask, primary.latestSessionId, primary.state]).toEqual(['Long migration', 'old', 'working'])
+  // the finished lead is history of the primary node; the active lead itself is not listed
+  expect(primary.recent.map(r => r.sessionId)).toEqual(['done'])
+  expect([extra.currentTask, extra.latestSessionId, extra.recent]).toEqual(['Quick fix', 'new', []])
+})
+
+test('members follow their lead through parentSessionId; an unmatched member stays with the primary', () => {
+  const tree = build([
+    running('b1', 'backend', NOW - 3 * H),
+    running('b2', 'backend', NOW - 1 * H),
+    lead('b0', 'backend', 'delivered', NOW - 9 * H),
+    member('m1', 'b1', 'backend', 'dev', 'running', NOW - 3 * H, { isProcessing: true }),
+    member('m2', 'b2', 'backend', 'dev', 'running', NOW - 1 * H, { isProcessing: true }),
+    member('m0', 'b0', 'backend', 'dev', 'delivered', NOW - 9 * H),
+    member('mx', 'orch', 'backend', 'lead', 'delivered', NOW - 2 * H),
+  ])
+  const primary = tree.teams.find(t => t.key === 'backend')!
+  const extra = tree.teams.find(t => t.key === 'backend#b2')!
+  const sessionsOf = (n: typeof primary) => Object.fromEntries(n.members.map(m => [m.key, [m.latestSessionId, m.recent.map(r => r.sessionId)]]))
+  // dev's sessions of b1 (running) and of the finished b0 stay with the primary; b2's member moves to the extra node
+  expect(sessionsOf(primary)).toEqual({ dev: ['m1', ['m0']], lead: ['mx', ['mx']] })
+  expect(sessionsOf(extra)).toEqual({ dev: ['m2', []] })
+  expect(extra.running).toBe(true)
+})
+
+test('direct member delegations without a lead session keep today\'s single node, also beside the unassigned bucket', () => {
+  const tree = build([
+    member('dm1', 'orch', 'backend', 'dev', 'running', NOW - 2 * H, { isProcessing: true }),
+    member('dm2', 'orch', 'backend', 'lead', 'running', NOW - 1 * H, { isProcessing: true }),
+    member('u1', 'orch', '', 'x', 'running', NOW - 1 * H, { isProcessing: true, team: undefined }),
+    member('u2', 'orch', '', 'y', 'running', NOW - 1 * H, { isProcessing: true, team: undefined }),
+  ])
+  expect(tree.teams.map(t => [t.key, t.assignment])).toEqual(expect.arrayContaining([['backend', undefined], ['', undefined]]))
+  expect(tree.teams).toHaveLength(2)
+  expect(tree.teams.find(t => t.key === 'backend')!.members).toHaveLength(2)
+})
+
+test('keys stay unique across teams, members and snapshot keys; no key is a plain slug twice', () => {
+  const tree = build([
+    running('b1', 'backend', NOW - 3 * H), running('b2', 'backend', NOW - 1 * H),
+    running('d1', 'design', NOW - 2 * H), running('d2', 'design', NOW - 1 * H),
+    member('m1', 'b1', 'backend', 'dev', 'running', NOW - 3 * H, { isProcessing: true }),
+    member('m2', 'b2', 'backend', 'dev', 'running', NOW - 1 * H, { isProcessing: true }),
+  ])
+  const teamKeys = tree.teams.map(t => t.key)
+  expect(new Set(teamKeys).size).toBe(teamKeys.length)
+  const snap = snapshotStates(tree.teams)
+  expect(snap.size).toBe(tree.teams.length + tree.teams.reduce((n, t) => n + t.members.length, 0))
+  expect(snap.has('team:backend#b2')).toBe(true)
+  expect(snap.has('member:backend:dev:b2')).toBe(true)
+  // team slugs can't contain the separator, so an extra node never shadows a team
+  for (const t of tree.teams) expect(t.teamSlug.includes(ASSIGNMENT_KEY_SEPARATOR)).toBe(false)
+})
+
+test('live region: a second assignment announces only its own node; the oldest finishing announces nothing new', () => {
+  const one = snapshotStates(build([running('b1', 'backend', NOW - 3 * H)]).teams)
+  const two = snapshotStates(build([running('b1', 'backend', NOW - 3 * H), running('b2', 'backend', NOW - 1 * H)]).teams)
+  expect(stateChanges(one, two)).toEqual([{ key: 'team:backend#b2', name: 'Backend', state: 'working', assignment: { index: 2, total: 2 } }])
+  // b1 finishes: b2 slides into the plain slug and is still working; the extra key just disappears
+  const after = snapshotStates(build([lead('b1', 'backend', 'delivered', NOW - 3 * H), running('b2', 'backend', NOW - 1 * H)]).teams)
+  expect(after.get('team:backend')).toEqual({ name: 'Backend', state: 'working' })
+  expect(stateChanges(two, after)).toEqual([])
+})
+
+test('when the oldest assignment finishes the node folds back: one node, the finished lead in recent', () => {
+  const tree = build([lead('b1', 'backend', 'delivered', NOW - 3 * H), running('b2', 'backend', NOW - 1 * H)])
+  expect(tree.teams.map(t => [t.key, t.latestSessionId, t.assignment])).toEqual([['backend', 'b2', undefined]])
+  expect(tree.teams[0]!.recent.map(r => r.sessionId)).toEqual(['b1'])
+})
+
+test('extra assignment nodes are running, so the 24h rule keeps them visible', () => {
+  const tree = build([running('b1', 'backend', NOW - 40 * H), running('b2', 'backend', NOW - 30 * H, { lastMessageAt: NOW - 30 * H })])
+  expect(filterInactiveTeams(tree, NOW).visible.map(t => t.key).sort()).toEqual(['backend', 'backend#b2'])
+})
+
+test('a lone running lead older than a finished lead is the node\'s current work; the finished lead is in recent', () => {
+  const tree = build([
+    running('old', 'backend', NOW - 10 * H, { delegation: del('team', 'running', NOW - 10 * H, { title: 'Long migration' }) }),
+    lead('quick', 'backend', 'delivered', NOW - 2 * H),
+  ])
+  expect(tree.teams).toHaveLength(1)
+  const t = tree.teams[0]!
+  expect([t.key, t.state, t.currentTask, t.latestSessionId, t.assignment]).toEqual(['backend', 'working', 'Long migration', 'old', undefined])
+  expect(t.recent.map(r => r.sessionId)).toEqual(['quick'])
+  expect(t.moreTasks).toBe(0)
+  // blocked on a prompt counts as active too
+  const blocked = build([running('old', 'backend', NOW - 10 * H), lead('quick', 'backend', 'delivered', NOW - 2 * H)], id => id === 'old')
+  expect([blocked.teams[0]!.state, blocked.teams[0]!.latestSessionId]).toEqual(['needs-input', 'old'])
+  // no active lead: today's behaviour, the newest session is the latest and nothing is current
+  const idle = build([lead('a', 'backend', 'delivered', NOW - 10 * H), lead('b', 'backend', 'delivered', NOW - 2 * H)]).teams[0]!
+  expect([idle.latestSessionId, idle.currentTask]).toEqual(['b', undefined])
+})
+
+test('the newer assignment finishing first leaves the older one as the node, not an extra', () => {
+  const both = build([running('a', 'backend', NOW - 3 * H), running('b', 'backend', NOW - 1 * H)])
+  expect(both.teams.map(t => t.key)).toEqual(['backend', 'backend#b'])
+  const after = build([running('a', 'backend', NOW - 3 * H), lead('b', 'backend', 'delivered', NOW - 1 * H)])
+  expect(after.teams.map(t => [t.key, t.latestSessionId, t.state, t.assignment])).toEqual([['backend', 'a', 'working', undefined]])
+  expect(stateChanges(snapshotStates(both.teams), snapshotStates(after.teams))).toEqual([])
+})
+
+test('snapshot entries and changes carry the assignment of a team node, and members never do', () => {
+  const tree = build([
+    running('a', 'backend', NOW - 3 * H), running('b', 'backend', NOW - 1 * H),
+    member('m', 'b', 'backend', 'dev', 'running', NOW - 1 * H, { isProcessing: true }),
+  ])
+  const snap = snapshotStates(tree.teams)
+  expect(snap.get('team:backend')!.assignment).toEqual({ index: 1, total: 2 })
+  expect(snap.get('member:backend:dev:b')!.assignment).toBeUndefined()
+  const changes = stateChanges(new Map(), snap)
+  expect(changes.find(c => c.key === 'member:backend:dev:b')).toEqual({ key: 'member:backend:dev:b', name: 'Dev', state: 'working' })
+})
+
+test('concurrent assignments of one team stay adjacent, oldest first, even when another team was active between them', () => {
+  const tree = build([
+    lead('b1', 'backend', 'running', NOW - 5 * H, { isProcessing: true, lastMessageAt: NOW - 5 * H }),
+    lead('b2', 'backend', 'running', NOW - 4 * H, { isProcessing: true, lastMessageAt: NOW - 1 * H }),
+    lead('d1', 'design', 'delivered', NOW - 3 * H, { lastMessageAt: NOW - 3 * H }),
+  ])
+  // Plain recency would give backend#b2, design, backend: the group ranks by its newest node instead
+  expect(tree.teams.map(t => t.key)).toEqual(['backend', 'backend#b2', 'design'])
+})
+
+// ── A running lead beside a newer lead that waits on the user ────────────────
+
+test('a newer failed lead beside a running one still needs attention (state stays working)', () => {
+  const tree = build([
+    running('a', 'backend', NOW - 5 * H),
+    lead('b', 'backend', 'failed', NOW - 1 * H, { delegation: del('team', 'failed', NOW - 1 * H, { summary: 'build broke' }) }),
+  ])
+  expect(tree.teams).toHaveLength(1)
+  const t = tree.teams[0]!
+  expect([t.state, t.latestSessionId, t.waiting, t.attention]).toEqual(['working', 'a', 'failed', true])
+  expect(tree.orchestrator).toMatchObject({ teamsWorking: 1, failed: 1, needsReview: 0 })
+  expect(t.recent.map(r => [r.sessionId, r.state])).toEqual([['b', 'failed']])
+  // the Map's and the strip's views of it agree
+  const strip = buildStripModel(tree, NOW)
+  expect(strip.attention).toBe(1)
+  expect(strip.working).toBe(0)
+  expect(strip.all[0]).toMatchObject({ state: 'working', attention: true, sessionId: 'a' })
+})
+
+test('a newer lead awaiting review beside a running one still needs attention', () => {
+  const tree = build([running('a', 'backend', NOW - 5 * H), lead('b', 'backend', 'delivered', NOW - 1 * H, { sessionStatus: 'needs-review' })])
+  const t = tree.teams[0]!
+  expect([t.state, t.waiting, t.attention]).toEqual(['working', 'needs-review', true])
+  expect(tree.orchestrator).toMatchObject({ failed: 0, needsReview: 1 })
+  expect(buildStripModel(tree, NOW).attention).toBe(1)
+})
+
+test('only leads newer than the running one count; an older failed lead and a clean newer lead do not', () => {
+  const olderFailed = build([lead('x', 'backend', 'failed', NOW - 9 * H), running('a', 'backend', NOW - 5 * H)]).teams[0]!
+  expect([olderFailed.waiting, olderFailed.attention]).toEqual([undefined, false])
+  const newerClean = build([running('a', 'backend', NOW - 5 * H), lead('b', 'backend', 'delivered', NOW - 1 * H)]).teams[0]!
+  expect([newerClean.waiting, newerClean.attention]).toEqual([undefined, false])
+  // the newest outcome decides, like the node's state would without the pin
+  const newestClean = build([running('a', 'backend', NOW - 5 * H), lead('f', 'backend', 'failed', NOW - 3 * H), lead('d', 'backend', 'delivered', NOW - 1 * H)]).teams[0]!
+  expect(newestClean.waiting).toBeUndefined()
+})
+
+test('with concurrent assignments the waiting lead is flagged on the primary node only', () => {
+  const tree = build([
+    running('a', 'backend', NOW - 5 * H), running('c', 'backend', NOW - 2 * H),
+    lead('b', 'backend', 'failed', NOW - 1 * H),
+  ])
+  const byKey = new Map(tree.teams.map(t => [t.key, t]))
+  expect(byKey.get('backend')!.waiting).toBe('failed')
+  expect(byKey.get('backend#c')!.waiting).toBeUndefined()
+  expect(tree.orchestrator.failed).toBe(1)
+})
+
+test('folding assignments back keeps a member\'s snapshot key: nothing is announced', () => {
+  const sessions = (aDone: boolean) => [
+    aDone ? lead('a', 'backend', 'delivered', NOW - 3 * H) : running('a', 'backend', NOW - 3 * H),
+    running('b', 'backend', NOW - 1 * H),
+    member('m', 'b', 'backend', 'dev', 'running', NOW - 1 * H, { isProcessing: true }),
+  ]
+  const split = build(sessions(false))
+  expect(split.teams.map(t => t.key)).toEqual(['backend', 'backend#b'])
+  const folded = build(sessions(true))
+  expect(folded.teams.map(t => t.key)).toEqual(['backend'])
+  const before = snapshotStates(split.teams), after = snapshotStates(folded.teams)
+  expect([...before.keys()].filter(k => k.startsWith('member:'))).toEqual(['member:backend:dev:b'])
+  expect([...after.keys()].filter(k => k.startsWith('member:'))).toEqual(['member:backend:dev:b'])
+  expect(stateChanges(before, after)).toEqual([])
+  // two siblings with the same member profile keep distinct keys
+  const two = build([
+    running('a', 'backend', NOW - 3 * H), running('b', 'backend', NOW - 1 * H),
+    member('ma', 'a', 'backend', 'dev', 'running', NOW - 3 * H, { isProcessing: true }),
+    member('mb', 'b', 'backend', 'dev', 'running', NOW - 1 * H, { isProcessing: true }),
+  ])
+  expect([...snapshotStates(two.teams).keys()].filter(k => k.startsWith('member:')).sort()).toEqual(['member:backend:dev:a', 'member:backend:dev:b'])
 })

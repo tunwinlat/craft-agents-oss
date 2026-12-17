@@ -62,6 +62,24 @@ const model = (all: StripChip[], extra: Partial<StripModel> = {}): StripModel =>
 const noop = () => {}
 
 describe('OrchestratorStripView', () => {
+  it('two concurrent assignments of one team are two chips, each with its own task, n/N badge and session', async () => {
+    const html = await render(<OrchestratorStripView onOpenSession={noop} onOpenMap={noop} model={model([
+      chip({ name: 'Backend', key: 'backend', state: 'working', running: true, task: 'Build the API', sessionId: 'lead-1', assignment: { index: 1, total: 2 } }),
+      chip({ name: 'Backend', key: 'backend#lead-2', state: 'working', running: true, task: 'Fix the login', sessionId: 'lead-2', assignment: { index: 2, total: 2 } }),
+    ])} />)
+    expect((html.match(/data-testid="strip-assignment-badge"/g) ?? []).length).toBe(2)
+    expect(html).toContain('>1/2</span>')
+    expect(html).toContain('>2/2</span>')
+    expect(html).toContain('title="Assignment 2 of 2"')
+    expect(html).toContain('aria-label="Backend, assignment 1 of 2, Working: Build the API"')
+    expect(html).toContain('aria-label="Backend, assignment 2 of 2, Working: Fix the login"')
+    // both chips are live buttons (neither is disabled for lack of a session)
+    expect(html).not.toContain('disabled=""')
+    // a team with a single assignment has no badge
+    const single = await render(<OrchestratorStripView onOpenSession={noop} onOpenMap={noop} model={model([chip({ name: 'Backend', state: 'working', running: true })])} />)
+    expect(single).not.toContain('strip-assignment-badge')
+  })
+
   it('shows the empty line and no chips when no team has been used; the chat is not touched', async () => {
     const html = await render(<OrchestratorStripView model={model([])} onOpenSession={noop} onOpenMap={noop} />)
     expect(html).toContain('No teams working. Ask the orchestrator to use a team.')
