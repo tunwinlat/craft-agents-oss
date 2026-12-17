@@ -95,7 +95,7 @@ function parseCap(
   if (raw === undefined || raw === null) return def;
   const n = typeof raw === 'number' ? raw : typeof raw === 'string' && /^\s*\d+\s*$/.test(raw) ? Number(raw) : NaN;
   if (!Number.isInteger(n) || n < 1) {
-    issues.push(`TEAM.md workers.${key}: must be a whole number of at least 1, using the default ${def}${WORKERS_CLAMPED_SUFFIX}`);
+    issues.push(`TEAM.md workers.${key}: must be a whole number of at least 1, using the default ${def}`);
     return def;
   }
   const ceiling = WORKERS_CEILINGS[key];
