@@ -2,6 +2,7 @@ import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { getPrimaryDeepLinkScheme } from '@craft-agent/shared/branding'
 import type { RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from './handler-deps'
+import { validateRemoteUrl, validateToken } from './remote-validation'
 import { windowCaptureClip, type WindowRegionCapture } from '../../shared/window-capture'
 
 export const GUI_HANDLED_CHANNELS = [
@@ -64,7 +65,17 @@ export function registerWorkspaceGuiHandlers(server: RpcServer, deps: HandlerDep
   // Test connection to a remote Craft Agent Server.
   // Pure discovery — returns list of existing workspaces or needsWorkspace flag.
   // Workspace creation is handled separately via the createRemoteWorkspace IPC → server:createWorkspace.
-  server.handle(RPC_CHANNELS.remote.TEST_CONNECTION, async (_ctx, url: string, token: string) => {
+  // The renderer supplies the URL and token, so both are validated here (ws:/wss: only, no URL
+  // credentials or fragment) before main opens a connection. A bad argument is a failed test.
+  server.handle(RPC_CHANNELS.remote.TEST_CONNECTION, async (_ctx, urlArg: unknown, tokenArg: unknown) => {
+    let url: string
+    let token: string
+    try {
+      url = validateRemoteUrl(urlArg)
+      token = validateToken(tokenArg)
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Invalid connection details' }
+    }
     const { client, error } = await connectToRemote(url, token)
     if (!client) return { ok: false, error }
 

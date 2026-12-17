@@ -20,6 +20,7 @@ import {
   importResourceToWorkspace,
   registerRemoteServerOps,
   validateCreateRemoteWorkspaceParams,
+  validateRemoteUrl,
   type RemoteServerOpsDeps,
   type RemoteWorkspaceLike,
 } from '../remote-server-ops'
@@ -97,6 +98,8 @@ describe('createRemoteWorkspace: failure paths', () => {
     ['no scheme', 'remote.example.ts.net:9100'],
     ['credentials in userinfo', 'wss://user:pw@remote.example.ts.net'],
     ['username only', 'ws://user@remote.example.ts.net'],
+    ['fragment', 'wss://remote.example.ts.net:9100/#frag'],
+    ['empty fragment', 'wss://remote.example.ts.net:9100/#'],
     ['empty', ''],
     ['too long', 'wss://remote.example.ts.net/' + 'a'.repeat(MAX_URL_LENGTH)],
   ]
@@ -172,7 +175,7 @@ describe('createRemoteWorkspace: happy path', () => {
     const h = harness()
     const result = await createRemoteWorkspace(h.deps, h.trustedEvent(), validCreate)
     expect(result).toEqual({ id: 'new-id', name: 'Team' })
-    expect(h.connects).toEqual([{ url: validCreate.url, token: TOKEN }])
+    expect(h.connects).toEqual([{ url: `${validCreate.url}/`, token: TOKEN }])
     expect(h.invokes).toEqual([{ channel: RPC_CHANNELS.server.CREATE_WORKSPACE, args: ['Team'] }])
     expect(CREATE_WORKSPACE_RPC_CHANNEL).toBe('server:createWorkspace')
     expect(h.destroyed).toBe(1)
@@ -180,8 +183,19 @@ describe('createRemoteWorkspace: happy path', () => {
 
   it('accepts ws:// (loopback and LAN) as well as wss://', () => {
     for (const url of ['ws://127.0.0.1:9100', 'ws://192.168.1.10:9100', 'wss://example.ts.net']) {
-      expect(validateCreateRemoteWorkspaceParams({ ...validCreate, url }).url).toBe(url)
+      expect(validateCreateRemoteWorkspaceParams({ ...validCreate, url }).url).toBe(`${url}/`)
     }
+  })
+})
+
+describe('validateRemoteUrl: canonical form', () => {
+  it('returns the canonical href that is actually connected to', async () => {
+    expect(validateRemoteUrl('wss://example.ts.net')).toBe('wss://example.ts.net/')
+    expect(validateRemoteUrl('WSS://Example.TS.net:443/path?x=1')).toBe('wss://example.ts.net/path?x=1')
+    expect(validateRemoteUrl('ws://127.0.0.1:9100')).toBe('ws://127.0.0.1:9100/')
+    const h = harness()
+    await createRemoteWorkspace(h.deps, h.trustedEvent(), { ...validCreate, url: 'wss://REMOTE.example.ts.net:9100' })
+    expect(h.connects[0]?.url).toBe('wss://remote.example.ts.net:9100/')
   })
 })
 
@@ -225,7 +239,7 @@ describe('importResourceToWorkspace: failure paths', () => {
   it('does not read url/token off the bundle or the mode either', async () => {
     const h = harness()
     await importResourceToWorkspace(h.deps, h.trustedEvent(), 'ws-remote', { ...BUNDLE, url: 'wss://evil.example.ts.net', token: 'evil' }, 'skip')
-    expect(h.connects).toEqual([{ url: 'wss://remote.example.ts.net:9100', token: 'stored-token' }])
+    expect(h.connects).toEqual([{ url: 'wss://remote.example.ts.net:9100/', token: 'stored-token' }])
   })
 
   for (const [label, id] of [['empty', ''], ['number', 5], ['oversize', 'x'.repeat(300)], ['object', {}]] as const) {
@@ -270,7 +284,7 @@ describe('importResourceToWorkspace: happy path', () => {
   it('uses the stored url, token and remote workspace id with the fixed import channel', async () => {
     const h = harness()
     await importResourceToWorkspace(h.deps, h.trustedEvent(), 'ws-remote', BUNDLE, 'overwrite')
-    expect(h.connects).toEqual([{ url: 'wss://remote.example.ts.net:9100', token: 'stored-token' }])
+    expect(h.connects).toEqual([{ url: 'wss://remote.example.ts.net:9100/', token: 'stored-token' }])
     expect(h.invokes).toEqual([{ channel: RPC_CHANNELS.resources.IMPORT, args: ['remote-1', BUNDLE, 'overwrite'] }])
     expect(IMPORT_RESOURCES_RPC_CHANNEL).toBe('resources:import')
     expect(h.destroyed).toBe(1)
@@ -397,10 +411,12 @@ describe('the server token never reaches the renderer', () => {
     expect(src).toContain('toPublicServerConfig(getConfig())')
   })
 
-  it('saving without a token keeps the stored one; an explicit one replaces it', () => {
+  it('saving always keeps the stored token; a renderer-supplied one is ignored', () => {
     expect(mergeServerConfigForSave({ enabled: true, port: 9200 }, config).token).toBe(LOCAL_TOKEN)
     expect(mergeServerConfigForSave({ enabled: true, port: 9200, token: '' }, config).token).toBe(LOCAL_TOKEN)
-    expect(mergeServerConfigForSave({ enabled: true, port: 9200, token: 'new-explicit-token' }, config).token).toBe('new-explicit-token')
+    expect(mergeServerConfigForSave({ enabled: true, port: 9200, token: 'new-explicit-token' }, config).token).toBe(LOCAL_TOKEN)
+    // No stored token: the renderer's one is still not adopted (storage generates one on enable)
+    expect(mergeServerConfigForSave({ enabled: true, port: 9200, token: 'attacker-chosen' }, { enabled: false, port: 9100 }).token).toBeUndefined()
     expect(mergeServerConfigForSave({ enabled: true, port: 9200 }, { enabled: false, port: 9100 }).token).toBeUndefined()
   })
 

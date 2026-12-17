@@ -19,6 +19,18 @@
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { validateRendererSender, type SenderCheck } from '../renderer-transport/sender-validation'
 import type { IpcEventLike, IpcMainLike } from '../renderer-transport/types'
+import {
+  MAX_TOKEN_LENGTH,
+  MAX_URL_LENGTH,
+  RemoteOpError,
+  requireString,
+  validateRemoteUrl,
+  validateToken,
+} from './remote-validation'
+
+// Kept importable from here: the validators live in remote-validation.ts so the
+// `remote:testConnection` handler can share them without importing this module.
+export { MAX_TOKEN_LENGTH, MAX_URL_LENGTH, RemoteOpError, validateRemoteUrl, validateToken }
 
 // IPC channel names (renderer -> main)
 export const REMOTE_OPS_IPC = {
@@ -31,22 +43,12 @@ export const REMOTE_OPS_IPC = {
 export const CREATE_WORKSPACE_RPC_CHANNEL = RPC_CHANNELS.server.CREATE_WORKSPACE
 export const IMPORT_RESOURCES_RPC_CHANNEL = RPC_CHANNELS.resources.IMPORT
 
-export const MAX_URL_LENGTH = 2048
-export const MAX_TOKEN_LENGTH = 4096
 export const MAX_WORKSPACE_NAME_LENGTH = 200
 export const MAX_WORKSPACE_ID_LENGTH = 256
 /** Same cap the server applies to an exported bundle (`MAX_BUNDLE_SIZE_BYTES`). */
 export const MAX_IMPORT_BUNDLE_BYTES = 100 * 1024 * 1024
 
-const ALLOWED_SCHEMES = new Set(['ws:', 'wss:'])
 const IMPORT_MODES = new Set(['skip', 'overwrite'])
-
-export class RemoteOpError extends Error {
-  constructor(message: string) {
-    super(message)
-    this.name = 'RemoteOpError'
-  }
-}
 
 export interface RemoteClientLike {
   invoke(channel: string, ...args: unknown[]): Promise<unknown>
@@ -78,32 +80,6 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
   const proto = Object.getPrototypeOf(value)
   return proto === Object.prototype || proto === null
-}
-
-function requireString(value: unknown, field: string, max: number): string {
-  if (typeof value !== 'string') throw new RemoteOpError(`${field} must be a string`)
-  if (value.length === 0) throw new RemoteOpError(`${field} is required`)
-  if (value.length > max) throw new RemoteOpError(`${field} is too long`)
-  return value
-}
-
-/** Accepts only `ws:` / `wss:` URLs without embedded credentials; returns them unchanged. */
-export function validateRemoteUrl(value: unknown): string {
-  const raw = requireString(value, 'url', MAX_URL_LENGTH)
-  let parsed: URL
-  try {
-    parsed = new URL(raw)
-  } catch {
-    throw new RemoteOpError('url is not a valid URL')
-  }
-  if (!ALLOWED_SCHEMES.has(parsed.protocol)) throw new RemoteOpError('url must use ws:// or wss://')
-  if (parsed.username !== '' || parsed.password !== '') throw new RemoteOpError('url must not contain credentials')
-  if (parsed.hostname === '') throw new RemoteOpError('url has no host')
-  return raw
-}
-
-export function validateToken(value: unknown): string {
-  return requireString(value, 'token', MAX_TOKEN_LENGTH)
 }
 
 export interface CreateRemoteWorkspaceParams {

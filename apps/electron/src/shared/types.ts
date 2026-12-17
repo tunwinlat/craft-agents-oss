@@ -301,7 +301,7 @@ export interface ElectronAPI {
   // Server mode configuration
   /** The saved config without the token (`hasToken` instead). */
   getServerConfig(): Promise<import('@craft-agent/shared/config/server-config').PublicServerConfig>
-  /** `config.token` is write-only: omit it to keep the stored token, or send a new one to replace it. */
+  /** Any `config.token` is ignored: main keeps the stored token, or generates one when server mode is first enabled. */
   setServerConfig(config: import('@craft-agent/shared/config/server-config').ServerConfig): Promise<void>
   getServerStatus(): Promise<import('@craft-agent/shared/config/server-config').ServerStatus>
 
