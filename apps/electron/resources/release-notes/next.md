@@ -24,6 +24,7 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 
 ## Bug Fixes
 
+- **The app window can no longer get the server token or call any server channel** — Settings → Server now shows the token masked, with a **Copy** button instead of a reveal toggle, and the token can no longer be changed from that page. Adding a remote workspace and sending a resource to one now go through fixed operations in the main process, and app windows can't read the clipboard. The file viewer can't open the app's own config, credentials or WhatsApp sign-in files.
 - **Google AI Studio setup works again** — Gemini 2.5 Flash and 2.5 Pro were shut down by Google on December 1, so setting up a Google AI Studio key failed with "Model not found". Setup now starts with Google's current models, skips ones your key can't use, and names the model in any error. Connections and chats still set to Gemini 2.5 Flash/Pro move to Gemini 3.5 Flash Lite and Gemini 3.8 Flash, and web search with a Gemini key uses the chat's model.
 - **Rename puts the cursor in the name field** — Choosing **Rename** in a Page's ⋯ menu now focuses the name field.
 - **Agents can no longer inspect private or other-workspace sessions** — `get_session_info` now answers "not found" for a private session (unless asked from a private session) and for a session in another workspace, as `read_session` already did.
