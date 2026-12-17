@@ -759,6 +759,8 @@
   "labels.addNewLabel": "Agregar nueva etiqueta {{prefill}}",
   "labels.selectDate": "Seleccionar fecha",
   "mappedView.announce": "{{name}}: {{state}}",
+  "mappedView.assignmentBadgeTitle": "Asignación {{index}} de {{total}}",
+  "mappedView.assignmentOf": "{{name}}, asignación {{index}} de {{total}}",
   "mappedView.error": "No se pudo cargar el mapa del proyecto.",
   "mappedView.hideInactive": "Ocultar equipos inactivos",
   "mappedView.hideRecentTasks": "Ocultar tareas recientes",

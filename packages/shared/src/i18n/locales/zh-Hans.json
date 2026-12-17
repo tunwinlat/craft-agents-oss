@@ -759,6 +759,8 @@
   "labels.addNewLabel": "添加新标签 {{prefill}}",
   "labels.selectDate": "选择日期",
   "mappedView.announce": "{{name}}：{{state}}",
+  "mappedView.assignmentBadgeTitle": "任务分配 {{index}}/{{total}}",
+  "mappedView.assignmentOf": "{{name}}，任务分配 {{index}}/{{total}}",
   "mappedView.error": "无法加载项目地图。",
   "mappedView.hideInactive": "隐藏不活跃团队",
   "mappedView.hideRecentTasks": "隐藏最近任务",

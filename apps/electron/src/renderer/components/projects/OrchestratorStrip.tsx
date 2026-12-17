@@ -22,7 +22,7 @@ import { useTeams } from '@/atoms/teams'
 import { useAppShellContext } from '@/context/AppShellContext'
 import { cn } from '@/lib/utils'
 import { buildMappedTree, snapshotStates, stateChanges, type MappedTree } from './mapped-tree'
-import { StateGlyph, STATE_KEY, STATE_TONE } from './MappedView'
+import { announcementText, StateGlyph, STATE_KEY, STATE_TONE } from './MappedView'
 import { buildStripModel, type StripChip, type StripModel } from './orchestrator-console'
 
 // ── Presentational ───────────────────────────────────────────────────────────
@@ -106,9 +106,11 @@ export function OrchestratorStripView({ model, onOpenSession, onOpenMap, announc
 function Chip({ chip, onOpenSession, full }: { chip: StripChip; onOpenSession: (id: string) => void; full?: boolean }) {
   const { t } = useTranslation()
   const state = t(STATE_KEY[chip.state])
+  // Concurrent assignments of one team share a name: the accessible name says which one this is
+  const chipName = chip.assignment ? t('mappedView.assignmentOf', { name: chip.name, ...chip.assignment }) : chip.name
   const name = chip.task
-    ? t('orchestrator.strip.chipLabel', { name: chip.name, state, task: chip.task })
-    : t('orchestrator.strip.chipLabelIdle', { name: chip.name, state })
+    ? t('orchestrator.strip.chipLabel', { name: chipName, state, task: chip.task })
+    : t('orchestrator.strip.chipLabelIdle', { name: chipName, state })
   return (
     <button
       type="button"
@@ -126,6 +128,16 @@ function Chip({ chip, onOpenSession, full }: { chip: StripChip; onOpenSession: (
         <StateGlyph state={chip.state} />
       </span>
       <span className="min-w-0 max-w-[20ch] truncate font-medium text-foreground">{chip.icon ? `${chip.icon} ` : ''}{chip.name}</span>
+      {chip.assignment && (
+        <span
+          aria-hidden="true"
+          data-testid="strip-assignment-badge"
+          title={t('mappedView.assignmentBadgeTitle', chip.assignment)}
+          className="shrink-0 rounded border border-subtle px-1 text-label-sm tabular-nums text-tertiary"
+        >
+          {`${chip.assignment.index}/${chip.assignment.total}`}
+        </span>
+      )}
       {/* Visible state text, in addition to the glyph: never colour or icon alone */}
       <span aria-hidden="true" className={cn('shrink-0 text-label-sm', STATE_TONE[chip.state])}>{state}</span>
       {/* Inline chips show the task only when the panel is wide; the title, the accessible name and the expanded list always have it */}
@@ -147,7 +159,7 @@ function useStateAnnouncement(tree: MappedTree | null): string {
     const changes = stateChanges(prev.current, next)
     prev.current = next
     if (changes.length === 0) return
-    setText(changes.slice(0, 3).map(c => t('mappedView.announce', { name: c.name, state: t(STATE_KEY[c.state]) })).join('. '))
+    setText(changes.slice(0, 3).map(c => announcementText(c, t)).join('. '))
   }, [tree, t])
   return text
 }

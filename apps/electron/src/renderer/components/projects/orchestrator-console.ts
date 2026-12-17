@@ -29,15 +29,17 @@ const STRIP_RANK: Record<MappedNodeState, number> = {
 }
 
 export interface StripChip {
-  /** Team slug (identity) */
+  /** Team slug (identity); `${slug}#${leadSessionId}` for an extra concurrent assignment of the team */
   key: string
   name: string
   icon?: string
   state: MappedNodeState
   /** One line: what the team works on now, or why it failed. Absent when idle. */
   task?: string
-  /** The team's newest session: what the chip opens */
+  /** The session the chip opens: the team's newest session, or the lead of this chip's assignment */
   sessionId?: string
+  /** Set when the team has several assignments working at once: this chip is number `index` of `total` */
+  assignment?: { index: number; total: number }
   /** Waits on the user (needs input, failed, needs review) */
   attention: boolean
   /** Something of the team is running right now (a blocked or failing member can sit beside it) */
@@ -55,6 +57,7 @@ export interface StripModel {
    * Teams waiting on the user, and the other teams that are working. Each team counts once: a team
    * blocked on a prompt is still "processing", but it needs you; it is not also "working". (The
    * Map's own summary counts such a team in both; this one is meant to be read as a to-do.)
+   * A team with several assignments working at once has one chip, and counts once, per assignment.
    */
   working: number
   attention: number
@@ -70,6 +73,7 @@ function chipOf(team: MappedTeamNode): StripChip {
     state: team.state,
     ...(team.currentTask ? { task: team.currentTask } : {}),
     ...(team.latestSessionId ? { sessionId: team.latestSessionId } : {}),
+    ...(team.assignment ? { assignment: team.assignment } : {}),
     attention: team.state === 'needs-input' || team.state === 'failed' || team.state === 'needs-review' || team.attention,
     running: team.running,
   }

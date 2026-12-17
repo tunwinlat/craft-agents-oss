@@ -19,6 +19,12 @@ import { buildDelegationRows, humanizeSlug, type DelegatedSession } from '../tea
 
 export type MappedNodeState = 'needs-input' | 'working' | 'failed' | 'needs-review' | 'stopped' | 'idle'
 
+/**
+ * Separator in the key of an extra assignment node (`${teamSlug}#${leadSessionId}`). A team slug
+ * matches /^[a-z0-9][a-z0-9-]*$/, so a slug can never contain it: the key can't collide with a team.
+ */
+export const ASSIGNMENT_KEY_SEPARATOR = '#'
+
 /** Longest current-task one-liner kept in the model; the full text stays in `currentTaskFull`. */
 export const CURRENT_TASK_MAX_CHARS = 80
 export const MAX_RECENT_TASKS = 3
@@ -32,7 +38,11 @@ export interface MappedTask {
 }
 
 export interface MappedNode {
-  /** Team slug or member profile id (identity, stable across sessions) */
+  /**
+   * Team slug or member profile id (identity, stable across sessions). The one exception is a team's
+   * extra concurrent assignment: `${slug}#${leadSessionId}` (see `ASSIGNMENT_KEY_SEPARATOR`). Use
+   * `MappedTeamNode.teamSlug`, not `key`, to look the team up.
+   */
   key: string
   kind: 'team' | 'member'
   name: string
@@ -45,6 +55,8 @@ export interface MappedNode {
   currentTaskFull?: string
   /** The node's newest session: what click/Enter opens */
   latestSessionId?: string
+  /** Members only: the session that started the newest session (the lead, or the orchestrator). Keeps the live-region key stable when assignments fold. */
+  ownerSessionId?: string
   lastActiveAt: number
   /** Up to MAX_RECENT_TASKS, newest first; the running one is the "current task", not listed here */
   recent: MappedTask[]
@@ -54,11 +66,24 @@ export interface MappedNode {
 
 export interface MappedTeamNode extends MappedNode {
   kind: 'team'
+  /** The team's slug (`''` for delegations without a team binding). Equals `key` except for extra assignment nodes. */
+  teamSlug: string
+  /**
+   * Set only while the team has two or more assignments (lead sessions) working at once; each one is
+   * its own node. 1-based, oldest first; the oldest is the node keyed by the plain slug.
+   */
+  assignment?: { index: number; total: number }
   members: MappedNode[]
   /** Any session of the team (lead or member) is running */
   running: boolean
   /** A failure, a review request or a blocked prompt is waiting on the user: exempt from the 24h rule */
   attention: boolean
+  /**
+   * Set when the node is running one lead (its `state` stays `working`) while a newer lead of the
+   * team already ended failed or awaiting review. That outcome still waits on the user: it makes
+   * `attention` true and counts in the orchestrator's `failed` / `needsReview`.
+   */
+  waiting?: 'failed' | 'needs-review'
   /** True when the node stands for delegations without a team binding */
   unassigned: boolean
 }
@@ -126,9 +151,11 @@ function nodeFromSessions(
   extra: { role?: string; icon?: string },
   sessions: DelegatedSession[],
   hasPendingPrompt?: (id: string) => boolean,
+  /** The session that stands for the node's current work, when it isn't the newest one (see `splitActiveLeads`) */
+  pin?: DelegatedSession,
 ): MappedNode {
   const sorted = [...sessions].sort(newestFirst)
-  const latest = sorted[0]
+  const latest = pin ?? sorted[0]
   const latestState = latest ? sessionState(latest, hasPendingPrompt) : 'idle'
   // A needs-review or blocked older session is still waiting on the user: it lifts the node's state
   let state = latestState
@@ -140,12 +167,13 @@ function nodeFromSessions(
   const current = latest && (running || latestState === 'failed')
     ? (latestState === 'failed' ? (latest.delegation.summary || titleOf(latest.delegation)) : titleOf(latest.delegation))
     : ''
-  const listed = running ? sorted.slice(1) : sorted
+  const listed = running ? sorted.filter(s => s !== latest) : sorted
   return {
     key, kind, name, ...extra,
     state,
     ...(current ? { currentTask: oneLine(current), currentTaskFull: current } : {}),
     ...(latest ? { latestSessionId: latest.id } : {}),
+    ...(kind === 'member' && latest?.parentSessionId ? { ownerSessionId: latest.parentSessionId } : {}),
     lastActiveAt: sessions.reduce((m, s) => Math.max(m, lastActivityOf(s)), 0),
     recent: listed.slice(0, MAX_RECENT_TASKS).map(s => ({
       sessionId: s.id, title: titleOf(s.delegation), state: sessionState(s, hasPendingPrompt), at: s.delegation.startedAt,
@@ -157,6 +185,87 @@ function nodeFromSessions(
 /** Members and teams that wait on the user, even though their newest session finished. */
 function waitsOnUser(state: MappedNodeState): boolean {
   return state === 'failed' || state === 'needs-review' || state === 'needs-input'
+}
+
+/** A lead session that is running or blocked on a prompt: an assignment in flight. */
+function isActiveLead(s: DelegatedSession, hasPendingPrompt?: (id: string) => boolean): boolean {
+  const st = sessionState(s, hasPendingPrompt)
+  return st === 'working' || st === 'needs-input'
+}
+
+/**
+ * What the newest lead newer than `pin` waits on the user for, if anything (`failed` or
+ * `needs-review`). Mirrors what the node would show without the pin: only the newest such lead counts,
+ * and leads older than the pin never did.
+ */
+function waitingNewerThan(
+  pin: DelegatedSession,
+  leads: readonly DelegatedSession[],
+  hasPendingPrompt?: (id: string) => boolean,
+): 'failed' | 'needs-review' | undefined {
+  const newer = leads.filter(s => s !== pin && newestFirst(s, pin) < 0).sort(newestFirst)
+  const st = newer[0] && sessionState(newer[0], hasPendingPrompt)
+  return st === 'failed' || st === 'needs-review' ? st : undefined
+}
+
+const activeLeadsOldestFirst = (leads: readonly DelegatedSession[], hasPendingPrompt?: (id: string) => boolean): DelegatedSession[] =>
+  leads.filter(s => isActiveLead(s, hasPendingPrompt))
+    .sort((a, b) => (a.delegation.startedAt - b.delegation.startedAt) || a.id.localeCompare(b.id))
+
+const oldestActiveLead = (leads: readonly DelegatedSession[], hasPendingPrompt?: (id: string) => boolean): DelegatedSession | undefined =>
+  activeLeadsOldestFirst(leads, hasPendingPrompt)[0]
+
+interface ActiveLeadSplit {
+  /** The oldest active lead: it stays in the node keyed by the plain slug */
+  primaryLead: DelegatedSession
+  /** The primary lead plus every finished or idle lead (the team's history) */
+  primaryLeads: DelegatedSession[]
+  /** Unattributed members, and members started by the primary lead or a finished lead */
+  primaryMembers: Map<string, DelegatedSession[]>
+  /** The other active leads, oldest first, each with the members it started (`parentSessionId`) */
+  extras: { lead: DelegatedSession; members: Map<string, DelegatedSession[]> }[]
+}
+
+/**
+ * Two or more leads of one team working at once (two `assign_team` calls) would otherwise show as
+ * one node whose current task is only the newest lead. Returns `undefined` when there is at most one
+ * active lead (the unchanged single-node case) or for the unbound (`''`) bucket.
+ *
+ * The oldest active lead keeps the plain-slug node: a new assignment then leaves the existing node's
+ * key alone (only the new node is announced) and, when the oldest finishes, the next one slides into
+ * the slug with the same `working` state. Members are attributed by `parentSessionId`; a member
+ * whose parent isn't an extra lead (a finished lead, or none that matches) stays with the primary.
+ */
+function splitActiveLeads(
+  slug: string,
+  bucket: Bucket,
+  hasPendingPrompt?: (id: string) => boolean,
+): ActiveLeadSplit | undefined {
+  if (slug === '') return undefined
+  const active = activeLeadsOldestFirst(bucket.lead, hasPendingPrompt)
+  if (active.length < 2) return undefined
+  const [primaryLead, ...others] = active as [DelegatedSession, ...DelegatedSession[]]
+  const extraIds = new Set(others.map(s => s.id))
+  const push = (map: Map<string, DelegatedSession[]>, profileId: string, s: DelegatedSession) => {
+    const list = map.get(profileId)
+    if (list) list.push(s)
+    else map.set(profileId, [s])
+  }
+  const extras = others.map(lead => ({ lead, members: new Map<string, DelegatedSession[]>() }))
+  const extraByLead = new Map(extras.map(e => [e.lead.id, e]))
+  const primaryMembers = new Map<string, DelegatedSession[]>()
+  for (const [profileId, list] of bucket.members) {
+    for (const m of list) {
+      const owner = m.parentSessionId ? extraByLead.get(m.parentSessionId) : undefined
+      push(owner ? owner.members : primaryMembers, profileId, m)
+    }
+  }
+  return {
+    primaryLead,
+    primaryLeads: bucket.lead.filter(s => !extraIds.has(s.id)),
+    primaryMembers,
+    extras,
+  }
 }
 
 export function buildMappedTree(input: BuildMappedTreeInput): MappedTree {
@@ -189,39 +298,75 @@ export function buildMappedTree(input: BuildMappedTreeInput): MappedTree {
   }
 
   const teamNodes: MappedTeamNode[] = []
+  const memberSessionsOf = (members: ReadonlyMap<string, DelegatedSession[]>) => [...members.values()].flat()
   for (const [slug, bucket] of buckets) {
     const team = teams.find(t => t.slug === slug)
-    const memberNodes = [...bucket.members.entries()].map(([profileId, list]) => {
-      const profile = team?.profiles.find(p => p.id === profileId)
-      return nodeFromSessions(profileId, 'member', profile?.name ?? humanizeSlug(profileId),
-        { role: profile?.role, icon: profile?.icon }, list, hasPendingPrompt)
-    }).sort((a, b) => (b.lastActiveAt - a.lastActiveAt) || a.key.localeCompare(b.key))
+    const teamName = team?.name ?? (slug ? humanizeSlug(slug) : '')
+    const buildTeamNode = (
+      key: string,
+      leads: DelegatedSession[],
+      members: Map<string, DelegatedSession[]>,
+      pin: DelegatedSession | undefined,
+      assignment: MappedTeamNode['assignment'],
+    ): MappedTeamNode => {
+      const memberNodes = [...members.entries()].map(([profileId, list]) => {
+        const profile = team?.profiles.find(p => p.id === profileId)
+        return nodeFromSessions(profileId, 'member', profile?.name ?? humanizeSlug(profileId),
+          { role: profile?.role, icon: profile?.icon }, list, hasPendingPrompt)
+      }).sort((a, b) => (b.lastActiveAt - a.lastActiveAt) || a.key.localeCompare(b.key))
 
-    const allSessions = [...bucket.lead, ...[...bucket.members.values()].flat()]
-    // A direct member delegation has no lead session: the team's own task history is then empty and
-    // its newest session is the newest member session
-    const own = bucket.lead.length > 0 ? bucket.lead : allSessions
-    const base = nodeFromSessions(slug, 'team', team?.name ?? (slug ? humanizeSlug(slug) : ''),
-      { icon: team?.icon }, own, hasPendingPrompt)
-    // The team works while any of its members does; a member waiting on the user lifts the team
-    let state = base.state
-    for (const m of memberNodes) {
-      if (STATE_RANK[m.state] > STATE_RANK[state] && (m.state === 'working' || m.state === 'needs-input')) state = m.state
-      else if (waitsOnUser(m.state) && STATE_RANK[state] < STATE_RANK[m.state] && state !== 'working' && state !== 'needs-input') state = m.state
+      const allSessions = [...leads, ...memberSessionsOf(members)]
+      // A direct member delegation has no lead session: the team's own task history is then empty and
+      // its newest session is the newest member session
+      const own = leads.length > 0 ? leads : allSessions
+      const base = nodeFromSessions(key, 'team', teamName, { icon: team?.icon }, own, hasPendingPrompt, pin)
+      // The team works while any of its members does; a member waiting on the user lifts the team
+      let state = base.state
+      for (const m of memberNodes) {
+        if (STATE_RANK[m.state] > STATE_RANK[state] && (m.state === 'working' || m.state === 'needs-input')) state = m.state
+        else if (waitsOnUser(m.state) && STATE_RANK[state] < STATE_RANK[m.state] && state !== 'working' && state !== 'needs-input') state = m.state
+      }
+      const running = allSessions.some(s => s.isProcessing === true || s.delegation.status === 'running')
+      // A pinned lead hides newer leads from `latest`; one of them that waits on the user must not vanish
+      const waiting = pin ? waitingNewerThan(pin, leads, hasPendingPrompt) : undefined
+      return {
+        ...base,
+        kind: 'team',
+        teamSlug: slug,
+        ...(assignment ? { assignment } : {}),
+        ...(waiting ? { waiting } : {}),
+        state,
+        lastActiveAt: allSessions.reduce((m, s) => Math.max(m, lastActivityOf(s)), 0),
+        members: memberNodes,
+        running,
+        attention: waitsOnUser(base.state) || !!waiting || memberNodes.some(m => waitsOnUser(m.state)),
+        unassigned: slug === '',
+      }
     }
-    const running = allSessions.some(s => s.isProcessing === true || s.delegation.status === 'running')
-    teamNodes.push({
-      ...base,
-      kind: 'team',
-      state,
-      lastActiveAt: allSessions.reduce((m, s) => Math.max(m, lastActivityOf(s)), 0),
-      members: memberNodes,
-      running,
-      attention: waitsOnUser(base.state) || memberNodes.some(m => waitsOnUser(m.state)),
-      unassigned: slug === '',
+
+    const split = splitActiveLeads(slug, bucket, hasPendingPrompt)
+    if (!split) {
+      // A lone active lead is the node's current work even when a newer lead already finished
+      const active = slug === '' ? undefined : oldestActiveLead(bucket.lead, hasPendingPrompt)
+      teamNodes.push(buildTeamNode(slug, bucket.lead, bucket.members, active, undefined))
+      continue
+    }
+    // Each assignment is a node of its own, so the strip and the Map count one per assignment
+    // (the orchestrator counters below then count per node too)
+    const total = split.extras.length + 1
+    teamNodes.push(buildTeamNode(slug, split.primaryLeads, split.primaryMembers, split.primaryLead, { index: 1, total }))
+    split.extras.forEach((extra, i) => {
+      teamNodes.push(buildTeamNode(`${slug}${ASSIGNMENT_KEY_SEPARATOR}${extra.lead.id}`, [extra.lead], extra.members, extra.lead, { index: i + 2, total }))
     })
   }
-  teamNodes.sort((a, b) => (b.lastActiveAt - a.lastActiveAt) || a.key.localeCompare(b.key))
+  // Most recently active first. Concurrent assignments of one team stay together, oldest first, so
+  // activity in one of them doesn't make the siblings trade places: the group ranks by its newest node.
+  const groupActivity = new Map<string, number>()
+  for (const t of teamNodes) groupActivity.set(t.teamSlug, Math.max(groupActivity.get(t.teamSlug) ?? 0, t.lastActiveAt))
+  teamNodes.sort((a, b) => {
+    if (a.teamSlug === b.teamSlug) return ((a.assignment?.index ?? 0) - (b.assignment?.index ?? 0)) || (b.lastActiveAt - a.lastActiveAt) || a.key.localeCompare(b.key)
+    return (groupActivity.get(b.teamSlug)! - groupActivity.get(a.teamSlug)!) || a.key.localeCompare(b.key)
+  })
 
   const orchestratorState: MappedNodeState = hasPendingPrompt?.(orchestrator.id)
     ? 'needs-input'
@@ -233,8 +378,8 @@ export function buildMappedTree(input: BuildMappedTreeInput): MappedTree {
       name: orchestrator.name || '',
       state: orchestratorState,
       teamsWorking: teamNodes.filter(t => t.state === 'working' || t.running).length,
-      needsReview: teamNodes.filter(t => t.state === 'needs-review').length,
-      failed: teamNodes.filter(t => t.state === 'failed' || t.members.some(m => m.state === 'failed')).length,
+      needsReview: teamNodes.filter(t => t.state === 'needs-review' || t.waiting === 'needs-review').length,
+      failed: teamNodes.filter(t => t.state === 'failed' || t.waiting === 'failed' || t.members.some(m => m.state === 'failed')).length,
       needsInput: teamNodes.filter(t => t.state === 'needs-input' || t.members.some(m => m.state === 'needs-input')).length,
     },
     teams: teamNodes,
@@ -271,19 +416,27 @@ export function filterInactiveTeams(
 
 // ── Live-region announcements ───────────────────────────────────────────────
 
-export interface StateSnapshotEntry { name: string; state: MappedNodeState }
+export interface StateSnapshotEntry {
+  name: string
+  state: MappedNodeState
+  /** Team nodes only, while the team has concurrent assignments: which one this is */
+  assignment?: { index: number; total: number }
+}
 
-/** node key → name + state for every node of the tree (teams and members), for change detection. */
+/** Stable key → name + state for every node of the tree (teams by node key, members by team slug + member + owner session), for change detection. */
 export function snapshotStates(teams: readonly MappedTeamNode[]): Map<string, StateSnapshotEntry> {
   const out = new Map<string, StateSnapshotEntry>()
   for (const t of teams) {
-    out.set(`team:${t.key}`, { name: t.name, state: t.state })
-    for (const m of t.members) out.set(`member:${t.key}:${m.key}`, { name: m.name, state: m.state })
+    out.set(`team:${t.key}`, { name: t.name, state: t.state, ...(t.assignment ? { assignment: t.assignment } : {}) })
+    // Keyed by team slug + member + the session that started it, not by the node: when concurrent
+    // assignments fold back into one node the member keeps its key (no spurious announcement), and
+    // siblings' members stay apart because each belongs to one lead.
+    for (const m of t.members) out.set(`member:${t.teamSlug}:${m.key}:${m.ownerSessionId ?? ''}`, { name: m.name, state: m.state })
   }
   return out
 }
 
-export interface StateChange { key: string; name: string; state: MappedNodeState }
+export interface StateChange { key: string; name: string; state: MappedNodeState; assignment?: { index: number; total: number } }
 
 /**
  * Nodes whose state changed since `prev` (new nodes count when they are not idle). A first render
@@ -294,7 +447,7 @@ export function stateChanges(prev: ReadonlyMap<string, StateSnapshotEntry> | und
   const out: StateChange[] = []
   for (const [key, entry] of next) {
     const before = prev.get(key)
-    if (before ? before.state !== entry.state : entry.state !== 'idle') out.push({ key, name: entry.name, state: entry.state })
+    if (before ? before.state !== entry.state : entry.state !== 'idle') out.push({ key, name: entry.name, state: entry.state, ...(entry.assignment ? { assignment: entry.assignment } : {}) })
   }
   return out
 }
