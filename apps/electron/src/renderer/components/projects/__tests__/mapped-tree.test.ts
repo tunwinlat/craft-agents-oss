@@ -151,3 +151,16 @@ test('no delegations: orchestrator alone', () => {
   expect(tree.teams).toEqual([])
   expect(tree.orchestrator.state).toBe('idle')
 })
+
+import { snapshotStates, stateChanges } from '../mapped-tree'
+
+test('live region: only state changes are announced, never the first render', () => {
+  const a = snapshotStates(build([lead('l', 'backend', 'running', NOW, { isProcessing: true })]).teams)
+  expect(stateChanges(undefined, a)).toEqual([])
+  const b = snapshotStates(build([lead('l', 'backend', 'delivered', NOW), lead('m', 'design', 'running', NOW, { isProcessing: true })]).teams)
+  expect(stateChanges(a, b)).toEqual([
+    { key: 'team:backend', name: 'Backend', state: 'idle' },
+    { key: 'team:design', name: 'Design', state: 'working' },
+  ])
+  expect(stateChanges(b, b)).toEqual([])
+})

@@ -1223,7 +1223,7 @@
   "projectsList.deleted": "Deleted project {{name}}",
   "projectsList.empty": "No projects yet",
   "projectsList.emptyDescription": "Group sessions, assets, and project context into Projects. Each project's settings — working directory, details, and assets — are automatically injected into the agent's system prompt.",
-  "projectsList.jumpToSessions": "Jump to sessions",
+  "projectsList.jumpToSessions": "Open project",
   "projectsList.noProjectSelected": "Select a project to view its details",
   "rtkUpdate.body": "rtk {{version}} changes command output in ways the agent cannot see: grep lines containing a colon are cut, input redirected into wc is ignored, and piped output can crash. Token Optimization is paused until rtk {{min}} or later is installed.",
   "rtkUpdate.copied": "Update command copied",

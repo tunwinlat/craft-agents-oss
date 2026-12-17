@@ -1223,7 +1223,7 @@
   "projectsList.deleted": "已删除项目 {{name}}",
   "projectsList.empty": "暂无项目",
   "projectsList.emptyDescription": "将会话、资源和项目上下文分组到项目中。每个项目的设置 — 工作目录、详细说明和资源 — 都会自动注入到代理的系统提示词中。",
-  "projectsList.jumpToSessions": "跳转到会话",
+  "projectsList.jumpToSessions": "打开项目",
   "projectsList.noProjectSelected": "选择一个项目以查看详细信息",
   "rtkUpdate.body": "rtk {{version}} 会以智能体无法察觉的方式改变命令输出：包含冒号的 grep 行会被截断，重定向到 wc 的输入会被忽略，管道输出可能导致崩溃。在安装 rtk {{min}} 或更高版本之前，Token 优化已暂停。",
   "rtkUpdate.copied": "已复制更新命令",

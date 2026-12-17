@@ -103,7 +103,7 @@ import { PrivatePinDialog } from "@/components/private/PrivatePinDialog"
 import { inPrimaryFilter, isPrivateSession, isAutomationRun } from "@/utils/session-buckets"
 import { isProjectScoped } from "@craft-agent/shared/projects"
 import {
-  findOrchestrator, isOrchestrationProject, projectNeedsInputMap, projectUnreadMap, selectProjectSessions,
+  isOrchestrationProject, projectNeedsInputMap, projectUnreadMap, selectProjectSessions,
 } from "@/utils/project-space"
 import { sourcesAtom } from "@/atoms/sources"
 import { DECISION_SETTINGS_CHANGED_EVENT, guardedModeAvailableAtom } from "@/atoms/permission-modes"
@@ -1238,10 +1238,8 @@ function AppShellContent({
     () => (sessionFilter?.kind === 'project' ? projects.find(p => p.config.slug === sessionFilter.projectSlug)?.config : undefined),
     [sessionFilter, projects],
   )
-  const projectSpaceOrchestrator = useMemo(
-    () => (projectSpaceConfig && isOrchestrationProject(projectSpaceConfig) ? findOrchestrator(projectSpaceConfig, sessionMetaMap) : undefined),
-    [projectSpaceConfig, sessionMetaMap],
-  )
+  // An orchestration space is the orchestrator chat full width: no navigator list (like Board/Pages)
+  const isOrchestrationSpace = isOrchestrationProject(projectSpaceConfig)
 
   // What search runs over: private sessions only from the unlocked Private list (#13); project
   // sessions only from their own space (the main list's search never surfaces them, design §4)
@@ -2736,6 +2734,17 @@ function AppShellContent({
                       }}
                     />
                   )}
+                  {/* Project space: switch between the project's active and archived sessions
+                      (project sessions are in no main Archived list) */}
+                  {sessionFilter?.kind === 'project' && !isOrchestrationSpace && (
+                    <HeaderIconButton
+                      icon={<Archive className="h-4 w-4" />}
+                      tooltip={projectSpaceArchived ? t("projectSpace.showActive") : t("projectSpace.showArchived")}
+                      aria-pressed={projectSpaceArchived}
+                      className={projectSpaceArchived ? "bg-accent-tint text-accent hover:bg-accent-tint hover:text-accent" : undefined}
+                      onClick={() => setProjectSpaceArchived(v => !v)}
+                    />
+                  )}
                   {/* Filter dropdown - available in ALL chat views.
                       Shows user-added filters (removable) and pinned filters (non-removable, derived from route).
                       Pinned filters: state views pin a status, label views pin a label, flagged pins the flag. */}
@@ -2955,7 +2964,7 @@ function AppShellContent({
             )}
             </div>
           }
-          navigatorWidth={isAutoCompact ? sessionListWidth : (effectiveSidebarAndNavigatorHidden || isBoardView || isPagesView ? 0 : sessionListWidth)}
+          navigatorWidth={isAutoCompact ? sessionListWidth : (effectiveSidebarAndNavigatorHidden || isBoardView || isPagesView || isOrchestrationSpace ? 0 : sessionListWidth)}
           isSidebarAndNavigatorHidden={effectiveSidebarAndNavigatorHidden}
           isRightSidebarVisible={false}
           isCompact={isAutoCompact}
@@ -2976,7 +2985,7 @@ function AppShellContent({
         )}
         {/* The list and the content share one card, so the list seam is the card's inner hairline
             (hidden in board view and pages, where the list is collapsed) */}
-        {!effectiveSidebarAndNavigatorHidden && !isBoardView && !isPagesView && (
+        {!effectiveSidebarAndNavigatorHidden && !isBoardView && !isPagesView && !isOrchestrationSpace && (
           <ShellResizeHandle
             handleRef={sessionListHandleRef}
             left={(isSidebarVisible ? sidebarWidth + PANEL_GAP : PANEL_EDGE_INSET) + sessionListWidth - PANEL_SASH_HALF_HIT_WIDTH}

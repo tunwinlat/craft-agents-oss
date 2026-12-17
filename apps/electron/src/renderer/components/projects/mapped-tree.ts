@@ -260,3 +260,33 @@ export function filterInactiveTeams(
   for (const team of tree.teams) (isTeamInactive(team, now, idleMs) ? hidden : visible).push(team)
   return { visible, hidden }
 }
+
+// ── Live-region announcements ───────────────────────────────────────────────
+
+export interface StateSnapshotEntry { name: string; state: MappedNodeState }
+
+/** node key → name + state for every node of the tree (teams and members), for change detection. */
+export function snapshotStates(teams: readonly MappedTeamNode[]): Map<string, StateSnapshotEntry> {
+  const out = new Map<string, StateSnapshotEntry>()
+  for (const t of teams) {
+    out.set(`team:${t.key}`, { name: t.name, state: t.state })
+    for (const m of t.members) out.set(`member:${t.key}:${m.key}`, { name: m.name, state: m.state })
+  }
+  return out
+}
+
+export interface StateChange { key: string; name: string; state: MappedNodeState }
+
+/**
+ * Nodes whose state changed since `prev` (new nodes count when they are not idle). A first render
+ * (`prev` undefined) announces nothing: opening the view isn't a change.
+ */
+export function stateChanges(prev: ReadonlyMap<string, StateSnapshotEntry> | undefined, next: ReadonlyMap<string, StateSnapshotEntry>): StateChange[] {
+  if (!prev) return []
+  const out: StateChange[] = []
+  for (const [key, entry] of next) {
+    const before = prev.get(key)
+    if (before ? before.state !== entry.state : entry.state !== 'idle') out.push({ key, name: entry.name, state: entry.state })
+  }
+  return out
+}

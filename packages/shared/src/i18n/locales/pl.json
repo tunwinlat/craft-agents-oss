@@ -1239,7 +1239,7 @@
   "projectsList.deleted": "Usunięto projekt {{name}}",
   "projectsList.empty": "Brak projektów",
   "projectsList.emptyDescription": "Grupuj sesje, zasoby i kontekst projektu w Projekty. Ustawienia projektu — katalog roboczy, szczegóły i zasoby — są automatycznie wstrzykiwane do promptu systemowego agenta.",
-  "projectsList.jumpToSessions": "Przejdź do sesji",
+  "projectsList.jumpToSessions": "Otwórz projekt",
   "projectsList.noProjectSelected": "Wybierz projekt, aby zobaczyć szczegóły",
   "rtkUpdate.body": "rtk {{version}} zmienia wyniki poleceń w sposób niewidoczny dla agenta: wiersze grep zawierające dwukropek są ucinane, wejście przekierowane do wc jest ignorowane, a wyjście przekazywane potokiem może powodować awarię. Optymalizacja tokenów jest wstrzymana do czasu instalacji rtk {{min}} lub nowszego.",
   "rtkUpdate.copied": "Skopiowano polecenie aktualizacji",

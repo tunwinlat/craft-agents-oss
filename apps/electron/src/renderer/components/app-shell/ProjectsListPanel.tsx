@@ -8,9 +8,10 @@
 
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
-import { FolderKanban, MessageSquare, Plus, Trash2 } from 'lucide-react'
+import { FolderKanban, MessageSquare, Network, Plus, RotateCcw, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
+import { useProjectMode } from '@/hooks/useProjectMode'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { EntityRow } from '@/components/ui/entity-row'
 import { EntityListEmptyScreen } from '@/components/ui/entity-list-empty'
@@ -27,7 +28,7 @@ export interface ProjectsListPanelProps {
   workspaceId: string
   onProjectClick: (slug: string) => void
   onAddProject?: () => void
-  /** Jump to All Sessions filtered by this project's id. */
+  /** Open this project's space (by project id). */
   onJumpToSessions?: (projectId: string) => void
   selectedProjectSlug?: string | null
   className?: string
@@ -43,6 +44,7 @@ export function ProjectsListPanel({
   className,
 }: ProjectsListPanelProps) {
   const { t } = useTranslation()
+  const { setMode, startFresh } = useProjectMode()
 
   const handleDelete = React.useCallback(async (project: LoadedProject) => {
     // Deleting a project rm -rf's its folder + all assets, so confirm first — mirrors the
@@ -53,7 +55,8 @@ export function ProjectsListPanel({
       toast.success(t('projectsList.deleted', { name: project.config.name }))
     } catch (err) {
       console.error('[ProjectsListPanel] Failed to delete project:', err)
-      toast.error(t('projectsList.deleteFailed'))
+      // The server refuses while a team task of the project is running; show its reason
+      toast.error(t('projectsList.deleteFailed'), { description: err instanceof Error ? err.message : undefined })
     }
   }, [workspaceId, t])
 
@@ -94,6 +97,9 @@ export function ProjectsListPanel({
                 onClick={() => onProjectClick(project.config.slug)}
                 onDelete={() => handleDelete(project)}
                 onJumpToSessions={onJumpToSessions ? () => onJumpToSessions(project.config.id) : undefined}
+                orchestration={project.config.mode === 'orchestration'}
+                onToggleMode={() => void setMode(project.config, project.config.mode === 'orchestration' ? 'standard' : 'orchestration')}
+                onStartFresh={() => void startFresh(project.config)}
               />
             ))}
           </div>
@@ -110,9 +116,12 @@ interface ProjectRowProps {
   onClick: () => void
   onDelete: () => void
   onJumpToSessions?: () => void
+  orchestration: boolean
+  onToggleMode: () => void
+  onStartFresh: () => void
 }
 
-function ProjectRow({ project, isSelected, isFirst, onClick, onDelete, onJumpToSessions }: ProjectRowProps) {
+function ProjectRow({ project, isSelected, isFirst, onClick, onDelete, onJumpToSessions, orchestration, onToggleMode, onStartFresh }: ProjectRowProps) {
   const config = project.config
   const subtitle = config.description?.trim() || config.workingDirectory || ''
 
@@ -135,14 +144,20 @@ function ProjectRow({ project, isSelected, isFirst, onClick, onDelete, onJumpToS
       </ContextMenuTrigger>
       <StyledContextMenuContent>
         <ContextMenuProvider>
-          <ProjectRowMenu onDelete={onDelete} onJumpToSessions={onJumpToSessions} />
+          <ProjectRowMenu onDelete={onDelete} onJumpToSessions={onJumpToSessions} orchestration={orchestration} onToggleMode={onToggleMode} onStartFresh={onStartFresh} />
         </ContextMenuProvider>
       </StyledContextMenuContent>
     </ContextMenu>
   )
 }
 
-function ProjectRowMenu({ onDelete, onJumpToSessions }: { onDelete: () => void; onJumpToSessions?: () => void }) {
+function ProjectRowMenu({ onDelete, onJumpToSessions, orchestration, onToggleMode, onStartFresh }: {
+  onDelete: () => void
+  onJumpToSessions?: () => void
+  orchestration: boolean
+  onToggleMode: () => void
+  onStartFresh: () => void
+}) {
   const { t } = useTranslation()
   const { MenuItem, Separator } = useMenuComponents()
   return (
@@ -156,6 +171,17 @@ function ProjectRowMenu({ onDelete, onJumpToSessions }: { onDelete: () => void; 
           <Separator />
         </>
       )}
+      <MenuItem onClick={onToggleMode}>
+        <Network className="h-3.5 w-3.5" />
+        <span className="flex-1">{t(orchestration ? 'projectInfo.orchestrationDisable' : 'projectInfo.orchestrationEnable')}</span>
+      </MenuItem>
+      {orchestration && (
+        <MenuItem onClick={onStartFresh}>
+          <RotateCcw className="h-3.5 w-3.5" />
+          <span className="flex-1">{t('projectSpace.startFresh')}</span>
+        </MenuItem>
+      )}
+      <Separator />
       <MenuItem onClick={onDelete} variant="destructive">
         <Trash2 className="h-3.5 w-3.5" />
         <span className="flex-1">{t('projectsList.delete')}</span>

@@ -1223,7 +1223,7 @@
   "projectsList.deleted": "Proyecto {{name}} eliminado",
   "projectsList.empty": "Aún no hay proyectos",
   "projectsList.emptyDescription": "Agrupa sesiones, recursos y contexto en proyectos. La configuración de cada proyecto — directorio de trabajo, detalles y recursos — se inyecta automáticamente en el prompt del sistema del agente.",
-  "projectsList.jumpToSessions": "Ir a las sesiones",
+  "projectsList.jumpToSessions": "Abrir proyecto",
   "projectsList.noProjectSelected": "Selecciona un proyecto para ver sus detalles",
   "rtkUpdate.body": "rtk {{version}} altera la salida de los comandos sin que el agente lo note: las líneas de grep con dos puntos se recortan, la entrada redirigida a wc se ignora y la salida canalizada puede fallar. La optimización de tokens está en pausa hasta que se instale rtk {{min}} o posterior.",
   "rtkUpdate.copied": "Comando de actualización copiado",

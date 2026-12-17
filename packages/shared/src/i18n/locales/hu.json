@@ -1223,7 +1223,7 @@
   "projectsList.deleted": "{{name}} projekt törölve",
   "projectsList.empty": "Még nincsenek projektek",
   "projectsList.emptyDescription": "Csoportosítsd a munkameneteket, fájlokat és projektkontextust projektekbe. A projekt beállításai — munkakönyvtár, részletek és fájlok — automatikusan bekerülnek az ügynök rendszerpromptjába.",
-  "projectsList.jumpToSessions": "Ugrás a munkamenetekhez",
+  "projectsList.jumpToSessions": "Projekt megnyitása",
   "projectsList.noProjectSelected": "Válassz egy projektet a részletek megtekintéséhez",
   "rtkUpdate.body": "Az rtk {{version}} úgy módosítja a parancsok kimenetét, hogy az ügynök ezt nem látja: a kettőspontot tartalmazó grep-sorok csonkulnak, a wc-be irányított bemenetet figyelmen kívül hagyja, a csővezetékbe küldött kimenet pedig összeomolhat. A tokenoptimalizálás szünetel, amíg nincs telepítve az rtk {{min}} vagy újabb.",
   "rtkUpdate.copied": "Frissítési parancs másolva",

@@ -1223,7 +1223,7 @@
   "projectsList.deleted": "プロジェクト {{name}} を削除しました",
   "projectsList.empty": "まだプロジェクトがありません",
   "projectsList.emptyDescription": "セッション、アセット、プロジェクトコンテキストをプロジェクトにまとめます。各プロジェクトの設定(作業ディレクトリ、詳細、アセット)は、エージェントのシステムプロンプトに自動的に挿入されます。",
-  "projectsList.jumpToSessions": "セッションへジャンプ",
+  "projectsList.jumpToSessions": "プロジェクトを開く",
   "projectsList.noProjectSelected": "プロジェクトを選択して詳細を表示",
   "rtkUpdate.body": "rtk {{version}} は、エージェントが気づかない形でコマンド出力を変更します。コロンを含む grep の行が切れ、wc へのリダイレクト入力が無視され、パイプ出力でクラッシュすることがあります。rtk {{min}} 以降がインストールされるまで、トークン最適化は一時停止します。",
   "rtkUpdate.copied": "更新コマンドをコピーしました",
