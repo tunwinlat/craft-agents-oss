@@ -316,7 +316,7 @@ describe('isNeverAutoAllowedCli', () => {
 })
 
 describe('permissions validator warns about inert muskeg-hub patterns', () => {
-  const WARNING = 'muskeg-hub is never auto-allowed; this pattern has no effect for it.'
+  const WARNING = 'muskeg-hub is never auto-allowed; this pattern will not auto-allow muskeg-hub.'
   const validate = (patterns: string[]) =>
     validatePermissionsContent(JSON.stringify({ allowedBashPatterns: patterns.map(pattern => ({ pattern })) }))
 

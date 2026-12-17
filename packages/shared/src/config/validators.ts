@@ -1492,7 +1492,7 @@ function validatePermissionsFile(filePath: string, displayFile: string): Validat
 }
 
 export const MUSKEG_HUB_INERT_PATTERN_WARNING =
-  'muskeg-hub is never auto-allowed; this pattern has no effect for it.';
+  'muskeg-hub is never auto-allowed; this pattern will not auto-allow muskeg-hub.';
 
 const MUSKEG_HUB_WARNING_PROBES = [
   'muskeg-hub',
