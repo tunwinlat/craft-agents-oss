@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import { MAPPED_VIEW_TEAM_IDLE_HIDE_MS } from '@craft-agent/shared/projects/types'
 import type { AgentTeam, SessionDelegation } from '@craft-agent/shared/teams/types'
 import type { SessionMeta } from '@/atoms/sessions'
+import { buildStripModel } from '../orchestrator-console'
 import { ASSIGNMENT_KEY_SEPARATOR, buildMappedTree, filterInactiveTeams, isBranchActive, oneLine } from '../mapped-tree'
 
 const H = 60 * 60 * 1000
@@ -276,7 +277,7 @@ test('keys stay unique across teams, members and snapshot keys; no key is a plai
   const snap = snapshotStates(tree.teams)
   expect(snap.size).toBe(tree.teams.length + tree.teams.reduce((n, t) => n + t.members.length, 0))
   expect(snap.has('team:backend#b2')).toBe(true)
-  expect(snap.has('member:backend#b2:dev')).toBe(true)
+  expect(snap.has('member:backend:dev:b2')).toBe(true)
   // team slugs can't contain the separator, so an extra node never shadows a team
   for (const t of tree.teams) expect(t.teamSlug.includes(ASSIGNMENT_KEY_SEPARATOR)).toBe(false)
 })
@@ -335,9 +336,9 @@ test('snapshot entries and changes carry the assignment of a team node, and memb
   ])
   const snap = snapshotStates(tree.teams)
   expect(snap.get('team:backend')!.assignment).toEqual({ index: 1, total: 2 })
-  expect(snap.get('member:backend#b:dev')!.assignment).toBeUndefined()
+  expect(snap.get('member:backend:dev:b')!.assignment).toBeUndefined()
   const changes = stateChanges(new Map(), snap)
-  expect(changes.find(c => c.key === 'member:backend#b:dev')).toEqual({ key: 'member:backend#b:dev', name: 'Dev', state: 'working' })
+  expect(changes.find(c => c.key === 'member:backend:dev:b')).toEqual({ key: 'member:backend:dev:b', name: 'Dev', state: 'working' })
 })
 
 test('concurrent assignments of one team stay adjacent, oldest first, even when another team was active between them', () => {
@@ -348,4 +349,75 @@ test('concurrent assignments of one team stay adjacent, oldest first, even when 
   ])
   // Plain recency would give backend#b2, design, backend: the group ranks by its newest node instead
   expect(tree.teams.map(t => t.key)).toEqual(['backend', 'backend#b2', 'design'])
+})
+
+// ── A running lead beside a newer lead that waits on the user ────────────────
+
+test('a newer failed lead beside a running one still needs attention (state stays working)', () => {
+  const tree = build([
+    running('a', 'backend', NOW - 5 * H),
+    lead('b', 'backend', 'failed', NOW - 1 * H, { delegation: del('team', 'failed', NOW - 1 * H, { summary: 'build broke' }) }),
+  ])
+  expect(tree.teams).toHaveLength(1)
+  const t = tree.teams[0]!
+  expect([t.state, t.latestSessionId, t.waiting, t.attention]).toEqual(['working', 'a', 'failed', true])
+  expect(tree.orchestrator).toMatchObject({ teamsWorking: 1, failed: 1, needsReview: 0 })
+  expect(t.recent.map(r => [r.sessionId, r.state])).toEqual([['b', 'failed']])
+  // the Map's and the strip's views of it agree
+  const strip = buildStripModel(tree, NOW)
+  expect(strip.attention).toBe(1)
+  expect(strip.working).toBe(0)
+  expect(strip.all[0]).toMatchObject({ state: 'working', attention: true, sessionId: 'a' })
+})
+
+test('a newer lead awaiting review beside a running one still needs attention', () => {
+  const tree = build([running('a', 'backend', NOW - 5 * H), lead('b', 'backend', 'delivered', NOW - 1 * H, { sessionStatus: 'needs-review' })])
+  const t = tree.teams[0]!
+  expect([t.state, t.waiting, t.attention]).toEqual(['working', 'needs-review', true])
+  expect(tree.orchestrator).toMatchObject({ failed: 0, needsReview: 1 })
+  expect(buildStripModel(tree, NOW).attention).toBe(1)
+})
+
+test('only leads newer than the running one count; an older failed lead and a clean newer lead do not', () => {
+  const olderFailed = build([lead('x', 'backend', 'failed', NOW - 9 * H), running('a', 'backend', NOW - 5 * H)]).teams[0]!
+  expect([olderFailed.waiting, olderFailed.attention]).toEqual([undefined, false])
+  const newerClean = build([running('a', 'backend', NOW - 5 * H), lead('b', 'backend', 'delivered', NOW - 1 * H)]).teams[0]!
+  expect([newerClean.waiting, newerClean.attention]).toEqual([undefined, false])
+  // the newest outcome decides, like the node's state would without the pin
+  const newestClean = build([running('a', 'backend', NOW - 5 * H), lead('f', 'backend', 'failed', NOW - 3 * H), lead('d', 'backend', 'delivered', NOW - 1 * H)]).teams[0]!
+  expect(newestClean.waiting).toBeUndefined()
+})
+
+test('with concurrent assignments the waiting lead is flagged on the primary node only', () => {
+  const tree = build([
+    running('a', 'backend', NOW - 5 * H), running('c', 'backend', NOW - 2 * H),
+    lead('b', 'backend', 'failed', NOW - 1 * H),
+  ])
+  const byKey = new Map(tree.teams.map(t => [t.key, t]))
+  expect(byKey.get('backend')!.waiting).toBe('failed')
+  expect(byKey.get('backend#c')!.waiting).toBeUndefined()
+  expect(tree.orchestrator.failed).toBe(1)
+})
+
+test('folding assignments back keeps a member\'s snapshot key: nothing is announced', () => {
+  const sessions = (aDone: boolean) => [
+    aDone ? lead('a', 'backend', 'delivered', NOW - 3 * H) : running('a', 'backend', NOW - 3 * H),
+    running('b', 'backend', NOW - 1 * H),
+    member('m', 'b', 'backend', 'dev', 'running', NOW - 1 * H, { isProcessing: true }),
+  ]
+  const split = build(sessions(false))
+  expect(split.teams.map(t => t.key)).toEqual(['backend', 'backend#b'])
+  const folded = build(sessions(true))
+  expect(folded.teams.map(t => t.key)).toEqual(['backend'])
+  const before = snapshotStates(split.teams), after = snapshotStates(folded.teams)
+  expect([...before.keys()].filter(k => k.startsWith('member:'))).toEqual(['member:backend:dev:b'])
+  expect([...after.keys()].filter(k => k.startsWith('member:'))).toEqual(['member:backend:dev:b'])
+  expect(stateChanges(before, after)).toEqual([])
+  // two siblings with the same member profile keep distinct keys
+  const two = build([
+    running('a', 'backend', NOW - 3 * H), running('b', 'backend', NOW - 1 * H),
+    member('ma', 'a', 'backend', 'dev', 'running', NOW - 3 * H, { isProcessing: true }),
+    member('mb', 'b', 'backend', 'dev', 'running', NOW - 1 * H, { isProcessing: true }),
+  ])
+  expect([...snapshotStates(two.teams).keys()].filter(k => k.startsWith('member:')).sort()).toEqual(['member:backend:dev:a', 'member:backend:dev:b'])
 })
