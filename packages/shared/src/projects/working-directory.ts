@@ -14,14 +14,18 @@
  *    and no dot-segment below that base (`~/.ssh`, `~/.config`, `~/proj/.git/hooks`, ...).
  * 4. Never equal to, inside, or an ancestor of: the app config dir, any workspace root, or a protected path.
  * 5. An existing path must be a directory.
+ * 4b. Platform rules: `~/Library` on macOS; `~/AppData`, `%APPDATA%` and `%LOCALAPPDATA%` on Windows
+ *    (login/startup persistence); on Windows any 8.3 short-name segment (`CRAFT-~1`), which hides a
+ *    leading dot. Case-insensitive on those platforms. The deepest existing ancestor is passed through
+ *    the native realpath, which expands short names and fixes case.
  * 6. `mkdir` only on request, with the result re-validated afterwards (a race on a symlinked
  *    intermediate component); what this call created is removed again if the re-check fails.
  *
  * Pure of app state: everything it needs about the install comes in through the context.
  */
 
-import { lstatSync, mkdirSync, rmdirSync, statSync } from 'node:fs';
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { lstatSync, mkdirSync, realpathSync, rmdirSync, statSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { resolvePhysical } from '../agent/core/physical-path.ts';
 
 export class WorkingDirectoryError extends Error {
@@ -47,6 +51,12 @@ export interface WorkingDirectoryContext {
    * type and denylist rules apply (config dir and workspace roots, not protected paths in general).
    */
   mode?: 'agent' | 'user';
+  /** The platform whose rules apply. Defaults to the host's; a seam so every platform's rules are testable on one host. */
+  platform?: NodeJS.Platform;
+  /** Environment for `%APPDATA%` / `%LOCALAPPDATA%` (Windows). Defaults to `process.env`. */
+  env?: Readonly<Record<string, string | undefined>>;
+  /** Native realpath of an existing path (expands 8.3 names, fixes case). Defaults to `realpathSync.native`. */
+  realpath?: (path: string) => string;
   /** Test seam: creates the directory chain. Defaults to `mkdirSync(path, { recursive: true })`. */
   mkdir?: (path: string) => void;
 }
@@ -61,23 +71,76 @@ export interface ValidatedWorkingDirectory {
 const MAX_PATH_LENGTH = 4096;
 /** How many missing levels `createWorkingDirectory` will create. */
 export const MAX_CREATED_LEVELS = 6;
-const CASE_INSENSITIVE = process.platform === 'win32' || process.platform === 'darwin';
 
-const fold = (p: string): string => (CASE_INSENSITIVE ? p.toLowerCase() : p);
+/** Windows and macOS file systems compare names without case by default. */
+export function isCaseInsensitivePlatform(platform: NodeJS.Platform): boolean {
+  return platform === 'win32' || platform === 'darwin';
+}
 
-function canonical(path: string): string {
-  return resolvePhysical(path).path;
+const platformOf = (ctx: Pick<WorkingDirectoryContext, 'platform'>): NodeJS.Platform => ctx.platform ?? process.platform;
+
+const foldFor = (platform: NodeJS.Platform) => (p: string): string => (isCaseInsensitivePlatform(platform) ? p.toLowerCase() : p);
+
+/**
+ * Locations an agent may never bind because they run code at login: `~/Library` on macOS (LaunchAgents),
+ * `~/AppData`, `%APPDATA%` and `%LOCALAPPDATA%` on Windows (the Startup folder). Pure.
+ */
+export function platformDeniedRoots(home: string, platform: NodeJS.Platform, env: Readonly<Record<string, string | undefined>> = {}): string[] {
+  if (platform === 'darwin') return [join(home, 'Library')];
+  if (platform === 'win32') {
+    return [join(home, 'AppData'), env.APPDATA, env.LOCALAPPDATA].filter((p): p is string => !!p && isAbsolute(p));
+  }
+  return [];
+}
+
+/** True when a Windows path has an 8.3 short-name segment (`CRAFT-~1`, `SSH~1`). Always false elsewhere. Pure. */
+export function hasShortNameSegment(path: string, platform: NodeJS.Platform): boolean {
+  return platform === 'win32' && path.split(/[\\/]+/).some(segment => /~\d/.test(segment));
+}
+
+/**
+ * Canonical form of a path: the part that exists goes through the native realpath (symlinks, 8.3 short
+ * names and case on case-insensitive file systems), the part that does not is appended as written.
+ * Pure of host state apart from the injected `realpath` and `exists`.
+ */
+export function canonicalizeDeepest(
+  path: string,
+  realpath: (p: string) => string = p => realpathSync.native(p),
+  exists: (p: string) => boolean = p => { try { lstatSync(p); return true; } catch { return false; } },
+): string {
+  const rest: string[] = [];
+  let current = path;
+  while (!exists(current)) {
+    const parent = dirname(current);
+    if (parent === current) return path;
+    rest.unshift(current.slice(parent.length).replace(/^[\\/]+/, ''));
+    current = parent;
+  }
+  let real: string;
+  try {
+    real = realpath(current);
+  } catch {
+    return path; // cannot be resolved (dangling, permissions): keep the physical path already computed
+  }
+  return rest.length ? join(real, ...rest) : real;
+}
+
+function canonical(path: string, ctx: WorkingDirectoryContext): string {
+  return canonicalizeDeepest(resolvePhysical(path).path, ctx.realpath);
 }
 
 /** `target` is `base` or inside it. Both canonical. */
-function isWithin(base: string, target: string): boolean {
+function isWithin(base: string, target: string, platform: NodeJS.Platform): boolean {
+  const fold = foldFor(platform);
   const rel = relative(fold(base), fold(target));
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
 /** `rel` of target below base (both canonical, target inside base), split into segments. */
-function segmentsBelow(base: string, target: string): string[] {
-  const rel = relative(base, target);
+function segmentsBelow(base: string, target: string, platform: NodeJS.Platform): string[] {
+  // Fold both sides: on a case-insensitive platform `C:\\Users\\Me` and `c:\\users\\me\\x` are the same place
+  const fold = foldFor(platform);
+  const rel = relative(fold(base), fold(target));
   return rel === '' ? [] : rel.split(sep).filter(Boolean);
 }
 
@@ -124,20 +187,22 @@ function kindOf(path: string): Kind {
 /** Apply rules 3 and 4 to an already canonical path. Throws with the reason. */
 function checkAllowed(path: string, ctx: WorkingDirectoryContext): void {
   const agent = (ctx.mode ?? 'agent') === 'agent';
-  const home = canonical(ctx.home);
-  const defaultDir = ctx.workspaceDefaultWorkingDir ? canonical(ctx.workspaceDefaultWorkingDir) : undefined;
+  const platform = platformOf(ctx);
+  const fold = foldFor(platform);
+  const home = canonical(ctx.home, ctx);
+  const defaultDir = ctx.workspaceDefaultWorkingDir ? canonical(ctx.workspaceDefaultWorkingDir, ctx) : undefined;
 
   if (path === resolve('/') || /^[a-zA-Z]:[\\/]?$/.test(path)) throw new WorkingDirectoryError('The file system root cannot be a project working directory.');
 
   if (agent) {
-    const base = [home, defaultDir].find((b): b is string => !!b && isWithin(b, path));
+    const base = [home, defaultDir].find((b): b is string => !!b && isWithin(b, path, platform));
     if (!base) {
       throw new WorkingDirectoryError(`A project created by an agent can only use a folder inside your home directory${defaultDir ? ' or the workspace default working directory' : ''}. Set other folders in the project's settings.`);
     }
     if (fold(base) === fold(path)) {
       throw new WorkingDirectoryError(`${path} is your ${base === home ? 'home directory' : 'workspace default directory'} itself: choose a folder inside it.`);
     }
-    const hidden = segmentsBelow(base, path).find(s => s.startsWith('.'));
+    const hidden = segmentsBelow(base, path, platform).find(s => s.startsWith('.'));
     if (hidden) {
       throw new WorkingDirectoryError(`Hidden folders (${hidden}) are not allowed as a project working directory: they hold configuration and credentials.`);
     }
@@ -145,11 +210,14 @@ function checkAllowed(path: string, ctx: WorkingDirectoryContext): void {
 
   const guarded: Array<[string, string]> = [['the app config directory', ctx.configDir]];
   ctx.workspaceRoots.forEach(root => guarded.push(['a workspace folder', root]));
-  if (agent) ctx.protectedPaths.forEach(p => guarded.push(['a protected path', p]));
+  if (agent) {
+    ctx.protectedPaths.forEach(p => guarded.push(['a protected path', p]));
+    platformDeniedRoots(ctx.home, platform, ctx.env ?? process.env).forEach(p => guarded.push(['a system location that runs programs at login', p]));
+  }
   for (const [label, raw] of guarded) {
-    const protectedPath = canonical(raw);
-    if (isWithin(protectedPath, path)) throw new WorkingDirectoryError(`${path} is ${label} or inside it.`);
-    if (isWithin(path, protectedPath)) throw new WorkingDirectoryError(`${path} contains ${label}.`);
+    const protectedPath = canonical(raw, ctx);
+    if (isWithin(protectedPath, path, platform)) throw new WorkingDirectoryError(`${path} is ${label} or inside it.`);
+    if (isWithin(path, protectedPath, platform)) throw new WorkingDirectoryError(`${path} contains ${label}.`);
   }
 }
 
@@ -159,9 +227,19 @@ function checkAllowed(path: string, ctx: WorkingDirectoryContext): void {
  */
 export function validateProjectWorkingDirectory(raw: unknown, ctx: WorkingDirectoryContext): ValidatedWorkingDirectory {
   const expanded = expandWorkingDirectoryInput(raw, ctx.home);
+  const platform = platformOf(ctx);
+  // 8.3 short names (CRAFT-~1) hide a leading dot and defeat name comparisons: refuse them outright
+  if (hasShortNameSegment(expanded, platform)) {
+    throw new WorkingDirectoryError('Windows short (8.3) folder names such as "NAME~1" are not allowed: use the full folder name.');
+  }
   const resolved = resolvePhysical(expanded);
   if (resolved.opaque) throw new WorkingDirectoryError('That path is a per-process view and cannot be a working directory.');
-  const path = resolved.path;
+  if (hasShortNameSegment(resolved.path, platform)) {
+    throw new WorkingDirectoryError('Windows short (8.3) folder names such as "NAME~1" are not allowed: use the full folder name.');
+  }
+  // The native realpath on the deepest existing ancestor expands short names and fixes case;
+  // what is checked and stored is that canonical path
+  const path = canonicalizeDeepest(resolved.path, ctx.realpath);
   checkAllowed(path, ctx);
   const kind = kindOf(path);
   if (kind === 'other') throw new WorkingDirectoryError(`${path} is not a directory (a file, a broken link, or a parent is a file).`);
@@ -200,6 +278,7 @@ export function createValidatedWorkingDirectory(validated: ValidatedWorkingDirec
   try {
     (ctx.mkdir ?? (p => { mkdirSync(p, { recursive: true }); }))(validated.path);
     const after = validateProjectWorkingDirectory(validated.path, ctx);
+    const fold = foldFor(platformOf(ctx));
     if (!after.exists || fold(after.path) !== fold(validated.path)) {
       throw new WorkingDirectoryError('The folder changed while it was being created (a link was swapped in): nothing was bound.');
     }
