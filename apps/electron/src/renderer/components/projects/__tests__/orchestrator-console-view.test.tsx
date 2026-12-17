@@ -54,7 +54,7 @@ async function render(element: ReactElement): Promise<string> {
 }
 
 const chip = (extra: Partial<StripChip> & { name: string }): StripChip =>
-  ({ key: extra.name.toLowerCase(), state: 'idle', attention: false, running: false, sessionId: `s-${extra.name}`, ...extra })
+  ({ key: extra.name.toLowerCase(), state: 'idle', attention: false, running: false, finished: false, sessionId: `s-${extra.name}`, ...extra })
 const model = (all: StripChip[], extra: Partial<StripModel> = {}): StripModel => ({
   all, inline: all.slice(0, 4), overflow: Math.max(0, all.length - 4),
   working: all.filter(c => c.state === 'working').length, attention: all.filter(c => c.attention).length, empty: all.length === 0, ...extra,
@@ -78,6 +78,28 @@ describe('OrchestratorStripView', () => {
     // a team with a single assignment has no badge
     const single = await render(<OrchestratorStripView onOpenSession={noop} onOpenMap={noop} model={model([chip({ name: 'Backend', state: 'working', running: true })])} />)
     expect(single).not.toContain('strip-assignment-badge')
+  })
+
+  it('a finished chip stays: "Delivered" with a done icon and its task, muted; failed and review chips are not muted', async () => {
+    const html = await render(<OrchestratorStripView onOpenSession={noop} onOpenMap={noop} initialExpanded model={model([
+      chip({ name: 'Qa', key: 'qa#l', state: 'failed', attention: true, task: 'Suite broke' }),
+      chip({ name: 'Docs', key: 'docs#l', state: 'needs-review', attention: true, task: 'Guide' }),
+      chip({ name: 'Backend', key: 'backend#l1', state: 'idle', outcome: 'delivered', finished: true, task: 'Ship the API', assignment: { index: 1, total: 2 } }),
+      chip({ name: 'Backend', key: 'backend#l2', state: 'working', running: true, task: 'Fix the login', assignment: { index: 2, total: 2 } }),
+    ])} />)
+    expect(html).toContain('aria-label="Backend, assignment 1 of 2, Delivered: Ship the API"')
+    expect(html).toContain('>Delivered</span>')
+    expect(html).toContain('lucide-circle-check')
+    expect(html).not.toContain('Idle')
+    // muted: only the finished chip (twice: inline and in the expanded list)
+    expect((html.match(/data-finished="true"/g) ?? []).length).toBe(2)
+    expect((html.match(/opacity-75/g) ?? []).length).toBe(2)
+    // failed and review keep their own icons and the strong name weight
+    expect(html).toContain('aria-label="Qa, Failed: Suite broke"')
+    expect(html).toContain('lucide-triangle-alert')
+    expect(html).toContain('lucide-flag')
+    // the summary counts the finished chip in neither number
+    expect(html).toContain('1 working · 2 need attention')
   })
 
   it('shows the empty line and no chips when no team has been used; the chat is not touched', async () => {

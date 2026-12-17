@@ -787,6 +787,7 @@
   "mappedView.showInactive_one": "显示 {{count}} 个不活跃团队",
   "mappedView.showInactive_other": "显示 {{count}} 个不活跃团队",
   "mappedView.showRecentTasks": "显示最近任务（{{count}}）",
+  "mappedView.state.delivered": "已交付",
   "mappedView.state.failed": "失败",
   "mappedView.state.idle": "空闲",
   "mappedView.state.needsInput": "需要你的输入",

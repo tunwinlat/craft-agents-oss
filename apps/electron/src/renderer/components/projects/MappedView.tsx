@@ -3,8 +3,11 @@
  * as a node-link tree, with each node's state, current task and recent tasks
  * (docs/design/project-orchestration.md §8).
  *
- * - Derived client-side from session metas (`buildMappedTree`); teams idle for 24h drop out
- *   (`filterInactiveTeams`, re-evaluated every minute; "Show N inactive teams" brings them back).
+ * - Derived client-side from session metas (`buildMappedTree`): one node per assignment (team lead
+ *   session) that keeps its final state (failed, needs review, stopped, "Delivered") and its task,
+ *   shown muted once finished. A node idle for 24h drops out (`filterInactiveTeams`, per node,
+ *   re-evaluated every minute; "Show N inactive teams" brings them back). A team with several
+ *   visible nodes numbers them `n/N` in start order.
  * - Hand-rolled tidy-tree layout (`mapped-layout.ts`, no graph library): HTML cards positioned
  *   absolutely on a canvas, connectors drawn as an `aria-hidden` SVG underneath. Horizontal
  *   (left → right) by default, vertical (top-down) on narrow panes; a user choice remembered per
@@ -22,7 +25,7 @@ import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import { useAtomValue } from 'jotai'
 import {
-  AlertTriangle, Bot, ChevronDown, Circle, CircleSlash, Columns3, Flag, Hand, History, Maximize, Network, Rows3, ZoomIn, ZoomOut,
+  AlertTriangle, Bot, CheckCircle2, ChevronDown, Circle, CircleSlash, Columns3, Flag, Hand, History, Maximize, Network, Rows3, ZoomIn, ZoomOut,
 } from 'lucide-react'
 import { Spinner } from '@craft-agent/ui'
 import type { ProjectConfig } from '@craft-agent/shared/projects/types'
@@ -36,9 +39,9 @@ import { cn } from '@/lib/utils'
 import { formatAge } from '../teams/chat/team-chat-helpers'
 import { rollupCost } from '@craft-agent/shared/teams/cost'
 import {
-  buildMappedTree, costDisplay, filterInactiveTeams, isBranchActive, snapshotStates, stateChanges, visibleWorkers, type StateChange,
-  type CostDisplay, type MappedCost, type MappedMemberNode, type MappedNodeState, type MappedTask, type MappedTeamNode, type MappedTree,
-  type MappedWorkerNode, type VisibleWorkers, type WorkerSummary,
+  buildMappedTree, costDisplay, displayTier, filterInactiveTeams, isBranchActive, snapshotStates, stateChanges, visibleWorkers, type StateChange,
+  type CostDisplay, type MappedCost, type MappedNodeState, type MappedTask, type MappedTeamNode, type MappedTree,
+  type VisibleWorkers, type WorkerSummary,
 } from './mapped-tree'
 import {
   layoutTree, mappedLayoutInput, mappedMemberId, mappedTeamId, mappedWorkerId, mappedWorkerMoreId, hasExtraRow,
@@ -68,6 +71,11 @@ export const STATE_KEY: Record<MappedNodeState, string> = {
   idle: 'mappedView.state.idle',
 }
 
+/** i18n key of a node's state text: an idle node that delivered reads "Delivered". */
+export function stateKeyOf(node: { state: MappedNodeState; outcome?: 'delivered' }): string {
+  return node.outcome === 'delivered' && node.state === 'idle' ? 'mappedView.state.delivered' : STATE_KEY[node.state]
+}
+
 export const STATE_TONE: Record<MappedNodeState, string> = {
   'needs-input': 'text-info',
   working: 'text-accent',
@@ -87,7 +95,8 @@ const STATE_BORDER: Record<MappedNodeState, string> = {
   idle: 'border-subtle',
 }
 
-export function StateGlyph({ state }: { state: MappedNodeState }) {
+export function StateGlyph({ state, outcome }: { state: MappedNodeState; outcome?: 'delivered' }) {
+  if (outcome === 'delivered' && state === 'idle') return <CheckCircle2 aria-hidden="true" className="size-3" />
   switch (state) {
     // The spinner announces itself as a status; the state text next to it already says "Working"
     case 'working': return <span aria-hidden="true" className="inline-flex"><Spinner className="size-3 motion-reduce:animate-none" /></span>
@@ -100,10 +109,10 @@ export function StateGlyph({ state }: { state: MappedNodeState }) {
 }
 
 /** Icon + text, never colour alone. */
-function StateChip({ state, label }: { state: MappedNodeState; label: string }) {
+function StateChip({ state, outcome, label }: { state: MappedNodeState; outcome?: 'delivered'; label: string }) {
   return (
     <span className={cn('inline-flex shrink-0 items-center gap-1 text-label-sm font-medium', STATE_TONE[state])}>
-      <StateGlyph state={state} />
+      <StateGlyph state={state} outcome={outcome} />
       <span>{label}</span>
     </span>
   )
@@ -186,7 +195,7 @@ export interface MappedTreeViewProps {
   /** Polite live-region text (state changes) and assertive text (failures) */
   announcement?: string
   alert?: string
-  /** Node ids (`orchestrator`, `team:<key>`, `member:<team>:<key>`) whose history starts open; fixtures and tests */
+  /** Node ids (`orchestrator`, `team:<node key>`, `member:<node key>:<member>`) whose history starts open; fixtures and tests */
   initialExpanded?: readonly string[]
   /** Starting zoom: 'fit' or a scale (default 1); fixtures and tests */
   initialZoom?: 'fit' | number
@@ -524,7 +533,7 @@ function TeamBranch(props: CardCommon & {
   const key = mappedTeamId(team.key)
   const groupId = `mapped-members-${team.key || 'direct'}`
   const name = team.unassigned ? t('mappedView.unassignedTeam') : team.name
-  // Concurrent assignments of one team look alike (same name): say which one this is
+  // A team's assignments look alike (same name): say which one this is
   const teamLabel = team.assignment
     ? t('mappedView.assignmentOf', { name: t('mappedView.teamLabel', { name }), ...team.assignment })
     : t('mappedView.teamLabel', { name })
@@ -532,7 +541,8 @@ function TeamBranch(props: CardCommon & {
     now: props.now, register: props.register, onFocusKey: props.onFocusKey, onOpenSession: props.onOpenSession,
     onToggleExpanded: props.onToggleExpanded, onToggleWorkers: props.onToggleWorkers, onOpenWorkerList: props.onOpenWorkerList,
   }
-  const sessionLine = (n: Parameters<typeof cardLine>[0]) => cardLine(n, props.now, t)
+  const finished = displayTier(team) === 2
+  const sessionLine = (n: Parameters<typeof cardLine>[0], quiet = false) => cardLine(n, props.now, t, quiet)
   return (
     <li role="none">
       <NodeCard
@@ -541,7 +551,9 @@ function TeamBranch(props: CardCommon & {
         name={name}
         icon={team.icon ? <span aria-hidden="true" className="shrink-0 text-label">{team.icon}</span> : undefined}
         state={team.state}
-        line={sessionLine(team)}
+        outcome={team.outcome}
+        finished={finished}
+        line={sessionLine(team, finished)}
         recent={team.recent}
         moreTasks={team.moreTasks}
         assignment={team.assignment}
@@ -646,9 +658,9 @@ function TeamBranch(props: CardCommon & {
 type TFn = TFunction
 
 /** Live-region text for one changed node; concurrent assignments of a team are told apart by number. */
-export function announcementText(change: Pick<StateChange, 'name' | 'state' | 'assignment'>, t: TFn): string {
+export function announcementText(change: Pick<StateChange, 'name' | 'state' | 'assignment'> & { outcome?: 'delivered' }, t: TFn): string {
   const name = change.assignment ? t('mappedView.assignmentOf', { name: change.name, ...change.assignment }) : change.name
-  return t('mappedView.announce', { name, state: t(STATE_KEY[change.state]) })
+  return t('mappedView.announce', { name, state: t(stateKeyOf(change)) })
 }
 
 function timeText(node: { lastActiveAt: number }, now: number, t: TFn): string {
@@ -659,13 +671,13 @@ function timeText(node: { lastActiveAt: number }, now: number, t: TFn): string {
 
 function nodeAccessibleName(
   label: string,
-  node: { state: MappedNodeState; currentTask?: string; currentTaskFull?: string; lastActiveAt: number },
+  node: { state: MappedNodeState; outcome?: 'delivered'; currentTask?: string; currentTaskFull?: string; lastActiveAt: number },
   now: number,
   t: TFn,
   cost?: MappedCost,
   workers?: WorkerSummary,
 ): string {
-  const state = t(STATE_KEY[node.state])
+  const state = t(stateKeyOf(node))
   const time = timeText(node, now, t)
   const base = node.currentTask
     ? t('mappedView.nodeLabelTask', { label, state, task: node.currentTaskFull ?? node.currentTask, time })
@@ -700,9 +712,9 @@ function costSpoken(display: CostDisplay | undefined, t: TFn): string {
 
 interface CardLine { text: string; full?: string; failed?: boolean; quiet?: boolean }
 
-/** The one-liner under the state: the current task (or why it failed), else when it was last active. */
-function cardLine(node: { state: MappedNodeState; currentTask?: string; currentTaskFull?: string; lastActiveAt: number }, now: number, t: TFn): CardLine {
-  if (node.currentTask) return { text: node.currentTask, full: node.currentTaskFull, failed: node.state === 'failed' }
+/** The one-liner under the state: the task (or why it failed), else when it was last active. `quiet` mutes a finished node's task. */
+function cardLine(node: { state: MappedNodeState; currentTask?: string; currentTaskFull?: string; lastActiveAt: number }, now: number, t: TFn, quiet = false): CardLine {
+  if (node.currentTask) return { text: node.currentTask, full: node.currentTaskFull, failed: node.state === 'failed', ...(quiet ? { quiet: true } : {}) }
   const time = timeText(node, now, t)
   return { text: node.lastActiveAt === 0 ? time : t('mappedView.idleSince', { time }), quiet: true }
 }
@@ -713,11 +725,15 @@ function NodeCard(props: CardCommon & {
   role?: string
   icon?: React.ReactNode
   state: MappedNodeState
+  /** `delivered` on an idle node that delivered: the state reads "Delivered" with a done icon */
+  outcome?: 'delivered'
+  /** A finished node (nothing running, nothing waiting on the user): drawn muted */
+  finished?: boolean
   line: CardLine
   recent: readonly MappedTask[]
   moreTasks: number
   accessibleName: string
-  /** Set on a team node that is one of several assignments working at once */
+  /** Set on a team node that is one of several visible assignments of its team */
   assignment?: { index: number; total: number }
   /** Subtree cost, shown on the extra line */
   cost?: MappedCost
@@ -736,7 +752,7 @@ function NodeCard(props: CardCommon & {
 }) {
   const { pos, now, state } = props
   const { t } = useTranslation()
-  const stateLabel = t(STATE_KEY[state])
+  const stateLabel = t(stateKeyOf(props))
   const panelId = `mapped-history-${props.treeKey.replace(/[^a-zA-Z0-9_-]/g, '-')}`
   const hasHistory = props.recent.length > 0
   const open = props.open && hasHistory
@@ -749,6 +765,7 @@ function NodeCard(props: CardCommon & {
       role="treeitem"
       data-key={props.treeKey}
       data-state={state}
+      data-finished={props.finished ? 'true' : undefined}
       aria-level={props.level}
       aria-expanded={props.ownsExpanded}
       aria-owns={props.ownsId}
@@ -762,7 +779,7 @@ function NodeCard(props: CardCommon & {
         'transition-[top,left,height] duration-150 motion-reduce:transition-none',
         'hover:bg-fill-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2',
         STATE_BORDER[state],
-        props.dimmed && 'opacity-60',
+        props.dimmed ? 'opacity-60' : props.finished && 'opacity-75',
       )}
     >
       <div className="flex h-5 shrink-0 items-center gap-2">
@@ -782,7 +799,7 @@ function NodeCard(props: CardCommon & {
       </div>
 
       <div className="mt-0.5 flex h-5 shrink-0 items-center gap-2">
-        <StateChip state={state} label={stateLabel} />
+        <StateChip state={state} outcome={props.outcome} label={stateLabel} />
         {props.role && <span className="min-w-0 flex-1 truncate text-label-sm text-tertiary" title={props.role}>{props.role}</span>}
       </div>
 
@@ -980,14 +997,16 @@ export function MappedView({ project, orchestratorSessionId, onOpenOrchestrator,
   const [alert, setAlert] = React.useState('')
   React.useEffect(() => {
     if (!tree) return
-    const next = snapshotStates(tree.teams)
+    // The nodes on screen, with the badge on screen; keys are stable per node, so a reorder, a
+    // renumbered badge or a node hiding changes no state and announces nothing
+    const next = snapshotStates(split.visible)
     const changes = stateChanges(prevSnapshot.current, next)
     prevSnapshot.current = next
     if (changes.length === 0) return
     const text = (c: StateChange) => announcementText(c, t)
     setAnnouncement(changes.filter(c => c.state !== 'failed').slice(0, 3).map(text).join('. '))
     setAlert(changes.filter(c => c.state === 'failed').map(text).join('. '))
-  }, [tree, t])
+  }, [tree, split, t])
 
   // Members whose idle workers are drawn: remembered per project, like the orientation
   const [shownWorkers] = React.useState<string[]>(() => storage.get<string[]>(storage.KEYS.mappedViewWorkersShown, [], project.id))

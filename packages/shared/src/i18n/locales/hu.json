@@ -787,6 +787,7 @@
   "mappedView.showInactive_one": "{{count}} inaktív csapat megjelenítése",
   "mappedView.showInactive_other": "{{count}} inaktív csapat megjelenítése",
   "mappedView.showRecentTasks": "Legutóbbi feladatok megjelenítése ({{count}})",
+  "mappedView.state.delivered": "Leadva",
   "mappedView.state.failed": "Sikertelen",
   "mappedView.state.idle": "Tétlen",
   "mappedView.state.needsInput": "Bemenetet vár",

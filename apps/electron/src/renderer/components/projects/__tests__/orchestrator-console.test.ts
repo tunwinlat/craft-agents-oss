@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import type { AgentTeam, SessionDelegation } from '@craft-agent/shared/teams/types'
 import type { SessionMeta } from '@/atoms/sessions'
-import { buildMappedTree } from '../mapped-tree'
+import { buildMappedTree, filterInactiveTeams } from '../mapped-tree'
 import {
   buildLedgerPreview, buildStripModel, LEDGER_MAX_CHARS, LEDGER_PREVIEW_LINE_MAX_CHARS, plainLine, readLedger, STRIP_MAX_CHIPS,
 } from '../orchestrator-console'
@@ -24,24 +24,47 @@ function model(sessions: SessionMeta[], opts: { pending?: string[]; now?: number
 }
 
 describe('buildStripModel', () => {
-  it('concurrent assignments of one team: one chip each, opening its own lead, counted per assignment', () => {
+  it('every assignment of one team is its own chip, finished ones included, each opening its own lead', () => {
     const a = lead('backend', 'running', NOW - 3 * H, 'Build the API', { isProcessing: true })
     const b = lead('backend', 'running', NOW - 1 * H, 'Fix the login', { isProcessing: true })
     const finished = lead('backend', 'delivered', NOW - 5 * H, 'Old chore')
     const m = model([a, b, finished])
-    expect(m.all.map(c => [c.key, c.task, c.sessionId, c.assignment])).toEqual([
-      ['backend', 'Build the API', a.id, { index: 1, total: 2 }],
-      [`backend#${b.id}`, 'Fix the login', b.id, { index: 2, total: 2 }],
+    // running ones first (oldest start first), the finished one after; the badge is in start order
+    expect(m.all.map(c => [c.key, c.task, c.sessionId, c.assignment, c.finished])).toEqual([
+      [`backend#${a.id}`, 'Build the API', a.id, { index: 2, total: 3 }, false],
+      [`backend#${b.id}`, 'Fix the login', b.id, { index: 3, total: 3 }, false],
+      [`backend#${finished.id}`, 'Old chore', finished.id, { index: 1, total: 3 }, true],
     ])
     expect(m.working).toBe(2)
-    expect(new Set(m.all.map(c => c.key)).size).toBe(2)
-    // a lone running lead (plus a finished one) stays a single plain chip
-    const single = model([a, finished])
-    expect(single.all.map(c => [c.key, c.sessionId, c.assignment])).toEqual([['backend', a.id, undefined]])
-    // the running lead is older than a finished one: the chip still shows and opens the running lead
-    const newerDone = lead('backend', 'delivered', NOW - 1 * H, 'Quick chore')
-    const older = model([a, newerDone])
-    expect(older.all.map(c => [c.key, c.task, c.sessionId, c.state])).toEqual([['backend', 'Build the API', a.id, 'working']])
+    expect(new Set(m.all.map(c => c.key)).size).toBe(3)
+    // a lone assignment has no badge
+    expect(model([a]).all.map(c => c.assignment)).toEqual([undefined])
+  })
+
+  it('a finished chip keeps its final state and task: delivered reads as delivered, failed and review stay', () => {
+    const done = lead('backend', 'delivered', NOW - 3 * H, 'Ship it')
+    const failed = lead('qa', 'failed', NOW - 4 * H, 'Run suite')
+    const review = lead('docs', 'delivered', NOW - 5 * H, 'Write guide', { sessionStatus: 'needs-review' })
+    const stopped = lead('infra', 'stopped', NOW - 6 * H, 'Migrate')
+    const m = model([done, failed, review, stopped])
+    const by = (name: string) => m.all.find(c => c.name === name)!
+    expect([by('Backend').state, by('Backend').outcome, by('Backend').task, by('Backend').finished]).toEqual(['idle', 'delivered', 'Ship it', true])
+    expect([by('Qa').state, by('Qa').outcome, by('Qa').finished, by('Qa').attention]).toEqual(['failed', undefined, false, true])
+    expect([by('Docs').state, by('Docs').finished, by('Docs').attention]).toEqual(['needs-review', false, true])
+    expect([by('Infra').state, by('Infra').task, by('Infra').finished]).toEqual(['stopped', 'Migrate', true])
+    // finished work counts in neither number
+    expect([m.working, m.attention]).toEqual([0, 2])
+  })
+
+  it('strip counters with a mix of running, failed and delivered assignments of one team', () => {
+    const m = model([
+      lead('backend', 'running', NOW - 5 * H, 'A', { isProcessing: true }),
+      lead('backend', 'failed', NOW - 4 * H, 'B'),
+      lead('backend', 'delivered', NOW - 3 * H, 'C'),
+      lead('backend', 'delivered', NOW - 2 * H, 'D'),
+    ])
+    expect(m.all).toHaveLength(4)
+    expect([m.working, m.attention]).toEqual([1, 1])
   })
 
   it('is empty with no delegations', () => {
@@ -66,7 +89,7 @@ describe('buildStripModel', () => {
     expect(m.all[1]!.attention).toBe(false)
   })
 
-  it('orders attention (input, failed, review) before working before idle; ties keep recency order', () => {
+  it('is the Map\'s order: attention, then running by start, then finished by newest activity', () => {
     const m = model([
       lead('docs', 'delivered', NOW - 1 * H, 'Docs', { sessionStatus: 'needs-review' }),
       lead('infra', 'running', NOW - 3 * H, 'Infra', { isProcessing: true }),
@@ -75,8 +98,22 @@ describe('buildStripModel', () => {
       lead('backend', 'running', NOW - 5 * H, 'Backend', { isProcessing: true }),
       lead('qa', 'delivered', NOW - 6 * H, 'QA'),
     ])
-    expect(m.all.map(c => c.name)).toEqual(['Data', 'Docs', 'Infra', 'Backend', 'Design', 'Qa'])
+    expect(m.all.map(c => c.name)).toEqual(['Data', 'Docs', 'Backend', 'Infra', 'Design', 'Qa'])
     expect(m.all.map(c => c.state)).toEqual(['failed', 'needs-review', 'working', 'working', 'idle', 'idle'])
+  })
+
+  it('shares one order with the Map: same sequence of nodes, nothing re-sorted here', () => {
+    const sessions = [
+      lead('qa', 'delivered', NOW - 6 * H, 'QA'),
+      lead('backend', 'running', NOW - 2 * H, 'B2', { isProcessing: true }),
+      lead('data', 'failed', NOW - 4 * H, 'Data'),
+      lead('backend', 'delivered', NOW - 5 * H, 'B1'),
+      lead('infra', 'running', NOW - 3 * H, 'Infra', { isProcessing: true }),
+    ]
+    const tree = buildMappedTree({ orchestrator: ORCH, sessions: [ORCH, ...sessions], teams: TEAMS })
+    const map = filterInactiveTeams(tree, NOW).visible
+    expect(buildStripModel(tree, NOW).all.map(c => c.key)).toEqual(map.map(t => t.key))
+    expect(buildStripModel(tree, NOW).all.map(c => c.assignment)).toEqual(map.map(t => t.assignment))
   })
 
   it('shows at most four chips inline and counts the rest', () => {
@@ -89,13 +126,28 @@ describe('buildStripModel', () => {
     expect(m.working).toBe(6)
   })
 
-  it('applies the 24h rule like the Map: an idle team drops out, a failed idle team stays', () => {
+  it('the inline chips are the attention and running ones first; finished ones go to the overflow', () => {
+    const sessions = [
+      ...['backend', 'qa', 'docs', 'design'].map((slug, i) => lead(slug, 'delivered', NOW - (i + 1) * H, slug)),
+      lead('infra', 'running', NOW - 9 * H, 'Infra', { isProcessing: true }),
+      lead('data', 'failed', NOW - 8 * H, 'Data'),
+    ]
+    const m = model(sessions)
+    expect(m.inline.map(c => c.name).slice(0, 2)).toEqual(['Data', 'Infra'])
+    expect(m.inline.filter(c => c.finished)).toHaveLength(2)
+    expect(m.overflow).toBe(2)
+    expect(m.all.slice(m.inline.length).every(c => c.finished)).toBe(true)
+  })
+
+  it('applies the 24h rule like the Map, per assignment: an idle one drops out, a failed idle one stays, a newer one of the same team stays', () => {
     const m = model([
       lead('backend', 'delivered', NOW - 30 * H, 'Old work'),
       lead('qa', 'failed', NOW - 30 * H, 'Broke the build'),
       lead('docs', 'delivered', NOW - 2 * H, 'Fresh'),
+      lead('docs', 'delivered', NOW - 28 * H, 'Stale'),
     ])
     expect(m.all.map(c => c.name).sort()).toEqual(['Docs', 'Qa'])
+    expect(m.all.find(c => c.name === 'Docs')!.assignment).toBeUndefined() // only one of the two is visible
     expect(m.all.find(c => c.name === 'Qa')!.state).toBe('failed')
     expect(m.all.find(c => c.name === 'Qa')!.task).toBe('Broke the build')
   })
