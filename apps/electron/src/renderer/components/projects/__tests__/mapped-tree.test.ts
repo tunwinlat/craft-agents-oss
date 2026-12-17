@@ -339,3 +339,13 @@ test('snapshot entries and changes carry the assignment of a team node, and memb
   const changes = stateChanges(new Map(), snap)
   expect(changes.find(c => c.key === 'member:backend#b:dev')).toEqual({ key: 'member:backend#b:dev', name: 'Dev', state: 'working' })
 })
+
+test('concurrent assignments of one team stay adjacent, oldest first, even when another team was active between them', () => {
+  const tree = build([
+    lead('b1', 'backend', 'running', NOW - 5 * H, { isProcessing: true, lastMessageAt: NOW - 5 * H }),
+    lead('b2', 'backend', 'running', NOW - 4 * H, { isProcessing: true, lastMessageAt: NOW - 1 * H }),
+    lead('d1', 'design', 'delivered', NOW - 3 * H, { lastMessageAt: NOW - 3 * H }),
+  ])
+  // Plain recency would give backend#b2, design, backend: the group ranks by its newest node instead
+  expect(tree.teams.map(t => t.key)).toEqual(['backend', 'backend#b2', 'design'])
+})
