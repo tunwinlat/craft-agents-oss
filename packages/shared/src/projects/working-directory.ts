@@ -14,8 +14,9 @@
  *    and no dot-segment below that base (`~/.ssh`, `~/.config`, `~/proj/.git/hooks`, ...).
  * 4. Never equal to, inside, or an ancestor of: the app config dir, any workspace root, or a protected path.
  * 5. An existing path must be a directory.
- * 4b. Platform rules: `~/Library` on macOS; `~/AppData`, `%APPDATA%` and `%LOCALAPPDATA%` on Windows
- *    (login/startup persistence); on Windows any 8.3 short-name segment (`CRAFT-~1`), which hides a
+ * 4b. Platform rules: `~/Library` on macOS; `~/AppData`, `%APPDATA%`, `%LOCALAPPDATA%` and the PowerShell
+ *    profile folders (`~/Documents/PowerShell`, `~/Documents/WindowsPowerShell`, also under `~/OneDrive`)
+ *    on Windows (login/startup persistence); on Windows any 8.3 short-name segment (`CRAFT-~1`), which hides a
  *    leading dot. Case-insensitive on those platforms. The deepest existing ancestor is passed through
  *    the native realpath, which expands short names and fixes case.
  * 6. `mkdir` only on request, with the result re-validated afterwards (a race on a symlinked
@@ -88,7 +89,10 @@ const foldFor = (platform: NodeJS.Platform) => (p: string): string => (isCaseIns
 export function platformDeniedRoots(home: string, platform: NodeJS.Platform, env: Readonly<Record<string, string | undefined>> = {}): string[] {
   if (platform === 'darwin') return [join(home, 'Library')];
   if (platform === 'win32') {
-    return [join(home, 'AppData'), env.APPDATA, env.LOCALAPPDATA].filter((p): p is string => !!p && isAbsolute(p));
+    // PowerShell profile folders run code at every shell start (also when Documents is redirected to OneDrive)
+    const profiles = ['Documents', join('OneDrive', 'Documents')].flatMap(docs =>
+      ['PowerShell', 'WindowsPowerShell'].map(name => join(home, docs, name)));
+    return [join(home, 'AppData'), env.APPDATA, env.LOCALAPPDATA, ...profiles].filter((p): p is string => !!p && isAbsolute(p));
   }
   return [];
 }

@@ -241,9 +241,9 @@ describe('platform rules (security retest S1): pure helpers', () => {
   it('platformDeniedRoots: ~/Library on macOS, AppData and the env folders on Windows, nothing on Linux', () => {
     expect(platformDeniedRoots('/Users/me', 'darwin')).toEqual(['/Users/me/Library']);
     expect(platformDeniedRoots('/h', 'win32', { APPDATA: '/h/AppData/Roaming', LOCALAPPDATA: '/h/AppData/Local' }))
-      .toEqual(['/h/AppData', '/h/AppData/Roaming', '/h/AppData/Local']);
+      .toEqual(['/h/AppData', '/h/AppData/Roaming', '/h/AppData/Local', '/h/Documents/PowerShell', '/h/Documents/WindowsPowerShell', '/h/OneDrive/Documents/PowerShell', '/h/OneDrive/Documents/WindowsPowerShell']);
     // an unset or relative env value is ignored
-    expect(platformDeniedRoots('/h', 'win32', { APPDATA: 'Roaming', LOCALAPPDATA: undefined })).toEqual(['/h/AppData']);
+    expect(platformDeniedRoots('/h', 'win32', { APPDATA: 'Roaming', LOCALAPPDATA: undefined })).toEqual(['/h/AppData', '/h/Documents/PowerShell', '/h/Documents/WindowsPowerShell', '/h/OneDrive/Documents/PowerShell', '/h/OneDrive/Documents/WindowsPowerShell']);
     expect(platformDeniedRoots('/h', 'linux', { APPDATA: '/x' })).toEqual([]);
   });
 
@@ -299,6 +299,15 @@ describe('platform rules (security retest S1): wired into the validator', () => 
     refuses(join(temp, 'PROFILES', 'ME', 'roaming', 'x'), /runs programs at login/, win);
     // Linux has no such rule
     expect(validateProjectWorkingDirectory(roaming, on('linux')).path).toBe(roaming);
+  });
+
+  it('Windows: refuses PowerShell profile folders, but still allows ordinary folders under Documents', () => {
+    const win = on('win32', { env: {} });
+    refuses(mk('Documents', 'PowerShell', 'Modules'), /runs programs at login/, win);
+    refuses(join(home, 'documents', 'windowspowershell'), /runs programs at login/, win);
+    refuses(join(home, 'OneDrive', 'Documents', 'PowerShell'), /runs programs at login/, win);
+    const ok = mk('Documents', 'code', 'app');
+    expect(validateProjectWorkingDirectory(ok, win).path).toBe(ok);
   });
 
   it('Windows: refuses an 8.3 short name in any segment, typed or reached through a link', () => {
