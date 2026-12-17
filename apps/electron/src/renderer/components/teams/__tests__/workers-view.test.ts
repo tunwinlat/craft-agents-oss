@@ -4,7 +4,7 @@ import { WORKERS_CEILINGS, WORKERS_DEFAULTS, WORKER_LIMITS } from '@craft-agent/
 import {
   assignedModelStatus, capInputValue, changesNewestFirst, diffWorkerDraft, effectiveWorkersConfig, lastRanOn, memberTierRows,
   memberWorkerCount, parseCapInput, parsePruneDays, PRUNE_DEFAULT_DAYS, pruneKey, pruneTotals, selectPruneCandidates,
-  toWorkerDraft, validateWorkerDraft, workerChipState, WORKERS_CAP_CEILINGS, WORKERS_DEFAULT_CONFIG, WORKER_FIELD_LIMITS,
+  toSingleLine, toWorkerDraft, validateWorkerDraft, workerChipState, WORKERS_CAP_CEILINGS, WORKERS_DEFAULT_CONFIG, WORKER_FIELD_LIMITS,
   type WorkerRowData,
 } from '../workers-view'
 
@@ -190,5 +190,20 @@ describe('worker editor draft', () => {
     expect(validateWorkerDraft({ ...ok, name: 'x'.repeat(WORKER_LIMITS.name + 1) })).toEqual(['name-too-long'])
     expect(validateWorkerDraft({ ...ok, scope: 'x'.repeat(WORKER_LIMITS.scope + 1) })).toEqual(['scope-too-long'])
     expect(validateWorkerDraft({ ...ok, instructions: 'x'.repeat(WORKER_LIMITS.instructions + 1) })).toEqual(['instructions-too-long'])
+  })
+})
+
+describe('single-line fields', () => {
+  test('line breaks, tabs, control characters and Unicode separators become one space', () => {
+    expect(toSingleLine('a\nb')).toBe('a b')
+    expect(toSingleLine('a\r\n\r\nb')).toBe('a b')
+    expect(toSingleLine('a\tb\u0000c\u001bd\u007fe\u0085f\u2028g\u2029h')).toBe('a b c d e f g h')
+    expect(toSingleLine('plain text, kept as is ')).toBe('plain text, kept as is ')
+    expect(toSingleLine('')).toBe('')
+  })
+
+  test('the result never contains what storage refuses', () => {
+    const nasty = 'x\n\u001b[31my\u2028z\u009f'
+    expect(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(toSingleLine(nasty))).toBe(false)
   })
 })

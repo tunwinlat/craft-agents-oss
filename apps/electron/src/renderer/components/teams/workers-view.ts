@@ -214,6 +214,17 @@ export function diffWorkerDraft(draft: WorkerDraft, original: WorkerDraft): Team
 
 export type WorkerDraftProblem = 'name-required' | 'name-too-long' | 'scope-required' | 'scope-too-long' | 'instructions-too-long'
 
+/**
+ * Control characters (C0, DEL, C1) and the Unicode line and paragraph separators: what storage refuses
+ * in a worker's name and scope (shared/teams/workers-storage.ts).
+ */
+const CONTROL_RUN = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g
+
+/** A pasted line break or control character becomes one space, so a single-line field can't fail at save. */
+export function toSingleLine(text: string): string {
+  return text.replace(CONTROL_RUN, ' ')
+}
+
 export function validateWorkerDraft(draft: WorkerDraft): WorkerDraftProblem[] {
   const problems: WorkerDraftProblem[] = []
   const name = draft.name.trim(), scope = draft.scope.trim()

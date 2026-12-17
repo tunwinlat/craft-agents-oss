@@ -23,7 +23,7 @@ import { sameFields, useEditSnapshot } from './edit-snapshot'
 import { formatAge } from './chat/team-chat-helpers'
 import { workersApi } from './workers-client'
 import {
-  changesNewestFirst, diffWorkerDraft, toWorkerDraft, validateWorkerDraft, WORKER_FIELD_LIMITS, type WorkerDraft, type WorkerRowData,
+  changesNewestFirst, diffWorkerDraft, toSingleLine, toWorkerDraft, validateWorkerDraft, WORKER_FIELD_LIMITS, type WorkerDraft, type WorkerRowData,
 } from './workers-view'
 
 const RETURN_KINDS: readonly WorkerReturnKind[] = ['data', 'diff', 'pass_fail']
@@ -47,12 +47,15 @@ export function WorkerEditor({ open, onOpenChange, workspaceId, teamSlug, member
   const live = React.useMemo(() => toWorkerDraft(worker), [worker])
   const { original, draft, setDraft, changedOnDisk, reload, keepEditing } = useEditSnapshot<WorkerDraft>(open, live, sameFields)
   const [saving, setSaving] = React.useState(false)
+  // Storage's own refusal (e.g. a rule the form doesn't know), shown in the dialog so the edit isn't lost
+  const [saveError, setSaveError] = React.useState<string | null>(null)
+  React.useEffect(() => { if (open) setSaveError(null) }, [open])
   const modes = useAvailablePermissionModes(draft.permissionMode)
 
   const problems = validateWorkerDraft(draft)
   const update = diffWorkerDraft(draft, original)
   const canSave = !!worker && problems.length === 0 && Object.keys(update).length > 0 && !saving
-  const set = <K extends keyof WorkerDraft>(key: K, value: WorkerDraft[K]) => setDraft(prev => ({ ...prev, [key]: value }))
+  const set = <K extends keyof WorkerDraft>(key: K, value: WorkerDraft[K]) => { setSaveError(null); setDraft(prev => ({ ...prev, [key]: value })) }
 
   const problemText: Record<(typeof problems)[number], string> = {
     'name-required': t('teams.workers.editor.nameRequired', 'Give the worker a name.'),
@@ -66,6 +69,7 @@ export function WorkerEditor({ open, onOpenChange, workspaceId, teamSlug, member
     const api = workersApi()
     if (!canSave || !worker || !api) return
     setSaving(true)
+    setSaveError(null)
     try {
       const result = await api.saveTeamWorker(workspaceId, teamSlug, worker.owner, worker.id, update, worker.revision)
       if (!result?.success) throw new Error(result?.error || t('teams.saveFailed', 'Could not save'))
@@ -73,7 +77,7 @@ export function WorkerEditor({ open, onOpenChange, workspaceId, teamSlug, member
       onSaved?.()
       onOpenChange(false)
     } catch (err) {
-      toast.error(t('teams.saveFailed', 'Could not save'), { description: err instanceof Error ? err.message : String(err) })
+      setSaveError(err instanceof Error ? err.message : String(err))
     } finally {
       setSaving(false)
     }
@@ -102,11 +106,11 @@ export function WorkerEditor({ open, onOpenChange, workspaceId, teamSlug, member
           onSubmit={(e) => { e.preventDefault(); void save() }}
         >
           <Field label={t('teams.name', 'Name')}>
-            <Input value={draft.name} onChange={(e) => set('name', e.target.value)} maxLength={WORKER_FIELD_LIMITS.name + 20} aria-invalid={problems.includes('name-required') || problems.includes('name-too-long')} />
+            <Input value={draft.name} onChange={(e) => set('name', toSingleLine(e.target.value))} maxLength={WORKER_FIELD_LIMITS.name + 20} aria-invalid={problems.includes('name-required') || problems.includes('name-too-long')} />
           </Field>
 
           <Field label={t('teams.workers.editor.scope', 'Scope')} hint={t('teams.workers.editor.scopeHint', 'One or two sentences: the mechanical work this worker takes.')}>
-            <Textarea value={draft.scope} onChange={(e) => set('scope', e.target.value)} className="min-h-16" aria-invalid={problems.includes('scope-required') || problems.includes('scope-too-long')} />
+            <Input value={draft.scope} onChange={(e) => set('scope', toSingleLine(e.target.value))} maxLength={WORKER_FIELD_LIMITS.scope + 20} aria-invalid={problems.includes('scope-required') || problems.includes('scope-too-long')} />
           </Field>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -145,6 +149,12 @@ export function WorkerEditor({ open, onOpenChange, workspaceId, teamSlug, member
               aria-invalid={problems.includes('instructions-too-long')}
             />
           </Field>
+
+          {saveError && (
+            <p role="alert" className="break-words text-label-sm text-destructive">
+              <span className="font-medium">{t('teams.saveFailed', 'Could not save')}</span>{`: ${saveError}`}
+            </p>
+          )}
 
           {problems.length > 0 && (
             <ul role="alert" className="space-y-0.5 text-label-sm text-destructive">
