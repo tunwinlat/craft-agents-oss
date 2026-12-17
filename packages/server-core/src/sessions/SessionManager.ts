@@ -1985,7 +1985,8 @@ export class SessionManager implements ISessionManager {
     const previousThinking = managed.thinkingTrace
     managed.thinkingTrace = undefined
     const log = (line: string) => sessionLog.info(line)
-    const interactive = !managed.hidden && managed.systemPromptPreset !== 'mini'
+    // A worker task is a fixed, low-thinking leaf: no suggestions (they point at skills and sources a worker can't use)
+    const interactive = !managed.hidden && managed.systemPromptPreset !== 'mini' && !isWorkerSession(managed)
     // A caller-chosen level for this turn wins and is kept for its retries (see the branch above).
     const explicitThinking = options?.thinkingLevel ?? null
     // Slash commands are instructions to the app, and hidden messages (background-task nudges) are
