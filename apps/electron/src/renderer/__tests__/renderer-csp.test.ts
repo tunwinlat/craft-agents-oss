@@ -1,0 +1,93 @@
+/**
+ * Issue #124: the production renderer CSP must not allow loopback connections. The renderer talks to the
+ * local server only through the main-process transport, so `ws://127.0.0.1` / `localhost` in `connect-src`
+ * only helps a compromised renderer reach the server directly. The Vite dev server still needs loopback
+ * (HMR), which `rendererDevCsp` adds in serve mode only.
+ */
+import { describe, expect, it } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { DEV_CONNECT_SRC, applyDevCsp, rendererDevCsp } from '../../../vite-renderer-csp'
+
+const PROD_PAGES = ['index.html', 'crafty.html', 'browser-toolbar.html', 'browser-empty-state.html']
+
+const LOOPBACK = /(localhost|127\.0\.0\.1|\[::1\]|::1|0\.0\.0\.0)/i
+
+function read(page: string): string {
+  return readFileSync(join(import.meta.dir, '..', page), 'utf8')
+}
+
+function csp(html: string): string {
+  const m = html.match(/<meta\s+http-equiv="Content-Security-Policy"\s+content="([^"]*)"/i)
+  expect(m).not.toBeNull()
+  return m![1]!
+}
+
+function directive(policy: string, name: string): string[] {
+  const part = policy.split(';').map(p => p.trim()).find(p => p.split(/\s+/)[0] === name)
+  return part ? part.split(/\s+/).slice(1) : []
+}
+
+describe('production renderer CSP', () => {
+  for (const page of PROD_PAGES) {
+    describe(page, () => {
+      const policy = csp(read(page))
+
+      it('connect-src has no loopback host', () => {
+        const sources = directive(policy, 'connect-src')
+        expect(sources.length).toBeGreaterThan(0)
+        for (const s of sources) expect(s).not.toMatch(LOOPBACK)
+      })
+
+      it('connect-src has no plain ws:/http: scheme or wildcard-port source', () => {
+        const sources = directive(policy, 'connect-src')
+        expect(sources.filter(s => /^(ws|http):/i.test(s))).toEqual([])
+        expect(sources.filter(s => s.endsWith(':*'))).toEqual([])
+      })
+
+      it('script-src has no loopback host (React DevTools is dev-only)', () => {
+        for (const s of directive(policy, 'script-src')) expect(s).not.toMatch(LOOPBACK)
+      })
+
+      it('keeps the baseline: default-src and connect-src allow self', () => {
+        expect(directive(policy, 'default-src')).toContain("'self'")
+        expect(directive(policy, 'connect-src')).toContain("'self'")
+      })
+    })
+  }
+})
+
+describe('dev-only loopback CSP (rendererDevCsp)', () => {
+  const page = read('index.html')
+
+  it('applyDevCsp adds the dev server sources to connect-src and script-src', () => {
+    const dev = csp(applyDevCsp(page))
+    const connect = directive(dev, 'connect-src')
+    for (const s of DEV_CONNECT_SRC) expect(connect).toContain(s)
+    expect(directive(dev, 'script-src')).toContain('http://localhost:8097')
+    // original sources are preserved
+    for (const s of directive(csp(page), 'connect-src')) expect(connect).toContain(s)
+  })
+
+  it('applyDevCsp is idempotent and leaves pages without a CSP alone', () => {
+    const once = applyDevCsp(page)
+    expect(applyDevCsp(once)).toBe(once)
+    expect(applyDevCsp('<html><body>no csp</body></html>')).toBe('<html><body>no csp</body></html>')
+  })
+
+  it('the plugin transforms HTML in serve mode only', () => {
+    const run = (command: 'serve' | 'build') => {
+      const plugin = rendererDevCsp() as any
+      plugin.configResolved({ command })
+      return plugin.transformIndexHtml(page) as string
+    }
+    expect(run('build')).toBe(page)
+    expect(directive(csp(run('build')), 'connect-src').some(s => LOOPBACK.test(s))).toBe(false)
+    expect(directive(csp(run('serve')), 'connect-src').some(s => LOOPBACK.test(s))).toBe(true)
+  })
+
+  it('vite.config.ts registers the dev CSP plugin', () => {
+    const cfg = readFileSync(join(import.meta.dir, '..', '..', '..', 'vite.config.ts'), 'utf8')
+    expect(cfg).toContain('rendererDevCsp()')
+  })
+})

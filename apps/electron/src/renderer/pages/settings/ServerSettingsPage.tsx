@@ -7,12 +7,13 @@
 
 import { useState, useEffect, useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Copy, Eye, EyeOff, AlertTriangle, RotateCw } from 'lucide-react'
+import { Copy, AlertTriangle, RotateCw } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button, IconButton } from '@/components/ui/button'
 import { Spinner } from '@craft-agent/ui'
 import type { DetailsPageMeta } from '@/lib/navigation-registry'
-import type { ServerConfig, ServerStatus } from '@craft-agent/shared/config/server-config'
+import type { ServerConfig, ServerStatus, PublicServerConfig } from '@craft-agent/shared/config/server-config'
+import { ServerTokenRow, copyServerTokenToClipboard } from './ServerTokenRow'
 
 import {
   SettingsPage,
@@ -34,16 +35,14 @@ interface ServerFormState {
   port: string
   tlsCertPath: string
   tlsKeyPath: string
-  token: string
 }
 
-function configToForm(config: ServerConfig): ServerFormState {
+function configToForm(config: PublicServerConfig): ServerFormState {
   return {
     enabled: config.enabled,
     port: String(config.port),
     tlsCertPath: config.tlsCertPath ?? '',
     tlsKeyPath: config.tlsKeyPath ?? '',
-    token: config.token ?? '',
   }
 }
 
@@ -53,7 +52,6 @@ function formToConfig(form: ServerFormState): ServerConfig {
     port: parseInt(form.port, 10) || 9100,
     tlsCertPath: form.tlsCertPath.trim() || undefined,
     tlsKeyPath: form.tlsKeyPath.trim() || undefined,
-    token: form.token || undefined,
   }
 }
 
@@ -65,13 +63,11 @@ export default function ServerSettingsPage() {
     port: '9100',
     tlsCertPath: '',
     tlsKeyPath: '',
-    token: '',
   })
   const [savedForm, setSavedForm] = useState<ServerFormState>(form)
   const [status, setStatus] = useState<ServerStatus | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [isSaving, setIsSaving] = useState(false)
-  const [tokenVisible, setTokenVisible] = useState(false)
   const [error, setError] = useState<string>()
 
   const isDirty = JSON.stringify(form) !== JSON.stringify(savedForm)
@@ -137,6 +133,16 @@ export default function ServerSettingsPage() {
   const handleCopy = (text: string, label: string) => {
     navigator.clipboard.writeText(text)
     toast.success(t('settings.server.copiedToClipboard', { label }))
+  }
+
+  // The token never enters the renderer: main copies it to the clipboard.
+  const handleCopyToken = async () => {
+    const copied = await copyServerTokenToClipboard(window.electronAPI)
+    if (copied) {
+      toast.success(t('settings.server.copiedToClipboard', { label: 'Token' }))
+    } else {
+      toast.error(t('settings.server.failedToCopyToken'))
+    }
   }
 
   const handleBrowseCert = async () => {
@@ -221,26 +227,13 @@ export default function ServerSettingsPage() {
                   </div>
                 </SettingsRow>
 
-                <SettingsRow label={t("settings.server.token")}>
-                  <div className="flex items-center gap-1">
-                    <code className="max-w-[180px] truncate rounded-xs bg-fill-hover px-1.5 py-0.5 font-mono text-mono-ui text-secondary">
-                      {tokenVisible ? status.token : '••••••••••••••••'}
-                    </code>
-                    <IconButton
-                      size="sm"
-                      aria-label={tokenVisible ? t("common.hide") : t("common.show")}
-                      aria-pressed={tokenVisible}
-                      icon={tokenVisible ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
-                      onClick={() => setTokenVisible(v => !v)}
-                    />
-                    <IconButton
-                      size="sm"
-                      aria-label={t("common.copy")}
-                      icon={<Copy className="size-3.5" />}
-                      onClick={() => handleCopy(status.token, 'Token')}
-                    />
-                  </div>
-                </SettingsRow>
+                {status.hasToken && (
+                  <ServerTokenRow
+                    label={t("settings.server.token")}
+                    copyLabel={t("settings.server.copyToken")}
+                    onCopy={handleCopyToken}
+                  />
+                )}
               </>
             )}
 

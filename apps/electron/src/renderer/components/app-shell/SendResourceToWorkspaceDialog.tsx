@@ -4,7 +4,7 @@
  * Uses the resources:export → resources:import RPC pipeline.
  * Supports both local and remote target workspaces:
  * - Local: both RPC calls go to the same server
- * - Remote: export runs locally, import runs via invokeOnServer on the target
+ * - Remote: export runs locally, import runs on the target via the main process (importResourceToWorkspace, resolved by workspace id)
  *
  * Adapted from SendToWorkspaceDialog (session transfer).
  */
@@ -24,6 +24,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { useWorkspaceIcons } from '@/hooks/useWorkspaceIcon'
 import { WorkspaceTargetList, type RemoteHealth } from './WorkspaceTargetList'
+import { importResourceIntoTarget } from './send-resource-import'
 import type { Workspace, ExportResourcesOptions, ResourceImportMode } from '../../../shared/types'
 
 export type SendResourceType = 'source' | 'skill' | 'automation'
@@ -137,26 +138,15 @@ export function SendResourceToWorkspaceDialog({
       )
 
       // 2. Import into target workspace
-      let importResult
-      if (targetWorkspace.remoteServer) {
-        // Remote target — use invokeOnServer
-        const { url, token, remoteWorkspaceId } = targetWorkspace.remoteServer
-        importResult = await window.electronAPI.invokeOnServer(
-          url, token,
-          'resources:import',
-          remoteWorkspaceId, bundle, mode,
-        )
-      } else {
-        // Local target — direct RPC
-        importResult = await window.electronAPI.importResources(
-          selectedWorkspaceId,
-          bundle,
-          mode,
-        )
-      }
+      const importResult = await importResourceIntoTarget(
+        window.electronAPI,
+        targetWorkspace,
+        bundle,
+        mode,
+      )
 
       // 3. Report result
-      const bucket = importResult[`${resourceType}s`] ?? importResult[resourceType + 's']
+      const bucket = importResult[`${resourceType}s` as 'sources' | 'skills' | 'automations']
       const imported = bucket?.imported?.length ?? 0
       const skipped = bucket?.skipped?.length ?? 0
 
