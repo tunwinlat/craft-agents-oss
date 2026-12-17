@@ -1,5 +1,5 @@
 import { afterAll, expect, it, mock } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { HandlerDeps } from '../handlers/handler-deps'
@@ -383,4 +383,18 @@ it('project_memory_append is refused from a private session and writes nothing',
   expect(readFileSync(memoryPath, 'utf-8')).toContain('public note')
   expect(readFileSync(memoryPath, 'utf-8')).not.toContain('private thought')
   await manager.flushAllSessions()
+})
+
+it('projects:update refuses a symlinked project folder and never writes config.json through it', async () => {
+  const { workspace, call } = harness('update-symlink')
+  const project = await call(projects.CREATE, workspace.id, { name: 'Linked' })
+  const folder = loadProject(workspace.rootPath, project.slug)!.folderPath
+  // Move the real folder away and plant a symlink to it in projects/
+  const elsewhere = join(fakeHome, 'elsewhere-linked')
+  renameSync(folder, elsewhere)
+  symlinkSync(elsewhere, folder)
+  const configBefore = readFileSync(join(elsewhere, 'config.json'), 'utf-8')
+
+  await expect(call(projects.UPDATE, workspace.id, project.slug, { name: 'Hijacked' })).rejects.toThrow(/Project not found/)
+  expect(readFileSync(join(elsewhere, 'config.json'), 'utf-8')).toBe(configBefore)
 })

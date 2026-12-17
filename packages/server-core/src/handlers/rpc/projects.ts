@@ -73,8 +73,9 @@ export function registerProjectsHandlers(server: RpcServer, deps: HandlerDeps): 
   ) => {
     const workspace = getWorkspaceByNameOrId(workspaceId)
     if (!workspace) throw new Error(`Workspace not found: ${workspaceId}`)
-    const { updateProject, loadProjectConfig, validateProjectPatch } = await import('@craft-agent/shared/projects')
-    const existing = loadProjectConfig(workspace.rootPath, projectSlug)
+    const { updateProject, loadProject, validateProjectPatch } = await import('@craft-agent/shared/projects')
+    // loadProject refuses a project folder that is a symlink or outside projects/, so config.json is never written through one
+    const existing = loadProject(workspace.rootPath, projectSlug)?.config
     if (!existing) throw new Error(`Project not found: ${projectSlug}`)
     // Mode and orchestrator are server-owned (see projects:setMode); the rest is checked here
     const updated = updateProject(workspace.rootPath, projectSlug, validateProjectPatch(patch, existing))
