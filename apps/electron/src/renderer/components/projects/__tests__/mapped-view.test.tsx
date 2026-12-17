@@ -47,7 +47,78 @@ function view(sessions: SessionMeta[], opts: { showInactive?: boolean; hasPendin
 const lead = (id: string, status: SessionDelegation['status'], at: number, extra: Partial<SessionMeta> = {}) =>
   mk(id, { parentSessionId: 'orch', team: { teamSlug: 'backend', profileId: 'lead' }, delegation: del('team', status, at), lastMessageAt: at, ...extra })
 
+const WORKER_INFO = (workerId: string) => ({ teamSlug: 'backend', memberId: 'dev', workerId, connection: 'main', model: 'haiku-5-5', modeCeiling: 'ask' as const, sourceCeiling: [] })
+const workerSession = (id: string, workerId: string, status: SessionDelegation['status'], at: number, extra: Partial<SessionMeta> = {}) =>
+  mk(id, { parentSessionId: 'm', delegation: { ...del('worker', status, at, `Format ${workerId}`), worker: WORKER_INFO(workerId) }, lastMessageAt: at, ...extra })
+const memberRow = mk('m', { parentSessionId: 'l', team: { teamSlug: 'backend', profileId: 'dev' }, delegation: del('member', 'running', NOW - 2 * H, 'Build the API'), isProcessing: true, lastMessageAt: NOW - 2 * H })
+
 describe('MappedTreeView markup', () => {
+  it('workers: a chip on the member, running worker nodes at level 4, idle ones only in the chip, cost with "n/a"', async () => {
+    const rollup = (metas: readonly { id: string; parentSessionId?: string; delegation?: { kind: string }; tokenUsage?: { costUsd?: number; costUnknown?: true; totalTokens?: number } }[], root: string) => {
+      const out = { costUsd: 0, workersCostUsd: 0, tokens: 0, sessions: 0, incomplete: false }
+      const visit = (id: string) => {
+        const m = metas.find(x => x.id === id)
+        if (m) { out.sessions++; out.costUsd += m.tokenUsage?.costUsd ?? 0; out.tokens += m.tokenUsage?.totalTokens ?? 0; if (m.delegation?.kind === 'worker') out.workersCostUsd += m.tokenUsage?.costUsd ?? 0; if (m.tokenUsage?.costUnknown) out.incomplete = true }
+        for (const c of metas.filter(x => x.parentSessionId === id)) visit(c.id)
+      }
+      visit(root)
+      return out
+    }
+    const usage = (costUsd: number, costUnknown?: true) => ({ tokenUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 10, contextTokens: 0, costUsd, ...(costUnknown ? { costUnknown } : {}) } })
+    const sessions = [
+      lead('l', 'running', NOW - 3 * H, { isProcessing: true, ...usage(0.5) }),
+      { ...memberRow, ...usage(1) },
+      workerSession('w1', 'formatter', 'running', NOW - H, { isProcessing: true, ...usage(0.25) }),
+      workerSession('w2', 'linker', 'delivered', NOW - 4 * H, usage(0.1)),
+      workerSession('w3', 'sorter', 'delivered', NOW - 5 * H, usage(0, true)),
+    ]
+    const tree = buildMappedTree({ orchestrator: ORCH, sessions: [ORCH, ...sessions], teams: [team], rollup })
+    const { visible, hidden } = filterInactiveTeams(tree, NOW)
+    const html = await render(
+      <MappedTreeView tree={tree} visibleTeams={visible} hiddenTeams={hidden} showInactive={false} onShowInactiveChange={() => {}}
+        orientation="horizontal" canToggleOrientation onOrientationChange={() => {}} now={NOW} onOpenSession={() => {}} />,
+    )
+    // orchestrator, team, member, and the one running worker (idle workers draw no nodes)
+    expect(html).toContain('data-key="member:backend:dev"')
+    expect(html).toContain('data-key="worker:backend:dev:formatter"')
+    expect(html).not.toContain('data-key="worker:backend:dev:linker"')
+    expect((html.match(/role="treeitem"/g) ?? []).length).toBe(4)
+    expect(html).toContain('aria-level="4"')
+    // the chip is part of the member's accessible name, with the workers' share of the cost
+    expect(html).toContain('Workers: 1 working · 2 idle')
+    expect(html).toContain('aria-expanded="false"')
+    expect(html).toContain('of which workers $0.35')
+    // a worker with no price reads n/a, never $0
+    expect(html).toContain('Worker Formatter, Dev')
+    expect(html).toContain('title="Show idle workers"')
+    // one connector per node
+    expect((html.match(/data-edge=/g) ?? []).length).toBe(3)
+
+    // with idle workers shown (the member's toggle), the recent ones draw nodes; the unpriced one says n/a
+    const shown = await render(
+      <MappedTreeView tree={tree} visibleTeams={visible} hiddenTeams={hidden} showInactive={false} onShowInactiveChange={() => {}}
+        orientation="horizontal" canToggleOrientation onOrientationChange={() => {}} now={NOW} onOpenSession={() => {}} shownWorkers={['member:backend:dev']} />,
+    )
+    expect(shown).toContain('data-key="worker:backend:dev:sorter"')
+    expect(shown).toContain('data-cost="unknown"')
+    expect(shown).toContain('>n/a<')
+    expect(shown).toContain('aria-expanded="true"')
+  })
+
+  it('more than six running workers: six nodes and one "+n more" node', async () => {
+    const running = Array.from({ length: 8 }, (_, i) => workerSession(`w${i}`, `job-${i}`, 'running', NOW - (i + 1) * 60_000, { isProcessing: true }))
+    const tree = buildMappedTree({ orchestrator: ORCH, sessions: [ORCH, lead('l', 'running', NOW - 3 * H, { isProcessing: true }), memberRow, ...running], teams: [team] })
+    const { visible, hidden } = filterInactiveTeams(tree, NOW)
+    const html = await render(
+      <MappedTreeView tree={tree} visibleTeams={visible} hiddenTeams={hidden} showInactive={false} onShowInactiveChange={() => {}}
+        orientation="vertical" canToggleOrientation onOrientationChange={() => {}} now={NOW} onOpenSession={() => {}} />,
+    )
+    expect((html.match(/data-key="worker:backend:dev:/g) ?? []).length).toBe(6)
+    expect(html).toContain('data-key="workermore:backend:dev"')
+    expect(html).toContain('+2 more')
+    expect(html).toContain('2 more running workers of Dev, open the worker list')
+  })
+
   it('concurrent assignments of one team are two nodes with their own task, badge and label', async () => {
     const html = await render(view([
       lead('l1', 'running', NOW - 3 * H, { isProcessing: true, delegation: del('team', 'running', NOW - 3 * H, 'Build the API') }),

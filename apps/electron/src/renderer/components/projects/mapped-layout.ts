@@ -93,11 +93,20 @@ export const MAPPED_HISTORY_MORE = 20
  * (deterministic, SSR-testable, no resize feedback loop). Expanding the history grows the card, and
  * the layout makes room for it: siblings and the next level shift instead of being overlapped.
  */
-export function mappedNodeHeight(recentCount: number, moreTasks: number, expanded: boolean): number {
-  if (!expanded || recentCount <= 0) return MAPPED_NODE_COLLAPSED_HEIGHT
-  return MAPPED_NODE_COLLAPSED_HEIGHT + MAPPED_HISTORY_PAD + MAPPED_HISTORY_HEADER
+export function mappedNodeHeight(recentCount: number, moreTasks: number, expanded: boolean, extraRows = 0): number {
+  const base = MAPPED_NODE_COLLAPSED_HEIGHT + extraRows * MAPPED_EXTRA_ROW
+  if (!expanded || recentCount <= 0) return base
+  return base + MAPPED_HISTORY_PAD + MAPPED_HISTORY_HEADER
     + recentCount * MAPPED_HISTORY_ROW + (moreTasks > 0 ? MAPPED_HISTORY_MORE : 0)
 }
+
+/**
+ * One fixed-height line under the task line: the cost, and on a member the workers' summary chip
+ * (a card has this row when it has either). 20px of content plus the 2px gap.
+ */
+export const MAPPED_EXTRA_ROW = 22
+/** The "+n more" node behind a member's first six running workers */
+export const MAPPED_MORE_NODE_HEIGHT = 36
 
 // ── Layout ───────────────────────────────────────────────────────────────────
 
@@ -239,24 +248,47 @@ function elbowPath(
 export const MAPPED_ORCHESTRATOR_ID = 'orchestrator'
 export const mappedTeamId = (teamKey: string) => `team:${teamKey}`
 export const mappedMemberId = (teamKey: string, memberKey: string) => `member:${teamKey}:${memberKey}`
+export const mappedWorkerId = (teamKey: string, memberKey: string, workerKey: string) => `worker:${teamKey}:${memberKey}:${workerKey}`
+/** The "+n more running workers" node of a member */
+export const mappedWorkerMoreId = (teamKey: string, memberKey: string) => `workermore:${teamKey}:${memberKey}`
 
-type SizedNode = { recent: readonly unknown[]; moreTasks: number }
+type SizedNode = { recent: readonly unknown[]; moreTasks: number; cost?: unknown }
+type SizedMember = SizedNode & { key: string; workers?: ReadonlyArray<unknown> }
+
+/** The worker nodes of one member that are drawn (see `visibleWorkers`), keyed by the member's layout id */
+export interface DrawnWorkers {
+  nodes: ReadonlyArray<SizedNode & { key: string }>
+  moreRunning: number
+}
+
+/** Whether a card has the extra line (cost, and on members the workers' chip) */
+export const hasExtraRow = (n: { cost?: unknown; workers?: ReadonlyArray<unknown> }): boolean => !!n.cost || (n.workers?.length ?? 0) > 0
 
 /**
- * Orchestrator → teams → members as layout input. `expanded` holds the ids whose history panel is
- * open; those cards are taller. Ids match the tree-keynav keys and the `data-key` of each treeitem.
+ * Orchestrator → teams → members → workers as layout input. `expanded` holds the ids whose history
+ * panel is open; those cards are taller. `drawn` (by member layout id) lists the workers to draw
+ * under a member; without it members are leaves. Ids match the tree-keynav keys and the `data-key`
+ * of each treeitem.
  */
 export function mappedLayoutInput(
-  teams: ReadonlyArray<SizedNode & { key: string; members: ReadonlyArray<SizedNode & { key: string }> }>,
+  teams: ReadonlyArray<SizedNode & { key: string; members: ReadonlyArray<SizedMember> }>,
   expanded: ReadonlySet<string>,
+  drawn: ReadonlyMap<string, DrawnWorkers> = new Map(),
 ): LayoutInputNode {
-  const sized = (id: string, n: SizedNode, children?: LayoutInputNode[]): LayoutInputNode => ({
-    id, width: MAPPED_NODE_WIDTH, height: mappedNodeHeight(n.recent.length, n.moreTasks, expanded.has(id)), ...(children ? { children } : {}),
+  const sized = (id: string, n: SizedNode & { workers?: ReadonlyArray<unknown> }, children?: LayoutInputNode[]): LayoutInputNode => ({
+    id, width: MAPPED_NODE_WIDTH, height: mappedNodeHeight(n.recent.length, n.moreTasks, expanded.has(id), hasExtraRow(n) ? 1 : 0), ...(children?.length ? { children } : {}),
   })
+  const memberNode = (teamKey: string, m: SizedMember): LayoutInputNode => {
+    const id = mappedMemberId(teamKey, m.key)
+    const d = drawn.get(id)
+    const kids: LayoutInputNode[] = (d?.nodes ?? []).map(w => sized(mappedWorkerId(teamKey, m.key, w.key), w))
+    if (d && d.moreRunning > 0) kids.push({ id: mappedWorkerMoreId(teamKey, m.key), width: MAPPED_NODE_WIDTH, height: MAPPED_MORE_NODE_HEIGHT })
+    return sized(id, m, kids)
+  }
   return {
     id: MAPPED_ORCHESTRATOR_ID,
     width: MAPPED_NODE_WIDTH,
     height: MAPPED_NODE_COLLAPSED_HEIGHT,
-    children: teams.map(team => sized(mappedTeamId(team.key), team, team.members.map(m => sized(mappedMemberId(team.key, m.key), m)))),
+    children: teams.map(team => sized(mappedTeamId(team.key), team, team.members.map(m => memberNode(team.key, m)))),
   }
 }

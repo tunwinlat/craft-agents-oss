@@ -74,6 +74,8 @@ export interface SessionMeta {
     outputTokens: number
     totalTokens: number
     costUsd: number
+    /** Some turn reported tokens without a price: `costUsd` is a lower bound */
+    costUnknown?: true
     contextTokens: number
   }
   /** When the session was created (ms timestamp) */

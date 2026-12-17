@@ -45,3 +45,16 @@ test('an unknown or missing focus key starts at the first item; an empty tree do
   expect(treeKeyNav(items, 'gone', 'Enter')).toEqual({ type: 'activate', key: 'orchestrator' })
   expect(treeKeyNav([], 'x', 'ArrowDown')).toEqual({ type: 'none' })
 })
+
+test('worker nodes sit at level 4 under their member, a "+n more" node after them; ArrowRight/Left walk into and out of them', () => {
+  const drawn = new Map([['member:be:dev', { nodes: [{ key: 'fmt' }, { key: 'lint' }], moreRunning: 2 }]])
+  const withWorkers = mappedTreeItems([{ key: 'be', members: [{ key: 'dev' }, { key: 'qa' }] }], 'orchestrator', drawn)
+  expect(withWorkers.map(i => [i.key, i.level])).toEqual([
+    ['orchestrator', 1], ['team:be', 2], ['member:be:dev', 3], ['worker:be:dev:fmt', 4], ['worker:be:dev:lint', 4], ['workermore:be:dev', 4], ['member:be:qa', 3],
+  ])
+  expect(treeKeyNav(withWorkers, 'member:be:dev', 'ArrowRight')).toEqual({ type: 'focus', key: 'worker:be:dev:fmt' })
+  expect(treeKeyNav(withWorkers, 'worker:be:dev:lint', 'ArrowLeft')).toEqual({ type: 'focus', key: 'member:be:dev' })
+  expect(treeKeyNav(withWorkers, 'workermore:be:dev', 'ArrowDown')).toEqual({ type: 'focus', key: 'member:be:qa' })
+  // a member without drawn workers is still a leaf
+  expect(treeKeyNav(withWorkers, 'member:be:qa', 'ArrowRight')).toEqual({ type: 'none' })
+})
