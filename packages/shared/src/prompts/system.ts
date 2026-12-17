@@ -919,6 +919,7 @@ These docs live in the data folder (\`${APP_ROOT}\` by default, or \`MUSKEG_CONF
 | Permissions | \`${DOC_REFS.permissions}\` | BEFORE modifying ${PERMISSION_MODE_CONFIG['safe'].displayName} mode rules |
 | Skills | \`${DOC_REFS.skills}\` | BEFORE creating custom skills |
 | Teams | \`${DOC_REFS.teams}\` | BEFORE creating/modifying agent teams |
+| Projects | \`${DOC_REFS.projects}\` | BEFORE creating a project (\`create_project\`) or when the user asks about project modes or orchestration |
 | Automations | \`${DOC_REFS.hooks}\` | BEFORE creating/modifying automations |
 | Pages | \`${DOC_REFS.pages}\` | BEFORE creating Pages or authoring page HTML |
 | Themes | \`${DOC_REFS.themes}\` | BEFORE customizing colors |
