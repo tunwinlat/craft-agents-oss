@@ -49,6 +49,8 @@ import { getSettingsPageComponent } from '@/pages/settings/settings-pages'
 import { AutomationInfoPage } from '../automations/AutomationInfoPage'
 import ProjectInfoPage from '@/pages/ProjectInfoPage'
 import { KanbanBoardContainer } from './kanban/KanbanBoardContainer'
+import { ProjectSpacePanel } from '../projects/ProjectSpacePanel'
+import { projectsAtom } from '@/atoms/projects'
 import { PagesHome } from '../pages/PagesHome'
 import { PageView } from '../pages/PageView'
 import { canSetAutomationProject, type ExecutionEntry } from '../automations/types'
@@ -107,6 +109,7 @@ export function MainContentPanel({
   const privateUnlocked = useAtomValue(privateUnlockedWorkspacesAtom)
   const setPrivatePinPrompt = useSetAtom(privatePinPromptAtom)
   const automations = useAtomValue(automationsAtom)
+  const projects = useAtomValue(projectsAtom)
 
   // Execution history for the selected automation
   const selectedAutomationId = isAutomationsNavigation(navState) ? navState.details?.automationId : undefined
@@ -415,6 +418,27 @@ export function MainContentPanel({
           <KanbanBoardContainer />
         </Panel>
       )
+    }
+
+    // A project space: an orchestration project shows its orchestrator chat (or the Mapped view)
+    // instead of a list + chat. A project that no longer exists has nothing to show.
+    if (navState.filter.kind === 'project') {
+      const slug = navState.filter.projectSlug
+      const project = projects.find(p => p.config.slug === slug)?.config
+      if (!project) {
+        return wrapWithStoplight(
+          <Panel variant="grow" className={className}>
+            <DetailEmptyState message={t("projectSpace.notFound")} />
+          </Panel>
+        )
+      }
+      if (project.mode === 'orchestration') {
+        return wrapWithStoplight(
+          <Panel variant="grow" className={className}>
+            <ProjectSpacePanel project={project} sessionId={navState.details?.sessionId} />
+          </Panel>
+        )
+      }
     }
 
     // Multi-select mode: show batch actions panel

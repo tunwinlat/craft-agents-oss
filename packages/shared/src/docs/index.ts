@@ -106,6 +106,7 @@ export const DOC_REFS = {
   skills: `${APP_ROOT}/docs/skills.md`,
   teams: `${APP_ROOT}/docs/teams.md`,
   projects: `${APP_ROOT}/docs/projects.md`,
+  projectOrchestrationContext: `${APP_ROOT}/docs/project-orchestration-context.md`,
   themes: `${APP_ROOT}/docs/themes.md`,
   statuses: `${APP_ROOT}/docs/statuses.md`,
   labels: `${APP_ROOT}/docs/labels.md`,

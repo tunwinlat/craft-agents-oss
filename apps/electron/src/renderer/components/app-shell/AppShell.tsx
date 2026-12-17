@@ -101,6 +101,10 @@ import { privateArrivalAction, privateEnabledFor, shouldRelockPrivate, type Load
 import { compactLayoutAtom } from "@/atoms/layout"
 import { PrivatePinDialog } from "@/components/private/PrivatePinDialog"
 import { inPrimaryFilter, isPrivateSession, isAutomationRun } from "@/utils/session-buckets"
+import { isProjectScoped } from "@craft-agent/shared/projects/visibility"
+import {
+  isOrchestrationProject, projectNeedsInputMap, projectUnreadMap, selectProjectSessions,
+} from "@/utils/project-space"
 import { sourcesAtom } from "@/atoms/sources"
 import { DECISION_SETTINGS_CHANGED_EVENT, guardedModeAvailableAtom } from "@/atoms/permission-modes"
 import { DEFAULT_PERMISSION_MODES } from "@craft-agent/shared/agent/modes"
@@ -365,7 +369,8 @@ function AppShellContent({
   // has its own independent set of status and label filters.
   // Each filter entry stores a mode ('include' or 'exclude') for tri-state filtering.
   type FilterEntry = Record<string, FilterMode> // id → mode
-  type ViewFiltersMap = Record<string, { statuses: FilterEntry, labels: FilterEntry, projects?: FilterEntry, groupingMode?: ChatGroupingMode }>
+  // (older saved maps may carry a `projects` slot from the removed Projects filter; it is ignored)
+  type ViewFiltersMap = Record<string, { statuses: FilterEntry, labels: FilterEntry, groupingMode?: ChatGroupingMode }>
 
   // Compute a stable key for the current chat filter view
   const sessionFilterKey = useMemo(() => {
@@ -379,6 +384,7 @@ function AppShellContent({
       case 'state': return `state:${sessionFilter.stateId}`
       case 'label': return `label:${sessionFilter.labelId}`
       case 'view': return `view:${sessionFilter.viewId}`
+      case 'project': return `project:${sessionFilter.projectSlug}`
       default: return 'allSessions'
     }
   }, [sessionFilter])
@@ -428,13 +434,6 @@ function AppShellContent({
     return new Map<string, FilterMode>(Object.entries(entry) as [string, FilterMode][])
   }, [viewFiltersMap, sessionFilterKey])
 
-  // Derive current view's project filter as a Map<projectId, FilterMode>
-  const projectFilter = useMemo(() => {
-    if (!sessionFilterKey) return new Map<string, FilterMode>()
-    const entry = viewFiltersMap[sessionFilterKey]?.projects ?? {}
-    return new Map<string, FilterMode>(Object.entries(entry) as [string, FilterMode][])
-  }, [viewFiltersMap, sessionFilterKey])
-
   // Setter for status filter — updates only the current view's entry in the map
   const setListFilter = useCallback((updater: Map<SessionStatusId, FilterMode> | ((prev: Map<SessionStatusId, FilterMode>) => Map<SessionStatusId, FilterMode>)) => {
     setViewFiltersMap(prev => {
@@ -447,7 +446,6 @@ function AppShellContent({
         [sessionFilterKey]: {
           statuses: Object.fromEntries(next),
           labels: existing?.labels ?? {},
-          projects: existing?.projects ?? {},
           groupingMode: existing?.groupingMode,
         }
       }
@@ -466,58 +464,31 @@ function AppShellContent({
         [sessionFilterKey]: {
           statuses: existing?.statuses ?? {},
           labels: Object.fromEntries(next),
-          projects: existing?.projects ?? {},
           groupingMode: existing?.groupingMode,
         }
       }
     })
   }, [sessionFilterKey])
 
-  // Setter for project filter — updates only the current view's entry in the map
-  const setProjectFilter = useCallback((updater: Map<string, FilterMode> | ((prev: Map<string, FilterMode>) => Map<string, FilterMode>)) => {
-    setViewFiltersMap(prev => {
-      if (!sessionFilterKey) return prev
-      const current = new Map<string, FilterMode>(Object.entries(prev[sessionFilterKey]?.projects ?? {}) as [string, FilterMode][])
-      const next = typeof updater === 'function' ? updater(current) : updater
-      const existing = prev[sessionFilterKey]
-      return {
-        ...prev,
-        [sessionFilterKey]: {
-          statuses: existing?.statuses ?? {},
-          labels: existing?.labels ?? {},
-          projects: Object.fromEntries(next),
-          groupingMode: existing?.groupingMode,
-        }
-      }
-    })
-  }, [sessionFilterKey])
-
-  // Jump to All Sessions filtered by a single project. Used by the Projects list
-  // context menu — sets the allSessions view's project filter (preserving its
-  // other filters), then navigates.
-  const handleJumpToProjectSessions = useCallback((projectId: string) => {
-    setViewFiltersMap(prev => {
-      const existing = prev['allSessions']
-      return {
-        ...prev,
-        allSessions: {
-          statuses: existing?.statuses ?? {},
-          labels: existing?.labels ?? {},
-          projects: { [projectId]: 'include' },
-          groupingMode: existing?.groupingMode,
-        }
-      }
-    })
-    navigate(routes.view.allSessions())
+  // Open a project's space (its own session list, or the orchestrator chat). Used by the sidebar
+  // project rows and the Projects list context menu.
+  const handleJumpToProjectSessions = useCallback((projectSlug: string) => {
+    navigate(routes.view.projectSpace(projectSlug))
   }, [])
 
-  // Jump to All Sessions scoped to a task: replace the allSessions view's label filter
-  // (and project filter, when the task is bound to one) with the task's scope, then open
-  // the session. These are the SAME user-clearable filters the list-header chips edit —
-  // clearing them afterwards works exactly like any hand-set filter. Mirrors
-  // handleJumpToProjectSessions; used by kanban tile/subtask clicks and post-create.
+  // Jump to a task's session. A session bound to a project opens in that project's space (project
+  // sessions are not in All Sessions); otherwise All Sessions is scoped to the task's label with the
+  // SAME user-clearable filter the list-header chips edit, then the session opens. Used by kanban
+  // tile/subtask clicks and post-create.
   const handleJumpToTaskSessions = useCallback(
     (sessionId: string, scope: { labelId: string; projectId?: string }) => {
+      const project = scope.projectId
+        ? projectsRef.current.find(p => p.config.id === scope.projectId)?.config
+        : undefined
+      if (project) {
+        navigate(routes.view.projectSpace(project.slug, sessionId))
+        return
+      }
       setViewFiltersMap(prev => {
         const existing = prev['allSessions']
         return {
@@ -525,7 +496,6 @@ function AppShellContent({
           allSessions: {
             statuses: existing?.statuses ?? {},
             labels: { [scope.labelId]: 'include' },
-            projects: scope.projectId ? { [scope.projectId]: 'include' } : {},
             groupingMode: existing?.groupingMode,
           }
         }
@@ -535,6 +505,10 @@ function AppShellContent({
     []
   )
 
+  // A standard project space lists its active sessions; this switches it to its archived ones
+  // (project sessions are in no main list, so the main Archived view doesn't show them)
+  const [projectSpaceArchived, setProjectSpaceArchived] = React.useState(false)
+
   // Search state for session list
   const [searchActive, setSearchActive] = React.useState(false)
   const [searchQuery, setSearchQuery] = React.useState('')
@@ -542,9 +516,11 @@ function AppShellContent({
   // Grouping mode for chat list: per-view (stored in viewFiltersMap), forced to 'date' for state sub-views
   const isStateSubView = sessionFilter?.kind === 'state'
 
-  const chatGroupingMode: ChatGroupingMode = isStateSubView
+  // (a saved 'project' grouping from before project spaces falls back to date)
+  const savedGroupingMode = viewFiltersMap[sessionFilterKey ?? '']?.groupingMode as ChatGroupingMode | 'project' | undefined
+  const chatGroupingMode: ChatGroupingMode = isStateSubView || savedGroupingMode === 'project'
     ? 'date'
-    : (viewFiltersMap[sessionFilterKey ?? '']?.groupingMode ?? 'date')
+    : (savedGroupingMode ?? 'date')
 
   const setChatGroupingMode = useCallback((mode: ChatGroupingMode) => {
     setViewFiltersMap(prev => {
@@ -671,6 +647,9 @@ function AppShellContent({
   } = useAutomations(activeWorkspaceId)
 
   const { projects } = useProjects(activeWorkspaceId)
+  // Latest projects for callbacks defined above this point
+  const projectsRef = useRef(projects)
+  projectsRef.current = projects
   const { pages } = usePages(activeWorkspaceId)
   usePageGroups(activeWorkspaceId)
   const pageGroups = useAtomValue(pageGroupsAtom)
@@ -1222,14 +1201,27 @@ function AppShellContent({
     )
   }, [sessionMetaMap, activeWorkspaceId, remoteWorkspaceId])
 
-  // Active sessions exclude archived and private ones - use this for all counts and filters
-  // except the archived and private views. Automation runs are in here (Flagged, Labels and Views
-  // show them) but not in All Sessions or its status items (see session-buckets).
+  // Active sessions exclude archived, private and project ones - use this for all counts and
+  // filters except the archived, private and project views. Project sessions live in their project
+  // space only. Automation runs are in here (Flagged, Labels and Views show them) but not in All
+  // Sessions or its status items (see session-buckets).
   const activeSessionMetas = useMemo(() => {
-    return workspaceSessionMetas.filter(s => !s.isArchived && !isPrivateSession(s))
+    return workspaceSessionMetas.filter(s => inPrimaryFilter(s, 'flagged'))
   }, [workspaceSessionMetas])
   const inboxSessionMetas = useMemo(() => activeSessionMetas.filter(s => !isAutomationRun(s)), [activeSessionMetas])
   const automationRunMetas = useMemo(() => activeSessionMetas.filter(isAutomationRun), [activeSessionMetas])
+
+  // projectId → unread dot on the project's sidebar row
+  const projectUnread = useMemo(
+    () => projectUnreadMap(workspaceSessionMetas, projects.map(p => p.config), sessionMetaMap),
+    [workspaceSessionMetas, projects, sessionMetaMap],
+  )
+
+  // projectId → a hidden team/member session of it waits on a permission prompt (design review S15)
+  const projectNeedsInput = useMemo(
+    () => projectNeedsInputMap(workspaceSessionMetas, projects.map(p => p.config), hasPendingPrompt),
+    [workspaceSessionMetas, projects, hasPendingPrompt],
+  )
 
   // Private list: unlocked per workspace for this window, and locked again on leaving it
   const privateUnlocked = useAtomValue(privateUnlockedWorkspacesAtom)
@@ -1241,12 +1233,24 @@ function AppShellContent({
     () => (isPrivateUnlocked ? workspaceSessionMetas.filter(isPrivateSession) : []),
     [workspaceSessionMetas, isPrivateUnlocked],
   )
-  // What search runs over: private sessions only from the unlocked Private list (#13)
-  const searchIncludesPrivate = canSearchPrivate(sessionFilter ?? undefined, activeWorkspaceId ?? undefined, privateUnlocked)
-  const searchableSessionMetas = useMemo(
-    () => (searchIncludesPrivate ? workspaceSessionMetas : workspaceSessionMetas.filter(s => !isPrivateSession(s))),
-    [workspaceSessionMetas, searchIncludesPrivate],
+  // The project space being shown (when the filter is a project) and how it presents
+  const projectSpaceConfig = useMemo(
+    () => (sessionFilter?.kind === 'project' ? projects.find(p => p.config.slug === sessionFilter.projectSlug)?.config : undefined),
+    [sessionFilter, projects],
   )
+  // An orchestration space is the orchestrator chat full width: no navigator list (like Board/Pages)
+  const isOrchestrationSpace = isOrchestrationProject(projectSpaceConfig)
+
+  // What search runs over: private sessions only from the unlocked Private list (#13); project
+  // sessions only from their own space (the main list's search never surfaces them, design §4)
+  const searchIncludesPrivate = canSearchPrivate(sessionFilter ?? undefined, activeWorkspaceId ?? undefined, privateUnlocked)
+  const searchableSessionMetas = useMemo(() => {
+    if (sessionFilter?.kind === 'project') {
+      return projectSpaceConfig ? selectProjectSessions(workspaceSessionMetas, projectSpaceConfig.id, { includeArchived: true }) : []
+    }
+    const pool = workspaceSessionMetas.filter(s => !isProjectScoped(s))
+    return searchIncludesPrivate ? pool : pool.filter(s => !isPrivateSession(s))
+  }, [workspaceSessionMetas, searchIncludesPrivate, sessionFilter, projectSpaceConfig])
 
   const refreshWorkspaceUnreadMap = useCallback(async () => {
     try {
@@ -1271,9 +1275,12 @@ function AppShellContent({
   // Keep active workspace unread indicator in sync with live metadata updates
   useEffect(() => {
     if (!activeWorkspaceId) return
+    // Project sessions count as before (design §4) except delegation sessions of an orchestration
+    // project, whose reports wake the orchestrator, which counts instead
     const activeHasUnread = activeSessionMetas.some((session) => !!session.hasUnread)
+      || [...projectUnread.values()].some(Boolean)
     setWorkspaceUnreadMap((prev) => ({ ...prev, [activeWorkspaceId]: activeHasUnread }))
-  }, [activeWorkspaceId, activeSessionMetas])
+  }, [activeWorkspaceId, activeSessionMetas, projectUnread])
 
   // Keep cross-workspace indicators in sync with global unread updates from main process
   useEffect(() => {
@@ -1398,6 +1405,14 @@ function AppShellContent({
         result = activeSessionMetas.filter(s => matchesLabelFilter(s, sessionFilter, labelConfigs))
         break
       }
+      case 'project': {
+        // A project space: the project's own sessions (archived ones are shown by the space's
+        // archive toggle). An orchestration project shows only its orchestrator chat.
+        if (!projectSpaceConfig) { result = []; break }
+        result = selectProjectSessions(workspaceSessionMetas, projectSpaceConfig.id, { includeArchived: projectSpaceArchived })
+          .filter(s => (isOrchestrationProject(projectSpaceConfig) ? s.id === projectSpaceConfig.orchestratorSessionId : projectSpaceArchived ? s.isArchived === true : true))
+        break
+      }
       case 'view': {
         // Filter by view: __all__ shows any session matched by any view,
         // otherwise filter to the specific view (excludes archived)
@@ -1456,30 +1471,8 @@ function AppShellContent({
         )
       }
     }
-    // Filter by project — supports include/exclude on session.projectId
-    if (projectFilter.size > 0) {
-      const projectIncludes = new Set<string>()
-      const projectExcludes = new Set<string>()
-      for (const [id, mode] of projectFilter) {
-        if (mode === 'include') projectIncludes.add(id)
-        else projectExcludes.add(id)
-      }
-      if (projectIncludes.size > 0) {
-        result = result.filter(s => {
-          const pid = (s as { projectId?: string }).projectId
-          return pid !== undefined && projectIncludes.has(pid)
-        })
-      }
-      if (projectExcludes.size > 0) {
-        result = result.filter(s => {
-          const pid = (s as { projectId?: string }).projectId
-          return pid === undefined || !projectExcludes.has(pid)
-        })
-      }
-    }
-
     return result
-  }, [workspaceSessionMetas, activeSessionMetas, sessionFilter, listFilter, labelFilter, projectFilter, labelConfigs])
+  }, [workspaceSessionMetas, activeSessionMetas, sessionFilter, listFilter, labelFilter, labelConfigs, projectSpaceConfig, projectSpaceArchived])
 
   // Derive "pinned" (non-removable) filters from the current sessionFilter path.
   // These represent filters that are implicit in the current deeplink/route and
@@ -1945,8 +1938,8 @@ function AppShellContent({
    * never be inherited (#970). See resolveInheritedFilterParams.
    */
   const resolveInheritedNewSessionParams = useCallback(
-    () => resolveInheritedFilterParams(listFilter, labelFilter, projectFilter),
-    [listFilter, labelFilter, projectFilter]
+    () => resolveInheritedFilterParams(listFilter, labelFilter),
+    [listFilter, labelFilter]
   )
 
   // Create a new chat and select it
@@ -1957,8 +1950,18 @@ function AppShellContent({
     setSearchActive(false)
     setSearchQuery('')
 
-    // Inherit sole-active filter into the new session when unambiguous.
-    const inherited = resolveInheritedNewSessionParams()
+    // In an orchestration project's space there is one chat: "New chat" focuses it
+    if (projectSpaceConfig && isOrchestrationProject(projectSpaceConfig)) {
+      navigate(routes.view.projectSpace(projectSpaceConfig.slug))
+      setTimeout(() => focusZone('chat', { intent: 'programmatic' }), 50)
+      return
+    }
+
+    // Inherit sole-active filter into the new session when unambiguous; inside a project space
+    // the new session belongs to that project
+    const inherited = projectSpaceConfig
+      ? { ...(resolveInheritedNewSessionParams() ?? {}), project: projectSpaceConfig.id }
+      : resolveInheritedNewSessionParams()
     // A new chat started in the unlocked Private list is private too
     const inPrivate = sessionFilter?.kind === 'private' && isPrivateUnlocked
 
@@ -1970,7 +1973,7 @@ function AppShellContent({
 
     // Focus the chat input after navigation completes
     setTimeout(() => focusZone('chat', { intent: 'programmatic' }), 50)
-  }, [activeWorkspace, focusZone, navigate, resolveInheritedNewSessionParams, sessionFilter?.kind, isPrivateUnlocked])
+  }, [activeWorkspace, focusZone, navigate, resolveInheritedNewSessionParams, sessionFilter?.kind, isPrivateUnlocked, projectSpaceConfig])
 
   // Create a brand new dedicated browser window and focus it.
   // Intentionally unbound: this action should always create a NEW window.
@@ -2219,6 +2222,8 @@ function AppShellContent({
         return t("sidebar.automationRuns")
       case 'private':
         return t("sidebar.private")
+      case 'project':
+        return projectSpaceConfig?.name ?? t("sidebar.projects")
       case 'state': {
         const state = effectiveSessionStatuses.find(s => s.id === sessionFilter.stateId)
         return state ? t(`status.${state.id}`, state.label) : t("sidebar.allSessions")
@@ -2230,7 +2235,7 @@ function AppShellContent({
       default:
         return t("sidebar.allSessions")
     }
-  }, [navState, t, sessionFilter, automationFilter, labelConfigs, viewConfigs, effectiveSessionStatuses])
+  }, [navState, t, sessionFilter, automationFilter, labelConfigs, viewConfigs, effectiveSessionStatuses, projectSpaceConfig])
 
   // Build recursive sidebar items from the shared display-sorted label tree.
   // Each node renders with condensed height (compact: true) since many labels expected.
@@ -2537,9 +2542,13 @@ function AppShellContent({
         id: `nav:projects:${p.config.id}`,
         title: p.config.name,
         icon: FolderKanban,
-        // Highlight when on allSessions view AND filter includes this project (the jump-to state)
-        variant: (sessionFilter?.kind === 'allSessions' && projectFilter.get(p.config.id) === 'include') ? "default" as const : "ghost" as const,
-        onClick: () => handleJumpToProjectSessions(p.config.id),
+        // Highlight when inside this project's space
+        variant: (sessionFilter?.kind === 'project' && sessionFilter.projectSlug === p.config.slug) ? "default" as const : "ghost" as const,
+        onClick: () => handleJumpToProjectSessions(p.config.slug),
+        // A blocked prompt in a hidden team session outranks the plain unread dot (design S15)
+        attention: projectNeedsInput.get(p.config.id)
+          ? { label: t("projectSpace.needsInputDot") }
+          : projectUnread.get(p.config.id) ? { label: t("projectSpace.unreadDot") } : undefined,
       })),
     },
     {
@@ -2725,6 +2734,17 @@ function AppShellContent({
                       }}
                     />
                   )}
+                  {/* Project space: switch between the project's active and archived sessions
+                      (project sessions are in no main Archived list) */}
+                  {sessionFilter?.kind === 'project' && !isOrchestrationSpace && (
+                    <HeaderIconButton
+                      icon={<Archive className="h-4 w-4" />}
+                      tooltip={projectSpaceArchived ? t("projectSpace.showActive") : t("projectSpace.showArchived")}
+                      aria-pressed={projectSpaceArchived}
+                      className={projectSpaceArchived ? "bg-accent-tint text-accent hover:bg-accent-tint hover:text-accent" : undefined}
+                      onClick={() => setProjectSpaceArchived(v => !v)}
+                    />
+                  )}
                   {/* Filter dropdown - available in ALL chat views.
                       Shows user-added filters (removable) and pinned filters (non-removable, derived from route).
                       Pinned filters: state views pin a status, label views pin a label, flagged pins the flag. */}
@@ -2751,13 +2771,10 @@ function AppShellContent({
                       setListFilter={setListFilter}
                       labelFilter={labelFilter}
                       setLabelFilter={setLabelFilter}
-                      projectFilter={projectFilter}
-                      setProjectFilter={setProjectFilter}
                       pinnedFilters={pinnedFilters}
                       effectiveSessionStatuses={effectiveSessionStatuses}
                       labelConfigs={labelConfigs}
                       displayLabelConfigs={displayLabelConfigs}
-                      projectMenuOptions={projectMenuOptions}
                       isStateSubView={isStateSubView}
                       chatGroupingMode={chatGroupingMode}
                       setChatGroupingMode={setChatGroupingMode}
@@ -2848,7 +2865,10 @@ function AppShellContent({
                 workspaceId={activeWorkspaceId}
                 onProjectClick={(slug) => navigate(routes.view.projects(slug))}
                 onAddProject={openAddProject}
-                onJumpToSessions={handleJumpToProjectSessions}
+                onJumpToSessions={(projectId) => {
+                  const slug = projects.find(p => p.config.id === projectId)?.config.slug
+                  if (slug) handleJumpToProjectSessions(slug)
+                }}
                 selectedProjectSlug={isProjectsNavigation(navState) ? navState.details?.projectSlug ?? null : null}
               />
             )}
@@ -2944,7 +2964,7 @@ function AppShellContent({
             )}
             </div>
           }
-          navigatorWidth={isAutoCompact ? sessionListWidth : (effectiveSidebarAndNavigatorHidden || isBoardView || isPagesView ? 0 : sessionListWidth)}
+          navigatorWidth={isAutoCompact ? sessionListWidth : (effectiveSidebarAndNavigatorHidden || isBoardView || isPagesView || isOrchestrationSpace ? 0 : sessionListWidth)}
           isSidebarAndNavigatorHidden={effectiveSidebarAndNavigatorHidden}
           isRightSidebarVisible={false}
           isCompact={isAutoCompact}
@@ -2965,7 +2985,7 @@ function AppShellContent({
         )}
         {/* The list and the content share one card, so the list seam is the card's inner hairline
             (hidden in board view and pages, where the list is collapsed) */}
-        {!effectiveSidebarAndNavigatorHidden && !isBoardView && !isPagesView && (
+        {!effectiveSidebarAndNavigatorHidden && !isBoardView && !isPagesView && !isOrchestrationSpace && (
           <ShellResizeHandle
             handleRef={sessionListHandleRef}
             left={(isSidebarVisible ? sidebarWidth + PANEL_GAP : PANEL_EDGE_INSET) + sessionListWidth - PANEL_SASH_HALF_HIT_WIDTH}

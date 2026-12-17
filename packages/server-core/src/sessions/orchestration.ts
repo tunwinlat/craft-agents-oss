@@ -11,6 +11,7 @@ import {
   loadProject,
   loadProjectById,
   loadWorkspaceProjects,
+  isOrchestratorSession,
   isProjectMode,
   updateProject,
   type LoadedProject,
@@ -195,7 +196,8 @@ export class ProjectOrchestration {
     }
 
     if (isUsableOrchestrator(this.host, config, workspaceId)) {
-      if (config.mode === 'orchestration') return config
+      // Already this project's orchestrator in orchestration mode: nothing to write
+      if (isOrchestratorSession(config, config.orchestratorSessionId)) return config
       return updateProject(workspaceRootPath, slug, { mode: 'orchestration' })
     }
 

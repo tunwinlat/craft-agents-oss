@@ -133,6 +133,10 @@ import { buildBackendRuntimeSignature, buildRestartRequiredSignature, filterAtta
 import { validateArchiveTarget } from './archive-guards'
 import { spawnedSessionOptions, spawnRequestError } from './spawn-options'
 import { loadTeams, validateTeam, getTeamSetupInfo } from '@craft-agent/shared/teams'
+import {
+  buildProjectStateDigest, decideProjectStateSend, loadOrchestratorProject, updateProjectStateForSession,
+} from './project-state.ts'
+import { decideCodexCompact, resolveAutoCompactWindow, resolveReportMaxChars } from '@craft-agent/shared/projects'
 import type { TeamReportMeta } from '@craft-agent/core/types'
 import type { AgentTeam, SessionDelegation, SessionTeamBinding, TeamProfile } from '@craft-agent/shared/teams/types'
 import type { TeamsCapability, TeamDelegationReport, TeamDelegationStarted } from '@craft-agent/session-tools-core'
@@ -839,6 +843,12 @@ interface ManagedSession {
   taskDraft?: boolean
   // Tasks Conductor: fingerprint of the task context last sent to this task session's agent
   taskContextFingerprint?: string
+  // Projects: fingerprint of the project state digest last sent (orchestrator sessions; re-sent when it changes and after compaction)
+  projectStateFingerprint?: string
+  // Projects: the project state digest this turn carried (resent on an auth retry)
+  turnProjectStateContext?: string | null
+  // Projects: loop guard for the server-queued /compact of a native Codex orchestrator (runtime only)
+  orchestratorCompact?: { queued: boolean; afterCompact: boolean; futile: number }
   // Working directory for this session (used by agent for bash commands)
   workingDirectory?: string
   // SDK cwd for session storage - set once at creation, never changes.
@@ -2081,6 +2091,96 @@ export class SessionManager implements ISessionManager {
     this.persistSession(managed)
     sessionLog.info(`[task-context] Sending task "${managed.taskSlug}" with this turn of session ${managed.id}`)
     return context
+  }
+
+  /**
+   * The project state digest an orchestrator session sends with this turn: its STATE.md ledger and
+   * the table of its running delegations, on the user-message tail (the system prompt stays a stable
+   * prefix). Sent once and again whenever it changes (`projectStateFingerprint`), and after every
+   * compaction, which resets the fingerprint. Only for the project's orchestrator. An auth retry
+   * re-sends what the rejected attempt carried. `null` = nothing to send.
+   */
+  private takeProjectStateContext(managed: ManagedSession, authRetry?: boolean): string | null {
+    if (authRetry) return managed.turnProjectStateContext ?? null
+    managed.turnProjectStateContext = null
+    const project = this.orchestratorProjectOf(managed)
+    if (!project) return null
+    let context: string | null = null
+    try {
+      context = buildProjectStateDigest({ project, orchestrator: managed, sessions: this.sessions.values() })
+    } catch (e) {
+      sessionLog.warn(`[project-state] Could not build the digest for session ${managed.id}:`, e)
+      return null
+    }
+    const { send, fingerprint } = decideProjectStateSend(context, managed.projectStateFingerprint)
+    if (!send) return null
+    managed.projectStateFingerprint = fingerprint
+    managed.turnProjectStateContext = send
+    this.persistSession(managed)
+    sessionLog.info(`[project-state] Sending the project state digest with this turn of session ${managed.id}`)
+    return send
+  }
+
+  /**
+   * Native Codex has no window setting, so after an orchestrator's turn ends the server compacts it
+   * once its context passed the project's window: a hidden `/compact`, which takes the same
+   * no-context path as the user's. At most one per turn: the compaction turn's own end never
+   * queues another.
+   */
+  private async maybeQueueOrchestratorCompact(managed: ManagedSession, reason: 'complete' | 'interrupted' | 'error' | 'timeout'): Promise<void> {
+    const state = managed.orchestratorCompact ??= { queued: false, afterCompact: false, futile: 0 }
+    if (state.queued) {
+      // The compaction turn itself ended: never queue another from it. The next real turn's usage
+      // says whether it helped; a failed compaction counts as one that did not.
+      state.queued = false
+      state.afterCompact = reason === 'complete'
+      if (reason !== 'complete') state.futile++
+      return
+    }
+    if (reason !== 'complete') return
+    const project = this.orchestratorProjectOf(managed)
+    if (!project) return
+    const connection = managed.llmConnection ? getLlmConnection(managed.llmConnection) : undefined
+    const eligible = connection?.providerType === 'codex' || !!managed.model?.startsWith('codex/')
+    if (!eligible) return
+    let global: number | undefined
+    try {
+      const { getAutoCompactWindow } = await import('@craft-agent/shared/config/storage')
+      global = getAutoCompactWindow()
+    } catch {
+      global = undefined
+    }
+    const window = resolveAutoCompactWindow(project.config, managed.id, global)
+    const usage = managed.tokenUsage
+    const verdict = decideCodexCompact({
+      eligible, window, contextUsage: usage?.contextUsage, inputTokens: usage?.inputTokens,
+      afterCompact: state.afterCompact, futile: state.futile,
+    })
+    state.futile = verdict.futile
+    state.afterCompact = false
+    if (!verdict.queue) {
+      if (verdict.futile > 0) sessionLog.warn(`[orchestrator] Session ${managed.id} is still over its ${window}-token window after ${verdict.futile} compaction(s); not queueing another`)
+      return
+    }
+    state.queued = true
+    sessionLog.info(`[orchestrator] Session ${managed.id} passed its ${window}-token window; queueing /compact`)
+    setImmediate(() => {
+      this.admitMessage(managed.id, '/compact', undefined, undefined, { hidden: true }).catch(err => {
+        state.queued = false
+        sessionLog.warn(`[orchestrator] Could not queue /compact for session ${managed.id}:`, err)
+      })
+    })
+  }
+
+  /** The loaded project when `managed` is its project's orchestrator (re-checked each call), else null. */
+  private orchestratorProjectOf(managed: ManagedSession) {
+    return loadOrchestratorProject(managed.workspace.rootPath, managed)
+  }
+
+  /** `{ maxChars }` for a report delivered to `parent` when it is an orchestrator, else nothing (the default cap). */
+  private orchestratorReportCap(parent: ManagedSession): { maxChars?: number } {
+    const project = this.orchestratorProjectOf(parent)
+    return project ? { maxChars: resolveReportMaxChars(project.config, parent.id, 0) } : {}
   }
 
   /**
@@ -4696,7 +4796,11 @@ export class SessionManager implements ISessionManager {
         agentProfile: managed.codingMode ? 'coding' : undefined,
         debugMode: _platform?.isDebugMode ? { enabled: true, logFilePath: _platform.getLogFilePath?.() } : undefined,
         enable1MContext: await (async () => { const { getEnable1MContext } = await import('@craft-agent/shared/config/storage'); return getEnable1MContext(); })(),
-        autoCompactWindow: await (async () => { const { getAutoCompactWindow } = await import('@craft-agent/shared/config/storage'); return getAutoCompactWindow(); })(),
+        // An orchestrator compacts at its project's window (default 160k), never above the global setting
+        autoCompactWindow: await (async () => {
+          const { getAutoCompactWindow } = await import('@craft-agent/shared/config/storage')
+          return resolveAutoCompactWindow(this.orchestratorProjectOf(managed)?.config, managed.id, getAutoCompactWindow())
+        })(),
         // Image resize callback — prevents oversized images from entering conversation history
         onImageResize: async (filePath: string, maxSizeBytes: number): Promise<string | null> => {
           try {
@@ -5595,6 +5699,12 @@ export class SessionManager implements ISessionManager {
         // project_memory_append — one O_APPEND write per note, so sessions sharing a
         // project never drop each other's notes (rewriting MEMORY.md from a
         // session-start snapshot did). The project is read at call time.
+        // project_state_update: replaces STATE.md; the orchestrator only, capped and rate limited
+        updateProjectStateFn: async (input) => updateProjectStateForSession({
+          workspaceRootPath: managed.workspace.rootPath,
+          session: managed,
+          content: input.content,
+        }),
         appendProjectMemoryFn: async (input) => {
           if (!managed.projectId) throw new Error('This session is not bound to a project.')
           const { loadProjectById, appendProjectMemoryEntry } = await import('@craft-agent/shared/projects')
@@ -7917,6 +8027,7 @@ export class SessionManager implements ISessionManager {
       const sessionContext = isCompactCommand ? null : [
         this.takeTeamContext(managed, _isAuthRetry),
         this.takeTaskSessionContext(managed, _isAuthRetry),
+        this.takeProjectStateContext(managed, _isAuthRetry),
       ].filter(Boolean).join('\n\n') || null
       // Team reports recorded while this session wasn't woken by them go with this turn
       const deferredReports = isCompactCommand ? null : this.takeDeferredTeamReports(managed, _isAuthRetry)
@@ -8595,6 +8706,7 @@ export class SessionManager implements ISessionManager {
           void this.applyTurnOutcome(managed, currentFinalMessageId)
           if (!managed.triggeredBy) void this.refreshTitleIfDrifted(managed)
         }
+        void this.maybeQueueOrchestratorCompact(managed, reason)
       }
 
       // 6. Always persist
@@ -9959,6 +10071,8 @@ export class SessionManager implements ISessionManager {
       },
       task: req.task,
       summary: req.summary,
+      // An orchestrator's context is precious: ask for a short closing summary (in the message, not the system prompt)
+      closingSummary: this.orchestratorProjectOf(parent) ? true : undefined,
     })
     // Admission only: a failure inside the turn ends that turn (onProcessingStopped) and the
     // completion listener reports it. Only a message that was never admitted fails it here (#23).
@@ -10173,6 +10287,8 @@ export class SessionManager implements ISessionManager {
       title: report.title,
       outcome: report.outcome,
       text: report.text,
+      // A report to an orchestrator is capped far below the default: it stays in a weeks-long history
+      ...this.orchestratorReportCap(parent),
     })
     const deferral = this.reportDeferral(parent) ?? report.deferReason
     if (deferral) {
@@ -11306,10 +11422,11 @@ export class SessionManager implements ISessionManager {
             statusType: 'compaction_complete',
           }
           managed.messages.push(compactionMessage)
-          // Team and task context are sent once (and again when they change). Compaction may
+          // Team, task and project state context are sent once (and again when they change). Compaction may
           // summarize them away, so send them again with the next turn.
           managed.teamContextFingerprint = undefined
           managed.taskContextFingerprint = undefined
+          managed.projectStateFingerprint = undefined
           this.persistSession(managed)
 
           if (isManualCompactionComplete) {

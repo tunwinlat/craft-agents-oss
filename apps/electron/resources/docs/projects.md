@@ -49,7 +49,7 @@ For long-running work managed through agent teams (see `teams.md`). The project 
 
 - The project space shows only the orchestrator. "New chat" in the space focuses it instead of creating another one. Other sessions (team and member sessions, earlier chats) open on demand from the **Sessions** drawer, and a **Map** shows the orchestrator, its teams and their members.
 - The orchestrator is a normal default-profile chat bound to the project (it is **not** a coding session: the team tools are not available in coding mode). It stays idle until the user opens it: creating the project does not start any work.
-- Finished team work reports back to the orchestrator in short form; the full conversation stays in the team's session (`read_session`).
+- Finished team work reports back to the orchestrator in short form; the full conversation stays in the team's session (`read_session`). How the orchestrator's own context is kept small is in `project-orchestration-context.md`.
 - Switching a project back to standard keeps the orchestrator chat and lists everything normally. Nothing is moved or deleted when the mode changes.
 - A project with a running delegation cannot be deleted until it finishes or is stopped.
 
@@ -122,5 +122,6 @@ The user can set any other folder in the project's settings.
 
 ## Related
 
+- Long-running orchestrator context (`project-orchestration-context.md`): how an orchestrator's conversation stays small (state ledger, compaction window, short reports). Read it when you are the orchestrator.
 - Teams (`teams.md`): the agent teams an orchestrator works through.
 - `project_memory_append`: add durable notes to the project's memory.

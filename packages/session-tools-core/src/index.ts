@@ -170,6 +170,8 @@ export type {
   ProjectMemoryAppendResult,
   CreateProjectToolInput,
   CreateProjectToolResult,
+  ProjectStateUpdateInput,
+  ProjectStateUpdateResult,
   // Pages types
   PagesToolCallbacks,
   PageToolRefreshSpec,

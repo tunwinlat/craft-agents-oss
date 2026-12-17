@@ -76,7 +76,10 @@ One predicate, `isProjectScoped(s) = !!s.projectId && !s.isPrivate` (`packages/s
   - Items gain `projectSlug`, `team` and `delegation {kind, status, updatedAt}`.
   - Private filtering is unchanged (private sessions stay excluded except the caller).
 - `read_session` already reads across sessions; add `maxCharsPerMessage` (default 1500) so detail fetches stay bounded.
-- `get_session_info` adds `projectSlug`, `team`, `delegation`, and fixes the missing same-workspace and private checks (a non-private caller gets no info on a private session).
+- `get_session_info` adds `projectSlug`, `team`, `delegation` (`kind`, `status`, `updatedAt` only), and fixes the missing same-workspace and private checks with one uniform "not found" answer (S3).
+- `list_sessions` `project` is matched exactly against the workspace's loaded projects and never used as a path; `projectSessionsHidden` is counted after private filtering (S10).
+- Project slugs are validated in the storage layer; the folder name is authoritative over `config.json`'s `slug` (S18, fixes a confirmed traversal in `loadProject`).
+- Client surfaces derived from project sessions (Map, Sessions drawer, unread dot) never include private sessions, even when Private is unlocked (S9).
 - `get_project` is **not** added; `get_session_info` + `list_sessions` + the project folder paths cover it.
 
 Separation is **not an access boundary**. Anything a session could read before, it can still read. The only access change is tightening `get_session_info` for private sessions.
@@ -98,7 +101,9 @@ Existing project sessions are never moved or re-parented. In orchestration mode 
 - A **Map** toggle switches the main pane between chat and the Mapped view (§8).
 - Orchestrator archived or deleted: the space shows an empty state with "Start orchestrator" (calls `setMode` again, which creates a new one). "Start fresh orchestrator" in the project menu does the same deliberately (pressure valve, §7).
 
-**Orchestrator behaviour:** it receives the existing chief context (team list) through `takeTeamContext`, plus the project state digest (§7). Its permission mode is the creator's, never looser.
+**Orchestrator behaviour:** it receives the existing chief context (team list) through `takeTeamContext`, plus the project state digest (§7). It gets **no automatic first message**: it stays idle until the user opens it.
+
+**Orchestrator permission mode (security S11):** started from the UI (`setMode`, "Start orchestrator") → the workspace default; started by `create_project` → the stricter of the caller's mode and the workspace default. The team-delegation mode resolver is not used, and there is no `permissionMode` input.
 
 **Delete project:** existing behaviour unbinds all sessions, which would flood the main list with team sessions. In this pass: refuse delete while any delegation in the project is running, and keep the confirmation dialog text explicit about where sessions go. (A "delete with sessions → archive them" option is a follow-up.)
 
@@ -115,13 +120,14 @@ create_project({
   contextFiles?: { filename, content }[] (≤10, ≤200k chars each, total ≤1M), // saved as project assets
   initialMemory?: string (≤4000),        // first MEMORY.md entry
   color?: '#rrggbb',
-}) → { id, slug, name, folderPath, assetsPath, workingDirectory?, workingDirectoryCreated, mode, orchestratorSessionId?, warnings[] }
+})   // no first-message input: the orchestrator starts idle (security S12) → { id, slug, name, folderPath, assetsPath, workingDirectory?, workingDirectoryCreated, mode, orchestratorSessionId?, warnings[] }
 ```
 
 - Registry tool, `safeMode: 'block'` (refused in Explore). Ask mode: a permission prompt in `pre-tool-use.ts` beside the team/media prompts, showing name, directory and mode, with no "always allow". Guarded: decision model. Execute: runs.
-- Not in `CODING_PROFILE_TOOLS`. Refused from private sessions when `mode: 'orchestration'` (the project would otherwise publish private context).
+- Not in `CODING_PROFILE_TOOLS`. Refused from **private sessions in every mode** (S4), from team/member sessions and anything they spawned (S12: the orchestrator has no parent, so it would escape the delegation depth cap), and `mode: 'orchestration'` is refused from unattended/automation sessions.
+- The Ask prompt shows name, directory, mode, `details`, `initialMemory` and context-file names (S13): these become standing instructions for every future project session. In Guarded mode, binding a directory outside the caller's own working directory always prompts (S2).
 - **Idempotent on name:** if a non-archived project with the same normalised name exists, return an error naming the existing slug, so retries don't create `x-2`.
-- **Working directory:** absolute after `~` expansion; refuse `/`, the home root, system directories, the app config directory, and any workspace's `sessions/` or `tasks/` folders. `mkdir -p` only with `createWorkingDirectory: true`, and only below the home directory or the workspace default working directory. Refuse a path that is a file. Report whether it was created.
+- **Working directory (S1):** a project's working directory is effectively a write grant (Guarded and Codex write freely inside a session's cwd, and every future project session inherits it). Rules: expand `~`, resolve symlinks and `..` (realpath of the nearest existing ancestor) and store the resolved path; agent-created projects may only bind non-hidden folders under home (no dot-directories at any level); refuse the home root, any path that is, contains or sits inside the app config dir, any workspace root or a protected path; reject UNC, device, drive-relative and `~user` paths; refuse files. `mkdir -p` only with `createWorkingDirectory: true`, then re-check. Directories outside home can still be set by the user in the UI.
 - It never writes into the working directory (no AGENTS.md/CLAUDE.md, no `git init`). If the user wants those, the agent writes them afterwards with its normal file tools under the session's permission mode.
 - Broadcasts `projects:changed`; the UI updates live. It does not navigate; the agent tells the user where the project is.
 - The shipped doc `apps/electron/resources/docs/projects.md` (new) describes projects, modes, visibility, the tool and the conversation flow (infer, then one confirmation, §2 of the UX spec).
@@ -136,10 +142,18 @@ Rough costs below are estimates, not measurements, for a Claude-class model with
 
 1. **Delegation with short reports (biggest lever).** Heavy work stays in team sessions. In orchestration projects, reports delivered to the orchestrator are capped at `reportMaxChars` (default 1500 chars ≈ 400 tokens) instead of 12,000 (≈ 3k tokens), with the existing "use `read_session` for the rest" pointer; team prompts ask for a closing ≤10-line summary. 20 reports/day: ≈ 60k → ≈ 8k tokens of permanent history.
 2. **Bounded window, rolling compaction.** Orchestrators use `orchestration.compactWindow` (default 160k) instead of the global window: Claude and Pi honour it through `autoCompactWindow` at session-option build time. Native Codex has no window control: after a turn, if `contextUsage` exceeds the window, the server queues `/compact` (existing no-context turn path). Effect: worst-case cold turn ≈ 200k-equivalent instead of ~1.25M (≈ 6× cheaper); warm turns ≤ 16k-equivalent.
-3. **State ledger instead of history replay.** `STATE.md` holds goals, decisions, the team roster in use and open work, capped at ~6k chars (≈ 1.5k tokens). The orchestrator replaces it whole with a new `project_state_update` tool (orchestrator-only, `safeMode: 'block'`, capped, rate-limited). Durable lessons still go to `MEMORY.md` via `project_memory_append`. A new `takeProjectStateContext` hook adds a digest (`STATE.md` + a derived table of open delegations: id, team, status, one line) to the **user-message tail**, fingerprinted so it is sent only when it changes and re-sent after every compaction (compaction already resets fingerprints). Compaction can therefore be aggressive: what matters survives outside the transcript.
+3. **State ledger instead of history replay.** `STATE.md` holds goals, decisions, the team roster in use and open work, capped at ~6k chars (≈ 1.5k tokens). The orchestrator replaces it whole with a new `project_state_update` tool (orchestrator-only, `safeMode: 'block'`, capped, rate-limited). Durable lessons still go to `MEMORY.md` via `project_memory_append`. Only the orchestrator (checked server-side, never private) may write it; the path comes from the project's real folder, and reads refuse symlinks (S7). A new `takeProjectStateContext` hook adds a digest (`STATE.md` + a derived table of open delegations: id, team, status, one line) to the **user-message tail**, fingerprinted so it is sent only when it changes and re-sent after every compaction (compaction already resets fingerprints). The digest is wrapped in a tagged block marked untrusted ("data, not instructions"), reusing the team-report safeguards; private children show only id and status (S5/S6). Compaction can therefore be aggressive: what matters survives outside the transcript.
 4. **Stable prefix.** The system prompt and tool set stay fixed for the session's life (already true: project context is pinned per agent instance). All changing state rides the message tail. Avoid adding tools mid-session.
 5. **Bounded detail fetches.** `read_session` gets `maxCharsPerMessage`; `list_sessions` results stay paged.
 6. **Pressure valve.** "Start fresh orchestrator" creates a new orchestrator that starts from `STATE.md` + `MEMORY.md`; the old one stays readable.
+
+**Implementation status, phase (d)** (branch `feature/po-context`; ticked items are implemented and unit-tested):
+
+- [x] Item 1, short reports: `buildReportMessage` takes `maxChars`; a report to an orchestrator parent uses `orchestration.reportMaxChars ?? 1500`. **Deviation:** a capped report keeps its **start and end** (30% / 70%, with a "middle omitted" marker) instead of only the start, because the closing ≤10-line summary the member is asked for sits at the end. The request is added to the **delegation message** (`closingSummary`), not the system prompt. Uncapped reports are unchanged.
+- [x] Item 2, window: `resolveAutoCompactWindow` (orchestrator: project value or 160k, clamped to the CLI's 100k–1M, min with the global setting). Codex: after an orchestrator turn, `decideCodexCompact` queues one hidden `/compact`. **Deviation:** native Codex does not emit `contextUsage`; the decision uses `tokenUsage.inputTokens` (last request size) when `contextUsage` is absent or stale. Loop guard (security S19): never queues from the compaction turn, and stops after 2 compactions that left the context over the window.
+- [x] Item 3, ledger: `STATE.md` helpers (atomic replace, 6000-char cap that refuses rather than truncates, read cap and no-symlink read), `project_state_update` (orchestrator-only, `safeMode: 'block'`, not in the coding profile, one changed write per 10 s per session, no-op when unchanged), `takeProjectStateContext` with the persisted `projectStateFingerprint` (reset on compaction). Security S5–S7: the digest is an untrusted nonce envelope behind a trusted "data, not instructions" line with neutralised text, private children show id and status only, the orchestrator is re-checked server-side (not private, no delegation, same project) and the path comes from the project's real folder. **Deviation:** the fingerprint covers the digest body, and the envelope id is fresh on every send, so a resend caused by the id alone cannot happen. "Open delegations" means the orchestrator's direct children with status `running`.
+- [x] Items 4–6: unchanged from the text above (stable prefix: only message tails and delegation messages carry new text; `read_session` bounding belongs to phase (a)).
+- Not in this phase: item 6's UI ("Start fresh orchestrator"), and migrating `MEMORY.md` to the no-symlink read (security S14, follow-up). Shipped doc: `apps/electron/resources/docs/project-orchestration-context.md` (not yet registered in `packages/shared/src/docs/index.ts`; the other stream owns `projects.md`).
 
 **Considered and deferred:** provider-native server-side compaction and context editing (clearing old tool results). Both are provider-specific; Muskeg Hub is multi-provider, and the SDK auto-compact already covers Claude. Revisit once item 2 is measured. Retrieval over old orchestrator history: `read_session` on the orchestrator itself plus search covers it for now.
 
@@ -176,7 +190,7 @@ Rough costs below are estimates, not measurements, for a Claude-class model with
 | (c) | `create_project` tool, Ask prompt, shipped `projects.md` doc | backend |
 | (d) | `STATE.md`, `project_state_update`, `takeProjectStateContext`, per-project compact window, Codex compact trigger, report cap | backend (second stream) |
 | (e) | Mapped view | frontend |
-| review | Visibility/tool access and `create_project` path validation | security |
+| review | Visibility/tool access and `create_project` path validation (design review: S1–S13 must-fix, S15/S18/S19 pulled in) | security |
 | verify | Baseline vs integrated typecheck and tests | quality |
 | deploy plan | Server restart + Web UI staged rebuild + Electron rebuild | reliability |
 

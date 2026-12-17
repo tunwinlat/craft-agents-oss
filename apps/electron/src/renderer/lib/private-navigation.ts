@@ -98,8 +98,11 @@ export function sessionListEmptyState(
  */
 export function emptyStateNewSessionParams(
   filter: SessionFilter | null | undefined,
-): { status?: string; label?: string; private?: boolean } | undefined {
+  /** Id of the project behind a `project` filter */
+  projectId?: string,
+): { status?: string; label?: string; private?: boolean; project?: string } | undefined {
   if (filter?.kind === 'private') return { private: true }
+  if (filter?.kind === 'project') return projectId ? { project: projectId } : undefined
   if (filter?.kind === 'state') return { status: filter.stateId }
   if (filter?.kind === 'label') return { label: filter.labelId }
   return undefined

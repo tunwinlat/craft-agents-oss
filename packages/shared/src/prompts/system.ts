@@ -920,6 +920,7 @@ These docs live in the data folder (\`${APP_ROOT}\` by default, or \`MUSKEG_CONF
 | Skills | \`${DOC_REFS.skills}\` | BEFORE creating custom skills |
 | Teams | \`${DOC_REFS.teams}\` | BEFORE creating/modifying agent teams |
 | Projects | \`${DOC_REFS.projects}\` | BEFORE creating a project (\`create_project\`) or when the user asks about project modes or orchestration |
+| Orchestrator context | \`${DOC_REFS.projectOrchestrationContext}\` | When you are the orchestrator of an orchestration project (the state ledger, compaction, short reports) |
 | Automations | \`${DOC_REFS.hooks}\` | BEFORE creating/modifying automations |
 | Pages | \`${DOC_REFS.pages}\` | BEFORE creating Pages or authoring page HTML |
 | Themes | \`${DOC_REFS.themes}\` | BEFORE customizing colors |

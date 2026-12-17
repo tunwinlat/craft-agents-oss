@@ -81,6 +81,8 @@ export const SESSION_PERSISTENT_FIELDS = [
   'taskNodeCount',
   'taskDraft',
   'taskContextFingerprint',
+  // Projects: fingerprint of the project state digest last sent to an orchestrator session
+  'projectStateFingerprint',
 ] as const;
 
 export type SessionPersistentField = typeof SESSION_PERSISTENT_FIELDS[number];
@@ -280,6 +282,8 @@ export interface SessionConfig {
   taskDraft?: boolean;
   /** Tasks Conductor: fingerprint of the task spec context last sent to this task session's agent (sent again when the spec changes). */
   taskContextFingerprint?: string;
+  /** Projects: fingerprint of the project state digest (STATE.md + open delegations) last sent to this orchestrator session (sent again when it changes and after compaction). */
+  projectStateFingerprint?: string;
 }
 
 /**
@@ -422,6 +426,8 @@ export interface SessionHeader {
   taskDraft?: boolean;
   /** Tasks Conductor: fingerprint of the task spec context last sent to this task session's agent (sent again when the spec changes). */
   taskContextFingerprint?: string;
+  /** Projects: fingerprint of the project state digest (STATE.md + open delegations) last sent to this orchestrator session (sent again when it changes and after compaction). */
+  projectStateFingerprint?: string;
   // Pre-computed fields for fast list loading
   /** Number of messages in session */
   messageCount: number;
@@ -545,4 +551,6 @@ export interface SessionMetadata {
   taskDraft?: boolean;
   /** Tasks Conductor: fingerprint of the task spec context last sent to this task session's agent (sent again when the spec changes). */
   taskContextFingerprint?: string;
+  /** Projects: fingerprint of the project state digest (STATE.md + open delegations) last sent to this orchestrator session (sent again when it changes and after compaction). */
+  projectStateFingerprint?: string;
 }

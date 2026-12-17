@@ -41,6 +41,7 @@
     "./sessions": "./src/sessions/index.ts",
     "./projects": "./src/projects/index.ts",
     "./projects/types": "./src/projects/types.ts",
+    "./projects/visibility": "./src/projects/visibility.ts",
     "./pages": "./src/pages/index.ts",
     "./pages/types": "./src/pages/types.ts",
     "./pages/protocol": "./src/pages/protocol.ts",

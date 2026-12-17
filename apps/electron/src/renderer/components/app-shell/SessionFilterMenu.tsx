@@ -1,5 +1,5 @@
 /**
- * SessionFilterMenu — the session list's filter dropdown (statuses, labels, projects, grouping, search),
+ * SessionFilterMenu — the session list's filter dropdown (statuses, labels, grouping, search),
  * extracted from AppShell. Hierarchical submenus by default; typing switches to a flat filtered list
  * with arrow/Enter navigation (same scoring as the # inline menu). Alt/⌥-click excludes.
  *
@@ -14,7 +14,6 @@ import {
   Calendar,
   Check,
   Flag,
-  FolderKanban,
   Inbox,
   Layers,
   ListFilter,
@@ -57,26 +56,16 @@ interface PinnedFilters {
   pinnedFlagged: boolean
 }
 
-interface ProjectMenuOption {
-  id: string
-  slug: string
-  name: string
-  color?: string
-}
-
 export interface SessionFilterMenuProps {
   listFilter: Map<SessionStatusId, FilterMode>
   setListFilter: FilterMapSetter<SessionStatusId>
   labelFilter: Map<string, FilterMode>
   setLabelFilter: FilterMapSetter<string>
-  projectFilter: Map<string, FilterMode>
-  setProjectFilter: FilterMapSetter<string>
   /** Filters implied by the route (status/label/flagged views) — shown checked, not removable */
   pinnedFilters: PinnedFilters
   effectiveSessionStatuses: SessionStatus[]
   labelConfigs: LabelConfig[]
   displayLabelConfigs: LabelConfig[]
-  projectMenuOptions: ProjectMenuOption[]
   /** State sub-views always group by date, so the Group submenu is hidden there */
   isStateSubView: boolean
   chatGroupingMode: ChatGroupingMode
@@ -390,13 +379,10 @@ export function SessionFilterMenu({
   setListFilter,
   labelFilter,
   setLabelFilter,
-  projectFilter,
-  setProjectFilter,
   pinnedFilters,
   effectiveSessionStatuses,
   labelConfigs,
   displayLabelConfigs,
-  projectMenuOptions,
   isStateSubView,
   chatGroupingMode,
   setChatGroupingMode,
@@ -448,7 +434,7 @@ export function SessionFilterMenu({
             icon={<ListFilter className="size-4" />}
             aria-label={t("sidebar.filterChats")}
             // An active filter tints the button so the list's scope stays visible
-            className={(listFilter.size > 0 || labelFilter.size > 0 || projectFilter.size > 0) ? "bg-accent-tint text-accent hover:bg-accent-tint hover:text-accent" : undefined}
+            className={(listFilter.size > 0 || labelFilter.size > 0) ? "bg-accent-tint text-accent hover:bg-accent-tint hover:text-accent" : undefined}
           />
         </DropdownMenuTrigger>
         <StyledDropdownMenuContent
@@ -475,13 +461,12 @@ export function SessionFilterMenu({
           {/* Header with title and clear button (only clears user-added filters, never pinned) */}
           <div className="flex items-center justify-between px-2 py-1.5">
             <span className="text-label-sm font-medium text-tertiary">{t("sidebar.filterChats")}</span>
-            {(listFilter.size > 0 || labelFilter.size > 0 || projectFilter.size > 0) && (
+            {(listFilter.size > 0 || labelFilter.size > 0) && (
               <button
                 onClick={(e) => {
                   e.preventDefault()
                   setListFilter(new Map())
                   setLabelFilter(new Map())
-                  setProjectFilter(new Map())
                 }}
                 className="text-label-sm text-tertiary hover:text-foreground"
               >
@@ -568,7 +553,7 @@ export function SessionFilterMenu({
               {/* === HIERARCHICAL MODE (default) === */}
 
               {/* Active filter chips: pinned (non-removable) + user-added (removable) */}
-              {(pinnedFilters.pinnedFlagged || pinnedFilters.pinnedStatusId || pinnedFilters.pinnedLabelId || listFilter.size > 0 || labelFilter.size > 0 || projectFilter.size > 0) && (
+              {(pinnedFilters.pinnedFlagged || pinnedFilters.pinnedStatusId || pinnedFilters.pinnedLabelId || listFilter.size > 0 || labelFilter.size > 0) && (
                 <>
                   {/* Pinned: flagged */}
                   {pinnedFilters.pinnedFlagged && (
@@ -676,37 +661,6 @@ export function SessionFilterMenu({
                       </DropdownMenuSub>
                     )
                   })}
-                  {/* User-added: selected projects with mode pill (include/exclude) */}
-                  {Array.from(projectFilter).map(([projectId, mode]) => {
-                    const project = projectMenuOptions.find(p => p.id === projectId)
-                    if (!project) return null
-                    return (
-                      <DropdownMenuSub key={`sel-project-${projectId}`}>
-                        <StyledDropdownMenuSubTrigger onClick={(e) => { e.preventDefault(); setProjectFilter(prev => { const next = new Map(prev); next.delete(projectId); return next }) }}>
-                          <FilterMenuRow
-                            icon={<FolderKanban className="h-3.5 w-3.5" />}
-                            label={project.name}
-                            accessory={<FilterModeBadge mode={mode} />}
-                          />
-                        </StyledDropdownMenuSubTrigger>
-                        <StyledDropdownMenuSubContent minWidth="min-w-[140px]">
-                          <FilterModeSubMenuItems
-                            mode={mode}
-                            onChangeMode={(newMode) => setProjectFilter(prev => {
-                              const next = new Map(prev)
-                              next.set(projectId, newMode)
-                              return next
-                            })}
-                            onRemove={() => setProjectFilter(prev => {
-                              const next = new Map(prev)
-                              next.delete(projectId)
-                              return next
-                            })}
-                          />
-                        </StyledDropdownMenuSubContent>
-                      </DropdownMenuSub>
-                    )
-                  })}
                   <StyledDropdownMenuSeparator />
                 </>
               )}
@@ -807,70 +761,6 @@ export function SessionFilterMenu({
                 </StyledDropdownMenuSubContent>
               </DropdownMenuSub>
 
-              {/* Projects submenu - flat list of workspace projects */}
-              {projectMenuOptions.length > 0 && (
-                <DropdownMenuSub>
-                  <StyledDropdownMenuSubTrigger>
-                    <FolderKanban className="h-3.5 w-3.5" />
-                    <span className="flex-1">{t("sidebar.projects")}</span>
-                  </StyledDropdownMenuSubTrigger>
-                  <StyledDropdownMenuSubContent minWidth="min-w-[180px]">
-                    {projectMenuOptions.map(project => {
-                      const currentMode = projectFilter.get(project.id)
-                      const isActive = !!currentMode
-                      if (isActive) {
-                        return (
-                          <DropdownMenuSub key={project.id}>
-                            <StyledDropdownMenuSubTrigger onClick={(e) => { e.preventDefault(); setProjectFilter(prev => { const next = new Map(prev); next.delete(project.id); return next }) }}>
-                              <FilterMenuRow
-                                icon={<FolderKanban className="h-3.5 w-3.5" />}
-                                label={project.name}
-                                accessory={<FilterModeBadge mode={currentMode} />}
-                              />
-                            </StyledDropdownMenuSubTrigger>
-                            <StyledDropdownMenuSubContent minWidth="min-w-[140px]">
-                              <FilterModeSubMenuItems
-                                mode={currentMode}
-                                onChangeMode={(newMode) => setProjectFilter(prev => {
-                                  const next = new Map(prev)
-                                  next.set(project.id, newMode)
-                                  return next
-                                })}
-                                onRemove={() => setProjectFilter(prev => {
-                                  const next = new Map(prev)
-                                  next.delete(project.id)
-                                  return next
-                                })}
-                              />
-                            </StyledDropdownMenuSubContent>
-                          </DropdownMenuSub>
-                        )
-                      }
-                      return (
-                        <AltExcludeTooltip key={project.id} show={filterAltHeld}>
-                          <StyledDropdownMenuItem
-                            onClick={(e) => {
-                              e.preventDefault()
-                              setProjectFilter(prev => {
-                                const next = new Map(prev)
-                                if (next.has(project.id)) next.delete(project.id)
-                                else next.set(project.id, e.altKey ? 'exclude' : 'include')
-                                return next
-                              })
-                            }}
-                          >
-                            <FilterMenuRow
-                              icon={<FolderKanban className="h-3.5 w-3.5" />}
-                              label={project.name}
-                            />
-                          </StyledDropdownMenuItem>
-                        </AltExcludeTooltip>
-                      )
-                    })}
-                  </StyledDropdownMenuSubContent>
-                </DropdownMenuSub>
-              )}
-
               {/* Group by submenu - hidden in state sub-views (always date there) */}
               {!isStateSubView && (
                 <>
@@ -896,13 +786,6 @@ export function SessionFilterMenu({
                         <span className="flex-1">{t("sidebar.groupByUnread")}</span>
                         {chatGroupingMode === 'unread' && <Check className="h-3 w-3 text-tertiary" />}
                       </StyledDropdownMenuItem>
-                      {projectMenuOptions.length > 0 && (
-                        <StyledDropdownMenuItem onClick={() => setChatGroupingMode('project')}>
-                          <FolderKanban className="h-3.5 w-3.5" />
-                          <span className="flex-1">{t("sidebar.groupByProject")}</span>
-                          {chatGroupingMode === 'project' && <Check className="h-3 w-3 text-tertiary" />}
-                        </StyledDropdownMenuItem>
-                      )}
                     </StyledDropdownMenuSubContent>
                   </DropdownMenuSub>
                 </>

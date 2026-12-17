@@ -97,6 +97,10 @@ export interface SessionScopedToolCallbacks {
   appendProjectMemoryFn?: (
     input: import('@craft-agent/session-tools-core').ProjectMemoryAppendInput
   ) => Promise<import('@craft-agent/session-tools-core').ProjectMemoryAppendResult>;
+  /** Replace the project's STATE.md ledger; orchestrator only (project_state_update). */
+  updateProjectStateFn?: (
+    input: import('@craft-agent/session-tools-core').ProjectStateUpdateInput
+  ) => Promise<import('@craft-agent/session-tools-core').ProjectStateUpdateResult>;
   /**
    * Pages tools (list/get/create/update/write data/delete) — grouped in one
    * object because the six operations always ship together. Wired by

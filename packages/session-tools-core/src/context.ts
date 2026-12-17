@@ -464,6 +464,12 @@ export interface SessionToolContext {
    */
   createProject?(input: CreateProjectToolInput): Promise<CreateProjectToolResult>;
 
+  /**
+   * Replace the project's STATE.md ledger (project_state_update). Throws unless the invoking
+   * session is the project's orchestrator. Injected by SessionManager.
+   */
+  updateProjectState?(input: ProjectStateUpdateInput): Promise<ProjectStateUpdateResult>;
+
   // ============================================================
   // Pages (list_pages / get_page / create_page / update_page /
   //        write_page_data / delete_page)
@@ -684,6 +690,23 @@ export interface ProjectMemoryAppendResult {
   path: string;
   heading: string;
   bytesAppended: number;
+}
+
+/** Input for project_state_update. */
+export interface ProjectStateUpdateInput {
+  /** The whole new ledger (Markdown). */
+  content: string;
+}
+
+/** Result of project_state_update. */
+export interface ProjectStateUpdateResult {
+  path: string;
+  /** Characters stored. */
+  chars: number;
+  /** Cap on the ledger's size. */
+  maxChars: number;
+  /** False when the content equalled the stored ledger and nothing was written. */
+  changed: boolean;
 }
 
 /** Result of create_task. */

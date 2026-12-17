@@ -41,6 +41,31 @@ export {
 } from './working-directory.ts';
 export type { WorkingDirectoryContext, ValidatedWorkingDirectory } from './working-directory.ts';
 
+export {
+  isOrchestratorSession,
+  AUTO_COMPACT_WINDOW_MIN,
+  AUTO_COMPACT_WINDOW_MAX,
+  resolveAutoCompactWindow,
+  resolveReportMaxChars,
+  shouldQueueCodexCompact,
+  decideCodexCompact,
+  CODEX_COMPACT_MAX_FUTILE,
+} from './orchestration-role.ts';
+export type { CodexCompactInput } from './orchestration-role.ts';
+
+export {
+  STATE_FILENAME,
+  PROJECT_STATE_MAX_CHARS,
+  PROJECT_STATE_MAX_READ_BYTES,
+  ProjectStateError,
+  getProjectStatePath,
+  normalizeProjectState,
+  readProjectState,
+  loadProjectState,
+  writeProjectState,
+} from './state.ts';
+export type { WriteProjectStateResult, ProjectStateRead } from './state.ts';
+
 export { isProjectScoped } from './visibility.ts';
 export type { ProjectScopedSessionLike } from './visibility.ts';
 

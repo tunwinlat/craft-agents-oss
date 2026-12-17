@@ -78,6 +78,8 @@ describe('session tool filtering helpers', () => {
     expect(blocked.has('spawn_session')).toBe(true);
     // Writes the project's MEMORY.md
     expect(blocked.has('project_memory_append')).toBe(true);
+    // Replaces the project's STATE.md (orchestrator only)
+    expect(blocked.has('project_state_update')).toBe(true);
 
     // Pages: reads are Explore-safe, mutations are not
     expect(allowed.has('list_pages')).toBe(true);
@@ -145,6 +147,9 @@ describe('session tool filtering helpers', () => {
 
       const withProject = names({ profile: 'coding', hasProject: true });
       expect(withProject).toContain('project_memory_append');
+      // The orchestrator's ledger tool is not part of the coding profile (team tools aren't either)
+      expect(withProject).not.toContain('project_state_update');
+      expect(withSources).not.toContain('project_state_update');
       expect(withProject).not.toContain('source_oauth_trigger');
       // source_test loads a source enabled after the session's tools were fixed, so it can't wait for one
       expect(withProject).toContain('source_test');

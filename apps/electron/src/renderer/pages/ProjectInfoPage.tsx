@@ -23,6 +23,7 @@ import {
   Info_Table,
 } from '@/components/info'
 import { Button, IconButton, buttonVariants } from '@/components/ui/button'
+import { useProjectMode } from '@/hooks/useProjectMode'
 import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
@@ -43,6 +44,7 @@ export default function ProjectInfoPage({ projectSlug }: ProjectInfoPageProps) {
   const sessionMetaMap = useAtomValue(sessionMetaMapAtom)
   const automations = useAtomValue(automationsAtom)
   const { onCreateSession } = useAppShellContext()
+  const { busy: modeBusy, setMode: setProjectMode } = useProjectMode()
 
   const [project, setProject] = useState<LoadedProject | null>(null)
   const [loading, setLoading] = useState(true)
@@ -132,9 +134,14 @@ export default function ProjectInfoPage({ projectSlug }: ProjectInfoPageProps) {
   const handleStartSession = useCallback(async () => {
     if (!workspaceId || !project) return
     try {
+      // Orchestration projects have one chat: "new" opens it instead of creating another
+      if (project.config.mode === 'orchestration') {
+        navigate(routes.view.projectSpace(project.config.slug))
+        return
+      }
       const session = await onCreateSession(workspaceId, { projectId: project.config.id })
       if (session?.id) {
-        navigate(routes.view.allSessions(session.id))
+        navigate(routes.view.projectSpace(project.config.slug, session.id))
       }
     } catch (err) {
       console.error('[ProjectInfoPage] Failed to create session:', err)
@@ -181,7 +188,8 @@ export default function ProjectInfoPage({ projectSlug }: ProjectInfoPageProps) {
       navigate(routes.view.projects())
     } catch (err) {
       console.error('[ProjectInfoPage] Delete failed:', err)
-      toast.error(t('projectInfo.deleteFailed'))
+      // The server refuses while a team task of the project is running; show its reason
+      toast.error(t('projectInfo.deleteFailed'), { description: err instanceof Error ? err.message : undefined })
     }
   }, [workspaceId, project, t])
 
@@ -272,7 +280,7 @@ export default function ProjectInfoPage({ projectSlug }: ProjectInfoPageProps) {
                       <button
                         type="button"
                         className="flex min-h-11 w-full items-center px-3.5 py-2 text-left text-label text-foreground -outline-offset-2 transition-colors duration-micro ease-out-subtle hover:bg-fill-hover hover:duration-instant"
-                        onClick={() => navigate(routes.view.allSessions(s.id))}
+                        onClick={() => navigate(routes.view.projectSpace(project.config.slug, s.id))}
                       >
                         <span className="truncate">{s.name}</span>
                       </button>
@@ -419,6 +427,22 @@ export default function ProjectInfoPage({ projectSlug }: ProjectInfoPageProps) {
                     rows={6}
                     placeholder={t('projectInfo.detailsPlaceholder')}
                   />
+                </Field>
+                <Field label={t('projectInfo.orchestrationTitle')} hint={t('projectInfo.orchestrationDesc')}>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <Button
+                      size="lg"
+                      variant="secondary"
+                      disabled={modeBusy}
+                      aria-pressed={project.config.mode === 'orchestration'}
+                      onClick={() => void setProjectMode(project.config, project.config.mode === 'orchestration' ? 'standard' : 'orchestration')}
+                    >
+                      {project.config.mode === 'orchestration' ? t('projectInfo.orchestrationDisable') : t('projectInfo.orchestrationEnable')}
+                    </Button>
+                    {project.config.mode === 'orchestration' && (
+                      <span className="text-label text-tertiary">{t('projectInfo.orchestrationOn')}</span>
+                    )}
+                  </div>
                 </Field>
                 <div className="flex justify-between pt-2">
                   <Button variant="danger" onClick={handleDeleteProject}>

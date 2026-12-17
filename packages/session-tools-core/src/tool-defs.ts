@@ -50,6 +50,7 @@ import { handleListBackgroundTasks } from './handlers/list-background-tasks.ts';
 import { handleCreateTask } from './handlers/create-task.ts';
 import { handleProjectMemoryAppend } from './handlers/project-memory.ts';
 import { handleCreateProject } from './handlers/create-project.ts';
+import { handleProjectStateUpdate } from './handlers/project-state.ts';
 import {
   handleListPages,
   handleGetPage,
@@ -361,6 +362,10 @@ export const CreateProjectSchema = z.object({
   })).max(10).optional().describe('Reference files saved as project assets (max 10, 200k characters each, 1M in total)'),
   initialMemory: z.string().max(4000).optional().describe('First note in the project memory'),
   color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional().describe('Accent color as #rrggbb'),
+});
+
+export const ProjectStateUpdateSchema = z.object({
+  content: z.string().max(20_000).describe('The whole new state ledger as Markdown (replaces the file). At most 6000 characters.'),
 });
 
 // Pages tools
@@ -772,6 +777,10 @@ It never writes into the working folder: no AGENTS.md, CLAUDE.md or git init. If
 
 Returns { id, slug, folderPath, assetsPath, workingDirectory, workingDirectoryCreated, mode, orchestratorSessionId, contextFiles, warnings }. Tell the user the project is ready in the sidebar and report any warnings and exactly what was created.`,
 
+  project_state_update: `Replace this project's state ledger (STATE.md). Only the project's orchestrator chat may call it; other sessions should use project_memory_append.
+
+The ledger is your working state outside the transcript: goals, decisions made, the teams in use, open work and what each waits on. It is shown to you at the start of a turn whenever it changes and again after every compaction, so keep it current instead of relying on chat history. Replace-whole: send the full new text (max 6000 characters, otherwise nothing is saved). Drop finished work; durable lessons belong in project_memory_append. Identical content is a no-op; calls are rate limited.`,
+
   project_memory_append: `Add a note to this session's project memory (MEMORY.md, shown to every session in the project as <project_memory>). Append-only: the note is added at the end under a dated heading naming this session, and nothing else in the file changes.
 
 Use it for durable project knowledge: a decision, a gotcha, a convention, a user preference. Keep notes short. Never rewrite MEMORY.md with Write/Edit — other sessions add notes while you work, and your <project_memory> is a snapshot from when this session started. To correct an outdated note, append the correction. Fails when the session has no project.`,
@@ -956,6 +965,7 @@ export const SESSION_TOOL_DEFS: SessionToolDef[] = [
   { name: 'create_task', description: TOOL_DESCRIPTIONS.create_task, inputSchema: CreateTaskSchema, executionMode: 'registry', safeMode: 'block', handler: handleCreateTask },
   { name: 'create_project', description: TOOL_DESCRIPTIONS.create_project, inputSchema: CreateProjectSchema, executionMode: 'registry', safeMode: 'block', handler: handleCreateProject },
   { name: 'project_memory_append', description: TOOL_DESCRIPTIONS.project_memory_append, inputSchema: ProjectMemoryAppendSchema, executionMode: 'registry', safeMode: 'block', handler: handleProjectMemoryAppend },
+  { name: 'project_state_update', description: TOOL_DESCRIPTIONS.project_state_update, inputSchema: ProjectStateUpdateSchema, executionMode: 'registry', safeMode: 'block', handler: handleProjectStateUpdate },
   // Pages tools (registry — use the grouped ctx.pages callbacks from SessionManager)
   { name: 'list_pages', description: TOOL_DESCRIPTIONS.list_pages, inputSchema: ListPagesSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, handler: handleListPages },
   { name: 'get_page', description: TOOL_DESCRIPTIONS.get_page, inputSchema: GetPageSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, handler: handleGetPage },
