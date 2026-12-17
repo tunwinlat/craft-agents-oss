@@ -91,6 +91,14 @@ describe('appendProjectMemoryEntry', () => {
     expect(readFileSync(victim, 'utf-8')).toBe('SECRET-FROM-ELSEWHERE\n');
   });
 
+  it('refuses a hard-linked MEMORY.md and leaves the linked file unchanged', () => {
+    linkSync(victim, memory);
+    expect(() => appendProjectMemoryEntry(root, slug, 'h', 'note')).toThrow(UnsafeFileError);
+    expect(() => appendProjectMemoryEntry(root, slug, 'h', 'note')).toThrow(/hard link/);
+    expect(readFileSync(victim, 'utf-8')).toBe('SECRET-FROM-ELSEWHERE\n');
+    expect(readFileSync(memory, 'utf-8')).toBe('SECRET-FROM-ELSEWHERE\n');
+  });
+
   it('refuses a dangling symlink without creating its target', () => {
     const target = join(temp, 'created-by-attacker-target');
     symlinkSync(target, memory);
