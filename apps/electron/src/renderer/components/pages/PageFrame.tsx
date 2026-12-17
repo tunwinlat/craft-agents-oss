@@ -187,9 +187,9 @@ export function PageFrame({ workspaceId, page, lease, content, snapshot, design,
   // Protocol the frame last spoke (canonical constant, never a page-supplied
   // string). Host→page messages are answered in it so old `craft-pages/v1`
   // pages and new `muskeg-pages/v1` pages each only ever see their own name.
-  const frameProtocolRef = useRef<ReturnType<typeof createFrameProtocolTracker> | null>(null)
-  if (!frameProtocolRef.current) frameProtocolRef.current = createFrameProtocolTracker()
-  const frameProtocol = frameProtocolRef.current
+  // Lazily created once and never replaced, so it is referentially stable and
+  // listing it in dependency arrays never re-fires an effect or re-creates a callback.
+  const [frameProtocol] = useState(createFrameProtocolTracker)
   const frameKey = designToken ? `design:${designToken}` : 'view'
   // A new document (srcDoc change or a remounted iframe) starts unknown again:
   // back to the legacy default so it never inherits the previous document's
@@ -215,7 +215,7 @@ export function PageFrame({ workspaceId, page, lease, content, snapshot, design,
         frameProtocol.current,
       ),
     )
-  }, [postToFrame, pageSlug, kind, lease.nonce])
+  }, [postToFrame, frameProtocol, pageSlug, kind, lease.nonce])
 
   const postGrants = useCallback(
     (next: PageGrantSummary[]) => {
@@ -223,7 +223,7 @@ export function PageFrame({ workspaceId, page, lease, content, snapshot, design,
       grantsRef.current = next
       postToFrame(buildPageGrantsMessage(next, frameProtocol.current))
     },
-    [postToFrame],
+    [postToFrame, frameProtocol],
   )
 
   // Reconcile against the config (the source of truth): grants issued from
@@ -246,7 +246,7 @@ export function PageFrame({ workspaceId, page, lease, content, snapshot, design,
     if (changed && kind === 'live' && !designing) {
       postToFrame(buildPageDataMessage(snapshot, frameProtocol.current))
     }
-  }, [snapshot, kind, designing, postToFrame])
+  }, [snapshot, kind, designing, postToFrame, frameProtocol])
 
   // Hand the design session a way to talk to the frame it is annotating.
   const onDesignConnect = design?.onConnect
@@ -322,7 +322,7 @@ export function PageFrame({ workspaceId, page, lease, content, snapshot, design,
       }
       setPendingRequest(remaining)
     },
-    [lease.nonce, pendingRequest, designing, postToFrame],
+    [lease.nonce, pendingRequest, designing, postToFrame, frameProtocol],
   )
 
   const handleApprove = useCallback(async () => {
@@ -409,7 +409,7 @@ export function PageFrame({ workspaceId, page, lease, content, snapshot, design,
     }
     window.addEventListener('message', handler)
     return () => window.removeEventListener('message', handler)
-  }, [handleAction, handleGrantRequest, postInit, lease.nonce, workspaceId, design])
+  }, [handleAction, handleGrantRequest, postInit, frameProtocol, lease.nonce, workspaceId, design])
 
   // Abort anything still in flight when the render goes away; the lease
   // release (PageView) invalidates the rest server-side.
