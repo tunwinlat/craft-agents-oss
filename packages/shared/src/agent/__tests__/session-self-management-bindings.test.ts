@@ -156,6 +156,16 @@ describe('attachSessionSelfManagementBindings', () => {
     expect(ctx.appendProjectMemory).toBe(appendProjectMemoryFn);
   });
 
+  it('project state updates resolve from callbacks merged after the context was created', () => {
+    const ctx = createBaseContext(sessionId);
+    attachSessionSelfManagementBindings(ctx, sessionId);
+    expect(ctx.updateProjectState).toBeUndefined();
+
+    const updateProjectStateFn = async () => ({ path: '/ws/projects/p/STATE.md', chars: 1, maxChars: 6000, changed: true });
+    mergeSessionScopedToolCallbacks(sessionId, { updateProjectStateFn });
+    expect(ctx.updateProjectState).toBe(updateProjectStateFn);
+  });
+
   it('MCP source resource/prompt callbacks resolve from the registry, so the MCP source tools can run', async () => {
     const ctx = createBaseContext(sessionId);
     attachSessionSelfManagementBindings(ctx, sessionId);

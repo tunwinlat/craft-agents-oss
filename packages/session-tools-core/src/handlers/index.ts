@@ -92,6 +92,8 @@ export { handleCreateTask } from './create-task.ts';
 export type { CreateTaskArgs } from './create-task.ts';
 export { handleProjectMemoryAppend } from './project-memory.ts';
 export type { ProjectMemoryAppendArgs } from './project-memory.ts';
+export { handleProjectStateUpdate } from './project-state.ts';
+export type { ProjectStateUpdateArgs } from './project-state.ts';
 export { handleArchiveSession } from './archive-session.ts';
 export type { ArchiveSessionArgs } from './archive-session.ts';
 

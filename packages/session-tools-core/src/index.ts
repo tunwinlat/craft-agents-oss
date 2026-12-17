@@ -168,6 +168,8 @@ export type {
   CreateTaskResult,
   ProjectMemoryAppendInput,
   ProjectMemoryAppendResult,
+  ProjectStateUpdateInput,
+  ProjectStateUpdateResult,
   // Pages types
   PagesToolCallbacks,
   PageToolRefreshSpec,
