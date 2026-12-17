@@ -31,6 +31,7 @@ import { consumeLlmQueryMessages } from './claude-llm-query.ts';
 import { debug } from '../utils/debug.ts';
 import { estimateTokensDensityAware, guardLargeResult, tokenLimitFor } from '../utils/large-response.ts';
 import { resolveSessionRole } from './session-role.ts';
+import { WORKER_DISALLOWED_SDK_BUILTINS } from './core/worker-tool-call.ts';
 import { PendingSteers } from './backend/claude/pending-steers.ts';
 import { authFailureError, type ClaudeAuthFailure } from './backend/claude/auth-failure.ts';
 import type { RedirectMetadata, PendingSteer } from './backend/types.ts';
@@ -1301,6 +1302,11 @@ export class ClaudeAgent extends BaseAgent {
       // - AskUserQuestion: Requires interactive UI to show question options to user
       // Note: Mini agents use a minimal tool list directly, so no additional blocking needed
       const disallowedTools: string[] = ['EnterPlanMode', 'ExitPlanMode', 'AskUserQuestion', 'Skill'];
+      // A team worker session starts without every SDK built-in that starts agents, messages sessions or
+      // schedules work (R7): the SDK doesn't offer them to the model at all, besides the gate's default-deny.
+      if (resolveSessionRole(sessionId) === 'worker') {
+        for (const tool of WORKER_DISALLOWED_SDK_BUILTINS) if (!disallowedTools.includes(tool)) disallowedTools.push(tool);
+      }
 
       // Build MCP servers config
       // Mini agents: only session tools (config_validate) to minimize token usage

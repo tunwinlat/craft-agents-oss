@@ -18,7 +18,7 @@
  */
 
 import { CREATE_PROJECT_TOOL, describeCreateProjectForPrompt } from './create-project-call.ts';
-import { resolveSessionRole, type SessionRole } from '../session-role.ts';
+import { lookupWorkerForPrompt, resolveSessionRole, type SessionRole, type WorkerSnapshot } from '../session-role.ts';
 import {
   CREATE_WORKER_TOOL, UPDATE_WORKER_TOOL, commandNamesWorkerFiles, describeCreateWorkerForPrompt, describeUpdateWorkerForPrompt,
   isSubstantiveWorkerUpdate, isWorkerFileWritePath, workerToolDenial,
@@ -1051,6 +1051,7 @@ export function runPreToolUseChecks(ctx: PreToolUseInput): PreToolUseCheckResult
       onDebug,
       ctx.fileOperation,
       mediaInputContextFor(ctx),
+      toolName === UPDATE_WORKER_TOOL && typeof input.workerId === 'string' ? lookupWorkerForPrompt(sessionId, input.workerId) : undefined,
     );
     if (promptInfo) {
       const adminWrappedInput =
@@ -1440,6 +1441,8 @@ export function shouldPromptInAskMode(
   onDebug?: (message: string) => void,
   fileOperation?: FileOperation,
   mediaInput?: MediaInputContext,
+  /** update_worker: the worker's current content, for the before/after of the prompt (R12). */
+  workerBefore?: WorkerSnapshot | null,
 ): PromptInfo | null {
 
   // --- Image/video generation: spends provider credits, so Ask mode asks first ---
@@ -1477,7 +1480,7 @@ export function shouldPromptInAskMode(
   }
   if (toolName === UPDATE_WORKER_TOOL) {
     if (!isSubstantiveWorkerUpdate(input)) return null;
-    const call = describeUpdateWorkerForPrompt(input);
+    const call = describeUpdateWorkerForPrompt(input, workerBefore);
     return { promptType: 'api_mutation', description: call.description, command: call.command, reason: call.reason };
   }
   if (/^mcp__session__(delegate_to_worker|archive_worker|review_worker_task)$/.test(toolName)) return null;

@@ -311,6 +311,16 @@ function attr(value: string): string {
 }
 
 /**
+ * A name, role or team label for the trusted lines of a report: one line, no control or invisible
+ * characters, neutralised like any child-written text, short. Worker names come from files a member
+ * wrote, so a line break or a forged `[Team update` header must not survive into a trusted line.
+ */
+export function safeLabel(value: string, max = 80): string {
+  const t = neutralizeReportText(value).replace(/[\u0000-\u001F\u007F-\u009F\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim()
+  return t.length > max ? `${t.slice(0, max - 1).trimEnd()}…` : t
+}
+
+/**
  * A delegation title as data: it can be chosen by the child (a handover's title), so it never goes
  * into trusted text, only into an attribute of the envelope or a data listing. Neutralised, one line,
  * short, with no quote or parenthesis.
@@ -344,7 +354,7 @@ export function envelopeUntrusted(attrs: { from: string; session: string; outcom
  * and only a closing marker with the id named in the header ends it.
  */
 export function buildReportMessage(r: ReportInput): string {
-  const who = `${r.profileName} (${r.role}, ${r.teamName})`
+  const who = `${safeLabel(r.profileName)} (${safeLabel(r.role)}, ${safeLabel(r.teamName)})`
   const title = safeTitle(r.title)  // child-chosen: only ever an attribute of the envelope, never part of a trusted line
   const id = r.envelopeId ?? newEnvelopeId()
   const maxChars = r.maxChars && r.maxChars > 0 ? Math.floor(r.maxChars) : MAX_REPORT_CHARS
