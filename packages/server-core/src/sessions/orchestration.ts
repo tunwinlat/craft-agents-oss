@@ -104,9 +104,9 @@ export class OrchestrationError extends Error {
   }
 }
 
-/** Why a rename or a title refresh of a project's orchestrator is refused. */
 /** Refusal for a branch whose source is a project's orchestrator (the project has one main chat). */
 export const ORCHESTRATOR_BRANCH_ERROR = "The project orchestrator can't be branched."
+/** Why a rename or a title refresh of a project's orchestrator is refused. */
 export const ORCHESTRATOR_NAME_FIXED_ERROR = "The orchestrator's name is fixed while the project is in orchestration mode."
 
 // The fixed name lives in shared (the renderer displays it too); re-exported for existing callers
