@@ -121,6 +121,23 @@ export function buildDelegationRows(rootId: string, sessions: Iterable<SessionMe
 }
 
 /**
+ * `buildDelegationRows` for what the chat shows. When `rootId` is a project's orchestrator, private
+ * sessions never take part (even with Private unlocked), like every other project-space surface
+ * (design review S9); their own delegations drop out with them because the parent link breaks.
+ * Anywhere else the rows are unchanged.
+ */
+export function buildVisibleDelegationRows(
+  rootId: string,
+  sessions: Iterable<SessionMeta>,
+  orchestratorIds: ReadonlySet<string>,
+): DelegationRow[] {
+  if (!orchestratorIds.has(rootId)) return buildDelegationRows(rootId, sessions)
+  const out: SessionMeta[] = []
+  for (const s of sessions) if (!s.isPrivate) out.push(s)
+  return buildDelegationRows(rootId, out)
+}
+
+/**
  * Field-wise equality of two row lists, on what the strip renders. Lets a selector skip the
  * re-render when the session map changes for unrelated reasons (streaming deltas elsewhere).
  */
