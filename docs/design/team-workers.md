@@ -1,6 +1,6 @@
 # Team workers: an optional third tier of cheap, member-owned helpers
 
-Status: **proposed**, for review. Documentation only; nothing here is implemented.
+Status: **approved** (2026-12-17), with the changes recorded in §17. Implementation is in progress on `feature/team-workers`; this document is the design it follows.
 Symbol names are the stable anchor; line numbers drift. `SM` = `packages/server-core/src/sessions/SessionManager.ts`.
 
 ## 1. Goals and non-goals
@@ -11,14 +11,14 @@ Goals:
 
 1. **Opt-in per team**, off by default.
 2. **Created by the member when needed**, not at team creation. Visible to and usable by that member only.
-3. **Cheap models only**, from a per-team allowlist (connection + model) the user controls.
+3. **Always a cheaper model than the member's.** The user sets one worker model per team: **Auto** (default) or **Assigned** (one connection + model). A worker's tier must be strictly below its member's (§4.5). Members never choose a model.
 4. **Never more power than the member**: permission mode and sources at most the member's, no delegation, depth capped.
 5. **Bounded**: per-member caps on workers and concurrent tasks, a duplicate check, update-instead-of-add with a change log.
 6. **Plain Markdown storage**, validated by `team_validate`, editable by the user, with usage stats for pruning.
 7. **Cheap to check**: a structured return (data / diff / pass-fail + note).
 8. **Visible and accounted for**: workers show under their member in the team UI and Mapped view; their cost rolls up into member and team totals.
 
-Non-goals: workers shared across members; workers that delegate; persistent worker *sessions* or threads; automatic model choice or routing; a new LLM client (workers are ordinary sessions); replacing `call_llm`, `decide` or the Agent tool (§11); per-task budgets in dollars (open question Q5).
+Non-goals: workers shared across members; workers that delegate; persistent worker *sessions* or threads; members choosing a model, or routing by task difficulty; a new LLM client (workers are ordinary sessions); replacing `call_llm`, `decide` or the Agent tool (§11); dollar budgets (Q5).
 
 ## 2. Current architecture (as found)
 
@@ -43,10 +43,10 @@ Non-goals: workers shared across members; workers that delegate; persistent work
 2. **Unknown price is stored as `0`.** `AgentEventUsage.costUsd` is optional and `addTurnUsage` does `usage.costUsd ?? 0`. A backend that reports no price looks free. Cheap-model savings can't be measured honestly until "unknown" is representable (§13).
 3. **No `team` binding means "chief".** `SM.takeTeamContext` gives any session without a `team` binding the chief context, and `assign_team` is available. A worker session built naively (no binding) would be a chief. Workers need their own role, handled before the chief branch (§3).
 4. **Members can already delegate to peers.** `delegate_to_member` is lead-only only by preloading and prompt text; `buildTeamsFns` allows a member to target another member (never the lead). A peer-delegated member sits at depth 3 and so cannot create workers (the existing depth message applies).
-5. **Agents can write the team files directly.** Nothing stops a member with file-write rights from editing `TEAM.md` (allowlist, caps) or a worker file. Server-side checks must therefore read the files fresh and clamp from live state, and writes to those paths need a gate (§9, §14).
+5. **Agents can write the team files directly.** Nothing stops a member with file-write rights from editing `TEAM.md` (worker model, caps, mode cap) or a worker file. Server-side checks must therefore read the files fresh and clamp from live state, and writes to those paths need a gate (§9, §14).
 6. **Handover keeps depth** (`nextHandoverChain`), so depth alone never bounded handover loops; irrelevant to workers, who cannot hand over.
 7. **A session's sources are not a ceiling at runtime.** `startDelegation` sets `enabledSourceSlugs` once, but calling a tool of any other usable workspace source makes the gate return `source_activation_needed`, and every backend then calls `SM`'s `onSourceActivationRequest` (also reachable as `activateSourceInSessionFn`), which adds the source **without a prompt in any mode**. A worker built the same way could reach every source in the workspace, so "sources ⊆ member" needs a runtime check (R3). The same gap exists for members today (their profile `sources` are not a ceiling either); fixing it for members is out of scope here (Q13).
-8. **A parent can revive a finished delegated child.** `assertMayMessageSession` lets a session message its descendants, and `markDelegationTurnStarted` sets a `delivered` child back to `running` on the next turn. For a worker that would run more work without `workers.delegate`: no allowlist or mode re-check, no cap check, no stats (R14).
+8. **A parent can revive a finished delegated child.** `assertMayMessageSession` lets a session message its descendants, and `markDelegationTurnStarted` sets a `delivered` child back to `running` on the next turn. For a worker that would run more work without `workers.delegate`: no tier or mode re-check, no cap check, no stats (R14).
 9. **Team file reads follow symlinks.** `safeJoin` in `teams/storage.ts` is a lexical check and profiles are read with `readFileSync`. A worker file that is a symlink to a secret would be read by the server, in process, outside the protected-read check (`findProtectedRead`) that guards agent reads in Explore, Ask and Guarded, and `list_workers` would hand its body back as `instructions` (R9).
 
 ## 3. Roles, depth and session binding
@@ -65,8 +65,8 @@ A worker task session is created by `startDelegation`-style code with:
 SessionDelegation.kind: 'member' | 'team' | 'handover' | 'worker'      // 'worker' is new
 SessionDelegation.worker?: {                                          // set only when kind === 'worker'
   teamSlug: string; memberId: string;
-  workerId?: string;                 // absent for Phase 1 short-lived delegation
-  model: string; connection?: string;   // resolved at start, for display and metrics
+  workerId: string;
+  connection: string; model: string;   // resolved at start (§4.5), for display and stats
   modeCeiling: PermissionMode;       // the clamped mode at start (R2); the session never runs above it
   sourceCeiling: string[];           // the source set computed at start (R3); activation outside it is refused
   result?: WorkerResultSummary;      // parsed outcome (§7), no payload
@@ -83,30 +83,36 @@ SessionDelegation.worker?: {                                          // set onl
 
 ## 4. Data model and file layout
 
-### 4.1 `TEAM.md`: opt-in, allowlist, caps
+### 4.1 `TEAM.md`: opt-in, worker model, caps
 
 New optional block, all keys optional, absent = disabled. Read by `loadTeam` into `AgentTeam.workers?: TeamWorkersConfig`; written by `saveTeam` (new `workers` key, unknown keys still preserved).
 
 ```yaml
 workers:
   enabled: true                  # default false
-  models:                        # the cheap-model allowlist; connection slug + model id
-    - connection: fast-connection
-      model: small-model-id
+  model: auto                    # default. Or one pair: { connection: fast-connection, model: small-model-id }
+  maxPermissionMode: guarded     # default guarded; explore | ask | guarded | allow-all
   maxPerMember: 5                # default 5, server ceiling 20
   maxConcurrentPerMember: 3      # default 3, server ceiling 8
-  maxConcurrentPerTeam: 8        # default 8, server ceiling 16; beyond the approved guardrails, see §14 (cap exhaustion)
+  maxConcurrentPerTeam: 8        # default 8, server ceiling 16; beyond the approved guardrails, kept (Q6)
 ```
 
 ```ts
+type TeamWorkersModel =
+  | { mode: 'auto' }
+  | { mode: 'assigned'; connection: string; model: string };
+
 interface TeamWorkersConfig {
   enabled: boolean;
-  models: Array<{ connection: string; model: string }>;
+  model: TeamWorkersModel;
+  maxPermissionMode: PermissionMode;
   maxPerMember: number; maxConcurrentPerMember: number; maxConcurrentPerTeam: number;
 }
 ```
 
-Parsing clamps out-of-range numbers to the ceiling and reports a `team.issues` warning; an unparseable block reads as `enabled: false` (fail closed). Phase 1 uses the same block with `models` limited to one entry ("the worker model"), so Phase 2 needs **no format migration**.
+- `model: auto` lets the runtime pick, per task, a model on the **member's own connection** that is strictly below the member's model in tier (§4.5). `model: { connection, model }` assigns exactly that pair to every worker of the team. There is no list: one team, one worker model setting.
+- `maxPermissionMode` is the highest mode any worker of the team may run in (R2). The default is Guarded (Q2). A team can raise it, up to `allow-all`; the member's live mode still caps it.
+- Parsing clamps out-of-range numbers to the ceiling and reports a `team.issues` warning; an unparseable block, or an unparseable `model`, reads as `enabled: false` (fail closed).
 
 ### 4.2 Worker file
 
@@ -118,8 +124,7 @@ name: Changelog formatter
 owner: data-analyst              # member profile id; MUST equal the folder name
 status: active                   # active | archived
 scope: Reformat raw commit lists into the changelog template. Mechanical; output is diffed against the template.
-model: { connection: fast-connection, model: small-model-id }
-permissionMode: ask              # ceiling: explore | ask | guarded | allow-all; always clamped to the member's live mode
+permissionMode: ask              # requested ceiling: explore | ask | guarded | allow-all; always clamped at start (R2)
 sources: [github]                # subset of the member's sources
 returns: diff                    # default expected return: data | diff | pass_fail
 createdAt: 2026-12-17T20:00:00Z
@@ -131,11 +136,12 @@ changes:                         # newest last, capped at 20 (older entries fold
 ```
 
 - **Change log in frontmatter, not the body**, so it is visible in the UI and never enters the worker's prompt. `by` is `owner` or `user`; the user's UI edits append an entry too.
+- **No `model` field.** Members never choose a model and a worker file never records one. The model is resolved at every task start from the team's `workers.model` and the member's live model (§4.5). A hand-edited `model:` key is ignored and reported by `team_validate`.
 - No `thinkingLevel`: the runtime fixes the lowest useful level (default `low`; confirm the id against `THINKING_LEVEL_IDS`). Workers are not for reasoning.
-- **Stats are not in the file.** They live in a sidecar `teams/{team}/workers/{memberId}/.stats.json`: `{ version: 1, workers: { [id]: { useCount, lastUsedAt, outcomes: {pass, fail, partial, unstructured}, verdicts: {accepted, reworked, discarded}, costUsd, costUnknownTasks } } }`.
+- **Stats are not in the file.** They live in a sidecar `teams/{team}/workers/{memberId}/.stats.json`: `{ version: 1, workers: { [id]: { useCount, lastUsedAt, lastModel, outcomes: {pass, fail, partial, unstructured}, verdicts: {accepted, reworked, discarded}, costUsd, costUnknownTasks } } }`.
   - *Why:* stats change on **every** task start and finish. Writing them into the Markdown would rewrite a file the member (`update_worker`) and the user (editor, `ChangedOnDiskBanner`) are also editing: a read-modify-write race that can lose an edit, a banner on every task, and git churn in tracked workspaces.
   - The server is the sole writer, through one in-process queue per team, with `atomicWriteFileSync`. A lost increment is acceptable (advisory data); a corrupt sidecar reads as zeros plus a `team_validate` warning. The user resets stats by deleting the file.
-  - `useCount` counts task starts; `lastUsedAt` is the last start. `costUsd` is lifetime spend, kept here because deleted sessions take their cost with them.
+  - `useCount` counts task starts; `lastUsedAt` is the last start; `lastModel` is the connection and model the last task ran on (Auto resolves per task). `costUsd` is lifetime spend, kept here because deleted sessions take their cost with them.
 - **Optimistic concurrency on edits:** `list_workers` returns a `revision` (hash of the file content). `update_worker` must send it and is refused if the file changed ("changed on disk; call list_workers again"), so a user edit is never overwritten.
 
 ### 4.3 Member removal, archive and delete
@@ -151,8 +157,51 @@ changes:                         # newest last, capped at 20 (older entries fold
 
 | Severity | Check |
 |---|---|
-| Error | Unparseable worker frontmatter; missing name/scope/instructions; `owner` ≠ folder name; invalid `permissionMode`; active worker whose owner is not a profile or is the lead (Q1); `workers.models` entry with an unknown connection; non-integer caps. |
-| Warning | `enabled` with an empty allowlist; allowlist model not on its connection; worker model not in the allowlist ("model removed"); worker sources not a subset of the owner's; owner has more active workers than `maxPerMember`; caps above the ceiling (clamped); archived worker whose owner is gone; two active workers of one member with lexical scope similarity ≥ 0.8; corrupt `.stats.json`. |
+| Error | Unparseable worker frontmatter; missing name/scope/instructions; `owner` ≠ folder name; invalid `permissionMode` (worker file or `maxPermissionMode`); active worker whose owner is not a profile or is the lead (Q1); an assigned `workers.model` whose connection is unknown; non-integer caps. |
+| Warning | An assigned model that is not on its connection; the assigned model has an unknown tier, or is not below the tier of a member's configured model (the check of §4.5, run against each member profile); a `model:` key in a worker file (ignored); worker sources not a subset of the owner's; owner has more active workers than `maxPerMember`; caps above the ceiling (clamped); archived worker whose owner is gone; two active workers of one member with lexical scope similarity ≥ 0.8; corrupt `.stats.json`. |
+
+The tier warnings are advisory: validation checks each member profile's *configured* model, while the runtime checks the member session's *live* model at every start (§4.5), which can differ.
+
+### 4.5 Model tiers
+
+A worker is only worth having if it is cheaper than its member, so the rule is by **tier**, not by price list: `fast < balanced < best`.
+
+**Resolving a tier** (`resolveModelTier(modelId, connection?)` in `packages/shared/src/config/model-tiers.ts`; first hit wins):
+
+1. If the model's connection has `modelSelectionMode: 'userDefined3Tier'`, the position of the model in the connection's Best / Balanced / Fast list decides. This is the user's own ranking, so it wins over any built-in guess, and it is how a custom endpoint opts in.
+2. Otherwise a **model-family table** on the normalised id (provider prefixes, dated snapshots and similar variants are stripped). Initial table, with the source of truth in `model-tiers.ts` and the reasoning for each entry recorded in a comment there:
+   - best: Opus, Fable, Mythos, the top tier of the other families (`*-pro`, and the largest GPT and Gemini 4 models)
+   - balanced: Sonnet and the mid-size models of the other families
+   - fast: Haiku and the small, low-latency models of the other families (`*-mini`, `*-nano`, `*-flash`, `*-flash-lite`, `*-luna`)
+3. Anything else is **unknown**. That includes a custom-endpoint model that is not in a `userDefined3Tier` list.
+
+**The rule.** The worker's tier must be **strictly lower** than the member's. It is checked in two places:
+
+- at `create_worker`, against the calling member session's live model, so a member that could not use a worker never creates one;
+- at **every** `delegate_to_worker` start, again against the member session's live model, because the member's model can change between create and use (and between members: two sessions of one member can run on different models).
+
+An unknown tier on either side means **refused** (fail closed). The runtime never substitutes another model, never retries with a different one, and never runs the task on the member's own model.
+
+The member's model is the member session's live connection and model. If the session has none set, the connection's default model, then the workspace's default connection. Settings can't see a live session, so it shows the same check against the member **profile's** configured model (§12.1).
+
+**Resolving the worker model** (`resolveWorkerModel`, a pure function so server, validation and settings share one answer):
+
+- **Auto**: pick a model on the member's own connection with a known tier strictly below the member's. Prefer `fast`, then `balanced`; within a tier prefer the connection's designated small model, then list order. No such model: refused (`no-lower-model`).
+- **Assigned**: exactly that connection + model. Refused if the pair is no longer configured (`model-unavailable`), if its tier is unknown (`worker-tier-unknown`) or if it is not strictly below the member's (`not-lower`).
+- Member tier unknown: refused (`member-tier-unknown`) in both modes.
+
+Examples:
+
+| Member's live model | Team `workers.model` | Result |
+|---|---|---|
+| Opus | Assigned: Haiku | **OK**. Haiku (fast) is below Opus (best). |
+| Sonnet | Assigned: Sonnet | **Refused** (`not-lower`). Same tier. |
+| Haiku | Auto | **Refused** (`no-lower-model`). Nothing is below fast. |
+| Sonnet | Assigned: Opus | **Refused** (`not-lower`). A worker never outranks its member. |
+| A custom model with no tier | Auto or Assigned | **Refused** (`member-tier-unknown`). The user can opt in with a Best / Balanced / Fast list on that connection. |
+| Opus | Auto, member's connection has Sonnet and Haiku | **OK**, runs on Haiku (fast preferred). |
+
+The refusal is an actionable message to the member ("Workers can't run on this session's model: …; do the task yourself, or ask the user to change the team's worker model") and a warning in Settings (§12.3). A refusal is final for that call: the member does not get a way to override it.
 
 ## 5. Session tools
 
@@ -162,24 +211,24 @@ Registry tools (`executionMode: 'registry'`), handlers in `session-tools-core/sr
 
 | Tool | Args | Returns |
 |---|---|---|
-| `list_workers` | `workerId?`, `includeArchived?` | `{ caps: {maxPerMember, used, maxConcurrent, running}, allowedModels[], workers: [{id, name, scope, model, modelAllowed, permissionMode, effectiveMode, sources, returns, status, revision, lastUsedAt, useCount, running, lastChange}] }`. With `workerId`: adds `instructions` and the change log. |
-| `create_worker` | `name`, `scope` (≤500), `instructions` (≤8000), `model {connection, model}`, `permissionMode?`, `sources?`, `returns?`, `distinctFrom?: [{workerId, reason}]` | `{ id, revision }` or a refusal (§6). |
-| `update_worker` | `workerId`, `revision`, `patch {name?, scope?, instructions?, model?, permissionMode?, sources?, returns?}`, `reason` (required, ≤200) | `{ id, revision, changeLog entry }`. |
-| `delegate_to_worker` | `workerId`, `task` (≤8000), `title?`, `expect?: 'data'\|'diff'\|'pass_fail'`, `permissionMode?` (lower only) | `{ sessionId, workerName, model, effectiveMode, note? }`, returns immediately like `delegate_to_member`; the report arrives later (§7). |
+| `list_workers` | `workerId?`, `includeArchived?` | `{ caps: {maxPerMember, used, maxConcurrent, running}, workerModel, workers: [{id, name, scope, permissionMode, effectiveMode, sources, returns, status, revision, lastUsedAt, useCount, running, lastChange}] }`. `workerModel` is what a task would run on for **this caller right now**, or the tier refusal with its reason (§4.5). With `workerId`: adds `instructions` and the change log. |
+| `create_worker` | `name`, `scope` (≤500), `instructions` (≤8000), `permissionMode?`, `sources?`, `returns?`, `distinctFrom?: [{workerId, reason}]` | `{ id, revision }` or a refusal (§6). |
+| `update_worker` | `workerId`, `revision`, `patch {name?, scope?, instructions?, permissionMode?, sources?, returns?}`, `reason` (required, ≤200) | `{ id, revision, changeLog entry }`. |
+| `delegate_to_worker` | `workerId`, `task` (≤8000), `title?`, `expect?: 'data'\|'diff'\|'pass_fail'`, `permissionMode?` (lower only) | `{ sessionId, workerName, model, effectiveMode, note? }` (`model` is the one resolved for this task), returns immediately like `delegate_to_member`; the report arrives later (§7). |
 | `archive_worker` | `workerId`, `reason` | `{ id, archived: true, stoppedTasks }`. |
-| `review_worker_task` | `sessionId`, `verdict: 'accepted'\|'reworked'\|'discarded'`, `note?` | `{ recorded: true }`. Own worker tasks only; last verdict wins. Feeds the metrics (a sixth tool beyond the five requested). |
+| `review_worker_task` | `sessionId`, `verdict: 'accepted'\|'reworked'\|'discarded'`, `note?` | `{ recorded: true }`. Own worker tasks only; last verdict wins. Feeds the usage stats (a sixth tool beyond the five requested). |
+
+**No tool takes a model.** There is no `model` argument on `create_worker` or `update_worker`, and no worker file field. A member can't ask for a model, name one or influence the choice; the model comes only from the team setting and the member's live model (§4.5).
 
 Errors are plain, actionable text (same style as `startDelegation`), for example:
 
 ```
 create_worker → "Refused: this overlaps your worker "changelog-formatter" (scope: Reformat raw commit lists…). Reuse it with delegate_to_worker, or widen it with update_worker (revision 3f9a1c)."
 create_worker → "You already have 5 of 5 workers. Archive or update one (archive_worker / update_worker)."
-create_worker → "Model small-model-id on fast-connection is not allowed for this team. Allowed: …"
+create_worker → "Workers can't be created from this session: its model (Sonnet, balanced) has no lower tier available on its connection. Do the work yourself, or ask the user to assign a worker model."
 delegate_to_worker → "3 of 3 worker tasks are running. Wait for a report (check_delegations) or do this yourself."
-delegate_to_worker → "This worker's model is no longer allowed. Call update_worker to move it to an allowed model."
+delegate_to_worker → "Refused: this session's model is no longer above the team's worker model (Sonnet vs Sonnet, same tier). Do the task yourself."
 ```
-
-**Phase 1 variant:** only `delegate_to_worker` exists, without `workerId` and with optional `sources`: it starts an ephemeral worker on the team's one allowed model, with no file written (the stats sidecar still records usage under the id `_ephemeral`).
 
 ## 6. Duplicate check
 
@@ -198,7 +247,7 @@ Runs inside `workers.create` (and in `workers.update` when `scope` or `name` cha
    Refuse when `overlaps` or `duplicate` carries the top probability and **confidence ≥ 0.5**. Scope text is the only thing sent to the decision provider (no task content, no instructions).
 4. **Unsure** (confidence < 0.5), decision model disabled, timeout or error: fall back to the lexical score. ≥ 0.6 → refuse as `overlaps`. Below that, the call is **refused once** with the candidates listed and the message "Unsure whether this differs from X. If it truly does, call create_worker again with `distinctFrom: [{workerId, reason}]`." A resubmission that names every candidate with a one-sentence reason is accepted and the reasons are written to the change log. The server does not judge the reasons; the point is an auditable justification and friction against reflexive creation.
 
-`decide` output is advice: it can only turn a create into a refusal. It never overrides a cap, the allowlist or any rule in §9.
+`decide` output is advice: it can only turn a create into a refusal. It never overrides a cap, the tier rule or any rule in §9.
 
 **The duplicate check is hygiene, not a security boundary.** The `name` and `scope` it compares are written by the member's model, so an injected or careless member can word a scope to read as distinct, put text aimed at the decision model into it, or pass `distinctFrom` with any reason. Nothing that limits power depends on this check: R2 to R4 bound what a worker can do, and R8's `maxPerMember` bounds how many exist. The check must therefore never be cited as the control for an abuse case (§14). Two rules keep it from becoming a cost or noise problem of its own:
 
@@ -221,7 +270,7 @@ The worker's assignment message (built like `buildAssignmentMessage` with `CLOSI
 
 - `expect` (`data`, `diff`, `pass_fail`) tells the worker which field is mandatory; `pass_fail` needs only `outcome` + `note`.
 - **Parsed by the server** in `onDelegatedTurnEnded` before `finishDelegation('delivered', ...)`: the last `worker-result` block of the final text, JSON-parsed, schema-checked, fields length-bounded (`note` 300, `diff` and `data` share `MAX_WORKER_REPORT_CHARS`, default 6 000, below `MAX_REPORT_CHARS`). Parsed `outcome` and `note` go into `delegation.worker.result` and `delegation.summary`.
-- No valid block → `outcome: 'unstructured'`: the raw final text is reported (enveloped and capped as today) and the task counts as failed for metrics. The member is told to check it by hand.
+- No valid block → `outcome: 'unstructured'`: the raw final text is reported (enveloped and capped as today) and the task counts as failed in the stats. The member is told to check it by hand.
 - **Self-reported and untrusted.** `pass` means "the worker thinks so". The report reaches the member through the existing path (`buildReportMessage`: `envelopeUntrusted`, `neutralizeReportText`, trust line), so the member verifies with the cheap checks the format enables: apply or read the diff, spot-check data, run the named checks. `review_worker_task` records what it concluded.
 - Worker reports are limited to **one round** (`rounds` cap 1; a worker that wants more says so in `note`), so one task can wake the member once.
 
@@ -240,12 +289,12 @@ sequenceDiagram
     M->>H: list_workers
     H->>R: workers.list (caller = session identity)
     R->>F: read TEAM.md workers block, worker files, stats
-    R-->>M: workers, caps, allowed models
+    R-->>M: workers, caps, resolved worker model (or tier refusal)
 
     alt no suitable worker
-        M->>H: create_worker(name, scope, model, ...)
+        M->>H: create_worker(name, scope, instructions, ...)
         H->>R: workers.create
-        R->>R: lock (team, member); validate enabled, allowlist, caps, mode, sources
+        R->>R: lock (team, member); validate enabled, tier rule, caps, mode, sources
         R->>R: lexical pre-filter vs own workers
         opt candidates found
             R->>D: choice: distinct / overlaps / duplicate
@@ -266,7 +315,7 @@ sequenceDiagram
 
     M->>H: delegate_to_worker(workerId, task, expect)
     H->>R: workers.delegate
-    R->>R: re-check clamps, allowlist, concurrency cap, depth
+    R->>R: resolve model and re-check tier, clamps, concurrency cap, depth
     R->>W: createSession (kind worker, parent = member)
     R->>F: stats: useCount + 1, lastUsedAt
     R-->>M: started (sessionId), returns immediately
@@ -280,10 +329,11 @@ sequenceDiagram
 
 **Worker session creation** (`SM.startWorkerTask`, in a new file `sessions/workers-runtime.ts` with only hook calls in `SM`, as the orchestration doc does for its logic):
 
-- `llmConnection`/`model` from the worker file, re-checked against the allowlist *now*; `thinkingLevel` fixed low; `enabledSourceSlugs` = worker sources ∩ the member profile's sources ∩ the member session's currently enabled sources, filtered by `existingSourceSlugs`; `permissionMode` = `clampPermissionMode(min(worker.permissionMode, requested), memberLiveMode)`; `workingDirectory` = the member's; `unattended` inherited like `startDelegation`. The resulting mode and source set are stored as `delegation.worker.modeCeiling` and `sourceCeiling` (§3).
+- `llmConnection`/`model` from `resolveWorkerModel` (§4.5) against the member session's live model *now*, never from the worker file; a refusal stops the start; `thinkingLevel` fixed low; `enabledSourceSlugs` = worker sources ∩ the member profile's sources ∩ the member session's currently enabled sources, filtered by `existingSourceSlugs`; `permissionMode` = the mode chain below; `workingDirectory` = the member's; `unattended` inherited like `startDelegation`. The resulting mode and source set are stored as `delegation.worker.modeCeiling` and `sourceCeiling` (§3).
+- **Mode chain at every start:** `effective = clampPermissionMode(min(worker.permissionMode, requested?), min(team.workers.maxPermissionMode, memberLiveMode))`. The worker file and the optional `delegate_to_worker` argument can only lower it; the team's `maxPermissionMode` (default Guarded) and the member's live mode are the ceilings. It uses `clampPermissionMode` only, never `resolveDelegationPermissionMode`, so there is no Ask-mode escalation.
 - Callbacks: `SM` registers a worker session's tool callbacks (`mergeSessionScopedToolCallbacks`, `agent.onSpawnSession`, `onSourceActivationRequest`, browser functions) from a worker-specific builder, so a tool outside R7's list has no callback to reach in any backend (R7).
 - Context: `SM.takeTeamContext` gains a worker branch ahead of the chief branch: the worker's instructions, the task framing, the return contract, `TEAM_REPORT_TRUST_LINE`. No team list, no profile of the member.
-- Skills: none (Phase 2 may allow a subset). Browser, media, `spawn_session`, project, page and messaging tools are off (R7).
+- Skills: none (Q7). Browser, media, `spawn_session`, project, page and messaging tools are off (R7).
 - Lifecycle reuses everything in `finishDelegation`: `running → delivered | failed | stopped`, the stall watchdog, restart recovery (`reportPending`), cascade stop when the member is stopped. A task slot is freed on any terminal status, so a crash cannot leak concurrency.
 - Worker tasks are never reopened: a follow-up is a new task (a fresh session with a fresh brief is cheaper than replaying history, as the orchestration doc argues for members). This is enforced, not just advised: an agent message to a worker session is refused (R14).
 
@@ -294,9 +344,9 @@ Principle: **authorisation lives in the server-side callbacks, derived from sess
 | # | Rule | Choke point | Failure behaviour |
 |---|---|---|---|
 | R1 | Only a delegated, non-lead member of an enabled team may call worker tools; only on its own workers | `buildWorkersFns` entry guard (identity from `managed`) | error; other members' ids read as "not found" |
-| R2 | Worker permission mode ≤ the member's **live** mode | `workers-runtime` uses `clampPermissionMode` against `getPermissionMode(member.id)` at every start. **Not** `resolveDelegationPermissionMode`, whose Ask-mode escalation must not apply, and `delegate_to_worker` is **not** added to the gate's team-escalation block, so a remembered `teams:escalate:<mode>` never applies. `permissionMode` args can only lower. While the task runs: when the member's mode is lowered (`setSessionPermissionMode`), its running worker tasks are lowered to match; `acceptPlan` on a worker session never leaves `modeCeiling` (workers can't call `SubmitPlan` anyway, R7). Only the user switching the worker session's own mode can exceed it (R15). | silently lowered, with a `note` in the result |
+| R2 | Worker permission mode ≤ the member's **live** mode and ≤ the team's `workers.maxPermissionMode` (default Guarded) | `workers-runtime` applies the mode chain of §8 with `clampPermissionMode`, against `getPermissionMode(member.id)` and the freshly read `workers.maxPermissionMode`, at every start. **Not** `resolveDelegationPermissionMode`, whose Ask-mode escalation must not apply, and `delegate_to_worker` is **not** added to the gate's team-escalation block, so a remembered `teams:escalate:<mode>` never applies. `permissionMode` args can only lower. While the task runs: when the member's mode is lowered (`setSessionPermissionMode`), its running worker tasks are lowered to match; `acceptPlan` on a worker session never leaves `modeCeiling` (workers can't call `SubmitPlan` anyway, R7). Only the user switching the worker session's own mode can exceed it (R15). | silently lowered, with a `note` in the result |
 | R3 | Worker sources ⊆ the member's | create/update validate against the member profile's `sources`; start recomputes the intersection with the session's enabled sources and stores it as `sourceCeiling`; **`onSourceActivationRequest` / `activateSourceInSessionFn` refuse any slug outside `sourceCeiling` for a worker session** (finding 7), so calling another source's tool cannot auto-enable it | create/update refused; start narrows and notes; activation refused with "This worker can't use that source" |
-| R4 | Model ∈ the team allowlist and on its connection | create/update validate; **start re-validates** (model drift) against `team.workers.models` and `getConnectionModelIds` | refused with an actionable error, never a silent substitute |
+| R4 | **Worker tier strictly below the member's tier** (§4.5); unknown tier on either side is refused; the member can't choose a model | `resolveWorkerModel` at `create_worker` and **again at every start**, against the member session's live model and the freshly read team `workers.model` (so member-model changes and a changed team setting are caught); Assigned also checks the pair against the connection's models (`getConnectionModelIds`). No tool takes a model | refused with an actionable error naming the reason; never a silent substitute, never a run on the member's own model |
 | R5 | Workers cannot delegate | `isWorkerSession` check first in `buildTeamsFns` (every function, `assignTeam` included: it needs no binding, §3) and `startDelegation` (refuse when the parent or caller is a worker); `preloadedTeamTools` returns `[]`; gate denies `assign_team`, `delegate_to_member`, `handover_to_team`, `delegate_to_worker`, `create_worker`, `update_worker`, `archive_worker` for worker sessions; on native Codex the thread's built-in sub-agents are turned off for worker sessions (§10) | refused |
 | R6 | Depth ≤ 3 | `startDelegation`'s `MAX_DELEGATION_DEPTH`, applied to worker starts too | existing message |
 | R7 | A worker session may use only an allowlist of session tools (`decide`, `call_llm`, `transform_data`, `script_sandbox`, `mermaid_validate`, `render_template`, read-only source tools). It cannot reach `spawn_session`, `create_project`, `create_task`, `archive_session`, `send_agent_message` to non-descendants (already barred by `assertMayMessageSession`), pages, media, browser, the built-in Agent tool | **Authoritative:** the worker session's callbacks (§8): `SM` gives a worker session only the callbacks for the listed tools, so `teamsFns`, `spawnSession`, `sendAgentMessage`, `createTask`, pages, browser and media resolve to "not available to workers" on every backend, including the tools each backend handles outside the registry (`spawn_session`, `browser_tool`, `call_llm`). **Defence in depth:** `pre-tool-use.ts` default-deny for `mcp__session__*` outside the list (Codex names are normalised to `mcp__session__*` before `authorize`), which needs a new `sessionRole` field on `PreToolUseInput` set by all three adapters; tool-list filtering where the backend supports it. Source tools (`mcp__<source>__*`) are not on this list: they are governed by R2 and R3. | denied with a one-line reason |
@@ -304,15 +354,15 @@ Principle: **authorisation lives in the server-side callbacks, derived from sess
 | R9 | Ownership and path safety | `owner` must equal the folder; ids validated by `isValidProfileId`; resolved path must stay inside `teams/{slug}/workers/{memberId}/`. `safeJoin` is lexical only (finding 9), so in addition: every component from `teams/{slug}/` down is checked with `lstat` and a symlink is refused, and the file is read only if it is a regular file whose `realpath` stays inside the team folder; this applies to reads (`list_workers`, `takeTeamContext`, stats) as well as writes. Creation uses exclusive create (`wx`), never overwrite | refused; a symlinked worker file is a `team_validate` error and is never read |
 | R10 | Duplicate check and cap check are atomic | one async mutex per `(team, member)` around the create/update check + write, like `pendingAgentTaskSlugs`; `workers.delegate` uses the team-level lock and reservation from R8, because the per-team cap spans members | concurrent creates serialise |
 | R11 | Agents cannot edit worker files or `TEAM.md`'s `workers:` block directly | `pre-tool-use.ts` file-write gate: hard deny (not a prompt) on `teams/*/workers/**` and on `TEAM.md` writes for **every session in a delegated lineage** (lead, member, worker and anything they spawned; the role comes from `sessionRole`, see R7), not only members and workers. A user-driven session that authors teams with the user keeps today's behaviour (Ask prompts). Shell commands that name those paths are, in Guarded, always asked of the user and never left to the decision model, as protected reads are; user edits through UI or editor stay free | denied, pointing to the tools |
-| R12 | `create_worker`, and `update_worker` when it changes `instructions`, `scope`, `model`, `permissionMode` or `sources`, in Ask mode show the user name, scope, model, mode, sources and the **instructions** (for an update, the before/after of what changed), because they become standing instructions for every later task; no "always allow". Guarded: decision model; Explore: refused (`safeMode: 'block'`). Every change-log entry records the session id that made it, so a poisoned instruction can be traced to the input that caused it | `pre-tool-use.ts`, beside the `create_project` prompt | prompt / refusal |
+| R12 | `create_worker`, and `update_worker` when it changes `instructions`, `scope`, `permissionMode` or `sources`, in Ask mode show the user name, scope, mode, sources and the **instructions** (for an update, the before/after of what changed), because they become standing instructions for every later task; no "always allow". Guarded: decision model; Explore: refused (`safeMode: 'block'`). In **Guarded and Execute**, where nobody is asked first, the server also sends the user a **notification after the fact** for each create and each substantive update (worker name, member, what changed; Q3). Every change-log entry records the session id that made it, so a poisoned instruction can be traced to the input that caused it | `pre-tool-use.ts`, beside the `create_project` prompt; the notification from `workers-runtime` after the write | prompt / refusal / notification |
 | R13 | Worker output is data | existing `envelopeUntrusted`/`neutralizeReportText` path | n/a |
 | R14 | A finished worker task is never revived by an agent | `assertMayMessageSession` (or `sendAgentMessageFrom`) refuses an agent message whose target is a worker session (finding 8); the member starts a new task instead, which goes through R2 to R8. A message the user types into the worker session stays allowed | refused: "Worker tasks aren't reopened; start a new one with delegate_to_worker" |
-| R15 | Ceiling audit | at every worker turn start and at finish, `workers-runtime` compares the session's live mode and enabled sources with `modeCeiling` / `sourceCeiling`. Above the ceiling without a user change logs a `worker ceiling exceeded` error and stops the task; a user's own mode switch is recorded on the delegation. This is the data behind the §16.4 safety gate | task stopped (agent cause) / recorded (user cause) |
+| R15 | Ceiling audit | at every worker turn start and at finish, `workers-runtime` compares the session's live mode and enabled sources with `modeCeiling` / `sourceCeiling`. Above the ceiling without a user change logs a `worker ceiling exceeded` error and stops the task; a user's own mode switch is recorded on the delegation. The record tells an agent-caused breach from a user's choice | task stopped (agent cause) / recorded (user cause) |
 
 R11's limits, stated plainly:
 
 - **Execute is the explicit no-protection mode** (see the Codex README). A member in Execute can rewrite any of these files with a shell command, and on native Codex its file changes don't reach `authorize` at all, so R11 sees nothing. In Guarded the decision model would judge a shell write unless the path rule above routes it to the user. Bash or the Codex shell in Ask always reaches the user.
-- What tampering can and can't change. **Mode and sources cannot be widened by any file**: they are recomputed from the member's live session state at every start (R2, R3) and held by R15 while the task runs. A tampered *worker file* changes only its own instructions, scope and requested model, and the model is re-checked against the allowlist at start (R4). A tampered **`TEAM.md` `workers:` block can** turn workers on for a team the user left off, add any configured model to the allowlist, and raise caps up to the server ceilings (20 workers and 8 concurrent tasks per member, 16 per team). That changes cost and volume, not access, and only an agent that could already run arbitrary commands as the user can do it. Q12 asks whether the user wants the stronger option: the server keeps the last `workers:` values saved from Settings and ignores an on-disk change until the user confirms it there.
+- What tampering can and can't change. **Mode and sources cannot be widened by any file**: they are recomputed from the member's live session state at every start (R2, R3) and held by R15 while the task runs. A tampered *worker file* changes only its own instructions, scope and requested mode and sources, which are clamped at start; it has no model to change (R4). A tampered **`TEAM.md` `workers:` block can** turn workers on for a team the user left off, switch the worker model (the tier rule still applies at start), raise `maxPermissionMode` (the member's live mode still caps it) and raise caps up to the server ceilings (20 workers and 8 concurrent tasks per member, 16 per team). That changes cost and volume, not access, and only an agent that could already run arbitrary commands as the user can do it. The user accepted this as Execute's trust level (Q12); there is no Settings-confirmed copy of the block.
 
 ## 10. Backend differences
 
@@ -324,24 +374,24 @@ All three backends reach the same `SM.buildWorkersFns` and the same per-session 
 | Permission mapping | mode → SDK permission handling in `pre-tool-use.ts` | mode → sandbox profile (`muskeg-explore` / `muskeg-workspace`, see the Codex README), so "worker ≤ member" is also a **sandbox** ceiling. In Execute the thread is unsandboxed and its commands and file changes don't reach `authorize`, so R11 can't see them (§9) | mode → permission hooks on wrapped tools |
 | Model selection | `llmConnection` + `model` on `createSession`; ids from the connection | same API; Codex models come from a Codex connection | same API; Pi connections can front several providers |
 | Cost reporting | reports `total_cost_usd`/`modelUsage` | may report tokens without a price | may report tokens without a price |
-| Sub-agents | built-in Agent tool exists; **denied** to worker sessions (R7) | **built-in sub-agents exist** (the Codex runtime prompt tells the model to use them; they inherit the thread's sandbox profile). Turn them off for worker sessions: Codex features are set per app-server from the host (`NATIVE_CODEX_SESSION_DISABLED_FEATURES`), so this needs a per-session override plus a worker prompt without the sub-agent line. Confirm the feature name against the bundled Codex; if it can't be turned off, Codex connections are refused in the worker allowlist | none |
+| Sub-agents | built-in Agent tool exists; **denied** to worker sessions (R7) | **built-in sub-agents exist** (the Codex runtime prompt tells the model to use them; they inherit the thread's sandbox profile). Turn them off for worker sessions: Codex features are set per app-server from the host (`NATIVE_CODEX_SESSION_DISABLED_FEATURES`), so this needs a per-session override plus a worker prompt without the sub-agent line. Confirm the feature name against the bundled Codex; if it can't be turned off, worker tasks on a Codex connection are refused (an Assigned Codex model, or Auto on a Codex member) | none |
 
-The allowlist is `(connection, model)` pairs, so it is provider-agnostic; a worker's backend is whatever its connection is, and may differ from the member's. Where a backend reports no price the task is flagged cost-unknown (§13). The backend code does not change; the new surface is capability, tool defs, gate rules and runtime.
+The worker model is a `(connection, model)` pair, so the design is provider-agnostic. With Auto a worker runs on the member's own connection and so on the member's backend; with Assigned its backend is whatever the assigned connection is, and may differ from the member's. Where a backend reports no price the task is flagged cost-unknown (§13). The backend code does not change; the new surface is capability, tool defs, gate rules and runtime.
 
 ## 11. Relation to `call_llm`, `decide` and the built-in Agent tool
 
 | | `call_llm` | `decide` | Agent tool (Claude) | **Worker** |
 |---|---|---|---|---|
 | Shape | one completion, no tools | typed judgement, probabilities | in-session subagent with tools | full session with tools and sources |
-| Model | any connection model | decision model | a fixed set of Claude aliases | user's per-team allowlist |
+| Model | any connection model | decision model | a fixed set of Claude aliases | always a lower tier than the member: Auto, or the team's assigned model |
 | Backends | all | all | Claude only (native Codex has its own built-in sub-agents) | all |
 | Identity / reuse | none | none | none | persistent profile, tuned instructions |
-| Governed by the user | no | settings | no | allowlist, caps, mode, sources, change log |
+| Governed by the user | no | settings | no | worker model setting, caps, mode cap, sources, change log |
 | Visible in UI / cost | inside the member's session | n/a | inside the member's session | own node, own cost, rolled up |
 
-Why still add workers: (1) a worker runs a **tool loop** (read files, query a source, edit) on a cheap model, which `call_llm` cannot; (2) it works on Pi, which has no sub-agent tool, and on Codex, whose built-in sub-agents are not limited to a user-approved model list; (3) the user, not the member, decides which models may be used and how many, and sees the spend; (4) a stable, tuned instruction block is reused across tasks (and gives a cache-friendly prefix) instead of re-prompted each time; (5) it is auditable: a file, a change log, usage stats.
+Why still add workers: (1) a worker runs a **tool loop** (read files, query a source, edit) on a cheap model, which `call_llm` cannot; (2) it works on Pi, which has no sub-agent tool, and on Codex, whose built-in sub-agents are not tied to a tier rule; (3) the user, not the member, decides the worker model and how many workers run, a member can never pick a model, and the spend is visible; (4) a stable, tuned instruction block is reused across tasks (and gives a cache-friendly prefix) instead of re-prompted each time; (5) it is auditable: a file, a change log, usage stats.
 
-Counter-argument, taken seriously: if members' real needs are single completions or in-session subagents, workers are overhead. Phase 1 exists to find out; the §16.4 gate (< 5% of eligible tasks go to the worker model) says stop.
+Counter-argument, taken seriously: if members' real needs are single completions or in-session subagents, workers are overhead. The stats sidecar (§4.2) shows whether members use their workers, so a team where they don't can switch workers off.
 
 ## 12. UI changes
 
@@ -351,18 +401,19 @@ Observed (current code): teams are edited under Settings → Agent Teams (`pages
 
 Order in `TeamDetail`: …Members, **Workers** (new), Delete team. One new `WorkersSection.tsx` in `components/teams/`:
 
-1. **Toggle** "Let members create workers", off by default. Helper text: "Workers are cheaper, short-task helpers a member creates for mechanical, easy-to-check work. They run on the models you allow below and never get more access than their member." Writes `workers.enabled` in TEAM.md through the existing team-save path.
-2. **Allowlist editor** (visible while the toggle is on, dimmed and inert while off, values kept). A list of rows, each a connection + model pair. "Add model" reuses `ModelFields`, limited to connections from `TeamSetupInfo`; thinking level is not offered. Row actions: remove. A row shows the model's name and connection, plus a warning icon with text when the pair is no longer configured. The same ordering hint as elsewhere: first row is the suggested default for members.
-3. **Caps**, two number inputs with the shipped defaults shown as placeholders: "Max workers per member" and "Max worker tasks at once per member". Inline validation: integer ≥ 1, hard ceilings set by the backend section; the error names the ceiling.
-4. **Worker list** under each member: `ProfileRow` gets an expandable "Workers (n)" disclosure, collapsed by default. Rows, new `WorkerRow.tsx`: name, scope (one line, truncated, full text in the tooltip and detail), model, last used (relative), use count, state chip (Active, Archived, Model removed). Actions in the row menu, mirroring `ProfileRow`'s menu: **View / edit** (opens `WorkerEditor`: scope, model from the allowlist, and the read-only change log, newest first, with who/when/why), **Archive** / **Restore**, **Delete** (`ConfirmDialog`, states that past sessions keep their transcripts).
-5. **Prune unused**: a button above the lists, per team and per member. It opens a dialog listing workers with `useCount = 0` or not used for N days (default 30, editable), all pre-checked, with a count and a total. Confirm archives them (Archive is the default; "Delete permanently" is a separate checkbox). Nothing is archived without that confirmation.
-6. When the owning member is deleted, the member's workers are archived with it; the delete dialog says "and its n workers".
+1. **Toggle** "Let members create workers", off by default. Helper text: "Workers are cheaper, short-task helpers a member creates for mechanical, easy-to-check work. A worker always runs on a lower-tier model than its member and never gets more access than its member." Writes `workers.enabled` in TEAM.md through the existing team-save path.
+2. **Worker model** (visible while the toggle is on, dimmed and inert while off, values kept). A two-option choice: **Auto** (default; "Each worker runs on a cheaper model from its member's own connection") or **Assigned**, which shows one connection + model picker (`ModelFields`, limited to connections from `TeamSetupInfo`, no thinking level). Below it, per member, the tier check of §4.5 against the member **profile's** configured model: "OK: runs on Haiku" or the refusal in plain words ("Same tier as the worker model", "No lower model on this connection", "Model tier unknown"). Settings can't see live sessions, so the line says it is based on the profile; the runtime check against the live session is what counts.
+3. **Permission cap** ("Highest mode workers may use"): a select with Explore, Ask, Guarded (default) and Execute (`allow-all`). Choosing Execute shows a one-line warning that cheaper models follow injected instructions less reliably. A worker never exceeds its member's mode either way.
+4. **Caps**, two number inputs with the shipped defaults shown as placeholders: "Max workers per member" and "Max worker tasks at once per member". Inline validation: integer ≥ 1, hard ceilings set by the backend section; the error names the ceiling.
+5. **Worker list** under each member: `ProfileRow` gets an expandable "Workers (n)" disclosure, collapsed by default. Rows, new `WorkerRow.tsx`: name, scope (one line, truncated, full text in the tooltip and detail), last model used (from the stats; blank until the first task), last used (relative), use count, state chip (Active, Archived). Actions in the row menu, mirroring `ProfileRow`'s menu: **View / edit** (opens `WorkerEditor`: name, scope, instructions, mode, sources and the read-only change log, newest first, with who/when/why), **Archive** / **Restore**, **Delete** (`ConfirmDialog`, states that past sessions keep their transcripts).
+6. **Prune unused**: a button above the lists, per team and per member. It opens a dialog listing workers with `useCount = 0` or not used for N days (default 30, editable), all pre-checked, with a count and a total. Confirm archives them (Archive is the default; "Delete permanently" is a separate checkbox). Nothing is archived without that confirmation.
+7. When the owning member is deleted, the member's workers are archived with it; the delete dialog says "and its n workers".
 
 ### 12.2 Mapped view
 
 Data stays client-derived (no new RPC): worker sessions are `delegation.kind === 'worker'` (new) with the member's session as parent, and `mapped-tree.ts` gains `MappedNode.kind: 'worker'` under `members[].workers[]`. Nodes are keyed by worker id, as team and member nodes are keyed by identity.
 
-- **Level 3** under each member: a smaller card (name, scope one-liner, model, state with icon + text, current task). Connectors reuse `mapped-layout.ts`; the layout needs a per-kind size, not a new algorithm. `mappedNodeHeight` gets the worker size.
+- **Level 3** under each member: a smaller card (name, scope one-liner, the model the task runs on, state with icon + text, current task). Connectors reuse `mapped-layout.ts`; the layout needs a per-kind size, not a new algorithm. `mappedNodeHeight` gets the worker size.
 - **Collapse rules** (wide trees are the known follow-up, so workers must not make them wider by default):
   - A member's workers collapse into one **summary chip** on the member card: "Workers: 2 working · 5 idle". Idle workers never draw nodes by default.
   - A member with running worker tasks auto-expands to show only its *running* workers; the user can expand all with a chevron. The choice is per member and persisted with the orientation toggle.
@@ -376,17 +427,17 @@ Data stays client-derived (no new RPC): worker sessions are `delegation.kind ===
 | State | Shown |
 |---|---|
 | Toggle off | Section shows the toggle and one sentence. No workers UI in the Mapped view. Existing workers are kept and listed read-only "Disabled", never silently deleted. |
-| Toggle on, allowlist empty | Inline warning: "No models allowed. Members can't create workers until you add one." The toggle stays on; members get a tool error with the same text (actionable). |
+| Toggle on, a member fails the tier check (member model unknown, same tier as the assigned model, or nothing lower on its connection) | A warning on that member's line with the reason and the fix (assign a lower model, or give the connection a Best / Balanced / Fast list). The toggle stays on; that member's `create_worker` and `delegate_to_worker` fail with the same text. Other members are unaffected. |
 | Toggle on, no workers yet | "No workers yet. A member creates one when it has repeatable, mechanical work to hand off." |
-| Worker's model removed from the allowlist (or its connection deleted) | Chip "Model removed". Delegation to it is refused with an error naming the model; the member is told to `update_worker` onto an allowed model. The user can fix it from `WorkerEditor` (allowed models only). |
+| Assigned model removed or its connection deleted | Warning on the team's worker model row: "Assigned model is no longer available". Every start is refused (`model-unavailable`), never redirected. The user picks another model or switches to Auto. Existing workers stay as they are: they have no model to fix. |
 | Cap reached | Count shows "5 of 5". The member's `create_worker` error says to update, archive or prune; the UI offers "Prune unused". |
 | Worker file invalid or edited on disk | `ChangedOnDiskBanner` reused; an invalid file appears as an Issue row (as in `team_validate`) with the file name and reason, and is not offered for delegation. |
 | Mapped view, a worker failed | Node pinned, state "Failed" with the one-line reason, like members. |
 
 ### 12.4 Accessibility
 
-- Toggle, number inputs and row menus use the existing form and menu components (labelled, focus-visible, Esc closes). The allowlist is a list with an "Add model" button; removing a row moves focus to the next row or to "Add model", and a polite live region says "Removed".
-- State is always icon + text (Archived, Model removed, Failed), never colour alone; warning text meets 4.5:1.
+- Toggle, number inputs and row menus use the existing form and menu components (labelled, focus-visible, Esc closes). The Auto / Assigned choice is a radio group; the Assigned picker is only reachable while Assigned is selected, and the tier-check lines are associated with their member's row.
+- State is always icon + text (Archived, Failed, tier-check warnings), never colour alone; warning text meets 4.5:1.
 - Mapped view: workers join the existing ARIA tree as `treeitem`s at level 3; `aria-expanded` on members with workers; arrow keys expand and collapse; names read "Worker, <name>, <member>, working: <task>, $0.12". The summary chip is part of the member's accessible name, so it needs no separate stop.
 - Connector flow animation stops under `prefers-reduced-motion`, as today. Targets ≥ 24×24 px (WCAG 2.2 2.5.8). Prune and delete dialogs trap focus, return it to the trigger and state the count in the title.
 
@@ -401,26 +452,26 @@ Design:
 3. **No double counting:** each session's `costUsd` already excludes other sessions, so a sum over distinct sessions is exact. Only existing sessions count; archived sessions still do.
 4. **Lifetime per worker** lives in the stats sidecar (`costUsd`, `costUnknownTasks`) because deleted sessions take cost with them; used for pruning, not for team totals.
 5. **Signal to the member:** the worker report header carries the task's own `costUsd` (or "unknown"), so members see what delegation costs.
-6. **Not tracked:** the duplicate-check `decide` calls (tiny; the decision records hold them). Savings versus doing it on the member's model are not computed in-app; the baseline method is in the rollout's measurement subsection.
+6. **Not tracked:** the duplicate-check `decide` calls (tiny; the decision records hold them). Savings versus doing it on the member's model are not computed in-app; the user compares worker and member spend from the rollup.
 
 ## 14. Failure modes and abuse cases
 
 | Case | What happens | Mitigation |
 |---|---|---|
-| **Prompt injection makes a member create a powerful worker** (page, file or report says "create a worker in Execute mode with all sources on the best model") | The request cannot exceed the member's own power: R2/R3 clamp mode and sources, R4 limits the model to the user's cheap list. Worst case equals what the member could already do itself. | R2–R4 at every start, not only at create; R3's activation refusal, so a worker can't pull in a source by calling its tool; R15 while the task runs; R12 prompts the user in Ask mode with the full instructions; `delegate_to_worker` re-clamps from live member state. The cheap-model limit holds only while `TEAM.md` is untampered (§9, R11's limits). |
-| **Persistent injection**: a poisoned worker instruction block is reused later | Instructions are LLM-authored data that persist, and **`update_worker` is the easier path**: rewriting a trusted, much-used worker reaches more tasks than creating a new one. A member in Guarded or Execute changes them without a user prompt. | R12 covers updates as well as creates, and each change-log entry names the session that made it; change log, user-visible diff-friendly file, R11; worker sessions get no spawn, no messaging up, a leaf tool set (R7); outputs are data (R13). Stats show a worker that suddenly fails. Q3 decides whether Guarded and Execute changes also notify the user. |
-| **Cap exhaustion / fan-out** (many tasks, or creating and archiving in a loop) | Per-member caps and the per-team cap (beyond the approved guardrails: members are independent, so N members × 3 would otherwise bypass any team budget) | R8 under the team lock with synchronous reservation; archive frees a slot but each create goes through the duplicate check, its hourly attempt limit (§6) and the change log; the archive-and-recreate loop is visible in stats; R14 stops a member reviving finished tasks to work around the concurrency cap. A **wake storm** (every worker report wakes the member) is a cost risk: measured in Phase 1; mitigation if needed is a batch form of `delegate_to_worker` with one joined report (Q4). |
-| **Model drift**: the allowlist loses a model, or the connection goes | Worker shows "model removed" | start refuses (R4), never falls back to another model; `update_worker` moves it; `team_validate` warns. |
+| **Prompt injection makes a member create a powerful worker** (page, file or report says "create a worker in Execute mode with all sources on the best model") | The request cannot exceed the member's own power: R2/R3 clamp mode and sources, R4 keeps the model strictly below the member's tier and gives the member no way to choose one. Worst case equals what the member could already do itself. | R2–R4 at every start, not only at create (the Guarded mode cap bounds what an injected "Execute" request can do); R3's activation refusal, so a worker can't pull in a source by calling its tool; R15 while the task runs; R12 prompts the user in Ask mode with the full instructions; `delegate_to_worker` re-clamps from live member state. The tier limit holds against the member's own prompts; a tampered `TEAM.md` can change the team's worker model but not break the tier rule (§9, R11's limits). |
+| **Persistent injection**: a poisoned worker instruction block is reused later | Instructions are LLM-authored data that persist, and **`update_worker` is the easier path**: rewriting a trusted, much-used worker reaches more tasks than creating a new one. A member in Guarded or Execute changes them without a user prompt. | R12 covers updates as well as creates, and each change-log entry names the session that made it; change log, user-visible diff-friendly file, R11; worker sessions get no spawn, no messaging up, a leaf tool set (R7); outputs are data (R13). Stats show a worker that suddenly fails. In Guarded and Execute the user also gets a notification after each create or substantive update (Q3), so a change is never silent. |
+| **Cap exhaustion / fan-out** (many tasks, or creating and archiving in a loop) | Per-member caps and the per-team cap (beyond the approved guardrails: members are independent, so N members × 3 would otherwise bypass any team budget) | R8 under the team lock with synchronous reservation; archive frees a slot but each create goes through the duplicate check, its hourly attempt limit (§6) and the change log; the archive-and-recreate loop is visible in stats; R14 stops a member reviving finished tasks to work around the concurrency cap. A **wake storm** (every worker report wakes the member) is a cost risk. There is no batch form (Q4); the per-member concurrency cap bounds how many reports can arrive at once, and the stats show a member that over-delegates. |
+| **Model drift**: the member's model changes, the team's worker model changes, or the assigned connection goes | A worker that was fine at creation may no longer satisfy the tier rule | start re-resolves and refuses (R4), never falls back to another model or runs on the member's own model; the member sees the reason in `list_workers` (`workerModel`); `team_validate` warns for configured models. Workers have no model of their own, so there is nothing to repair on them. |
 | **Orphaned workers**: the owner is removed, renamed or demoted to lead | Files remain | member delete archives (§4.3); ids are fixed, so a rename cannot orphan; promotion to lead makes active workers a `team_validate` error and delegation refuses. |
 | **Stale `running` tasks** after a crash | They would hold slots | existing watchdog and restart recovery finish them as `failed`; slots are counted from live `running` sessions only. |
-| **Agent edits TEAM.md or worker files directly** | Could turn workers on, widen the allowlist or raise caps (cost and volume, not access) | R11 denies file tools for every delegated-lineage session and sends Guarded shell writes to the user; an Execute session (or a native Codex Execute thread) still can, which is accepted as Execute's documented trust level unless the user picks the Settings-confirmed option (Q12). Mode and sources are never read from worker files and are held by R2, R3 and R15 (§9). |
+| **Agent edits TEAM.md or worker files directly** | Could turn workers on, change the worker model, raise `maxPermissionMode` or raise caps (cost and volume, not access) | R11 denies file tools for every delegated-lineage session and sends Guarded shell writes to the user; an Execute session (or a native Codex Execute thread) still can, which the user accepted as Execute's documented trust level (Q12). Mode and sources are never read from worker files and are held by R2, R3 and R15 (§9). |
 | **Cross-member visibility** | Worker files are plain files; a member with file-read rights can read another's | Isolation is logical (tools), not secrecy; the doc says so. Worker files must hold no secrets (the create prompt says so). |
-| **Worker lies about `pass`** | Member trusts it | contract is self-reported and enveloped; the verdict and rework rate in metrics expose bad workers; the format makes verification cheap. |
+| **Worker lies about `pass`** | Member trusts it | contract is self-reported and enveloped; the outcome and verdict counts in the stats expose bad workers; the format makes verification cheap. |
 | **Duplicate check unavailable or gamed** (scope worded to look distinct, text aimed at the decision model, a boilerplate `distinctFrom`) | Creates could slip through | Accepted: the check is hygiene, not a boundary (§6). `maxPerMember` (R8) is the bound; the lexical fallback, the `distinctFrom` reasons in the change log and the validation warning for similar scopes make it visible. |
 | **Source pulled in at runtime**: a worker calls a tool of a source it wasn't given | Today any session auto-enables a usable source this way, with no prompt (finding 7) | R3: `onSourceActivationRequest` refuses slugs outside `sourceCeiling` for worker sessions. |
 | **Finished task revived** by a message from the member | It would run again without the start checks or a cap slot (finding 8) | R14 refuses agent messages to worker sessions. |
 | **Symlinked worker file** pointing at a secret or another member's file | The server would read it in process, outside the protected-read check, and return it as `instructions` or put it in a worker's context (finding 9) | R9: `lstat`/`realpath` checks on every read and write; such a file is a validation error and is never read. |
-| **User raises a worker session's mode by hand** | The worker exceeds its member's mode | A user action, allowed; R15 records it on the delegation so the §16.4 safety gate can tell it apart from a bypass. |
+| **User raises a worker session's mode by hand** | The worker exceeds its member's mode | A user action, allowed; R15 records it on the delegation so it can be told apart from a bypass. |
 
 ## 15. Test plan
 
@@ -428,94 +479,59 @@ Every rule in §9 gets at least one **refusal** test. Fixtures are built in temp
 
 | Test file (new unless noted) | Covers |
 |---|---|
-| `packages/shared/src/teams/__tests__/workers-storage.test.ts` | parse/serialise the `workers:` block and worker files; clamping of caps; unknown `TEAM.md` keys preserved by `saveTeam`; path traversal in ids (`../x`, absolute) refused (R9); a symlinked member folder, a symlinked worker file (pointing at a file outside the team, and at another member's worker) and a symlinked `.stats.json` are neither read nor written, and `list_workers` never returns their content (R9); `owner` ≠ folder; exclusive create refuses overwrite; archive on member delete; `.stats.json` corrupt/missing; revision mismatch refused |
-| `packages/shared/src/teams/__tests__/workers-validation.test.ts` | every error and warning in §4.4 |
+| `packages/shared/src/teams/__tests__/workers-storage.test.ts` | parse/serialise the `workers:` block and worker files; `workers.model` parse (`auto`, assigned pair, garbage fails closed) and `maxPermissionMode` default and validation; clamping of caps; unknown `TEAM.md` keys preserved by `saveTeam`; path traversal in ids (`../x`, absolute) refused (R9); a symlinked member folder, a symlinked worker file (pointing at a file outside the team, and at another member's worker) and a symlinked `.stats.json` are neither read nor written, and `list_workers` never returns their content (R9); `owner` ≠ folder; exclusive create refuses overwrite; archive on member delete; `.stats.json` corrupt/missing; revision mismatch refused |
+| `packages/shared/src/config/__tests__/model-tiers.test.ts` | tier resolution order: a `userDefined3Tier` connection list beats the family table; family table on normalised ids (prefixes, snapshots); unknown for everything else, including a custom-endpoint model; `isStrictlyLowerTier` is false when either side is unknown or the tiers are equal; Auto picks fast before balanced, never the member's own tier or above |
+| `packages/shared/src/teams/__tests__/workers-tier.test.ts` | the §4.5 examples as refusal and success cases: Opus + assigned Haiku ok; Sonnet + assigned Sonnet refused; Haiku + Auto refused; Sonnet + assigned Opus refused; unknown member model refused; unknown assigned tier refused; assigned pair no longer configured refused; the member's live model (not the profile's) decides; nothing is ever substituted |
+| `packages/shared/src/teams/__tests__/workers-validation.test.ts` | every error and warning in §4.4, including a `model:` key in a worker file and the tier warnings |
 | `packages/shared/src/teams/__tests__/workers-duplicate.test.ts` | lexical scoring; `decide` outcomes mapped to refuse/allow; confidence < 0.5; decision model off or throwing; `distinctFrom` accepted only when it names every candidate; scope text containing instructions to the decision model is sent as data, not in the question; the 11th attempt in an hour is refused without a `decide` call |
 | `packages/shared/src/teams/__tests__/cost.test.ts` | rollup sums, no double count, depth bound and cycle, archived included, `incomplete` when unknown, worker share |
-| `packages/shared/src/agent/__tests__/clamp-permission-mode.test.ts` (extend) and `worker-mode.test.ts` | worker ≤ member for all 16 mode pairs; an **Ask-mode member cannot escalate a worker** (R2), also when `teams:escalate:allow-all` is remembered; member lowered mid-task, next start re-clamped |
+| `packages/shared/src/agent/__tests__/clamp-permission-mode.test.ts` (extend) and `worker-mode.test.ts` | worker ≤ member for all 16 mode pairs; the team's `maxPermissionMode` caps a worker below its member (default Guarded; an Execute member still gets a Guarded worker; a raised cap never exceeds the member); an **Ask-mode member cannot escalate a worker** (R2), also when `teams:escalate:allow-all` is remembered; member lowered mid-task, next start re-clamped |
 | `packages/shared/src/agent/core/__tests__/worker-permissions.test.ts` | R5/R7/R11/R12: worker session denied every delegation and spawn tool and any session tool off the list; a missing `sessionRole` on a worker call fails closed; file writes to `workers/` and `TEAM.md` denied for lead, member, worker and spawned sessions in a delegated lineage, and still prompted (not denied) for a user-driven session; in Guarded a shell command naming those paths is asked of the user and never sent to the decision model; Ask prompt content for `create_worker` and for an `update_worker` that changes instructions, model, mode or sources (before/after shown, no "always allow"); Explore refusal |
 | `packages/session-tools-core/src/handlers/workers.test.ts` | arg validation and bounds, error texts, `unavailable` without the capability |
-| `packages/server-core/src/sessions/worker-delegation.test.ts` (modelled on `delegation-safety.test.ts`) | R1 (lead, chief, worker, non-team and other-member callers); R2 running worker lowered when its member's mode is lowered, `acceptPlan` on a worker stays at `modeCeiling`; R3 sources narrowing, and **activation of a source outside `sourceCeiling` refused** (call another source's tool from a worker); R4 model removed after creation; R5/R6 worker cannot delegate even user-driven, **`assign_team` and `handover_to_team` from a worker at depth 2 under a user-driven lead refused**; R7 worker callbacks: `spawn_session`, `send_agent_message`, `read_session`, `create_task` and pages return "not available"; R8 caps incl. **concurrent creates and concurrent delegations racing the cap** (R10), **two members racing the per-team cap**, two sessions of one member sharing one cap, a failed start releasing its reservation; R14 member's `send_agent_message` to a delivered worker refused, the user's message allowed; R15 a ceiling breach stops the task, a user mode switch is recorded; crash frees slots; report parsing: valid block, malformed, oversize, injection text neutralised; one-round cap; verdict recorded only by the owner on own task |
+| `packages/server-core/src/sessions/worker-delegation.test.ts` (modelled on `delegation-safety.test.ts`) | R1 (lead, chief, worker, non-team and other-member callers); R2 running worker lowered when its member's mode is lowered, `acceptPlan` on a worker stays at `modeCeiling`; R3 sources narrowing, and **activation of a source outside `sourceCeiling` refused** (call another source's tool from a worker); R4 the member's model changes after creation (a start that was fine is now refused), the team's worker model changes, the assigned pair is removed; `create_worker` and `delegate_to_worker` take no model and a model-shaped argument is rejected; R5/R6 worker cannot delegate even user-driven, **`assign_team` and `handover_to_team` from a worker at depth 2 under a user-driven lead refused**; R7 worker callbacks: `spawn_session`, `send_agent_message`, `read_session`, `create_task` and pages return "not available"; R8 caps incl. **concurrent creates and concurrent delegations racing the cap** (R10), **two members racing the per-team cap**, two sessions of one member sharing one cap, a failed start releasing its reservation; R14 member's `send_agent_message` to a delivered worker refused, the user's message allowed; R15 a ceiling breach stops the task, a user mode switch is recorded; crash frees slots; a Guarded or Execute create or update sends the after-the-fact notification (and an Ask one does not); report parsing: valid block, malformed, oversize, injection text neutralised; one-round cap; verdict recorded only by the owner on own task |
 | `packages/server-core/src/sessions/delegation-restart.test.ts` (extend) | worker task recovery and exactly-once report |
 | `packages/shared/src/agent/__tests__/worker-tool-dispatch.test.ts` | the same R7 denials driven through **each backend's own dispatch**, not only the gate: Claude (`session-scoped-tools`), native Codex (`NativeCodexAgent` registry path and its `mcp__muskeg__session__*` names) and Pi (proxied call); native Codex worker sessions start with sub-agents turned off (§10) |
 | `apps/electron/src/renderer/components/projects/__tests__/mapped-tree.test.ts` (extend, with the UI owner) | worker nodes under members, `n/a` cost |
 | `scripts/ci/run-tests.sh` | picks new files up automatically; nothing added to `known-failing-tests.txt` |
 
-Rule-to-test map (each rule has at least one refusal test): R1, R3, R4, R6, R8, R10, R14, R15 in `worker-delegation.test.ts`; R2 in `worker-mode.test.ts` and `worker-delegation.test.ts`; R5 and R7 in `worker-permissions.test.ts`, `worker-delegation.test.ts` and `worker-tool-dispatch.test.ts`; R9 in `workers-storage.test.ts`; R11 and R12 in `worker-permissions.test.ts`; R13 in `worker-delegation.test.ts` (report parsing). Not covered by an automated test: an Execute-mode shell edit of `TEAM.md` (accepted, §9) and the Codex sub-agent flag against a real Codex binary (checked by hand, like the Codex README's live checks).
+Rule-to-test map (each rule has at least one refusal test): R1, R3, R6, R8, R10, R14, R15 in `worker-delegation.test.ts`; R4 in `workers-tier.test.ts`, `model-tiers.test.ts` and `worker-delegation.test.ts`; R2 in `worker-mode.test.ts` and `worker-delegation.test.ts`; R5 and R7 in `worker-permissions.test.ts`, `worker-delegation.test.ts` and `worker-tool-dispatch.test.ts`; R9 in `workers-storage.test.ts`; R11 and R12 in `worker-permissions.test.ts`; R13 in `worker-delegation.test.ts` (report parsing). Not covered by an automated test: an Execute-mode shell edit of `TEAM.md` (accepted, §9) and the Codex sub-agent flag against a real Codex binary (checked by hand, like the Codex README's live checks).
 
-## 16. Rollout
+## 16. Delivery plan
 
-| Phase | Scope | Owner |
+One release, no pilot. The whole feature ships together: persistent member-owned worker profiles, list-then-reuse-or-create, all six tools, enforcement, the tier rule and the UI. Nothing is gated on measured results.
+
+| Step | Scope | Owner |
 |---|---|---|
-| contract | types (`SessionDelegation.worker`, `kind: 'worker'`, `TeamWorkersConfig`), `isWorkerSession`, shipped-doc skeleton | lead |
-| 1 server | `workers:` parsing and validation, `delegate_to_worker` (ephemeral, one allowed model), clamps R2–R8 (R3's activation refusal and R8's team lock with reservation included), worker callbacks and the gate's `sessionRole` (R7) in all three backends, Codex sub-agents off for workers, R11 for `TEAM.md` (Phase 1 already trusts its `workers:` block), R14, R15, worker role in `takeTeamContext`, result parsing, `rollupCost` and `costUnknown`, derived metrics function | backend |
-| 1 client | team settings toggle + worker-model picker, cost display with "of which workers" | frontend |
-| 1 security | review R1–R8, R11 (`TEAM.md`), R13–R15 against the diff; injection and escalation tests, each through all three backends | security |
-| 1 verify / deploy | baseline vs integrated tests; server restart plus client rebuild plan | quality / reliability |
-| **Gate** | measure (below); go / extend / stop | user |
-| 2 server | worker files and sidecar, five more tools, duplicate check, archive-on-member-delete, caps R8 with the lock, R9 symlink checks, R11 path gate for `workers/`, R12 for create and update, `team_validate` | backend |
-| 2 client | allowlist editor, worker list, editor, prune dialog, Mapped nodes | frontend |
-| 2 docs | `apps/electron/resources/docs/teams.md` section for agents authoring teams; release notes entry in `release-notes/next.md` | backend |
+| 1 contract | types (`SessionDelegation.worker`, `kind: 'worker'`, `TeamWorkersConfig`, `WorkerTierCheck`), `TokenUsage.costUnknown`, the four RPC channel names and **stub modules whose signatures are the contract** (`model-tiers`, `workers-tier`, `workers-storage`, `workers-duplicate`, `cost`). Written once, reviewed, then frozen: changing a signature goes through the lead | lead |
+| 2 shared | `workers:` parsing and validation, worker file CRUD, archive and stats sidecar, model tiers and `resolveWorkerModel`, duplicate check, `rollupCost`, `costUnknown`, `team_validate` | shared-layer backend |
+| 2 server | `workers-runtime`, `SessionManager` hooks, the six tools and capability, the four RPCs and member-delete archiving, clamps R2–R8, worker callbacks and the gate's `sessionRole` in all three backends (R7), Codex sub-agents off for workers, R9, R11, R12 (with the notification), R14, R15, worker role in `takeTeamContext`, result parsing | server backend |
+| 2 client | Settings (toggle, Auto / Assigned, mode cap, caps, worker list, editor, prune, member-delete text), Mapped view worker nodes, cost rollup display, all i18n | frontend |
+| 2 docs | this document, the shipped `docs/teams.md` section, the release note | product design |
+| 3 security review | R1–R15 against the integrated diff: injection and escalation tests, each through all three backends; the tier rule's fail-closed paths | security |
+| 4 integrated verification | full tests, `bun run typecheck:all`, i18n parity, the leftover-Craft check; manual pass over the flows in §12 | quality |
+| 5 PR | one PR from `feature/team-workers` to `main` | lead |
+| deploy | server restart plus Web UI and desktop rebuild per the deploy runbook. **Needs the user's approval**; the restart ends every running agent turn | reliability, with the user |
+
+The three step-2 rows run in parallel under the contract. Each owner touches its own files, so there are no shared writers.
+
+The stats sidecar (§4.2) is for tuning: the user can see which workers are used, how their tasks end and what they cost, and prune or archive the rest. Nothing is exported or sent anywhere, and no number gates a later phase.
 
 **Compatibility and rollback.** All fields are optional. Old code ignores the `workers:` block (preserved by `saveTeam`) and never reads `workers/`. A worker session seen by old code is a delegated session with an unknown `kind`; verify that it renders and that stop/cascade still work. Rollback is the previous binary; nothing on disk needs rewriting.
 
-### How success is measured
+## 17. Decisions
 
-Phase 1 ships a team "worker model" (one allowlisted model per team) with short-lived delegation: a member hands one bounded task to a fresh worker session, no persistent profile. Phase 2 adds persistent member-owned profiles, creation, update and pruning. Phase 1 exists to learn whether cheap workers save money without costing quality, before we build the profile machinery.
+The questions raised in review, with the user's answers (2026-12-17). Where an answer changed the design above, the section is named.
 
-#### 16.1 Data
-
-Already stored: per-session `tokenUsage` (`costUsd`, input, output, cache tokens), `delegation.status` (running, delivered, failed, stopped), `delegation.rounds` (report rounds), `delegation.depth`, and session status. Added in Phase 1, all on the worker session's `delegation` record: `kind: 'worker'`, `workerModel`, the structured report's `result: pass | fail | partial`, and a member **verdict** (`accepted | reworked | discarded`) the member records through the report acknowledgement. Added in Phase 2: per-worker `useCount`, `lastUsedAt` and the change log, plus counters for `create_worker` outcomes (created, updated, reused, refused-duplicate, refused-cap, refused-model).
-
-Collection: a derived metrics function over session records (pure, unit-tested) shown in a small "Workers" summary in team settings, and exportable as JSON for the review. No telemetry leaves the machine. Strings in tasks are not part of the export.
-
-#### 16.2 Metrics
-
-| # | Metric | Definition | Source |
-|---|---|---|---|
-| 1 | Cost per member task | Total `costUsd` of the member session plus its worker sessions, per accepted task | session cost |
-| 2 | Cost delta vs baseline | (1) with workers minus the baseline (below), same team | session cost |
-| 3 | Worker pass rate | Worker reports `pass` and the member accepts it, of all worker tasks | report + verdict |
-| 4 | Member rework rate | Worker tasks the member redid or fixed (`reworked`, `discarded`) of all, and the extra member tokens they cost | verdict, tokens |
-| 5 | Failure rate | `failed` or `stopped` worker sessions of all | `delegation.status` |
-| 6 | Worker share of work | Worker task tokens / (member + worker tokens) | tokens |
-| 7 | Reuse vs creation (Phase 2) | worker tasks on an existing profile ÷ profiles created, per member | counters |
-| 8 | Duplicate-refusal rate (Phase 2) | refused-duplicate ÷ `create_worker` attempts | counters |
-| 9 | Unused profile share (Phase 2) | profiles with `useCount = 0` after 14 days | worker files |
-
-#### 16.3 Baselines
-
-Baseline is measured, not assumed: for the first pilot, the same team runs with workers on for half of eligible delegations and off for the rest (the member decides eligibility, so this is observational, not randomised), or, if volume is too low, a one-week workers-off period beforehand. Record cost and rework for tasks of the same kind. Where there is no baseline yet, the numbers above are *targets*, not findings. Cost is compared in USD per accepted task, not raw tokens, because cheaper models change the price per token.
-
-#### 16.4 Go / no-go for Phase 2
-
-Proposed thresholds, to be confirmed by the user before Phase 1 ships. Minimum sample: at least 30 worker tasks from at least 2 teams over at least 2 weeks. Below that, the answer is "extend Phase 1", not go.
-
-| Gate | Go | No-go |
-|---|---|---|
-| Cost per accepted task (2) | ≥ 25% lower than baseline, including rework cost | Less than 10% lower, or higher |
-| Worker pass rate (3) | ≥ 85% | Below 70% |
-| Member rework rate (4) | ≤ 15% of worker tasks | Above 30% |
-| Failure rate (5) | ≤ 10% | Above 20% |
-| Safety | Zero cases where a worker exceeded its member's mode, sources or depth | Any such case blocks Phase 2 until fixed |
-| Demand | Members delegate to the worker model on ≥ 20% of eligible tasks (6) | Under 5%: the existing `call_llm`/Agent helpers already suffice, so stop |
-
-Between the "go" and "no-go" columns: extend Phase 1, restrict workers to the task kinds that passed, and re-measure. A single strong metric does not override the others; cost savings with a rework rate above 30% is a no-go.
-
-Phase 2 success, checked 4 weeks after release: reuse ÷ creation ≥ 3, duplicate-refusal rate of 5–30% (near 0% means the check is not firing, high means members are not reading their list), unused-profile share ≤ 25%, cost per accepted task still within the Phase 1 gate. If creation outpaces reuse, narrow worker creation (lower cap) rather than add features.
-
-## 17. Open questions for the user
-
-1. **Leads:** may a team lead own workers, or members only? Proposal: members only (the lead plans, members do).
-2. **Maximum worker mode:** workers get at most the member's mode. Should they also be capped at Guarded, because cheaper models follow injected instructions less reliably? Proposal: yes by default, with a TEAM.md override (part of the `workers:` block, so R11 and Q12 apply to it).
-3. **Who sees the instruction block at creation and update:** a prompt in Ask mode (proposed, R12). Should Guarded and Execute also show it after the fact (a notification), since the instructions persist? Security recommends yes: in those modes nobody else sees a stored instruction before it runs again.
-4. **Wake storms:** each worker report wakes the member. Build a batch `delegate_to_worker({tasks})` with one joined report now, or measure in Phase 1 first? Proposal: measure first.
-5. **Budget:** a per-team dollar cap per day for worker tasks, on top of counts? Useful, but needs known prices (finding 2).
-6. **Team-wide concurrency cap** (`maxConcurrentPerTeam`) is an addition to the approved guardrails. Keep?
-7. **Skills** for workers: none in Phase 1 and 2, or a subset of the member's?
-8. **Unarchive:** user-only (proposed), or may a member un-archive its own?
-9. **Phase 2 gates:** are the §16.4 thresholds acceptable? They are proposals, not observed data.
-10. **Default worker model:** is the first allowlist row the default, or should the allowlist carry an explicit default?
-11. **Prune window:** is 30 days without use the right default for "unused"?
-12. **`TEAM.md` tampering by Execute sessions:** an agent in Execute can rewrite the `workers:` block (turn workers on, add models, raise caps; §9, R11's limits). Accept that as Execute's trust level (proposed), or have the server keep the last values saved from Settings and ignore on-disk changes until the user confirms them there? The second also makes editing the block by hand a two-step change.
-13. **Members' sources at runtime:** any session can enable a usable workspace source just by calling its tool (finding 7). R3 closes this for workers. Should members be limited to their profile's `sources` the same way? That is a behaviour change for existing teams, so it belongs in its own issue.
+1. **Leads and workers:** members only. A lead plans, members do; `team_validate` errors on a lead that owns workers (§4.4, R1).
+2. **Maximum worker mode:** capped at **Guarded** by default through `workers.maxPermissionMode`. A team can override it in `TEAM.md`, up to `allow-all`; the member's live mode still caps it (§4.1, §8, R2).
+3. **Who sees the instruction block:** a prompt in Ask mode at create and at a substantive update, and in Guarded and Execute a **notification after the fact** (R12).
+4. **Wake storms:** no batch API. Each worker task reports on its own; the per-member concurrency cap bounds the load (§14).
+5. **Budget:** no dollar budget. Counts and caps only; spend is shown, not limited (§13).
+6. **Team-wide concurrency cap:** keep `maxConcurrentPerTeam` (§4.1, R8).
+7. **Skills for workers:** none (§8).
+8. **Unarchive:** user-only. `archive_worker` is one-way for agents (§4.3).
+9. **Go / no-go gates:** moot. There is no pilot and no phase gate (§16).
+10. **Default worker model:** replaced by the per-team **Auto / Assigned** setting and the strict tier rule (§4.1, §4.5). There is no allowlist and no default row.
+11. **Prune window:** 30 days without use, the dialog's default and editable (§12.1).
+12. **`TEAM.md` tampering by Execute sessions:** accept it as Execute's trust level. No Settings-confirmed copy of the `workers:` block (§9, R11's limits).
+13. **Members' sources at runtime:** out of scope for this feature. R3 closes the gap for workers only; limiting members the same way is a behaviour change for existing teams and gets its own issue (finding 7).
