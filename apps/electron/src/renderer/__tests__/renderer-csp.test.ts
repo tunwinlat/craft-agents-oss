@@ -3,6 +3,9 @@
  * local server only through the main-process transport, so `ws://127.0.0.1` / `localhost` in `connect-src`
  * only helps a compromised renderer reach the server directly. The Vite dev server still needs loopback
  * (HMR), which `rendererDevCsp` adds in serve mode only.
+ *
+ * Production `connect-src` is `'self'` only: no `wss:` (a compromised renderer could open its own WebSocket
+ * to a remote server with a leaked token) and no `https:` (no renderer fetch/XHR needs it).
  */
 import { describe, expect, it } from 'bun:test'
 import { readFileSync } from 'node:fs'
@@ -43,6 +46,16 @@ describe('production renderer CSP', () => {
         const sources = directive(policy, 'connect-src')
         expect(sources.filter(s => /^(ws|http):/i.test(s))).toEqual([])
         expect(sources.filter(s => s.endsWith(':*'))).toEqual([])
+      })
+
+      it('connect-src is exactly \'self\': no wss:/https: scheme or host source', () => {
+        // The renderer opens no connections of its own: all RPC goes through the preload bridge to the
+        // main process. `wss:` would let a compromised renderer open a WebSocket to any remote server with
+        // a leaked workspace token; `https:` would let it send data to any host. Images, fonts and media
+        // have their own directives.
+        expect(directive(policy, 'connect-src')).toEqual(["'self'"])
+        const sources = directive(policy, 'connect-src')
+        expect(sources.filter(s => /^(wss?|https?):/i.test(s))).toEqual([])
       })
 
       it('script-src has no loopback host (React DevTools is dev-only)', () => {

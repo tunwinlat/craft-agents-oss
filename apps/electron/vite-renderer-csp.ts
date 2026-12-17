@@ -2,7 +2,7 @@
  * Renderer Content-Security-Policy: dev-only loopback sources.
  *
  * The CSP `<meta>` tags in the renderer HTML files (index, crafty, browser-toolbar, browser-empty-state)
- * are the PRODUCTION policy: no loopback in `connect-src`. The renderer does not open its own connections;
+ * are the PRODUCTION policy: `connect-src 'self'` only (no loopback, no `wss:`/`https:`). The renderer does not open its own connections;
  * all RPC goes through the preload bridge to the main process, so a loopback allowance there would only
  * help a compromised renderer reach the local server directly (issue #124).
  *
