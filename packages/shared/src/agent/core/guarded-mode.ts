@@ -22,7 +22,7 @@
  * Its prompts carry no `remember` key, so "Always Allow" cannot whitelist them.
  */
 
-import { CREATE_PROJECT_TOOL, summarizeCreateProjectForJudge } from './create-project-call.ts';
+import { CREATE_PROJECT_TOOL, describeCreateProjectForPrompt, summarizeCreateProjectForJudge } from './create-project-call.ts';
 import { loadWorkspaceConfig } from '../../workspaces/storage.ts';
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
@@ -175,12 +175,14 @@ export function getGuardedModeCall(
   // person, never to the judge. What the judge does see is a summary: contextFiles as names and sizes.
   if (toolName === CREATE_PROJECT_TOOL) {
     const summary = summarizeCreateProjectForJudge(input);
-    const description = `Create project "${String(summary.name)}"${typeof input.workingDirectory === 'string' ? ` in ${input.workingDirectory}` : ''}`;
+    // Folder first, as the server will store it; the name is one line so it cannot fake a header
+    const shown = describeCreateProjectForPrompt(input);
+    const description = shown.description;
     const bases = [ctx.workingDirectory, workspaceDefaultDirectory(ctx.workspaceRootPath)];
     const dir = input.workingDirectory;
     const outside = dir !== undefined && (typeof dir !== 'string' || !dir.trim() || !bases.some(base => isInside(base, expandHome(dir), createPathCache())));
     return {
-      toolName, promptType: 'mcp_mutation', description, command: toolName, arguments: summary, workingDirectory,
+      toolName, promptType: 'mcp_mutation', description, command: shown.command, arguments: summary, workingDirectory,
       ...(outside ? { alwaysAsk: 'outside_workspace' as const } : {}),
     };
   }
