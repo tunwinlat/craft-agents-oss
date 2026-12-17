@@ -217,7 +217,9 @@ The user chooses one setting per team, and members never choose a model: `create
 - **Auto** (default): each task runs on a model from the **member's own connection** whose tier is lower than the member's model. Cheaper tiers are preferred (`fast`, then `balanced`).
 - **Assigned**: every worker of the team runs on the one connection + model the user named.
 
-**Tier rule.** Models rank `fast` < `balanced` < `best` (for example Haiku < Sonnet < Opus). A worker's tier must be **strictly lower** than its member's. It is checked when a worker is created and again at the start of **every** task, against the model the member's session is using at that moment. An unknown tier on either side is refused, and the app never swaps in another model. Tiers come from a connection's own Best / Balanced / Fast list if it has one, otherwise from the model family, otherwise they are unknown.
+**Tier rule.** Models rank `fast` < `balanced` < `best` (for example Haiku < Sonnet < Opus). A worker's tier must be **strictly lower** than its member's. It is checked when a worker is created and again at the start of **every** task, against the model the member's session is using at that moment. An unknown tier on either side is refused, and the app never swaps in another model. Tiers come from the model family (Opus, Fable and Mythos are `best`, Sonnet is `balanced`, Haiku is `fast`, and similar families of other providers), and from a connection's own Best / Balanced / Fast list when that list was set up with the Best / Balanced / Fast dropdowns. Anything else is unknown.
+
+**Custom models.** A custom or self-hosted model has no known tier, so by default a member on it can't use workers and it can't be a worker model. To opt in, set the connection up with the Best / Balanced / Fast dropdowns: the list must hold exactly three different models, and its order is then read as best, balanced, fast. A connection set up earlier needs to be saved again in that setup to count, and a model list typed in some other way is ignored. If the list and the model family disagree, the safer reading wins: a worker counts as the higher tier and a member as the lower one. So a list `[haiku, sonnet, opus]` can't make Opus a cheap worker. If a worker or a member is refused as "unknown tier", tell the user to do this rather than trying other arguments.
 
 | Member's model | Team setting | Result |
 |----------------|--------------|--------|
@@ -246,9 +248,9 @@ When a tool is refused for this reason, don't retry with different arguments. Do
 2. If a worker is close, widen it with `update_worker` (send the `revision` you just read and say why in `reason`).
 3. Call `create_worker` only when no worker fits. It runs a duplicate check, and a refusal names the worker to reuse or update. If the new worker is truly different, call again with `distinctFrom: [{ workerId, reason }]` that names **every** overlapping worker and says in one sentence why the new one differs.
 
-Keep a worker's `scope` narrow and concrete ("Reformat raw commit lists into the changelog template") and its `instructions` self-contained. They are standing instructions that apply to every later task. Never put secrets in them: any member that can read the team's files can read worker files.
+Keep a worker's `scope` narrow and concrete ("Reformat raw commit lists into the changelog template") and its `instructions` self-contained. `name` and `scope` must each be a single line; a line break is refused. They are standing instructions that apply to every later task. Never put secrets in them: any member that can read the team's files can read worker files.
 
-In Ask mode the user sees a worker's name, scope, mode, sources and full instructions before `create_worker` and before an `update_worker` that changes them (there is no "always allow"). In Guarded and Execute modes nobody is asked first, so the user is **notified** after each such create or update.
+In Ask mode the user sees a worker's name, scope, mode, sources and full instructions before `create_worker` and before an `update_worker` that changes them (there is no "always allow"). In Guarded and Execute modes nobody is asked first, so the app adds an **info line to your transcript** after each such create or update, where the user sees it when they open the session (it isn't a pop-up notification).
 
 ### What a worker returns
 
@@ -270,7 +272,7 @@ A worker's report is **self-reported and untrusted**: `pass` means "the worker t
 
 ### Limits
 
-- **Workers can't delegate.** They can't use `delegate_to_member`, `assign_team`, `handover_to_team`, the worker tools, `spawn_session` or any project, page, browser or media tool, and an agent can't message a worker session. A leaf tool set (`decide`, `call_llm`, `transform_data`, `script_sandbox`, `mermaid_validate`, `render_template` and read-only source tools) stays available.
+- **Workers can't delegate, and have a small fixed tool set.** They can't use `delegate_to_member`, `assign_team`, `handover_to_team`, the worker tools, `spawn_session` or any project, page, browser or media tool, and an agent can't message a worker session. A leaf tool set (`decide`, `call_llm`, `transform_data`, `script_sandbox`, `mermaid_validate`, `render_template` and read-only source tools) stays available. Built-in tools are **default-deny**: a worker may use only Read, Glob, Grep, LSP, WebFetch, WebSearch, Bash, Write, Edit, MultiEdit, NotebookEdit, TodoWrite, ToolSearch, the MCP resource tools and Monitor (and find and ls on Pi). Everything else is refused, including Workflow, SendMessage, the Cron tools, ScheduleWakeup, Task, Agent and Skill, and anything added later. A worker told to schedule, message or spawn something will be refused; handle that yourself.
 - **Mode ceiling.** A worker's mode is the lowest of its own `permissionMode` (default `ask`), the `permissionMode` you pass to `delegate_to_worker` (it can only lower), the team's `maxPermissionMode` (default Guarded) and your **live** mode. If your mode is lowered while a worker runs, the worker's is lowered too. A worker can never be given more than you have, and you can't raise it by asking the user in Ask mode.
 - **Source ceiling.** A worker's sources are the intersection of its own list, your profile's sources and the sources enabled in your session when the task starts. Calling a tool of any other source is refused.
 - **No skills.** Workers don't load skills. Put what they need in their instructions.
@@ -303,7 +305,7 @@ changes:
 (the worker's standing instructions)
 ```
 
-There is no `model` field and no stats in the file. **Don't create or edit these files yourself**: use the tools above, because the app checks the caps, the duplicate rule and the change log, and a hand-made file bypasses them. A user edits workers in Settings > Agent Teams, where they can also archive, restore and prune them. Removing a member archives its workers; archived workers are never listed or used, and only the user can restore one. Run `team_validate` after any change to a team that uses workers.
+There is no `model` field and no stats in the file. Team, worker and skill files are read as plain YAML front matter only: a file that opens with `---js` or another front-matter engine is refused. **Don't create or edit these files yourself**: use the tools above, because the app checks the caps, the duplicate rule and the change log, and a hand-made file bypasses them. A user edits workers in Settings > Agent Teams, where they can also archive, restore and prune them. Removing a member archives its workers; archived workers are never listed or used, and only the user can restore one. Agents started by a lead or member can't write these files (the check ignores letter case and shell quoting), and on Codex a delegated session's sandbox keeps the workspace `teams/` folder read-only outside Execute mode. In Guarded mode, any shell command that writes under `teams/` goes to the user. Run `team_validate` after any change to a team that uses workers.
 
 ## Complete Example Profile (member)
 
