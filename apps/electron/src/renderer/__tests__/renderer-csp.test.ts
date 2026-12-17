@@ -11,6 +11,7 @@ import { describe, expect, it } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DEV_CONNECT_SRC, applyDevCsp, rendererDevCsp } from '../../../vite-renderer-csp'
+import { rendererBuildInput } from '../../../vite-renderer-inputs'
 
 const PROD_PAGES = ['index.html', 'crafty.html', 'browser-toolbar.html', 'browser-empty-state.html']
 
@@ -102,5 +103,25 @@ describe('dev-only loopback CSP (rendererDevCsp)', () => {
   it('vite.config.ts registers the dev CSP plugin', () => {
     const cfg = readFileSync(join(import.meta.dir, '..', '..', '..', 'vite.config.ts'), 'utf8')
     expect(cfg).toContain('rendererDevCsp()')
+  })
+})
+
+describe('production build entry points', () => {
+  const input = rendererBuildInput('/path/to/app')
+
+  it('builds exactly the pages covered by the production CSP checks', () => {
+    const built = Object.values(input).map(p => p.split('/').pop()).sort()
+    expect(built).toEqual([...PROD_PAGES].sort())
+  })
+
+  it('does not ship playground.html (dev-only page with a loose CSP)', () => {
+    expect(Object.keys(input)).not.toContain('playground')
+    expect(Object.values(input).some(p => /playground/i.test(p))).toBe(false)
+  })
+
+  it('vite.config.ts takes its build input from rendererBuildInput, with no inline playground entry', () => {
+    const cfg = readFileSync(join(import.meta.dir, '..', '..', '..', 'vite.config.ts'), 'utf8')
+    expect(cfg).toContain('rendererBuildInput(__dirname)')
+    expect(cfg).not.toMatch(/playground\.html/)
   })
 })
