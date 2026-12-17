@@ -28,8 +28,8 @@ mkdirSync(tmp, { mode: 0o700 });
 writeFileSync(teamFile, 'original');
 writeFileSync(workerFile, 'original');
 
-function toml(readOnlyPaths: string[]): string {
-  const profiles = codexPermissionProfiles({ cwd: workspace, tmp, readOnlyPaths }) as Record<string, { filesystem: Record<string, string>; network: { enabled: boolean } }>;
+function toml(readOnlyPaths: string[], cwd = workspace): string {
+  const profiles = codexPermissionProfiles({ cwd, tmp, readOnlyPaths }) as Record<string, { filesystem: Record<string, string>; network: { enabled: boolean } }>;
   const q = (v: string) => JSON.stringify(v);
   let out = `default_permissions = ${q(CODEX_WORKSPACE_PROFILE)}\n`;
   for (const [id, profile] of Object.entries(profiles)) {
@@ -42,16 +42,18 @@ function toml(readOnlyPaths: string[]): string {
 
 let client: CodexAppServerClient | undefined;
 let skipReason: string | undefined = runtime ? undefined : 'no bundled Codex runtime for this platform';
+let execCwd = workspace;
 async function exec(script: string) {
-  return client!.request('command/exec', { command: ['sh', '-c', script], cwd: workspace, permissionProfile: CODEX_WORKSPACE_PROFILE }, 30_000) as Promise<{ exitCode: number; stdout: string; stderr: string }>;
+  return client!.request('command/exec', { command: ['sh', '-c', script], cwd: execCwd, permissionProfile: CODEX_WORKSPACE_PROFILE }, 30_000) as Promise<{ exitCode: number; stdout: string; stderr: string }>;
 }
-async function startClient(readOnlyPaths: string[]) {
+async function startClient(readOnlyPaths: string[], cwd = workspace) {
   await client?.closeAndWait();
-  writeFileSync(join(codexHome, 'config.toml'), toml(readOnlyPaths));
+  execCwd = cwd;
+  writeFileSync(join(codexHome, 'config.toml'), toml(readOnlyPaths, cwd));
   const host = { executable: runtime!.executable, profileDir: codexHome, pathDirs: runtime!.pathDirs, disabledFeatures: NATIVE_CODEX_SESSION_DISABLED_FEATURES };
   const env = buildCodexEnv(host, { PATH: process.env.PATH || '/usr/bin:/bin', HOME: root, LANG: 'C.UTF-8' }, { tmpDir: tmp });
   client = await CodexAppServerClient.start({
-    executable: runtime!.executable, cwd: workspace, env, experimentalApi: true, disabledFeatures: host.disabledFeatures,
+    executable: runtime!.executable, cwd, env, experimentalApi: true, disabledFeatures: host.disabledFeatures,
     onServerRequest: async () => { throw new Error('No approvals in this test'); },
   });
 }
@@ -93,5 +95,16 @@ describe.skipIf(skipReason !== undefined)('R11: the teams/ folder is read-only i
     expect(existsSync(join(workspace, 'teams', 'eng', 'workers', 'dev', 'new.md'))).toBe(false);
     const ok = await exec(`echo fine > ${otherFile} && cat ${otherFile}`);
     expect(ok.stdout).toContain('fine');
+  }, 60_000);
+
+  test('a delegated session whose working directory is inside teams/ cannot write there either (the cwd grant is dropped)', async () => {
+    const inner = join(workspace, 'teams', 'eng');
+    await startClient([join(workspace, 'teams')], inner);
+    await exec(`echo tampered > ${teamFile}`);
+    await exec(`echo tampered > ${workerFile}`);
+    await exec('echo tampered > ./TEAM.md');
+    expect(readFileSync(teamFile, 'utf8')).toBe('original');
+    expect(readFileSync(workerFile, 'utf8')).toBe('original');
+    expect((await exec(`cat ${teamFile}`)).stdout).toContain('original');
   }, 60_000);
 });

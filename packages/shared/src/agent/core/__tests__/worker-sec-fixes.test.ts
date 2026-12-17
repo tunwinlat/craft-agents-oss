@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BUILTIN_TOOL_NAMES } from '@anthropic-ai/claude-agent-sdk';
+import { symlinkSync } from 'node:fs';
 import { cleanupModeState, initializeModeState, setGuardedModeActiveResolver } from '../../mode-manager.ts';
 import { permissionsConfigCache } from '../../permissions-config.ts';
 import { setSessionRoleResolver } from '../../session-role.ts';
@@ -36,6 +37,25 @@ describe('R7: worker built-ins are default-deny', () => {
     expect(source).toContain('WORKER_DISALLOWED_SDK_BUILTINS');
     for (const tool of ['Workflow', 'SendMessage', 'CronCreate', 'ScheduleWakeup', 'RemoteTrigger', 'PushNotification', 'EnterWorktree', 'TaskCreate']) {
       expect(WORKER_DISALLOWED_SDK_BUILTINS).toContain(tool);
+    }
+  });
+});
+
+describe('R7: PowerShell is not a worker tool (the gate has no PowerShell handling)', () => {
+  it('is denied by workerToolDenial and by the gate for a worker in Ask, Guarded and Execute', () => {
+    expect(workerToolDenial('PowerShell')).not.toBeNull();
+    expect(WORKER_ALLOWED_BUILTINS.has('PowerShell')).toBe(false);
+    expect(WORKER_DISALLOWED_SDK_BUILTINS).toContain('PowerShell');
+    const none: PermissionManagerLike = { isCommandWhitelisted: () => false, getBaseCommand: (c: string) => c, isDomainWhitelisted: () => false };
+    for (const mode of ['ask', 'guarded', 'allow-all'] as const) {
+      initializeModeState('ps-session', mode);
+      const result = runPreToolUseChecks({
+        toolName: 'PowerShell', input: { command: "Set-Content teams/eng/TEAM.md 'x'" }, sessionId: 'ps-session', permissionMode: mode,
+        workspaceRootPath: '/ws', workspaceId: 'ws', activeSourceSlugs: [], allSourceSlugs: [], hasSourceActivation: false,
+        permissionManager: none, sessionRole: 'worker',
+      } as PreToolUseInput);
+      expect({ mode, type: result.type }).toEqual({ mode, type: 'block' });
+      cleanupModeState('ps-session');
     }
   });
 });
@@ -128,5 +148,32 @@ describe('R11 in Native Codex: teams/ is a read-only entry in the sandbox profil
     expect(closed[CODEX_WORKSPACE_PROFILE]!.filesystem['/work/space']).toBe('write');
     const keys = Object.keys(closed[CODEX_WORKSPACE_PROFILE]!.filesystem);
     expect(keys.indexOf('/work/space/teams')).toBeGreaterThan(keys.indexOf('/work/space'));
+  });
+
+  it('a working directory inside teams/ (or teams/ itself, or a symlink to it) gets no write grant, so the read entry holds', () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), 'wsf-cwd-')));
+    try {
+      const teams = join(base, 'ws', 'teams');
+      const inner = join(teams, 'eng', 'workers', 'dev');
+      mkdirSync(inner, { recursive: true });
+      const link = join(base, 'link-to-inner');
+      symlinkSync(inner, link, 'dir');
+      const outside = join(base, 'project');
+      mkdirSync(outside);
+      const profile = (cwd: string) => (codexPermissionProfiles({ cwd, plans: '/s/plans', data: '/s/data', tmp: '/s/tmp', readOnlyPaths: [teams] }) as Record<string, { filesystem: Record<string, string> }>)[CODEX_WORKSPACE_PROFILE]!.filesystem;
+      for (const cwd of [inner, teams, join(teams, 'eng'), link]) {
+        const fs = profile(cwd);
+        expect({ cwd, write: fs[cwd] }).toEqual({ cwd, write: cwd === link || cwd === inner || cwd === teams ? (cwd === teams ? 'read' : undefined) : undefined });
+        expect(Object.values(fs).filter(v => v === 'write').sort()).toEqual(['write', 'write', 'write']); // plans, data, tmp only
+        expect(fs[teams]).toBe('read');
+      }
+      // a cwd outside teams/ keeps its grant; a sibling whose name merely starts with "teams" does too
+      expect(profile(outside)[outside]).toBe('write');
+      const lookalike = join(base, 'ws', 'teams-archive');
+      mkdirSync(lookalike);
+      expect(profile(lookalike)[lookalike]).toBe('write');
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 });
