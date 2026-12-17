@@ -433,3 +433,65 @@ test('active branch: a working node, and a team while any of its members runs; i
   expect(isBranchActive(by('design#d1'))).toBe(false)
   expect(isBranchActive(by('ops#x1'))).toBe(false)
 })
+
+// ── Verification additions: edge cases around members, direct nodes and the 24h boundary ──────────
+
+test('stateChanges: a delivered outcome appearing on an unchanged state is itself a change; a vanished one too', () => {
+  const entry = (outcome?: 'delivered') => new Map([['team:backend#l', { name: 'Backend', state: 'idle' as const, ...(outcome ? { outcome } : {}) }]])
+  expect(stateChanges(entry(), entry('delivered'))).toEqual([{ key: 'team:backend#l', name: 'Backend', state: 'idle', outcome: 'delivered' }])
+  expect(stateChanges(entry('delivered'), entry())).toEqual([{ key: 'team:backend#l', name: 'Backend', state: 'idle' }])
+  expect(stateChanges(entry('delivered'), entry('delivered'))).toEqual([])
+})
+
+test('24h rule: one millisecond past the boundary hides a finished node, and its own running or blocked member keeps it', () => {
+  const justPast = build([lead('p', 'backend', 'delivered', NOW - MAPPED_VIEW_TEAM_IDLE_HIDE_MS - 1)])
+  expect(filterInactiveTeams(justPast, NOW).hidden.map(t => t.key)).toEqual(['backend#p'])
+  const oldLead = (extra: SessionMeta[], prompt?: (id: string) => boolean) =>
+    filterInactiveTeams(build([lead('l', 'backend', 'delivered', NOW - 40 * H), ...extra], prompt), NOW)
+  // a member that is still running keeps its (old, delivered) lead on the map, shown as Working
+  const run = oldLead([member('m', 'l', 'backend', 'dev', 'running', NOW - 40 * H, { isProcessing: true })])
+  expect(run.hidden).toEqual([])
+  expect([run.visible[0]!.state, run.visible[0]!.outcome]).toEqual(['working', undefined])
+  // a member blocked on a prompt does too
+  const blocked = oldLead([member('m', 'l', 'backend', 'dev', 'running', NOW - 40 * H)], id => id === 'm')
+  expect(blocked.hidden).toEqual([])
+  expect(blocked.visible[0]!.state).toBe('needs-input')
+  // a delivered member under an old delivered lead does not
+  expect(oldLead([member('m', 'l', 'backend', 'dev', 'delivered', NOW - 40 * H)]).hidden.map(t => t.key)).toEqual(['backend#l'])
+})
+
+test('a team with direct member delegations and one lead: two nodes, numbered together, each with its own session and counters', () => {
+  const tree = build([
+    lead('l', 'backend', 'delivered', NOW - 3 * H),
+    member('lm', 'l', 'backend', 'dev', 'delivered', NOW - 3 * H),
+    member('d1', 'orch', 'backend', 'dev', 'running', NOW - 2 * H, { isProcessing: true }),
+    member('d2', 'orch', 'backend', 'lead', 'delivered', NOW - 1 * H),
+  ])
+  expect(tree.teams.map(t => t.key).sort()).toEqual(['backend', 'backend#l'])
+  const direct = tree.teams.find(t => t.key === 'backend')!
+  const assigned = tree.teams.find(t => t.key === 'backend#l')!
+  expect([assigned.state, assigned.outcome, assigned.latestSessionId, assigned.members.map(m => m.latestSessionId)]).toEqual(['idle', 'delivered', 'l', ['lm']])
+  // the lead-less node never claims "Delivered" (there is no lead to deliver) and opens its newest member
+  expect([direct.state, direct.outcome, direct.latestSessionId, direct.members.map(m => m.key).sort()]).toEqual(['working', undefined, 'd2', ['dev', 'lead']])
+  expect(tree.orchestrator).toMatchObject({ teamsWorking: 1, failed: 0, needsReview: 0, needsInput: 0 })
+  const { visible } = filterInactiveTeams(tree, NOW)
+  expect(visible.map(t => [t.key, t.assignment])).toEqual([['backend', { index: 2, total: 2 }], ['backend#l', { index: 1, total: 2 }]])
+  const strip = buildStripModel(tree, NOW)
+  expect([strip.working, strip.attention]).toEqual([1, 0])
+})
+
+test('a member finishing under a delivered lead: the node goes Working → Delivered and the member Working → Idle, each announced once', () => {
+  const sessions = (memberRunning: boolean) => [
+    lead('l', 'backend', 'delivered', NOW - 5 * H),
+    member('m', 'l', 'backend', 'dev', memberRunning ? 'running' : 'delivered', NOW - H, memberRunning ? { isProcessing: true } : {}),
+  ]
+  const during = snap(sessions(true))
+  expect(during.get('team:backend#l')).toMatchObject({ state: 'working' })
+  expect(during.get('team:backend#l')!.outcome).toBeUndefined()
+  const after = snap(sessions(false))
+  expect(stateChanges(during, after)).toEqual([
+    { key: 'team:backend#l', name: 'Backend', state: 'idle', outcome: 'delivered' },
+    { key: 'member:backend#l:dev', name: 'Dev', state: 'idle' },
+  ])
+  expect(stateChanges(after, snap(sessions(false)))).toEqual([])
+})
