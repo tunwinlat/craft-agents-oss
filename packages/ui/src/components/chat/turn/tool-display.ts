@@ -114,6 +114,7 @@ export function getToolDisplayName(name: string): string {
     'archive_session': 'Archive Session',
     'create_task': 'Create Task',
     'project_memory_append': 'Add Project Note',
+    'project_state_update': 'Update Project State',
     'list_background_tasks': 'List Background Tasks',
     'send_agent_message': 'Send Agent Message',
     'spawn_session': 'Spawn Session',
