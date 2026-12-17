@@ -29,7 +29,7 @@ it('enforces the Private PIN per connection for unlock, lock, PIN change, disabl
       import { PrivateUnlockStore } from './packages/server-core/src/sessions/private-access.ts'
 
       saveConfig({ workspaces: [], activeWorkspaceId: null, activeSessionId: null })
-      const workspace = addWorkspace({ name: 'Test', rootPath: join(process.env.CRAFT_CONFIG_DIR, 'workspace') })
+      const workspace = addWorkspace({ name: 'Test', rootPath: join(process.env.CRAFT_CONFIG_DIR, 'workspaces', 'test') })
       const sessionsDir = join(workspace.rootPath, 'sessions')
       const sessions = new Map()
       const addSession = (id, isPrivate) => {
