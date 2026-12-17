@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { getSessionFilePath } from '../../../shared/src/sessions/storage.ts'
 import * as backendFactory from '../../../shared/src/agent/backend/factory.ts'
+import { createProject, updateProject } from '@craft-agent/shared/projects'
 import { RPC_CHANNELS, type UnreadSummary } from '@craft-agent/shared/protocol'
 import { SessionManager, createManagedSession } from './SessionManager.ts'
 
@@ -242,6 +243,46 @@ describe('message admission', () => {
     })
     publicSession.hasUnread = false
     expect(sm.getUnreadSummary().totalUnreadSessions).toBe(0)
+  })
+
+  // Mirrors the renderer's `countsAsProjectUnread`: in an orchestration project a session whose
+  // parent is in the same project is background work, delegated or spawned, and never counts.
+  it('mutes unread children of the orchestrator in orchestration projects only', () => {
+    const orch = createProject(tmpRoot, { name: 'Orch', workingDirectory: '/tmp/orch' })
+    updateProject(tmpRoot, orch.slug, { mode: 'orchestration' })
+    const std = createProject(tmpRoot, { name: 'Std', workingDirectory: '/tmp/std' })
+    const unread = (id: string, projectId: string, extra: Record<string, unknown> = {}) => {
+      const { managed } = idleSession(id)
+      Object.assign(managed, { hasUnread: true, projectId }, extra)
+      return managed
+    }
+    const orchestrator = unread('orchestrator', orch.id)
+    unread('spawned', orch.id, { parentSessionId: 'orchestrator' })
+    unread('grandchild', orch.id, { parentSessionId: 'spawned' })
+    unread('delegated', orch.id, { parentSessionId: 'orchestrator', delegation: { status: 'delivered' } })
+    const counted = () => sm.getUnreadSummary().totalUnreadSessions
+
+    // Only the orchestrator counts
+    expect(counted()).toBe(1)
+    orchestrator.hasUnread = false
+    expect(counted()).toBe(0)
+
+    // Sessions the user started (no parent) and orphans (parent elsewhere or gone) count
+    unread('user-started', orch.id)
+    expect(counted()).toBe(1)
+    unread('orphan-gone', orch.id, { parentSessionId: 'missing' })
+    unread('foreign-parent', orch.id, { parentSessionId: 'std-parent' })
+    unread('std-parent', std.id)
+    expect(counted()).toBe(4)
+
+    // Standard project: children still count; private and archived sessions never do
+    unread('std-child', std.id, { parentSessionId: 'std-parent' })
+    unread('std-delegated', std.id, { parentSessionId: 'std-parent', delegation: { status: 'running' } })
+    expect(counted()).toBe(6)
+    unread('private-user', orch.id, { isPrivate: true })
+    unread('private-child', std.id, { parentSessionId: 'std-parent', isPrivate: true })
+    unread('archived', orch.id, { isArchived: true })
+    expect(counted()).toBe(6)
   })
 
   it('refreshes global unread totals on privacy metadata changes', () => {

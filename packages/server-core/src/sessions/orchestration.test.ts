@@ -6,7 +6,7 @@ import { createProject, loadProject, updateProject } from '@craft-agent/shared/p
 import type { CreateSessionOptions } from '@craft-agent/shared/protocol'
 import {
   deleteBlockedByDelegationsMessage,
-  isMutedDelegationSession,
+  isBackgroundProjectChild,
   isUsableOrchestrator,
   orchestrationProjectIds,
   OrchestrationError,
@@ -331,22 +331,34 @@ describe('delete guard and unread rule helpers', () => {
     expect(deleteBlockedByDelegationsMessage('Atlas', ['a', 'b', 'c', 'd', 'e', 'f'])).toContain('6 running delegations')
   })
 
-  it('mutes a delegated session whose parent is in the same orchestration project', () => {
-    const parent = sess('parent')
-    const lookup = (id: string) => (id === 'parent' ? parent : id === 'foreign' ? sess('foreign', { projectId: 'other' }) : undefined)
+  it('mutes any child of a same-project session in an orchestration project, delegated or not', () => {
+    const orchestrator = sess('orch')
+    const spawned = sess('spawned', { parentSessionId: 'orch' }) // spawn_session: parent, no delegation
+    const grandchild = sess('grand', { parentSessionId: 'spawned' })
+    const all = new Map([orchestrator, spawned, grandchild, sess('foreign', { projectId: 'other' })].map(s => [s.id, s]))
+    const lookup = (id: string) => all.get(id)
     const orchestrating = new Set(['p'])
-    const child = sess('child', { parentSessionId: 'parent', delegation: { status: 'delivered' } })
-    expect(isMutedDelegationSession(child, lookup, orchestrating)).toBe(true)
-    // standard project: counts as today
-    expect(isMutedDelegationSession(child, lookup, new Set())).toBe(false)
-    // not delegated work
-    expect(isMutedDelegationSession(sess('plain', { parentSessionId: 'parent' }), lookup, orchestrating)).toBe(false)
-    // parent elsewhere / missing / no parent
-    expect(isMutedDelegationSession(sess('x', { parentSessionId: 'foreign', delegation: { status: 'running' } }), lookup, orchestrating)).toBe(false)
-    expect(isMutedDelegationSession(sess('y', { parentSessionId: 'gone', delegation: { status: 'running' } }), lookup, orchestrating)).toBe(false)
-    expect(isMutedDelegationSession(sess('z', { delegation: { status: 'running' } }), lookup, orchestrating)).toBe(false)
-    // the orchestrator itself is not a delegation
-    expect(isMutedDelegationSession(parent, lookup, orchestrating)).toBe(false)
+    const muted = (s: OrchestrationSessionLike, ids: ReadonlySet<string> = orchestrating) => isBackgroundProjectChild(s, lookup, ids)
+
+    // spawned child (no delegation) and grandchild
+    expect(muted(spawned)).toBe(true)
+    expect(muted(grandchild)).toBe(true)
+    // delegated child, whatever its status
+    for (const status of ['running', 'delivered', 'failed', 'stopped'] as const) {
+      expect(muted(sess(`d-${status}`, { parentSessionId: 'orch', delegation: { status } }))).toBe(true)
+    }
+    // the orchestrator and sessions the user started (no parent) count
+    expect(muted(orchestrator)).toBe(false)
+    expect(muted(sess('user-started'))).toBe(false)
+    expect(muted(sess('z', { delegation: { status: 'running' } }))).toBe(false)
+    // orphans: parent in another project / missing from the store
+    expect(muted(sess('x', { parentSessionId: 'foreign' }))).toBe(false)
+    expect(muted(sess('y', { parentSessionId: 'gone', delegation: { status: 'running' } }))).toBe(false)
+    // standard project (or an unknown one): counts as today, delegated or not
+    expect(muted(spawned, new Set())).toBe(false)
+    expect(muted(sess('dd', { parentSessionId: 'orch', delegation: { status: 'delivered' } }), new Set(['q']))).toBe(false)
+    // session without a project
+    expect(muted({ id: 'np', workspaceId: WS, parentSessionId: 'orch' })).toBe(false)
   })
 
   it('orchestrationProjectIds lists only orchestration-mode projects', () => {

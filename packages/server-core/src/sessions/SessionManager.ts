@@ -146,7 +146,7 @@ import {
   describeResolutionFailure, effectiveProfileId, envelopeUntrusted, formatTranscript, neutralizeReportText, isDelegationStalled, leadOf, MAX_DELEGATION_DEPTH, MAX_HANDOVER_CHAIN, MAX_REPORT_ROUNDS, PRIVATE_DELEGATION_NAME, privateDelegationReportHeader, readDelegationReportHeader, resolveProfile, resolveTeam, safeTitle, summarize, TEAM_REPORT_TRUST_LINE, type SkillRef,
 } from './teams-runtime'
 import { checkProjectMove, planProjectMove, type ProjectChange, type ProjectMoveNode } from './project-move'
-import { ProjectOrchestration, toOrchestrationSession, runningDelegationsInProject, isMutedDelegationSession, orchestrationProjectIds, ORCHESTRATOR_NAME_FIXED_ERROR, type OrchestratorRequester } from './orchestration'
+import { ProjectOrchestration, toOrchestrationSession, runningDelegationsInProject, isBackgroundProjectChild, orchestrationProjectIds, ORCHESTRATOR_NAME_FIXED_ERROR, type OrchestratorRequester } from './orchestration'
 import { listSessionsForCaller, sessionInfoExtras, type QueryProject } from './session-query'
 import { createProjectFromTool, CREATE_PROJECT_RATE, SlidingWindowLimiter } from './create-project'
 import { canInspectSession } from './session-access'
@@ -3595,7 +3595,7 @@ export class SessionManager implements ISessionManager {
       hasUnreadByWorkspace[workspace.id] = false
     }
 
-    // Orchestration projects per workspace, read lazily: only a delegated session with unread work needs it
+    // Orchestration projects per workspace, read lazily: only a child session with unread work needs it
     const orchestrationProjects = new Map<string, Set<string>>()
     const getOrchestrationProjects = (rootPath: string): Set<string> => {
       let ids = orchestrationProjects.get(rootPath)
@@ -3610,9 +3610,10 @@ export class SessionManager implements ISessionManager {
     for (const session of this.sessions.values()) {
       if (session.hidden || session.isArchived || isPrivateSession(session)) continue
       if (!session.hasUnread) continue
-      // Orchestration projects: a delegated session's report wakes the orchestrator, which counts instead
-      if (session.delegation && session.projectId
-        && isMutedDelegationSession(toOrchestrationSession(session), lookup, getOrchestrationProjects(session.workspace.rootPath))) continue
+      // Orchestration projects: a child of a same-project session is background work (delegated or
+      // spawned); its report wakes the orchestrator, which counts instead
+      if (session.projectId && session.parentSessionId
+        && isBackgroundProjectChild(toOrchestrationSession(session), lookup, getOrchestrationProjects(session.workspace.rootPath))) continue
 
       const workspaceId = session.workspace.id
       byWorkspace[workspaceId] = (byWorkspace[workspaceId] ?? 0) + 1

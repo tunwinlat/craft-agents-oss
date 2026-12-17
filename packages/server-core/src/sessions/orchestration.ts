@@ -302,16 +302,20 @@ export function deleteBlockedByDelegationsMessage(projectName: string, running: 
 }
 
 /**
- * Unread rule (design §4): in an orchestration project a delegated session whose parent is in the
- * same project does not count; its report wakes the orchestrator, which does.
- * `orchestrationProjectIds` are the ids of the workspace's projects in orchestration mode.
+ * Unread rule (design §4), mirroring the renderer's `countsAsProjectUnread`: in an orchestration
+ * project any session whose parent is in the same project is background work and does not count;
+ * its report wakes the orchestrator, which does. `delegation` is deliberately not required: a
+ * session the orchestrator spawned with `spawn_session` has a parent but no delegation.
+ * Sessions with no parent, orphans (parent in another project or gone) and everything in standard
+ * projects still count. `orchestrationProjectIds` are the ids of the workspace's projects in
+ * orchestration mode.
  */
-export function isMutedDelegationSession(
+export function isBackgroundProjectChild(
   session: OrchestrationSessionLike,
   getSession: (id: string) => OrchestrationSessionLike | undefined,
   orchestrationProjectIds: ReadonlySet<string>,
 ): boolean {
-  if (!session.delegation || !session.projectId || !session.parentSessionId) return false
+  if (!session.projectId || !session.parentSessionId) return false
   if (!orchestrationProjectIds.has(session.projectId)) return false
   return getSession(session.parentSessionId)?.projectId === session.projectId
 }
