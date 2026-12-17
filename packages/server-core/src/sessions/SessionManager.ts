@@ -145,12 +145,12 @@ import {
   buildAssignmentMessage, buildChiefContext, buildProfileContext, buildPrivateDelegationReport, buildReportMessage, delegationTitle, describeTeams,
   describeResolutionFailure, effectiveProfileId, envelopeUntrusted, formatTranscript, neutralizeReportText, isDelegationStalled, leadOf, MAX_DELEGATION_DEPTH, MAX_HANDOVER_CHAIN, MAX_REPORT_ROUNDS, PRIVATE_DELEGATION_NAME, privateDelegationReportHeader, readDelegationReportHeader, resolveProfile, resolveTeam, safeTitle, summarize, TEAM_REPORT_TRUST_LINE, type SkillRef,
 } from './teams-runtime'
-import { planProjectMove, type ProjectChange, type ProjectMoveNode } from './project-move'
+import { checkProjectMove, planProjectMove, type ProjectChange, type ProjectMoveNode } from './project-move'
 import { ProjectOrchestration, toOrchestrationSession, runningDelegationsInProject, isMutedDelegationSession, orchestrationProjectIds, type OrchestratorRequester } from './orchestration'
 import { listSessionsForCaller, sessionInfoExtras, type QueryProject } from './session-query'
 import { createProjectFromTool, CREATE_PROJECT_RATE, SlidingWindowLimiter } from './create-project'
 import { canInspectSession } from './session-access'
-import { loadWorkspaceProjects } from '@craft-agent/shared/projects'
+import { loadProjectById, loadWorkspaceProjects } from '@craft-agent/shared/projects'
 import { currentProtectedReadPaths } from '@craft-agent/shared/agent/core/current-protected-paths'
 import { resolveConfigDir } from '@craft-agent/shared/config/paths'
 import { homedir as osHomedir } from 'node:os'
@@ -5707,6 +5707,8 @@ export class SessionManager implements ISessionManager {
         }),
         appendProjectMemoryFn: async (input) => {
           if (!managed.projectId) throw new Error('This session is not bound to a project.')
+          // MEMORY.md goes into every project session's system prompt: a private session must not publish there
+          if (managed.isPrivate) throw new Error('A private session cannot add to the project memory: the notes are shown to every session in the project. Tell the user what you would have noted instead.')
           const { loadProjectById, appendProjectMemoryEntry } = await import('@craft-agent/shared/projects')
           const project = loadProjectById(managed.workspace.rootPath, managed.projectId)
           if (!project) throw new Error(`Project ${managed.projectId} not found.`)
@@ -9294,8 +9296,16 @@ export class SessionManager implements ISessionManager {
           ?? (session.branchFromSessionPath ? basename(session.branchFromSessionPath) : undefined),
         projectId: session.projectId,
         projectOverride: session.projectOverride,
+        parentSessionId: session.parentSessionId,
+        delegated: !!session.delegation,
       })
     }
+    const infos = new Map<string, ReturnType<typeof loadProjectById>>()
+    const refusal = checkProjectMove(nodes, selected, projectId ?? undefined, id => {
+      if (!infos.has(id)) infos.set(id, loadProjectById(workspace.rootPath, id))
+      return infos.get(id)?.config
+    })
+    if (refusal) throw new Error(refusal)
     const changes = planProjectMove(nodes, selected, projectId ?? undefined)
     return { moved: await this.applyProjectChanges(workspace, changes) }
   }

@@ -112,6 +112,8 @@ function findProject(workspaceRootPath: string, projectIdOrSlug: string): Loaded
 
 interface InFlight {
   mode: ProjectMode
+  /** Who asked and with what: only identical calls share a run. */
+  requester: string
   promise: Promise<ProjectConfig>
 }
 
@@ -123,8 +125,9 @@ export class ProjectOrchestration {
 
   /**
    * Switch a project's mode and return the updated config. Entering 'orchestration' makes sure an
-   * orchestrator exists first. Concurrent calls for the same project and mode share one run; a call
-   * for the other mode waits for the one in flight.
+   * orchestrator exists first. Concurrent calls for the same project, mode and requester share one run
+   * (a double click). Any other concurrent call waits for the one in flight and then runs its own
+   * checks, so it is never answered with a result produced under someone else's permissions.
    */
   async setMode(
     workspaceId: string,
@@ -140,15 +143,19 @@ export class ProjectOrchestration {
     if (!project) throw new OrchestrationError(`Project not found: ${projectIdOrSlug}`)
     const key = `${workspaceRootPath}\n${project.config.id}`
 
+    const requesterKey = requester
+      ? JSON.stringify([requester.permissionMode, requester.llmConnection ?? null, requester.model ?? null, requester.thinkingLevel ?? null, requester.isPrivate === true])
+      : 'user'
+
     for (;;) {
       const running = this.pending.get(key)
       if (!running) break
-      if (running.mode === mode) return running.promise
+      if (running.mode === mode && running.requester === requesterKey) return running.promise
       await running.promise.catch(() => undefined)
     }
 
     const promise = this.applyMode(workspaceId, workspaceRootPath, project.config.slug, mode, requester)
-    this.pending.set(key, { mode, promise })
+    this.pending.set(key, { mode, requester: requesterKey, promise })
     try {
       return await promise
     } finally {

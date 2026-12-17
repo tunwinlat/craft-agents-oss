@@ -66,6 +66,9 @@ export {
 } from './state.ts';
 export type { WriteProjectStateResult, ProjectStateRead } from './state.ts';
 
+export { readTextNoFollow, appendTextNoFollow, UnsafeFileError, MEMORY_MAX_READ_BYTES } from './safe-file.ts';
+export type { SafeTextRead } from './safe-file.ts';
+
 export { isProjectScoped } from './visibility.ts';
 export type { ProjectScopedSessionLike } from './visibility.ts';
 

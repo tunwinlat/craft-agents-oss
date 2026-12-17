@@ -6,6 +6,7 @@
 
 import type { ProjectConfig } from './types.ts';
 import { ORCHESTRATOR_DEFAULT_COMPACT_WINDOW, ORCHESTRATOR_DEFAULT_REPORT_MAX_CHARS } from './types.ts';
+import { clampOrchestrationValue, ORCHESTRATION_COMPACT_WINDOW_RANGE, ORCHESTRATION_REPORT_MAX_CHARS_RANGE } from './validation.ts';
 
 type OrchestrationProjectLike = Pick<ProjectConfig, 'mode' | 'orchestratorSessionId'> & Partial<Pick<ProjectConfig, 'orchestration'>>;
 
@@ -19,6 +20,11 @@ export function isOrchestratorSession(
 
 function positiveInt(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : undefined;
+}
+
+/** A stored setting clamped into its range; junk (not a positive number) is the default, not the minimum. */
+function boundedSetting(value: unknown, range: { min: number; max: number }, fallback: number): number {
+  return positiveInt(value) === undefined ? fallback : clampOrchestrationValue(value, range, fallback);
 }
 
 /** The range the Claude CLI accepts for `autoCompactWindow` (same bounds as the global setting). */
@@ -36,7 +42,8 @@ export function resolveAutoCompactWindow(
   globalWindow: number | undefined,
 ): number | undefined {
   if (!isOrchestratorSession(project, sessionId)) return globalWindow;
-  const configured = positiveInt(project?.orchestration?.compactWindow) ?? ORCHESTRATOR_DEFAULT_COMPACT_WINDOW;
+  // config.json can be edited directly, so the stored value is clamped here, not only on update
+  const configured = boundedSetting(project?.orchestration?.compactWindow, ORCHESTRATION_COMPACT_WINDOW_RANGE, ORCHESTRATOR_DEFAULT_COMPACT_WINDOW);
   const own = Math.min(AUTO_COMPACT_WINDOW_MAX, Math.max(AUTO_COMPACT_WINDOW_MIN, configured));
   const global = positiveInt(globalWindow);
   return global !== undefined ? Math.min(own, global) : own;
@@ -49,7 +56,7 @@ export function resolveReportMaxChars(
   fallback: number,
 ): number {
   if (!isOrchestratorSession(project, parentSessionId)) return fallback;
-  return positiveInt(project?.orchestration?.reportMaxChars) ?? ORCHESTRATOR_DEFAULT_REPORT_MAX_CHARS;
+  return boundedSetting(project?.orchestration?.reportMaxChars, ORCHESTRATION_REPORT_MAX_CHARS_RANGE, ORCHESTRATOR_DEFAULT_REPORT_MAX_CHARS);
 }
 
 /** Futile compactions (usage still over the window on the next real turn) after which the server stops queueing. */

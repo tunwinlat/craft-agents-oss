@@ -26,6 +26,7 @@ import { generateUniqueSlug } from '../utils/slug.ts';
 import { debug } from '../utils/debug.ts';
 import { expandPath, toPortablePath } from '../utils/paths.ts';
 import { estimateTokensDensityAware } from '../utils/large-response.ts';
+import { appendTextNoFollow, readTextNoFollow } from './safe-file.ts';
 import type {
   ProjectConfig,
   ProjectAsset,
@@ -176,17 +177,13 @@ export function loadProjectMemory(
   maxTokens = 5000,
 ): string | null {
   const memoryPath = getProjectMemoryPath(workspaceRootPath, projectSlug);
-  if (!existsSync(memoryPath)) return null;
 
-  let content: string;
-  try {
-    content = readFileSync(memoryPath, 'utf-8');
-  } catch (error) {
-    debug('[loadProjectMemory] Failed to read MEMORY.md:', projectSlug, error);
-    return null;
-  }
-
-  if (!content.trim()) return null;
+  // MEMORY.md reaches every project session's system prompt and many sessions can influence it:
+  // never follow a symlink planted there, and never read an unbounded file
+  const read = readTextNoFollow(memoryPath);
+  if (read.problem) debug('[loadProjectMemory] Refused to read MEMORY.md:', projectSlug, read.problem);
+  const content = read.text;
+  if (content === null || !content.trim()) return null;
 
   const tokens = estimateTokensDensityAware(content);
   if (tokens <= maxTokens) return content;
@@ -221,12 +218,13 @@ export function appendProjectMemoryEntry(
   const path = getProjectMemoryPath(workspaceRootPath, projectSlug);
   mkdirSync(getProjectPath(workspaceRootPath, projectSlug), { recursive: true });
   const cleanHeading = heading.replace(/\s+/g, ' ').trim();
-  // Reading only to pick the blank line before the heading; the write itself never rewrites.
-  const existing = existsSync(path) ? readFileSync(path, 'utf-8') : '';
-  const separator = existing === '' ? '' : existing.endsWith('\n') ? '\n' : '\n\n';
-  const chunk = `${separator}## ${cleanHeading}\n\n${note.trim()}\n`;
-  appendFileSync(path, chunk, 'utf-8');
-  return { path, heading: cleanHeading, bytesAppended: Buffer.byteLength(chunk, 'utf-8') };
+  // One O_APPEND write; only the file's last bytes are looked at, to pick the blank line before the
+  // heading. A symlink at MEMORY.md is refused, never written through.
+  const bytesAppended = appendTextNoFollow(path, last => {
+    const separator = last === '' ? '' : last.endsWith('\n') ? '\n' : '\n\n';
+    return `${separator}## ${cleanHeading}\n\n${note.trim()}\n`;
+  });
+  return { path, heading: cleanHeading, bytesAppended };
 }
 
 // ============================================================

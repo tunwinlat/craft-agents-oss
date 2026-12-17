@@ -415,6 +415,50 @@ describe('moving chat families between projects', () => {
       expect(['a', 'b', 'b-kid'].map(id => project(id))).toEqual(['app', undefined, undefined])
     })
 
+    it('refuses a move into an archived project and moves nothing (P8)', async () => {
+      saveProjectConfig(root, { id: 'old', slug: 'old', name: 'Atlas', createdAt: 1, updatedAt: 1, archivedAt: 5 })
+      seed('a', { projectId: 'app' })
+      seed('a-kid', { parentSessionId: 'a' })
+      seed('b')
+      const send = command()
+
+      await expect(send('a', { type: 'setProjectId', projectId: 'old' })).rejects.toThrow('Restore Atlas first.')
+      await expect(send('b', { type: 'setProjectId', projectId: 'old', additionalSessionIds: ['a'] })).rejects.toThrow('Restore Atlas first.')
+      expect(['a', 'a-kid', 'b'].map(id => project(id))).toEqual(['app', undefined, undefined])
+      expect(projectEvents()).toEqual([])
+
+      // Restored, the same move goes through; leaving an archived project was never blocked
+      saveProjectConfig(root, { id: 'old', slug: 'old', name: 'Atlas', createdAt: 1, updatedAt: 1 })
+      await send('a', { type: 'setProjectId', projectId: 'old' })
+      expect(project('a')).toBe('old')
+      saveProjectConfig(root, { id: 'old', slug: 'old', name: 'Atlas', createdAt: 1, updatedAt: 1, archivedAt: 5 })
+      await send('a', { type: 'setProjectId', projectId: null })
+      expect(project('a')).toBeUndefined()
+    })
+
+    it('keeps an orchestrator and delegated team work in their project, and moves nothing (P6)', async () => {
+      saveProjectConfig(root, { id: 'hub', slug: 'hub', name: 'Hub', createdAt: 1, updatedAt: 1, mode: 'orchestration', orchestratorSessionId: 'orch' })
+      seed('orch', { projectId: 'hub' })
+      const lead = seed('lead', { parentSessionId: 'orch', projectId: 'hub' })
+      lead.delegation = { kind: 'team', title: 't', task: 't', status: 'delivered', startedAt: 1, updatedAt: 1, depth: 1, rounds: 0 }
+      seed('earlier', { projectId: 'hub' })
+      const send = command()
+
+      await expect(send('orch', { type: 'setProjectId', projectId: 'next' })).rejects.toThrow('orchestrator chat of Hub')
+      await expect(send('orch', { type: 'setProjectId', projectId: null })).rejects.toThrow('orchestrator chat of Hub')
+      await expect(send('lead', { type: 'setProjectId', projectId: null })).rejects.toThrow('team work started from another session in Hub')
+      await expect(send('earlier', { type: 'setProjectId', projectId: 'next', additionalSessionIds: ['lead'] })).rejects.toThrow('team work')
+      expect(['orch', 'lead', 'earlier'].map(id => project(id))).toEqual(['hub', 'hub', 'hub'])
+      expect(projectEvents()).toEqual([])
+
+      // A plain earlier session moves; and after leaving orchestration the old orchestrator is an ordinary session
+      await send('earlier', { type: 'setProjectId', projectId: 'next' })
+      expect(project('earlier')).toBe('next')
+      saveProjectConfig(root, { id: 'hub', slug: 'hub', name: 'Hub', createdAt: 1, updatedAt: 1, mode: 'standard', orchestratorSessionId: 'orch' })
+      await send('orch', { type: 'setProjectId', projectId: 'next' })
+      expect(project('orch')).toBe('next')
+    })
+
     it('refuses malformed commands before anything moves', async () => {
       seed('a')
       seed('b')

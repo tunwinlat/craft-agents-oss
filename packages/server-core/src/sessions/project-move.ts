@@ -5,6 +5,7 @@
  */
 
 import { MAX_PROJECT_MOVE_SESSIONS, type SessionProjectState } from '@craft-agent/shared/protocol'
+import { isOrchestratorSession, type ProjectConfig } from '@craft-agent/shared/projects'
 
 /** What a move needs to know about a session of the workspace. */
 export interface ProjectMoveNode {
@@ -13,6 +14,10 @@ export interface ProjectMoveNode {
   listParentId?: string
   projectId?: string
   projectOverride?: true
+  /** `parentSessionId`: the session that started it (not the branch source) */
+  parentSessionId?: string
+  /** Delegated team/member work (`delegation` is set) */
+  delegated?: boolean
 }
 
 /** A session's project binding after a move. */
@@ -88,6 +93,49 @@ export function planProjectMove(
     changes.push({ id: node.id, projectId: destination, projectOverride })
   }
   return changes
+}
+
+/** The project fields a move needs. */
+export type MoveProjectInfo = Pick<ProjectConfig, 'name' | 'archivedAt' | 'mode' | 'orchestratorSessionId'>
+
+/**
+ * Why a move may not happen, or `undefined` (message for the person, shown as the command's error):
+ * - the destination project is archived (UX spec P8): "Restore <name> first";
+ * - a selected chat is its project's orchestrator, or delegated team/member work whose parent is in
+ *   the same project (P6), and the move would take it to another project or out of its own. The
+ *   orchestrator would leave its project space empty; delegated work belongs with the session that
+ *   assigned it. Chats nested under a moved chat follow it as before: only what is selected counts.
+ * A move that leaves a chat where it is changes nothing and is never refused.
+ */
+export function checkProjectMove(
+  sessions: Iterable<ProjectMoveNode>,
+  selected: readonly string[],
+  destination: string | undefined,
+  getProject: (projectId: string) => MoveProjectInfo | undefined,
+): string | undefined {
+  const byId = new Map<string, ProjectMoveNode>()
+  for (const session of sessions) byId.set(session.id, session)
+  const leaving = selected.map(id => byId.get(id)).filter((node): node is ProjectMoveNode => !!node && node.projectId !== destination)
+  if (leaving.length === 0) return undefined
+
+  if (destination !== undefined) {
+    const target = getProject(destination)
+    if (target?.archivedAt) return `Restore ${target.name} first. An archived project doesn't take new sessions.`
+  }
+
+  for (const node of leaving) {
+    if (!node.projectId) continue
+    const source = getProject(node.projectId)
+    if (!source) continue
+    if (isOrchestratorSession(source, node.id)) {
+      return `This is the orchestrator chat of ${source.name}. It stays in the project: change the project's mode instead of moving it.`
+    }
+    const parent = node.parentSessionId ? byId.get(node.parentSessionId) : undefined
+    if (node.delegated && parent && parent.projectId === node.projectId) {
+      return `This session is team work started from another session in ${source.name}. It stays in the project with that session: move the session that assigned it instead, or change the project's mode.`
+    }
+  }
+  return undefined
 }
 
 /**

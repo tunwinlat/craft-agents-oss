@@ -128,6 +128,25 @@ describe('ProjectOrchestration', () => {
     expect(new Set(results.map(r => ('sessionId' in r ? r.sessionId : r.orchestratorSessionId))).size).toBe(1)
   })
 
+  it('calls with different requesters do not share a run: the second runs its own checks after the first', async () => {
+    const p = project()
+    let release!: () => void
+    gate = new Promise<void>(r => { release = r })
+    const asUser = orch.setMode(WS, root, p.slug, 'orchestration')
+    const asPrivate = orch.setMode(WS, root, p.slug, 'orchestration', { permissionMode: 'ask', isPrivate: true })
+    const asAsk = orch.setMode(WS, root, p.slug, 'orchestration', { permissionMode: 'ask' })
+    const asAskAgain = orch.setMode(WS, root, p.slug, 'orchestration', { permissionMode: 'ask' })
+    release()
+    const results = await Promise.allSettled([asUser, asPrivate, asAsk, asAskAgain])
+    // The private requester is refused on its own merits, not handed the user's orchestrator
+    expect(results[1]).toMatchObject({ status: 'rejected' })
+    expect(String((results[1] as PromiseRejectedResult).reason)).toMatch(/private/)
+    // The others get the one orchestrator the first call made, with the first caller's mode untouched
+    expect(created).toHaveLength(1)
+    expect(created[0]!.options.permissionMode).toBeUndefined()
+    for (const i of [0, 2, 3]) expect((results[i] as PromiseFulfilledResult<{ orchestratorSessionId?: string }>).value.orchestratorSessionId).toBe('orch_1')
+  })
+
   it('a call for the other mode waits for the one in flight and the last one wins', async () => {
     const p = project()
     let release!: () => void

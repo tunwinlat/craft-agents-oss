@@ -7,7 +7,11 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  canonicalizeDeepest,
   createValidatedWorkingDirectory,
+  hasShortNameSegment,
+  isCaseInsensitivePlatform,
+  platformDeniedRoots,
   validateProjectWorkingDirectory,
   WorkingDirectoryError,
   type WorkingDirectoryContext,
@@ -230,5 +234,103 @@ describe('createValidatedWorkingDirectory', () => {
   it('wraps a failing mkdir in a clear error', () => {
     const v = validateProjectWorkingDirectory(join(home, 'projects', 'boom'), ctx);
     expect(() => createValidatedWorkingDirectory(v, { ...ctx, mkdir: () => { throw new Error('EACCES: denied'); } })).toThrow(/Could not create .*EACCES/);
+  });
+});
+
+describe('platform rules (security retest S1): pure helpers', () => {
+  it('platformDeniedRoots: ~/Library on macOS, AppData and the env folders on Windows, nothing on Linux', () => {
+    expect(platformDeniedRoots('/Users/me', 'darwin')).toEqual(['/Users/me/Library']);
+    expect(platformDeniedRoots('/h', 'win32', { APPDATA: '/h/AppData/Roaming', LOCALAPPDATA: '/h/AppData/Local' }))
+      .toEqual(['/h/AppData', '/h/AppData/Roaming', '/h/AppData/Local']);
+    // an unset or relative env value is ignored
+    expect(platformDeniedRoots('/h', 'win32', { APPDATA: 'Roaming', LOCALAPPDATA: undefined })).toEqual(['/h/AppData']);
+    expect(platformDeniedRoots('/h', 'linux', { APPDATA: '/x' })).toEqual([]);
+  });
+
+  it('hasShortNameSegment: any 8.3 segment on Windows, never elsewhere', () => {
+    for (const p of ['C:\\Users\\me\\CRAFT-~1\\workspaces', 'C:/Users/me/SSH~1', 'C:\\PROGRA~2\\x', '/h/a~1b/c']) {
+      expect(hasShortNameSegment(p, 'win32')).toBe(true);
+      expect(hasShortNameSegment(p, 'linux')).toBe(false);
+      expect(hasShortNameSegment(p, 'darwin')).toBe(false);
+    }
+    for (const p of ['C:\\Users\\me\\projects', 'C:\\Users\\me\\a~b', '/h/~x']) expect(hasShortNameSegment(p, 'win32')).toBe(false);
+  });
+
+  it('isCaseInsensitivePlatform', () => {
+    expect([isCaseInsensitivePlatform('win32'), isCaseInsensitivePlatform('darwin'), isCaseInsensitivePlatform('linux')]).toEqual([true, true, false]);
+  });
+
+  it('canonicalizeDeepest resolves the deepest existing ancestor and appends the rest as written', () => {
+    const exists = (p: string) => ['/h', '/h/real'].includes(p);
+    const realpath = (p: string) => (p === '/h/real' ? '/h/REAL-LONG-NAME' : p);
+    expect(canonicalizeDeepest('/h/real/new/deep', realpath, exists)).toBe('/h/REAL-LONG-NAME/new/deep');
+    expect(canonicalizeDeepest('/h/real', realpath, exists)).toBe('/h/REAL-LONG-NAME');
+    expect(canonicalizeDeepest('/nowhere/x', realpath, exists)).toBe('/nowhere/x');
+    expect(canonicalizeDeepest('/h/real/x', () => { throw new Error('EACCES'); }, exists)).toBe('/h/real/x');
+  });
+});
+
+describe('platform rules (security retest S1): wired into the validator', () => {
+  const on = (platform: NodeJS.Platform, extra: Partial<WorkingDirectoryContext> = {}): WorkingDirectoryContext => ({ ...ctx, platform, ...extra });
+  const mk = (...parts: string[]) => { mkdirSync(join(home, ...parts), { recursive: true }); return join(home, ...parts); };
+
+  it('macOS: refuses ~/Library and anything inside it, in any letter case; Linux allows the same folder', () => {
+    const launch = mk('Library', 'LaunchAgents');
+    refuses(launch, /runs programs at login/, on('darwin'));
+    refuses(join(home, 'Library'), /runs programs at login/, on('darwin'));
+    refuses(join(home, 'library', 'launchagents'), /runs programs at login|not a directory|runs programs/, on('darwin'));
+    expect(validateProjectWorkingDirectory(launch, on('linux')).path).toBe(launch);
+    // an ordinary folder is untouched
+    expect(validateProjectWorkingDirectory(join(home, 'projects', 'existing'), on('darwin')).exists).toBe(true);
+  });
+
+  it('Windows: refuses ~/AppData, %APPDATA% and %LOCALAPPDATA% (also outside home), case-insensitively', () => {
+    const roaming = mk('AppData', 'Roaming', 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup');
+    const elsewhere = join(temp, 'profiles', 'me', 'Roaming');
+    const local = join(temp, 'profiles', 'me', 'Local');
+    mkdirSync(join(elsewhere, 'x'), { recursive: true });
+    mkdirSync(join(local, 'x'), { recursive: true });
+    const env = { APPDATA: elsewhere, LOCALAPPDATA: local };
+    const win = on('win32', { env, workspaceDefaultWorkingDir: join(temp, 'profiles') });
+    refuses(roaming, /runs programs at login/, win);
+    refuses(join(home, 'APPDATA', 'roaming'), /runs programs at login|not a directory/, win);
+    refuses(join(elsewhere, 'x'), /runs programs at login/, win);
+    refuses(join(local, 'x'), /runs programs at login/, win);
+    refuses(join(temp, 'PROFILES', 'ME', 'roaming', 'x'), /runs programs at login/, win);
+    // Linux has no such rule
+    expect(validateProjectWorkingDirectory(roaming, on('linux')).path).toBe(roaming);
+  });
+
+  it('Windows: refuses an 8.3 short name in any segment, typed or reached through a link', () => {
+    const win = on('win32');
+    refuses(join(home, 'CRAFT-~1', 'workspaces'), /short \(8\.3\)/, win);
+    refuses(join(home, 'projects', 'SSH~1'), /short \(8\.3\)/, win);
+    refuses('~/PROGRA~2/x', /short \(8\.3\)/, win);
+    symlinkSync(join(home, 'projects'), join(home, 'ALIAS~1'));
+    refuses(join(home, 'ALIAS~1'), /short \(8\.3\)/, win);
+    // other platforms accept the same names as ordinary folders
+    mkdirSync(join(home, 'projects', 'a~1'));
+    expect(validateProjectWorkingDirectory(join(home, 'projects', 'a~1'), on('linux')).exists).toBe(true);
+    expect(validateProjectWorkingDirectory(join(home, 'projects', 'a~1'), on('darwin')).exists).toBe(true);
+  });
+
+  it('the native realpath of the deepest existing ancestor is what is checked and stored', () => {
+    // A short alias that the native resolver expands to the app config directory
+    mkdirSync(join(home, 'cfg-alias'));
+    const visibleConfig = mk('app-data');
+    const realpath = (p: string) => (p === join(home, 'cfg-alias') ? visibleConfig : p);
+    const withConfig = { ...ctx, configDir: visibleConfig, realpath };
+    refuses(join(home, 'cfg-alias'), /app config directory/, withConfig);
+    refuses(join(home, 'cfg-alias', 'new'), /app config directory/, withConfig);
+    // and the stored path is the expanded one
+    mkdirSync(join(home, 'long-real-name'));
+    const expand = (p: string) => (p === join(home, 'alias-ok') ? join(home, 'long-real-name') : p);
+    mkdirSync(join(home, 'alias-ok'));
+    expect(validateProjectWorkingDirectory(join(home, 'alias-ok', 'sub'), { ...ctx, realpath: expand }).path).toBe(join(home, 'long-real-name', 'sub'));
+  });
+
+  it('the platform rules do not apply to a user\'s own choice in the UI', () => {
+    const launch = mk('Library', 'LaunchAgents');
+    expect(validateProjectWorkingDirectory(launch, { ...on('darwin'), mode: 'user' }).path).toBe(launch);
   });
 });
