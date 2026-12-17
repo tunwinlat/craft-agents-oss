@@ -52,6 +52,13 @@ function seed(dir: string) {
   writeFileSync(join(dir, 'workspaces', 'ws1', 'messaging', 'whatsapp-auth', 'app-state-sync-key-AAAA.json'), FAKE_WA_KEY)
   writeFileSync(join(dir, 'workspaces', 'ws1', 'messaging', 'bindings.json'), '[]')
   writeFileSync(join(dir, 'docs', 'sources.md'), 'docs')
+  // UI config the app serves from the config dir (readable), and entries that are not on the allowlist
+  for (const sub of ['permissions', 'themes', 'tool-icons', 'release-notes']) mkdirSync(join(dir, sub), { recursive: true })
+  writeFileSync(join(dir, 'permissions', 'default.json'), '{}')
+  writeFileSync(join(dir, 'themes', 'dark.json'), '{}')
+  writeFileSync(join(dir, 'tool-icons', 'tool-icons.json'), '{}')
+  writeFileSync(join(dir, 'release-notes', 'x.md'), 'notes')
+  writeFileSync(join(dir, 'theme.json'), '{}')
 }
 
 beforeAll(() => {
@@ -156,6 +163,18 @@ describe('validateFilePath refuses the app config secrets', () => {
     expect(await validateFilePath(join(home, 'readme.txt'))).toBe(join(home, 'readme.txt'))
     expect(await validateFilePath(join(configDir, 'workspaces', 'ws1', 'notes.md'))).toBe(join(configDir, 'workspaces', 'ws1', 'notes.md'))
     expect(await validateFilePath(join(configDir, 'docs', 'sources.md'))).toBe(join(configDir, 'docs', 'sources.md'))
+  })
+
+  it('keeps the permissions, themes and tool-icons files under the config dir readable', async () => {
+    for (const rel of [join('permissions', 'default.json'), join('themes', 'dark.json'), join('tool-icons', 'tool-icons.json')]) {
+      expect(await validateFilePath(join(configDir, rel))).toBe(join(configDir, rel))
+    }
+  })
+
+  it('default-denies a top-level config-dir entry that is not on the allowlist', async () => {
+    for (const rel of [join('release-notes', 'x.md'), 'theme.json']) {
+      await expect(validateFilePath(join(configDir, rel))).rejects.toThrow(DENIED)
+    }
   })
 })
 
