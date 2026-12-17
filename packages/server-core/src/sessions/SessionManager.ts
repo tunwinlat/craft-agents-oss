@@ -1476,6 +1476,8 @@ export class SessionManager implements ISessionManager {
   /** create_project calls per session (an agent can't flood the workspace with projects) and names being created right now. */
   private readonly projectCreateLimiter = new SlidingWindowLimiter(CREATE_PROJECT_RATE.max, CREATE_PROJECT_RATE.windowMs)
   private readonly pendingProjectNames = new Set<string>()
+  /** The user's home directory, for the folders an agent may bind to a project. A seam for tests. */
+  protected homeDirectory: () => string = () => osHomedir()
   private pendingDeltas: Map<string, PendingDelta> = new Map()
   private deltaFlushTimers: Map<string, NodeJS.Timeout> = new Map()
   // Config watchers for live updates (sources, etc.) - one per workspace
@@ -5578,7 +5580,7 @@ export class SessionManager implements ISessionManager {
             },
             workspaceDefaultPermissionMode: defaultMode,
             directoryContext: {
-              home: osHomedir(),
+              home: this.homeDirectory(),
               workspaceDefaultWorkingDir: wsConfig?.defaults?.workingDirectory || undefined,
               configDir: resolveConfigDir(),
               workspaceRoots: getWorkspaces().map(w => w.rootPath),

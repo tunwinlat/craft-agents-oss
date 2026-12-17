@@ -197,3 +197,47 @@ describe('media tools', () => {
     }
   });
 });
+
+describe('projects tools', () => {
+  const defOf = (name: string) => SESSION_TOOL_DEFS.find(d => d.name === name)!;
+  const names = (options?: Parameters<typeof getSessionToolDefs>[0]) => getSessionToolDefs(options).map(d => d.name);
+
+  it('create_project is a registry tool, blocked in Explore, and only in the default profile', () => {
+    expect(defOf('create_project')).toMatchObject({ executionMode: 'registry', safeMode: 'block' });
+    expect(defOf('create_project').readOnly).toBeUndefined();
+    expect(getSessionSafeBlockedToolNames().has('create_project')).toBe(true);
+    expect(getSessionSafeBlockedToolNames({ prefix: 'mcp__session__' }).has('mcp__session__create_project')).toBe(true);
+    expect(getSessionSafeAllowedToolNames().has('create_project')).toBe(false);
+    expect(names()).toContain('create_project');
+    expect(CODING_PROFILE_TOOLS.create_project).toBeUndefined();
+    expect(names({ profile: 'coding', hasProject: true, hasEnabledSources: true })).not.toContain('create_project');
+  });
+
+  it('create_project input is bounded and offers no permission or first-message field', () => {
+    const schema = defOf('create_project').inputSchema;
+    const ok = { name: 'Atlas', mode: 'orchestration', workingDirectory: '~/src/atlas', contextFiles: [{ filename: 'a.md', content: 'x' }], color: '#336699' };
+    expect(schema.safeParse(ok).success).toBe(true);
+    for (const bad of [
+      { name: '' }, { name: 'x'.repeat(81) }, { name: 'A', mode: 'swarm' }, { name: 'A', color: 'red' },
+      { name: 'A', description: 'x'.repeat(501) }, { name: 'A', details: 'x'.repeat(8001) }, { name: 'A', initialMemory: 'x'.repeat(4001) },
+      { name: 'A', contextFiles: Array.from({ length: 11 }, () => ({ filename: 'a', content: '' })) },
+      { name: 'A', contextFiles: [{ filename: 'a', content: 'x'.repeat(200_001) }] },
+    ]) {
+      expect(schema.safeParse(bad).success).toBe(false);
+    }
+    const json = getToolDefsAsJsonSchema().find(d => d.name === 'create_project')!;
+    const properties = Object.keys((json.inputSchema as { properties: Record<string, unknown> }).properties).sort();
+    expect(properties).toEqual(['color', 'contextFiles', 'createWorkingDirectory', 'description', 'details', 'initialMemory', 'mode', 'name', 'workingDirectory']);
+  });
+
+  it('list_sessions takes project and parentSessionId; read_session bounds maxCharsPerMessage', () => {
+    const list = defOf('list_sessions').inputSchema;
+    expect(list.safeParse({ project: 'atlas', parentSessionId: 'abc' }).success).toBe(true);
+    expect(list.safeParse({ project: 5 }).success).toBe(false);
+    expect(defOf('list_sessions').description).toContain('projectSessionsHidden');
+    const read = defOf('read_session').inputSchema;
+    expect(read.safeParse({ sessionId: 's', maxCharsPerMessage: 1500 }).success).toBe(true);
+    expect(read.safeParse({ sessionId: 's', maxCharsPerMessage: 10 }).success).toBe(false);
+    expect(read.safeParse({ sessionId: 's', maxCharsPerMessage: 100_000 }).success).toBe(false);
+  });
+});

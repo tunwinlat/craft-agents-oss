@@ -1,5 +1,5 @@
 import { afterAll, expect, it, mock } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { HandlerDeps } from '../handlers/handler-deps'
@@ -11,7 +11,9 @@ import type { HandlerFn, RpcServer } from '../transport/types'
 
 const configDir = mkdtempSync(join(tmpdir(), 'project-orchestration-'))
 process.env.CRAFT_CONFIG_DIR = configDir
-afterAll(() => rmSync(configDir, { recursive: true, force: true }))
+// create_project binds folders under the home directory: use a throwaway one
+const fakeHome = mkdtempSync(join(tmpdir(), 'project-orchestration-home-'))
+afterAll(() => { rmSync(configDir, { recursive: true, force: true }); rmSync(fakeHome, { recursive: true, force: true }) })
 
 const backend = await import('@craft-agent/shared/agent/backend')
 mock.module('@craft-agent/shared/agent/backend', () => ({
@@ -45,6 +47,7 @@ type Runtime = {
 function harness(name: string) {
   const workspace = addWorkspace({ name, rootPath: join(configDir, name) })
   const manager = new SessionManager()
+  ;(manager as unknown as { homeDirectory: () => string }).homeDirectory = () => fakeHome
   manager.waitForSessionsLoaded = async () => {}
   const handlers = new Map<string, HandlerFn>()
   const pushed: Array<{ channel: string; args: unknown[] }> = []
@@ -273,3 +276,92 @@ it('list_sessions / get_session_info / read_session: project scope, private chec
   await manager.flushAllSessions()
   await other.manager.flushAllSessions()
 })
+
+
+it('create_project through the session tool: caller gates, folder binding, orchestrator mode', async () => {
+  const { workspace, manager, runtime, start, events } = harness('create')
+  mkdirSync(join(fakeHome, 'src', 'atlas'), { recursive: true })
+  const wsConfigPath = join(workspace.rootPath, 'config.json')
+  const wsConfig = JSON.parse(readFileSync(wsConfigPath, 'utf-8'))
+  writeFileSync(wsConfigPath, JSON.stringify({ ...wsConfig, defaults: { ...wsConfig.defaults, permissionMode: 'allow-all' } }))
+  const { getPermissionMode } = await import('@craft-agent/shared/agent')
+
+  const caller = await manager.createSession(workspace.id, { name: 'Planner', permissionMode: 'ask' })
+  const tools = await start(caller.id)
+  expect(tools.createProjectFn).toBeDefined()
+  events.length = 0
+
+  // Standard project bound to an existing folder; the list changed event goes out
+  const made = await tools.createProjectFn!({ name: 'Atlas', workingDirectory: '~/src/atlas', details: 'See AGENTS.md' })
+  expect(made).toMatchObject({ slug: 'atlas', mode: 'standard', workingDirectory: join(fakeHome, 'src', 'atlas'), warnings: [] })
+  expect(loadProject(workspace.rootPath, 'atlas')!.config.details).toBe('See AGENTS.md')
+  const changed = events.filter(e => e.channel === projects.CHANGED)
+  expect(changed).toHaveLength(1)
+  expect((changed[0]!.args.at(-1) as Array<{ config: { slug: string } }>).map(p => p.config.slug)).toContain('atlas')
+  // The same name again is refused and names the project
+  await expect(tools.createProjectFn!({ name: 'atlas' })).rejects.toThrow(/already exists \(slug: atlas/)
+  // A folder it may not bind
+  await expect(tools.createProjectFn!({ name: 'Keys', workingDirectory: '~/.ssh', createWorkingDirectory: true })).rejects.toThrow(/Hidden folders/)
+  await expect(tools.createProjectFn!({ name: 'Elsewhere', workingDirectory: '/etc' })).rejects.toThrow(/inside your home/)
+  expect(existsSync(join(workspace.rootPath, 'projects', 'keys'))).toBe(false)
+
+  // Orchestration: Ask caller + Execute workspace default → an idle Ask orchestrator, no messages sent
+  const orch = await tools.createProjectFn!({ name: 'Hub', mode: 'orchestration', workingDirectory: '~/src/atlas' })
+  expect(orch).toMatchObject({ mode: 'orchestration' })
+  const orchestrator = runtime.sessions.get(orch.orchestratorSessionId!)!
+  expect(orchestrator).toMatchObject({ name: 'Hub orchestrator', projectId: orch.id })
+  expect(orchestrator.parentSessionId).toBeUndefined()
+  expect(getPermissionMode(orchestrator.id)).toBe('ask')
+  expect(orchestrator.messages).toHaveLength(0)
+  expect(orchestrator.isProcessing).toBe(false)
+  // ...and the RPC path (a user action) uses the workspace default, as "New chat" does
+  const viaRpc = await manager.setProjectMode(workspace.id, 'atlas', 'orchestration')
+  expect(getPermissionMode(viaRpc.orchestratorSessionId!)).toBe('allow-all')
+
+  // Execute caller + Ask workspace default → Ask
+  writeFileSync(wsConfigPath, JSON.stringify({ ...wsConfig, defaults: { ...wsConfig.defaults, permissionMode: 'ask' } }))
+  const exec = await manager.createSession(workspace.id, { name: 'Executor', permissionMode: 'allow-all' })
+  const execTools = await start(exec.id)
+  const strict = await execTools.createProjectFn!({ name: 'Strict', mode: 'orchestration' })
+  expect(getPermissionMode(strict.orchestratorSessionId!)).toBe('ask')
+
+  await manager.flushAllSessions()
+})
+
+it('create_project is refused from private, delegated and unattended callers, and creates nothing', async () => {
+  const { workspace, manager, runtime, start } = harness('create-refused')
+  mkdirSync(join(fakeHome, 'src', 'x'), { recursive: true })
+  const names = () => manager.getSessions(workspace.id).length // sessions, not projects
+  const projectCount = () => (loadWorkspaceProjectsSafe(workspace.rootPath)).length
+
+  const priv = await manager.createSession(workspace.id, { name: 'Private chat' })
+  runtime.sessions.get(priv.id)!.isPrivate = true
+  const privateTools = await start(priv.id)
+  for (const mode of ['standard', 'orchestration'] as const) {
+    await expect(privateTools.createProjectFn!({ name: 'Leak', mode, details: 'private' })).rejects.toThrow(/private session cannot create a project/)
+  }
+
+  const lead = await manager.createSession(workspace.id, { name: 'Lead' })
+  runtime.sessions.get(lead.id)!.delegation = { kind: 'team', title: 't', task: 't', status: 'running', startedAt: 1, updatedAt: 1, depth: 1, rounds: 0 }
+  const leadTools = await start(lead.id)
+  await expect(leadTools.createProjectFn!({ name: 'FromTeam' })).rejects.toThrow(/Team and member sessions/)
+  // a child the delegated session spawned inherits the restriction through its lineage
+  const spawned = await manager.createSession(workspace.id, { name: 'Helper', parentSessionId: lead.id })
+  const spawnedTools = await start(spawned.id)
+  await expect(spawnedTools.createProjectFn!({ name: 'FromHelper' })).rejects.toThrow(/Team and member sessions/)
+
+  const auto = await manager.createSession(workspace.id, { name: 'Automation run' })
+  runtime.sessions.get(auto.id)!.triggeredBy = { automationName: 'nightly', event: 'SchedulerTick' } as never
+  const autoTools = await start(auto.id)
+  await expect(autoTools.createProjectFn!({ name: 'AutoOrch', mode: 'orchestration' })).rejects.toThrow(/unattended/)
+  expect((await autoTools.createProjectFn!({ name: 'AutoStd' })).mode).toBe('standard')
+
+  expect(projectCount()).toBe(1) // only AutoStd
+  expect(names()).toBe(4) // the four callers; no orchestrator session appeared
+  await manager.flushAllSessions()
+})
+
+function loadWorkspaceProjectsSafe(rootPath: string) {
+  const { loadWorkspaceProjects } = require('@craft-agent/shared/projects') as typeof import('@craft-agent/shared/projects')
+  return loadWorkspaceProjects(rootPath)
+}
