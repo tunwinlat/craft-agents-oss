@@ -36,7 +36,19 @@ export interface ProtectedReadPathsInput {
   codexHome?: string;
   /** systemd `$CREDENTIALS_DIRECTORY` of the server, when set. */
   credentialsDir?: string;
+  /**
+   * Registered workspace roots. Only those outside the config dir matter: the messaging gateway's
+   * legacy storage (`<root>/messaging`) can still hold the WhatsApp linked-device keys there.
+   */
+  workspaceRoots?: readonly string[];
 }
+
+/**
+ * WhatsApp linked-device (Baileys) auth state, relative to a workspace's messaging dir. It sits
+ * under the otherwise readable `workspaces/` entry, so it is listed on its own. The worker reads
+ * it with plain fs calls, which these checks never touch.
+ */
+export const MESSAGING_PROTECTED_SUBPATH: readonly string[] = Object.freeze(['messaging', 'whatsapp-auth']);
 
 /**
  * `path` as the kernel resolves it: segment by segment on disk, so `..` goes to the real parent
@@ -73,6 +85,20 @@ export function getProtectedReadPaths(input: ProtectedReadPathsInput): string[] 
     for (const name of names) {
       if (!readable.has(name)) add(join(configDir, name));
     }
+  }
+  // WhatsApp auth state: one per workspace dir under the config dir (enumerated like the top level,
+  // so a workspace created later is covered at the next call), and the legacy `<root>/messaging`.
+  if (configDir && isAbsolute(configDir)) {
+    try {
+      for (const id of readdirSync(join(configDir, 'workspaces'))) {
+        add(join(configDir, 'workspaces', id, ...MESSAGING_PROTECTED_SUBPATH));
+      }
+    } catch {
+      // No workspaces dir yet.
+    }
+  }
+  for (const root of input.workspaceRoots ?? []) {
+    if (root && isAbsolute(root)) add(join(root, ...MESSAGING_PROTECTED_SUBPATH));
   }
   add(input.codexHome);
   add(input.credentialsDir);

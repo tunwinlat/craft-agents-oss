@@ -15,11 +15,18 @@ import { registerFilesHandlers } from '../rpc/files'
 import { validateFilePath } from '../utils'
 
 const FAKE_TOKEN = 'fake-server-token-0123456789'
-const SYNTHETIC_CONFIG = JSON.stringify({ serverConfig: { token: FAKE_TOKEN }, remoteServers: [{ token: 'fake-remote-token' }] })
+const FAKE_WA_KEY = 'fake-wa-noise-key-0123456789'
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'cfg-secrets-')))
 const home = join(root, 'home')
 const configDir = join(home, '.craft-agent')
+// A registered workspace whose root is outside the config dir and still holds the legacy messaging dir
+const legacyWorkspaceRoot = join(home, 'legacy-workspace')
+const SYNTHETIC_CONFIG = JSON.stringify({
+  serverConfig: { token: FAKE_TOKEN },
+  remoteServers: [{ token: 'fake-remote-token' }],
+  workspaces: [{ id: 'ws1', name: 'ws1', rootPath: join(configDir, 'workspaces', 'ws1') }, { id: 'legacy', name: 'legacy', rootPath: legacyWorkspaceRoot }],
+})
 const outsideConfigDir = join(root, 'outside', 'state') // config dir that is not under home (but is under tmp)
 const links = join(home, 'links')
 
@@ -39,6 +46,11 @@ function seed(dir: string) {
   writeFileSync(join(dir, '.server.lock'), '{}')
   writeFileSync(join(dir, 'logs', 'server.log'), 'log')
   writeFileSync(join(dir, 'workspaces', 'ws1', 'notes.md'), 'workspace note')
+  // WhatsApp linked-device keys sit under the otherwise readable workspaces/ entry
+  mkdirSync(join(dir, 'workspaces', 'ws1', 'messaging', 'whatsapp-auth'), { recursive: true })
+  writeFileSync(join(dir, 'workspaces', 'ws1', 'messaging', 'whatsapp-auth', 'creds.json'), FAKE_WA_KEY)
+  writeFileSync(join(dir, 'workspaces', 'ws1', 'messaging', 'whatsapp-auth', 'app-state-sync-key-AAAA.json'), FAKE_WA_KEY)
+  writeFileSync(join(dir, 'workspaces', 'ws1', 'messaging', 'bindings.json'), '[]')
   writeFileSync(join(dir, 'docs', 'sources.md'), 'docs')
 }
 
@@ -47,6 +59,10 @@ beforeAll(() => {
   seed(configDir)
   seed(outsideConfigDir)
   writeFileSync(join(home, 'readme.txt'), 'normal file')
+  mkdirSync(join(legacyWorkspaceRoot, 'messaging', 'whatsapp-auth'), { recursive: true })
+  writeFileSync(join(legacyWorkspaceRoot, 'messaging', 'whatsapp-auth', 'creds.json'), FAKE_WA_KEY)
+  writeFileSync(join(legacyWorkspaceRoot, 'notes.md'), 'legacy workspace note')
+  writeFileSync(join(root, 'attachment.txt'), 'attachment outside home')
   symlinkSync(join(configDir, 'config.json'), join(links, 'to-config'))
   symlinkSync(configDir, join(links, 'to-dir'))
   symlinkSync(join(configDir, 'credentials.enc'), join(links, 'to-creds'))
@@ -143,6 +159,35 @@ describe('validateFilePath refuses the app config secrets', () => {
   })
 })
 
+describe('validateFilePath refuses the WhatsApp auth state', () => {
+  it('refuses workspaces/<id>/messaging/whatsapp-auth, a file and the folder', async () => {
+    const dir = join(configDir, 'workspaces', 'ws1', 'messaging', 'whatsapp-auth')
+    await expect(validateFilePath(join(dir, 'creds.json'))).rejects.toThrow(DENIED)
+    await expect(validateFilePath(join(dir, 'app-state-sync-key-AAAA.json'))).rejects.toThrow(DENIED)
+    await expect(validateFilePath(dir)).rejects.toThrow(DENIED)
+    // also as an allowed directory and for a key file that does not exist yet
+    await expect(validateFilePath(join(dir, 'creds.json'), [join(configDir, 'workspaces', 'ws1')])).rejects.toThrow(DENIED)
+    await expect(validateFilePath(join(dir, 'pre-key-1.json'))).rejects.toThrow(DENIED)
+  })
+
+  it('refuses it through a symlink and a .. path', async () => {
+    symlinkSync(join(configDir, 'workspaces', 'ws1', 'messaging', 'whatsapp-auth', 'creds.json'), join(links, 'to-wa-creds'))
+    await expect(validateFilePath(join(links, 'to-wa-creds'))).rejects.toThrow(DENIED)
+    await expect(validateFilePath(`${configDir}/workspaces/ws1/sessions/../messaging/whatsapp-auth/creds.json`)).rejects.toThrow(DENIED)
+  })
+
+  it('refuses the legacy <workspace root>/messaging/whatsapp-auth of a registered workspace outside the config dir', async () => {
+    await expect(validateFilePath(join(legacyWorkspaceRoot, 'messaging', 'whatsapp-auth', 'creds.json'))).rejects.toThrow(DENIED)
+    await expect(validateFilePath(join(legacyWorkspaceRoot, 'messaging', 'whatsapp-auth', 'creds.json'), [legacyWorkspaceRoot])).rejects.toThrow(DENIED)
+  })
+
+  it('still allows the rest of the workspace and its messaging dir', async () => {
+    const bindings = join(configDir, 'workspaces', 'ws1', 'messaging', 'bindings.json')
+    expect(await validateFilePath(bindings)).toBe(bindings)
+    expect(await validateFilePath(join(legacyWorkspaceRoot, 'notes.md'))).toBe(join(legacyWorkspaceRoot, 'notes.md'))
+  })
+})
+
 describe('file read RPCs refuse the app config secrets', () => {
   const handlers = new Map<string, HandlerFn>()
   const server: RpcServer = {
@@ -171,6 +216,15 @@ describe('file read RPCs refuse the app config secrets', () => {
     RPC_CHANNELS.file.READ_DATA_URL,
     RPC_CHANNELS.file.READ_PREVIEW_DATA_URL,
   ]
+  // These two swallow errors and return null, so the check is that the secret never comes back.
+  const NULL_ON_ERROR_CHANNELS = [
+    RPC_CHANNELS.file.READ_ATTACHMENT,
+    RPC_CHANNELS.file.READ_USER_ATTACHMENT,
+  ]
+  const WA_TARGETS = [
+    join(configDir, 'workspaces', 'ws1', 'messaging', 'whatsapp-auth', 'creds.json'),
+    join(legacyWorkspaceRoot, 'messaging', 'whatsapp-auth', 'creds.json'),
+  ]
 
   for (const channel of READ_CHANNELS) {
     it(`${channel} never returns the token`, async () => {
@@ -192,6 +246,51 @@ describe('file read RPCs refuse the app config secrets', () => {
       }
     })
   }
+
+  for (const channel of READ_CHANNELS) {
+    it(`${channel} never returns the WhatsApp keys`, async () => {
+      for (const target of WA_TARGETS) {
+        let result: unknown
+        let error: unknown
+        try { result = await call(channel, target) } catch (e) { error = e }
+        expect(error).toBeInstanceOf(Error)
+        expect((error as Error).message).toContain(DENIED)
+        expect(String(result ?? '')).not.toContain(FAKE_WA_KEY)
+      }
+    })
+  }
+
+  for (const channel of NULL_ON_ERROR_CHANNELS) {
+    it(`${channel} returns neither the token nor the WhatsApp keys`, async () => {
+      const targets = [
+        join(configDir, 'config.json'),
+        join(links, 'to-config'),
+        join(links, 'to-dir', 'config.json'),
+        join(configDir, 'credentials.enc'),
+        ...WA_TARGETS,
+      ]
+      for (const target of targets) {
+        const result = await call(channel, target)
+        expect(result ?? null).toBeNull()
+        const json = JSON.stringify(result ?? null)
+        expect(json).not.toContain(FAKE_TOKEN)
+        expect(json).not.toContain(FAKE_WA_KEY)
+        expect(json).not.toContain(Buffer.from(FAKE_TOKEN).toString('base64'))
+      }
+    })
+  }
+
+  it('file:readUserAttachment still reads an ordinary attachment outside the home folder', async () => {
+    const result = await call(RPC_CHANNELS.file.READ_USER_ATTACHMENT, join(root, 'attachment.txt')) as { name?: string; text?: string } | null
+    expect(result).not.toBeNull()
+    expect(JSON.stringify(result)).toContain('attachment outside home')
+  })
+
+  it('file:readAttachment still reads an ordinary attachment', async () => {
+    const result = await call(RPC_CHANNELS.file.READ_ATTACHMENT, join(home, 'readme.txt'))
+    expect(result).not.toBeNull()
+    expect(JSON.stringify(result)).toContain('normal file')
+  })
 
   it('file:read still returns a normal file and a workspace file', async () => {
     expect(await call(RPC_CHANNELS.file.READ, join(home, 'readme.txt'))).toBe('normal file')

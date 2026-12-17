@@ -65,6 +65,7 @@ import { executeBrowserToolCommand } from './browser-tool-runtime.ts';
 import { createClaudeContext, type SessionToolContext } from './claude-context.ts';
 import { applyGuardedModeCheck, needsGuardedModeCheck } from './core/guarded-mode.ts';
 import { getProtectedReadPaths } from './core/protected-paths.ts';
+import { registeredWorkspaceRoots } from './core/current-protected-paths.ts';
 import type { PermissionRemember } from './core/permission-remember.ts';
 import { privateToolDenial } from './core/private-tool-access.ts';
 import { runPreToolUseChecks, type FileOperation, type PreToolUseInput } from './core/pre-tool-use.ts';
@@ -436,8 +437,10 @@ export function codexTurnPermissions(policy: ReturnType<typeof codexPolicy>): Js
  * server's systemd credentials. Listed again for every thread so new config-dir entries are covered.
  */
 function codexProtectedPaths(): string[] {
+  const configDir = resolveConfigDir();
   return getProtectedReadPaths({
-    configDir: resolveConfigDir(),
+    configDir,
+    workspaceRoots: registeredWorkspaceRoots(configDir),
     codexHome: getNativeCodexHost()?.profileDir,
     credentialsDir: process.env.CREDENTIALS_DIRECTORY || undefined,
   });

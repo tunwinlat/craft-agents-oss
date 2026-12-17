@@ -67,6 +67,23 @@ export function getWorkspaceAllowedDirs(workspaceId?: string | null): string[] {
 }
 
 /**
+ * Refuses the app's own secrets (config files, credentials, WhatsApp auth state, ...) wherever they
+ * live: checks the path as given and its real path. For handlers that read a renderer-supplied path
+ * without the home-directory restriction of `validateFilePath`.
+ */
+export async function assertNotAppSecret(filePath: string): Promise<void> {
+  let realFilePath = filePath
+  try {
+    realFilePath = await realpath(filePath)
+  } catch {
+    // Not resolvable (missing file): the literal path is still checked.
+  }
+  if (isAgentReadOfProtectedPath(filePath) || isAgentReadOfProtectedPath(realFilePath)) {
+    throw new Error('Access denied: cannot read sensitive files')
+  }
+}
+
+/**
  * Validates that a file path is within allowed directories to prevent path traversal attacks.
  * Allowed directories: user's home directory, /tmp, and any additional dirs passed by the caller
  * (e.g. workspace root, workspace working directory).
@@ -107,9 +124,8 @@ export async function validateFilePath(
   // The app's own secrets. Checked on the path as given (its physical resolution is done inside)
   // and on the real path found above, before the allowed-directory check, so a config dir outside
   // the home folder or one passed in `additionalAllowedDirs` is refused too.
-  if (isAgentReadOfProtectedPath(normalizedPath) || isAgentReadOfProtectedPath(realFilePath)) {
-    throw new Error('Access denied: cannot read sensitive files')
-  }
+  await assertNotAppSecret(normalizedPath)
+  if (realFilePath !== normalizedPath) await assertNotAppSecret(realFilePath)
 
   // Define allowed base directories
   const allowedDirs = [
