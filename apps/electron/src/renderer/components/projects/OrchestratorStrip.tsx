@@ -4,9 +4,11 @@
  *
  * - Derived from the Map's own data (`buildMappedTree` + the 24h rule via `buildStripModel`), so
  *   strip and Map never disagree. Strings from teams are plain React text, never markup.
- * - A summary chip ("2 working · 1 need attention") with a disclosure, then up to four team chips
- *   (attention first; they wrap rather than clip; the task shows inline on wide panels only);
- *   "+N more" opens the Map. A chip opens that team's newest session.
+ * - A summary chip ("2 working · 1 need attention") with a disclosure, then up to four chips, one
+ *   per assignment (attention first, then running, then finished, the Map's order; they wrap rather
+ *   than clip; the task shows inline on wide panels only). A finished chip stays, muted, with its
+ *   final state ("Delivered", failed, ...) until the 24h rule hides it. "+N more" opens the Map.
+ *   A chip opens its assignment's lead session.
  * - Below 40rem (the panel container) only the summary chip and the disclosure remain; the
  *   disclosure opens the whole list vertically.
  * - State is icon + text, never colour alone. A polite live region announces state changes (not on
@@ -21,8 +23,8 @@ import { sessionMetaMapAtom } from '@/atoms/sessions'
 import { useTeams } from '@/atoms/teams'
 import { useAppShellContext } from '@/context/AppShellContext'
 import { cn } from '@/lib/utils'
-import { buildMappedTree, snapshotStates, stateChanges, type MappedTree } from './mapped-tree'
-import { announcementText, StateGlyph, STATE_KEY, STATE_TONE } from './MappedView'
+import { buildMappedTree, filterInactiveTeams, snapshotStates, stateChanges, type MappedTeamNode } from './mapped-tree'
+import { announcementText, StateGlyph, stateKeyOf, STATE_TONE } from './MappedView'
 import { buildStripModel, type StripChip, type StripModel } from './orchestrator-console'
 
 // ── Presentational ───────────────────────────────────────────────────────────
@@ -105,8 +107,8 @@ export function OrchestratorStripView({ model, onOpenSession, onOpenMap, announc
 
 function Chip({ chip, onOpenSession, full }: { chip: StripChip; onOpenSession: (id: string) => void; full?: boolean }) {
   const { t } = useTranslation()
-  const state = t(STATE_KEY[chip.state])
-  // Concurrent assignments of one team share a name: the accessible name says which one this is
+  const state = t(stateKeyOf(chip))
+  // A team's assignments share a name: the accessible name says which one this is
   const chipName = chip.assignment ? t('mappedView.assignmentOf', { name: chip.name, ...chip.assignment }) : chip.name
   const name = chip.task
     ? t('orchestrator.strip.chipLabel', { name: chipName, state, task: chip.task })
@@ -118,16 +120,19 @@ function Chip({ chip, onOpenSession, full }: { chip: StripChip; onOpenSession: (
       aria-label={name}
       title={chip.task ? `${chip.name}: ${chip.task}` : chip.name}
       onClick={() => chip.sessionId && onOpenSession(chip.sessionId)}
+      data-finished={chip.finished ? 'true' : undefined}
       className={cn(
         'flex min-h-6 min-w-0 max-w-full items-center gap-1.5 overflow-hidden rounded-md border px-2 text-left hover:bg-fill-hover focus-visible:outline focus-visible:outline-2',
         chip.attention ? 'border-info/40' : 'border-subtle',
+        // A finished assignment stays on the strip, quieter than the work in flight
+        chip.finished && 'opacity-75 hover:opacity-100 focus-visible:opacity-100',
         full && 'w-full',
       )}
     >
       <span className={cn('inline-flex shrink-0 items-center gap-1 font-medium', STATE_TONE[chip.state])}>
-        <StateGlyph state={chip.state} />
+        <StateGlyph state={chip.state} outcome={chip.outcome} />
       </span>
-      <span className="min-w-0 max-w-[20ch] truncate font-medium text-foreground">{chip.icon ? `${chip.icon} ` : ''}{chip.name}</span>
+      <span className={cn('min-w-0 max-w-[20ch] truncate font-medium', chip.finished ? 'text-secondary' : 'text-foreground')}>{chip.icon ? `${chip.icon} ` : ''}{chip.name}</span>
       {chip.assignment && (
         <span
           aria-hidden="true"
@@ -148,19 +153,23 @@ function Chip({ chip, onOpenSession, full }: { chip: StripChip; onOpenSession: (
 
 // ── Live-region announcements ────────────────────────────────────────────────
 
-/** Announce teams whose state changed since the last tree (never on first render). */
-function useStateAnnouncement(tree: MappedTree | null): string {
+/**
+ * Announce nodes whose state changed since the last render (never on first render). Takes the
+ * visible nodes: keys are stable per assignment, so a reorder, a renumbered badge or a node hiding
+ * announces nothing, and a delivered node is announced once, when it delivers.
+ */
+function useStateAnnouncement(visible: readonly MappedTeamNode[] | null): string {
   const { t } = useTranslation()
   const prev = React.useRef<ReturnType<typeof snapshotStates> | undefined>(undefined)
   const [text, setText] = React.useState('')
   React.useEffect(() => {
-    if (!tree) return
-    const next = snapshotStates(tree.teams)
+    if (!visible) return
+    const next = snapshotStates(visible)
     const changes = stateChanges(prev.current, next)
     prev.current = next
     if (changes.length === 0) return
     setText(changes.slice(0, 3).map(c => announcementText(c, t)).join('. '))
-  }, [tree, t])
+  }, [visible, t])
   return text
 }
 
@@ -202,7 +211,8 @@ function ConnectedStrip({ orchestratorSessionId, onOpenSession, onOpenMap }: Orc
     [orchestrator, metaMap, teams, hasPendingPrompt],
   )
   const model = React.useMemo(() => (tree ? buildStripModel(tree, now) : null), [tree, now])
-  const announcement = useStateAnnouncement(tree)
+  const visible = React.useMemo(() => (tree ? filterInactiveTeams(tree, now).visible : null), [tree, now])
+  const announcement = useStateAnnouncement(visible)
 
   if (!model) return null
   return <OrchestratorStripView model={model} onOpenSession={onOpenSession} onOpenMap={onOpenMap} announcement={announcement} />
