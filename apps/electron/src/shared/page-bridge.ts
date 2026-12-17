@@ -14,7 +14,10 @@
  *      and the server-side PageActionBroker re-validates the lease, nonce,
  *      replay cache, and grant independently.
  *
- * Message flow (all envelopes carry `protocol: 'craft-pages/v1'`):
+ * Message flow (all envelopes carry `protocol: 'muskeg-pages/v1'`; the legacy
+ * `craft-pages/v1` is still ACCEPTED from pages saved before the rename, and
+ * the host answers each page in the protocol that page used — see
+ * shared/pages/protocol.ts):
  *
  *   host → page
  *     init          { page: {slug, kind}, nonce, snapshot, grants }  on load / 'ready'
@@ -49,8 +52,52 @@ import type {
   PageKind,
 } from '@craft-agent/shared/pages/types'
 import { hasPathTraversal } from '@craft-agent/shared/pages/types'
+import {
+  PAGES_PROTOCOL,
+  PAGES_PROTOCOL_LEGACY,
+  isPagesProtocol,
+  type PagesProtocol,
+} from '@craft-agent/shared/pages/protocol'
 
-export const PAGE_BRIDGE_PROTOCOL = 'craft-pages/v1'
+/** Current protocol (`muskeg-pages/v1`); the default for outgoing builders. */
+export const PAGE_BRIDGE_PROTOCOL = PAGES_PROTOCOL
+/**
+ * What a frame is assumed to speak before it has sent us anything. Legacy,
+ * because the only pages that rely on the unsolicited on-load `init` (without
+ * sending `ready` first) are old ones. A current page sends `ready` and is
+ * answered in `muskeg-pages/v1`.
+ */
+export const PAGE_BRIDGE_DEFAULT_FRAME_PROTOCOL: PagesProtocol = PAGES_PROTOCOL_LEGACY
+export { type PagesProtocol }
+
+/**
+ * Which accepted protocol a frame's CURRENT document last spoke. Starts (and
+ * resets) at PAGE_BRIDGE_DEFAULT_FRAME_PROTOCOL so a freshly loaded document
+ * never inherits the previous document's choice. Pure so the reset rule is
+ * unit-testable without React.
+ */
+export interface FrameProtocolTracker {
+  readonly current: PagesProtocol
+  /** Record the protocol of a fully validated message from the frame. */
+  observe(protocol: PagesProtocol): void
+  /** The frame's document changed (new srcDoc / new iframe element). */
+  reset(): void
+}
+
+export function createFrameProtocolTracker(): FrameProtocolTracker {
+  let current: PagesProtocol = PAGE_BRIDGE_DEFAULT_FRAME_PROTOCOL
+  return {
+    get current() {
+      return current
+    },
+    observe(protocol) {
+      current = protocol
+    },
+    reset() {
+      current = PAGE_BRIDGE_DEFAULT_FRAME_PROTOCOL
+    },
+  }
+}
 
 // Bounded inputs: anything larger is dropped before further processing.
 const MAX_MESSAGE_JSON_CHARS = 256 * 1024
@@ -306,8 +353,26 @@ function parseGrantRequestEntries(value: unknown): PageGrantRequestEntry[] | nul
  * the caller must drop such events silently (pages can post arbitrary junk).
  */
 export function parsePageBridgeMessage(data: unknown): PageBridgeIncoming | null {
-  if (!isPlainObject(data) || data.protocol !== PAGE_BRIDGE_PROTOCOL) return null
+  return parsePageBridgeEnvelope(data)?.message ?? null
+}
 
+/**
+ * Like parsePageBridgeMessage, but also reports WHICH accepted protocol the
+ * page spoke, so the host can answer in kind. `protocol` is always one of the
+ * canonical constants (never the page-supplied string). Validation of the
+ * message itself is identical for both protocols.
+ */
+export function parsePageBridgeEnvelope(
+  data: unknown,
+): { protocol: PagesProtocol; message: PageBridgeIncoming } | null {
+  if (!isPlainObject(data)) return null
+  const protocol = data.protocol // read once
+  if (!isPagesProtocol(protocol)) return null
+  const message = parsePageBridgeBody(data)
+  return message ? { protocol, message } : null
+}
+
+function parsePageBridgeBody(data: Record<string, unknown>): PageBridgeIncoming | null {
   try {
     if (JSON.stringify(data).length > MAX_MESSAGE_JSON_CHARS) return null
   } catch {
@@ -375,34 +440,44 @@ export function buildPageInitMessage(
   nonce: string,
   snapshot: PageDataSnapshot | null,
   grants: PageGrantSummary[] = [],
+  protocol: PagesProtocol = PAGE_BRIDGE_PROTOCOL,
 ): Record<string, unknown> {
   return {
-    protocol: PAGE_BRIDGE_PROTOCOL,
+    protocol,
     type: 'init',
     payload: { page, nonce, snapshot, grants },
   }
 }
 
 /** Current usable grants, sent in reply to 'grant-request' and after approvals. */
-export function buildPageGrantsMessage(grants: PageGrantSummary[]): Record<string, unknown> {
+export function buildPageGrantsMessage(
+  grants: PageGrantSummary[],
+  protocol: PagesProtocol = PAGE_BRIDGE_PROTOCOL,
+): Record<string, unknown> {
   return {
-    protocol: PAGE_BRIDGE_PROTOCOL,
+    protocol,
     type: 'grants',
     payload: { grants },
   }
 }
 
-export function buildPageDataMessage(snapshot: PageDataSnapshot | null): Record<string, unknown> {
+export function buildPageDataMessage(
+  snapshot: PageDataSnapshot | null,
+  protocol: PagesProtocol = PAGE_BRIDGE_PROTOCOL,
+): Record<string, unknown> {
   return {
-    protocol: PAGE_BRIDGE_PROTOCOL,
+    protocol,
     type: 'data',
     payload: { snapshot },
   }
 }
 
-export function buildPageActionResultMessage(result: PageActionResult): Record<string, unknown> {
+export function buildPageActionResultMessage(
+  result: PageActionResult,
+  protocol: PagesProtocol = PAGE_BRIDGE_PROTOCOL,
+): Record<string, unknown> {
   return {
-    protocol: PAGE_BRIDGE_PROTOCOL,
+    protocol,
     type: 'action-result',
     payload: { result },
   }

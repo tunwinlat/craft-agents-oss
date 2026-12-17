@@ -38,6 +38,27 @@ function runShim(html: string): { received: Array<{ type: string; payload: any }
   return { received, postToHost: msg => window.parent.postMessage(msg), flush };
 }
 
+/** Like runShim, but records the protocol of every delivered message and exposes the shim's window listeners. */
+function runShimWithProtocols(html: string): { protocols: string[]; postToHost: (msg: unknown) => void; flush: () => void; windowEvents: Record<string, () => void> } {
+  const script = html.match(/<script data-craft-artifact-bridge>([\s\S]*?)<\/script>/)?.[1];
+  if (!script) throw new Error('shim not injected');
+  const listeners: Record<string, Array<(event: any) => void>> = {};
+  const timers: Array<() => void> = [];
+  const protocols: string[] = [];
+  const window: any = {
+    parent: { postMessage: () => { throw new Error('reached the real parent'); } },
+    addEventListener: (type: string, fn: (event: any) => void) => { (listeners[type] ??= []).push(fn); },
+    dispatchEvent: (event: any) => { for (const fn of listeners[event.type] ?? []) fn(event); return true; },
+    open: () => {},
+  };
+  class MessageEvent { type: string; data: unknown; constructor(type: string, init: { data: unknown }) { this.type = type; this.data = init.data; } }
+  runInNewContext(script, { window, MessageEvent, setTimeout: (fn: () => void) => { timers.push(fn); }, Object });
+  window.addEventListener('message', (event: any) => protocols.push(event.data.protocol));
+  const windowEvents = new Proxy({} as Record<string, () => void>, { get: (_t, type: string) => () => { for (const fn of listeners[type] ?? []) fn({}); } });
+  const flush = () => { while (timers.length) timers.shift()!(); };
+  return { protocols, postToHost: msg => window.parent.postMessage(msg), flush, windowEvents };
+}
+
 describe('buildClaudeArtifactHtml', () => {
   test('injects the bridge shim as the first script inside <head>', () => {
     const html = buildClaudeArtifactHtml('<!doctype html><html><head><title>Sales</title><script>page()</script></head><body></body></html>', PAGE, null);
@@ -63,14 +84,56 @@ describe('bridge shim', () => {
 
   test('answers ready with init carrying the snapshot and no grants', () => {
     const { received, postToHost, flush } = runShim(buildClaudeArtifactHtml('<html><head></head></html>', PAGE, snapshot));
-    postToHost({ protocol: 'craft-pages/v1', type: 'ready' });
+    postToHost({ protocol: 'muskeg-pages/v1', type: 'ready' });
     flush();
     expect(received).toEqual([{ type: 'init', payload: { page: { slug: 'weekly-sales', kind: 'live' }, nonce: 'claude-artifact', snapshot, grants: [] } }]);
   });
 
+  test('accepts both protocols and answers each message in the protocol the page used', () => {
+    for (const protocol of ['muskeg-pages/v1', 'craft-pages/v1']) {
+      const { postToHost, flush, protocols } = runShimWithProtocols(buildClaudeArtifactHtml('<html><head></head></html>', PAGE, snapshot));
+      postToHost({ protocol, type: 'ready' });
+      postToHost({ protocol, type: 'grant-request', requests: [] });
+      postToHost({ protocol, type: 'action', requestId: 'r1', nonce: 'claude-artifact' });
+      flush();
+      expect(protocols).toEqual([protocol, protocol, protocol]);
+    }
+  });
+
+  test('ignores unknown protocol strings', () => {
+    const { postToHost, flush, protocols } = runShimWithProtocols(buildClaudeArtifactHtml('<html><head></head></html>', PAGE, snapshot));
+    for (const protocol of ['muskeg-pages/v0', 'muskeg-pages/v2', 'craft-pages/v2', 'MUSKEG-PAGES/V1', ' muskeg-pages/v1', 'muskeg-pages/v1 ', 'muskeg-pages', '', null, undefined, 1]) {
+      postToHost({ protocol, type: 'ready' });
+    }
+    flush();
+    expect(protocols).toEqual([]);
+  });
+
+  test('a reloaded document starts at the legacy default again (shim state is per document)', () => {
+    const html = buildClaudeArtifactHtml('<html><head></head></html>', PAGE, snapshot);
+    const first = runShimWithProtocols(html);
+    first.postToHost({ protocol: 'muskeg-pages/v1', type: 'ready' });
+    first.flush();
+    const reloaded = runShimWithProtocols(html);
+    reloaded.windowEvents.load!();
+    reloaded.flush();
+    expect(reloaded.protocols).toEqual(['craft-pages/v1']);
+  });
+
+  test('uses the legacy protocol for the on-load init until the page speaks, then the page\'s own', () => {
+    const { windowEvents, protocols, postToHost, flush } = runShimWithProtocols(buildClaudeArtifactHtml('<html><head></head></html>', PAGE, snapshot));
+    windowEvents.load!();
+    flush();
+    expect(protocols).toEqual(['craft-pages/v1']);
+    postToHost({ protocol: 'muskeg-pages/v1', type: 'ready' });
+    windowEvents.load!();
+    flush();
+    expect(protocols).toEqual(['craft-pages/v1', 'muskeg-pages/v1', 'muskeg-pages/v1']);
+  });
+
   test('declines source actions and grant requests (view-only copy)', () => {
     const { received, postToHost, flush } = runShim(buildClaudeArtifactHtml('<html><head></head></html>', PAGE, snapshot));
-    postToHost({ protocol: 'craft-pages/v1', type: 'action', requestId: 'r1', nonce: 'claude-artifact' });
+    postToHost({ protocol: 'muskeg-pages/v1', type: 'action', requestId: 'r1', nonce: 'claude-artifact' });
     postToHost({ protocol: 'craft-pages/v1', type: 'grant-request', requests: [] });
     postToHost({ protocol: 'other', type: 'ready' });
     flush();

@@ -109,7 +109,7 @@ export type ScriptActionRuntime = 'bun' | 'node' | 'python3';
  * - The script path is workspace-relative and must stay within the workspace
  *   (symlink-aware check at execution time).
  * - argv spawn through resolveScriptRuntime — no shell interpretation.
- * - The child env contains ONLY CRAFT_* variables (event context + workspace
+ * - The child env contains ONLY CRAFT_* / MUSKEG_* variables (event context + workspace
  *   paths + pass-through of the user's CRAFT_* exports), never full process.env.
  * - Runs of the same matcher never overlap (per-matcher concurrency lock).
  */
@@ -125,7 +125,7 @@ export interface ScriptAction {
   timeoutMs?: number;
   /**
    * Page slug this script refreshes. When set, the executor injects
-   * CRAFT_PAGE_* env vars and records the outcome on the page's page.json
+   * MUSKEG_PAGE_* (and legacy CRAFT_PAGE_*) env vars and records the outcome on the page's page.json
    * (the completion marker the config watcher turns into `pages:changed`).
    */
   page?: string;

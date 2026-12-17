@@ -19,7 +19,7 @@
  *
  * The published copy is the page's index.html with a bridge shim injected as its
  * first script. On claude.ai there is no Craft host to answer the
- * `craft-pages/v1` bridge, so the shim plays that role: it answers `ready` with
+ * `muskeg-pages/v1` bridge (legacy `craft-pages/v1` pages work too), so the shim plays that role: it answers `ready` with
  * the page's `init` (the current data snapshot, no grants), declines source
  * actions like Craft's public share does, and opens links in a new tab.
  *
@@ -31,6 +31,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs
 import { tmpdir } from 'os';
 import { join } from 'path';
 import type { PageClaudeArtifactInfo, PageConfig, PageKind } from '@craft-agent/core';
+import { PAGES_PROTOCOL_LEGACY, PAGES_PROTOCOLS } from './protocol.ts';
 import { CLAUDE_AUTH_ENV_KEYS, getDefaultOptions } from '../agent/options.ts';
 import { isAdaptiveThinkingAlwaysOnModel } from '../config/models.ts';
 import {
@@ -85,26 +86,34 @@ export function buildClaudeArtifactHtml(
 ): string {
   const shim = `<script data-craft-artifact-bridge>
 (function () {
-  var P = 'craft-pages/v1';
+  // Accepted protocols (closed set); each message is answered in the protocol
+  // the page used, and the on-load init uses the legacy name until the page speaks.
+  var PROTOCOLS = ${JSON.stringify(PAGES_PROTOCOLS)};
+  // This state lives inside the page's own document, so a reload re-runs the shim
+  // and starts back at the legacy default — nothing carries over between documents.
+  var P = ${JSON.stringify(PAGES_PROTOCOL_LEGACY)};
   var INIT = { page: ${scriptSafeJson({ slug: page.slug, kind: page.kind })}, nonce: 'claude-artifact', snapshot: ${scriptSafeJson(snapshot ?? null)}, grants: [] };
-  function deliver(type, payload) {
-    window.dispatchEvent(new MessageEvent('message', { data: { protocol: P, type: type, payload: payload } }));
+  function deliver(protocol, type, payload) {
+    window.dispatchEvent(new MessageEvent('message', { data: { protocol: protocol, type: type, payload: payload } }));
   }
   // Published copy: no Craft host. Answer the bridge here, view-only.
   var host = {
     postMessage: function (msg) {
-      if (!msg || msg.protocol !== P) return;
+      var i = msg ? PROTOCOLS.indexOf(msg.protocol) : -1;
+      if (i === -1) return;
+      P = PROTOCOLS[i];
+      var proto = P;
       setTimeout(function () {
-        if (msg.type === 'ready') deliver('init', INIT);
-        else if (msg.type === 'grant-request') deliver('grants', { grants: [] });
-        else if (msg.type === 'action') deliver('action-result', { result: { requestId: msg.requestId, ok: false, error: 'Source actions are not available in a published copy.', durationMs: 0 } });
+        if (msg.type === 'ready') deliver(proto, 'init', INIT);
+        else if (msg.type === 'grant-request') deliver(proto, 'grants', { grants: [] });
+        else if (msg.type === 'action') deliver(proto, 'action-result', { result: { requestId: msg.requestId, ok: false, error: 'Source actions are not available in a published copy.', durationMs: 0 } });
         else if (msg.type === 'open-url' && typeof msg.url === 'string' && /^https?:\\/\\//.test(msg.url)) window.open(msg.url, '_blank', 'noopener');
       }, 0);
     }
   };
   try { Object.defineProperty(window, 'parent', { value: host, configurable: true }); } catch (e) {}
   // Like Craft's host, also deliver init once the page has loaded.
-  window.addEventListener('load', function () { setTimeout(function () { deliver('init', INIT); }, 0); });
+  window.addEventListener('load', function () { setTimeout(function () { deliver(P, 'init', INIT); }, 0); });
 })();
 </script>`;
 

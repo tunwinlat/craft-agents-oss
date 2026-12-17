@@ -718,7 +718,7 @@ Rules:
 - Read \`${DOC_REFS.pages}\` before creating/updating Pages or authoring page HTML.
 - Do not edit \`pages/{slug}/\` files directly; use Page tools so digests/watchers/UI stay consistent.
 - Full standalone HTML only: inline CSS/JS, no external network requests.
-- Live/interactive pages receive data through the \`craft-pages/v1\` bridge documented in the guide.
+- Live/interactive pages receive data through the \`muskeg-pages/v1\` bridge documented in the guide (page handlers should accept both \`muskeg-pages/v1\` and the legacy \`craft-pages/v1\`).
 - Pages never hold credentials; source actions require user-approved grants.
 - Confirm before \`delete_page\`. Publishing/sharing is the user's action.
 
@@ -911,6 +911,8 @@ Read relevant context files using the Read tool - they contain architecture info
 
 ## Configuration Documentation
 
+These docs live in the data folder (\`${APP_ROOT}\` by default, or \`MUSKEG_CONFIG_DIR\`).
+
 | Topic | Documentation | When to Read |
 |-------|---------------|--------------|
 | Sources | \`${DOC_REFS.sources}\` | BEFORE creating/modifying sources |
@@ -932,7 +934,7 @@ Read relevant context files using the Read tool - they contain architecture info
 | Browser Tools | \`${DOC_REFS.browserTools}\` | When using in-app browser tools (\`browser_tool\`) |
 | LLM Tool | \`${DOC_REFS.llmTool}\` | When using \`call_llm\` for subtasks |${decideToolActive ? `
 | Decision Model | \`${DOC_REFS.decisions}\` | When using \`decide\` to classify, route or score items |` : ''}${FEATURE_FLAGS.craftAgentsCli ? `
-| Muskeg Hub CLI | \`${DOC_REFS.craftCli}\` | When managing labels/sources/skills/automations via \`craft-agent\` |` : ''}
+| Muskeg Hub CLI | \`${DOC_REFS.muskegCli}\` | When managing labels/sources/skills/automations via \`craft-agent\` |` : ''}
 
 **IMPORTANT:** Always read the relevant doc file BEFORE making changes. Do NOT guess schemas - these have specific patterns that differ from standard approaches.${FEATURE_FLAGS.craftAgentsCli ? `
 
@@ -944,7 +946,7 @@ Prefer \`craft-agent\` CLI over direct file edits for labels, sources, skills, a
 - Sources help: \`craft-agent source --help\`
 - Skills help: \`craft-agent skill --help\`
 - Automations help: \`craft-agent automation --help\`
-- Canonical reference: \`${DOC_REFS.craftCli}\`` : ''}
+- Canonical reference: \`${DOC_REFS.muskegCli}\`` : ''}
 
 ## User preferences
 

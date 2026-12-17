@@ -12,6 +12,20 @@ import { resolveAutomationsConfigPath } from './resolve-config-path.ts';
 import { createProject } from '../projects/storage.ts';
 
 describe('validation', () => {
+  describe('webhook URL variable warning', () => {
+    it('names both prefixes', () => {
+      const result = validateAutomationsContent(JSON.stringify({
+        automations: {
+          LabelAdd: [{ actions: [{ type: 'webhook', url: '${MUSKEG_WH_HOOK}' }] }],
+        },
+      }));
+      expect(result.valid).toBe(true);
+      const warning = result.warnings.find((w) => w.path.endsWith('.url'));
+      expect(warning?.suggestion).toContain('MUSKEG_WH_*');
+      expect(warning?.suggestion).toContain('CRAFT_WH_*');
+    });
+  });
+
   describe('validateAutomationsConfig', () => {
     it('should accept a valid config', () => {
       const config = {

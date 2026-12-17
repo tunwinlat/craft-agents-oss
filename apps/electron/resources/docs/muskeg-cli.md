@@ -2,6 +2,8 @@
 
 `craft-agent` is the preferred interface for managing workspace config domains such as labels, sources, skills, and automations.
 
+> **Names.** `craft-agent` is the executable that exists inside agent sessions. Its name is unchanged, so every example below uses it as written. It is not the terminal client for a running server, `muskeg-cli` (alias `craft-cli`), which has no `label`/`source`/`skill`/`automation` commands. This guide used to have a different file name; the old path now holds only a pointer to this file.
+
 ## Usage
 
 ```bash

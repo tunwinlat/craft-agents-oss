@@ -65,6 +65,30 @@ describe('createPagesScriptExecutor', () => {
     expect(env.ANTHROPIC_API_KEY).toBeUndefined()
   })
 
+  test('also injects the MUSKEG_ workspace + page env, and never the server token', async () => {
+    const keys = ['CRAFT_SERVER_TOKEN', 'MUSKEG_SERVER_TOKEN', 'CRAFT_WEBUI_PASSWORD']
+    const saved = keys.map((k) => process.env[k])
+    process.env.CRAFT_SERVER_TOKEN = 'tok-craft'
+    process.env.MUSKEG_SERVER_TOKEN = 'tok-muskeg'
+    process.env.CRAFT_WEBUI_PASSWORD = 'pw'
+    try {
+      const { executor, seen } = makeExecutor({ exitCode: 0 })
+      await executor({ pageSlug: 'dash', script: 'pages/dash/run.sh' }, { signal })
+      const env = seen[0].ctx.env
+      expect(env.MUSKEG_WORKSPACE_PATH).toBe('/tmp/ws')
+      expect(env.MUSKEG_PAGE_SLUG).toBe('dash')
+      expect(env.MUSKEG_PAGE_DIR).toBe('/tmp/ws/pages/dash')
+      expect(env.MUSKEG_PAGE_DATA_DIR).toBe('/tmp/ws/pages/dash/data')
+      expect(env.CRAFT_PAGE_DATA_DIR).toBe('/tmp/ws/pages/dash/data')
+      for (const name of keys) expect(env[name]).toBeUndefined()
+    } finally {
+      keys.forEach((k, i) => {
+        if (saved[i] === undefined) delete process.env[k]
+        else process.env[k] = saved[i]
+      })
+    }
+  })
+
   test('omits runtime/args when not pinned', async () => {
     const { executor, seen } = makeExecutor({ exitCode: 0 })
     await executor({ pageSlug: 'dash', script: 'pages/dash/run.ts' }, { signal })

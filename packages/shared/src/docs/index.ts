@@ -122,7 +122,7 @@ export const DOC_REFS = {
   llmTool: `${APP_ROOT}/docs/llm-tool.md`,
   browserTools: `${APP_ROOT}/docs/browser-tools.md`,
   decisions: `${APP_ROOT}/docs/decisions.md`,
-  craftCli: `${APP_ROOT}/docs/craft-cli.md`,
+  muskegCli: `${APP_ROOT}/docs/muskeg-cli.md`,
   docsDir: `${APP_ROOT}/docs/`,
 } as const;
 
@@ -142,6 +142,47 @@ export function listDocs(): string[] {
 }
 
 /**
+ * Docs that were renamed. Sync only ever writes files, it never deletes, so an install
+ * that already has the old file would keep serving the old full text forever, and old
+ * prompts or session history that still name the old path would hit a missing file.
+ * Each old path is therefore overwritten with a short pointer to the new doc.
+ * The stub is generated here, not shipped in resources/docs, so the old name never
+ * appears in the bundled docs and upstream edits to the renamed file merge cleanly.
+ */
+export const LEGACY_DOC_REDIRECTS: Readonly<Record<string, string>> = {
+  'craft-cli.md': 'muskeg-cli.md',
+};
+
+/** Content of the pointer file left at a renamed doc's old path. */
+export function buildLegacyDocStub(newFilename: string): string {
+  return `# Moved\n\nThis guide is now [${newFilename}](./${newFilename}). Read that file instead.\n`;
+}
+
+/**
+ * Write bundled docs into `docsDir`, then (re)write a redirect stub for every renamed doc
+ * whose old name is not itself bundled. Returns the number of bundled docs written.
+ */
+export function syncDocsToDir(docsDir: string, bundledDocs: Record<string, string>): number {
+  if (!existsSync(docsDir)) {
+    mkdirSync(docsDir, { recursive: true });
+  }
+
+  // Always write bundled docs to disk on launch.
+  // This ensures consistent behavior between debug and release modes —
+  // docs are always up-to-date with the running version.
+  for (const [filename, content] of Object.entries(bundledDocs)) {
+    writeFileSync(join(docsDir, filename), content, 'utf-8');
+  }
+
+  for (const [oldName, newName] of Object.entries(LEGACY_DOC_REDIRECTS)) {
+    if (oldName in bundledDocs || !(newName in bundledDocs)) continue;
+    writeFileSync(join(docsDir, oldName), buildLegacyDocStub(newName), 'utf-8');
+  }
+
+  return Object.keys(bundledDocs).length;
+}
+
+/**
  * Initialize docs directory with bundled documentation.
  * Always writes all docs on launch to ensure consistency across debug and release modes.
  */
@@ -152,22 +193,10 @@ export function initializeDocs(): void {
   }
   docsInitialized = true;
 
-  if (!existsSync(DOCS_DIR)) {
-    mkdirSync(DOCS_DIR, { recursive: true });
-  }
-
   // Load bundled docs lazily (after setBundledAssetsRoot has been called)
-  const bundledDocs = getBundledDocs();
+  const count = syncDocsToDir(DOCS_DIR, getBundledDocs());
 
-  // Always write bundled docs to disk on launch.
-  // This ensures consistent behavior between debug and release modes —
-  // docs are always up-to-date with the running version.
-  for (const [filename, content] of Object.entries(bundledDocs)) {
-    const docPath = join(DOCS_DIR, filename);
-    writeFileSync(docPath, content, 'utf-8');
-  }
-
-  debug(`[docs] Synced ${Object.keys(bundledDocs).length} docs`);
+  debug(`[docs] Synced ${count} docs`);
 }
 
 // Export the lazy getter for external access

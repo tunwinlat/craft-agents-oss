@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { useTranslation } from 'react-i18next'
 import type {
@@ -22,7 +22,9 @@ import {
   grantIdsEqual,
   isMutatingInvocation,
   isSafeExternalUrl,
-  parsePageBridgeMessage,
+  parsePageBridgeEnvelope,
+  createFrameProtocolTracker,
+  type PagesProtocol,
   reconcileGrantSummaries,
   toGrantSummary,
   type PageBridgeIncoming,
@@ -182,6 +184,20 @@ export function PageFrame({ workspaceId, page, lease, content, snapshot, design,
   /** Approvals from this render the config watcher hasn't confirmed yet. */
   const locallyIssuedRef = useRef<Set<string>>(new Set())
 
+  // Protocol the frame last spoke (canonical constant, never a page-supplied
+  // string). Host→page messages are answered in it so old `craft-pages/v1`
+  // pages and new `muskeg-pages/v1` pages each only ever see their own name.
+  // Lazily created once and never replaced, so it is referentially stable and
+  // listing it in dependency arrays never re-fires an effect or re-creates a callback.
+  const [frameProtocol] = useState(createFrameProtocolTracker)
+  const frameKey = designToken ? `design:${designToken}` : 'view'
+  // A new document (srcDoc change or a remounted iframe) starts unknown again:
+  // back to the legacy default so it never inherits the previous document's
+  // protocol. Layout effect = before the new document can post anything.
+  useLayoutEffect(() => {
+    frameProtocol.reset()
+  }, [frameContent, frameKey, frameProtocol])
+
   const postToFrame = useCallback((message: Record<string, unknown>) => {
     // '*' is required: an opaque-origin frame cannot be addressed by origin.
     // The payload never contains credentials, and only THIS frame's window
@@ -191,17 +207,23 @@ export function PageFrame({ workspaceId, page, lease, content, snapshot, design,
 
   const postInit = useCallback(() => {
     postToFrame(
-      buildPageInitMessage({ slug: pageSlug, kind }, lease.nonce, snapshotRef.current, grantsRef.current),
+      buildPageInitMessage(
+        { slug: pageSlug, kind },
+        lease.nonce,
+        snapshotRef.current,
+        grantsRef.current,
+        frameProtocol.current,
+      ),
     )
-  }, [postToFrame, pageSlug, kind, lease.nonce])
+  }, [postToFrame, frameProtocol, pageSlug, kind, lease.nonce])
 
   const postGrants = useCallback(
     (next: PageGrantSummary[]) => {
       setGrants(next)
       grantsRef.current = next
-      postToFrame(buildPageGrantsMessage(next))
+      postToFrame(buildPageGrantsMessage(next, frameProtocol.current))
     },
-    [postToFrame],
+    [postToFrame, frameProtocol],
   )
 
   // Reconcile against the config (the source of truth): grants issued from
@@ -222,9 +244,9 @@ export function PageFrame({ workspaceId, page, lease, content, snapshot, design,
     const changed = snapshotRef.current !== snapshot
     snapshotRef.current = snapshot
     if (changed && kind === 'live' && !designing) {
-      postToFrame(buildPageDataMessage(snapshot))
+      postToFrame(buildPageDataMessage(snapshot, frameProtocol.current))
     }
-  }, [snapshot, kind, designing, postToFrame])
+  }, [snapshot, kind, designing, postToFrame, frameProtocol])
 
   // Hand the design session a way to talk to the frame it is annotating.
   const onDesignConnect = design?.onConnect
@@ -235,11 +257,11 @@ export function PageFrame({ workspaceId, page, lease, content, snapshot, design,
   }, [onDesignConnect, postToFrame])
 
   const handleAction = useCallback(
-    async (msg: Extract<PageBridgeIncoming, { type: 'action' }>) => {
+    async (msg: Extract<PageBridgeIncoming, { type: 'action' }>, protocol: PagesProtocol) => {
       const limiter = limiterRef.current!
       const reject = (error: string) =>
         postToFrame(
-          buildPageActionResultMessage({ requestId: msg.requestId, ok: false, error, durationMs: 0 }),
+          buildPageActionResultMessage({ requestId: msg.requestId, ok: false, error, durationMs: 0 }, protocol),
         )
 
       if (msg.nonce !== lease.nonce) {
@@ -272,7 +294,7 @@ export function PageFrame({ workspaceId, page, lease, content, snapshot, design,
           invocation: msg.invocation,
         }
         const result: PageActionResult = await window.electronAPI.executePageAction(workspaceId, request)
-        postToFrame(buildPageActionResultMessage(result))
+        postToFrame(buildPageActionResultMessage(result, protocol))
       } catch (err) {
         reject(err instanceof Error ? err.message : 'Action failed')
       } finally {
@@ -295,12 +317,12 @@ export function PageFrame({ workspaceId, page, lease, content, snapshot, design,
       // dialog is already up: answer with the current state instead of stacking
       // prompts — the page reconciles by descriptor. Design mode never prompts.
       if (remaining.length === 0 || pendingRequest !== null || designing) {
-        postToFrame(buildPageGrantsMessage(current))
+        postToFrame(buildPageGrantsMessage(current, frameProtocol.current))
         return
       }
       setPendingRequest(remaining)
     },
-    [lease.nonce, pendingRequest, designing, postToFrame],
+    [lease.nonce, pendingRequest, designing, postToFrame, frameProtocol],
   )
 
   const handleApprove = useCallback(async () => {
@@ -355,15 +377,18 @@ export function PageFrame({ workspaceId, page, lease, content, snapshot, design,
           return
         }
       }
-      const msg = parsePageBridgeMessage(event.data)
-      if (!msg) return
+      const envelope = parsePageBridgeEnvelope(event.data)
+      if (!envelope) return
+      const { message: msg, protocol } = envelope
+      // Only a fully valid message from the verified frame updates the protocol.
+      frameProtocol.observe(protocol)
 
       switch (msg.type) {
         case 'ready':
           postInit()
           break
         case 'action':
-          void handleAction(msg)
+          void handleAction(msg, protocol)
           break
         case 'action-cancel':
           if (msg.nonce === lease.nonce) {
@@ -384,7 +409,7 @@ export function PageFrame({ workspaceId, page, lease, content, snapshot, design,
     }
     window.addEventListener('message', handler)
     return () => window.removeEventListener('message', handler)
-  }, [handleAction, handleGrantRequest, postInit, lease.nonce, workspaceId, design])
+  }, [handleAction, handleGrantRequest, postInit, frameProtocol, lease.nonce, workspaceId, design])
 
   // Abort anything still in flight when the render goes away; the lease
   // release (PageView) invalidates the rest server-side.
@@ -402,7 +427,7 @@ export function PageFrame({ workspaceId, page, lease, content, snapshot, design,
       <iframe
         // A new element per mode and design session: `sandbox` only applies to a
         // navigation that starts after it is set, so it must be there before srcDoc.
-        key={designToken ? `design:${designToken}` : 'view'}
+        key={frameKey}
         ref={iframeRef}
         title={page.config.name}
         sandbox={designing ? DESIGN_SANDBOX : sandboxForKind(kind)}

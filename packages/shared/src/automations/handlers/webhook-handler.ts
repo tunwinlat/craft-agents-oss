@@ -217,7 +217,7 @@ export class WebhookHandler implements AutomationHandler {
       const task = webhookTasks[i]!;
 
       if (!result.success) {
-        log.debug(`[WebhookHandler] ${result.url} → ${result.error}`);
+        log.debug(`[WebhookHandler] ${redactUrl(result.url)} → ${result.error}`);
       }
 
       // Write history entry for each webhook execution.

@@ -67,6 +67,8 @@ Rules that make pages work everywhere (local sandbox AND published copies):
 
 ### Bridge snippet (copy-paste)
 
+The bridge protocol is `muskeg-pages/v1`; its legacy name is `craft-pages/v1`. Send every message from the page (`ready`, `open-url`, `grant-request`, `action`) as `muskeg-pages/v1`, but make the inbound handler accept **both** names (as in the snippet below), and ignore messages that come from another frame (`event.source` set and not `window.parent`). Keep the check null-tolerant: the Claude artifact shim dispatches its messages locally with a `null` source, and a strict `event.source !== window.parent` check would drop them. Page scripts get `MUSKEG_PAGE_*` / `MUSKEG_WORKSPACE_PATH` environment variables; the old `CRAFT_*` names are still set as legacy aliases (see [automations.md](./automations.md#environment-variables)).
+
 ```html
 <script>
   let nonce = null;
@@ -77,8 +79,9 @@ Rules that make pages work everywhere (local sandbox AND published copies):
   }
 
   window.addEventListener('message', (event) => {
+    if (event.source && event.source !== window.parent) return;
     const msg = event.data;
-    if (!msg || msg.protocol !== 'craft-pages/v1') return;
+    if (!msg || !['muskeg-pages/v1', 'craft-pages/v1'].includes(msg.protocol)) return;
     if (msg.type === 'init') {           // { page: {slug, kind}, nonce, snapshot, grants }
       nonce = msg.payload.nonce;
       handleGrants(msg.payload.grants);  // [{ id, action, expiresAt }] — usable grants
@@ -92,8 +95,9 @@ Rules that make pages work everywhere (local sandbox AND published copies):
     }
   });
 
-  // Ask the host for init (also delivered automatically after load)
-  window.parent.postMessage({ protocol: 'craft-pages/v1', type: 'ready' }, '*');
+  // New pages should send `ready`: the host answers in the protocol the page used.
+  // The automatic on-load `init` uses the legacy name `craft-pages/v1`, which is why the handler accepts both.
+  window.parent.postMessage({ protocol: 'muskeg-pages/v1', type: 'ready' }, '*');
 </script>
 ```
 
@@ -102,7 +106,7 @@ Rules that make pages work everywhere (local sandbox AND published copies):
 Sandboxed pages cannot navigate. Ask the host (only http/https URLs, requires a user gesture):
 
 ```js
-window.parent.postMessage({ protocol: 'craft-pages/v1', type: 'open-url', nonce, url: 'https://example.com' }, '*');
+window.parent.postMessage({ protocol: 'muskeg-pages/v1', type: 'open-url', nonce, url: 'https://example.com' }, '*');
 ```
 
 ## Source actions (grants)
@@ -111,7 +115,7 @@ Interactive pages can trigger calls against the workspace's sources (e.g. a "Sen
 
 ```js
 window.parent.postMessage({
-  protocol: 'craft-pages/v1',
+  protocol: 'muskeg-pages/v1',
   type: 'action',
   requestId: crypto.randomUUID(),
   nonce,                                   // from init — required
@@ -139,13 +143,13 @@ function handleGrants(list) { grants = list || []; /* enable/disable buttons */ 
 
 const NEEDS = [
   { key: 'read',  description: 'Refresh the task list',
-    action: { kind: 'mcp', sourceSlug: 'craft-private', toolName: 'craft_read' } },
+    action: { kind: 'mcp', sourceSlug: 'tasks-private', toolName: 'tasks_read' } },
   { key: 'write', description: 'Add and complete tasks',
-    action: { kind: 'mcp', sourceSlug: 'craft-private', toolName: 'craft_write' } },
+    action: { kind: 'mcp', sourceSlug: 'tasks-private', toolName: 'tasks_write' } },
 ];
 // After init: request anything still missing (max 8 entries per request).
 if (NEEDS.some(n => !grantFor(n.action))) {
-  window.parent.postMessage({ protocol: 'craft-pages/v1', type: 'grant-request', nonce, requests: NEEDS }, '*');
+  window.parent.postMessage({ protocol: 'muskeg-pages/v1', type: 'grant-request', nonce, requests: NEEDS }, '*');
 }
 ```
 
@@ -167,14 +171,14 @@ What you must know about grants:
 
 ### Running a host script (script grants)
 
-A `script` grant lets a **local** page run a workspace-relative script on the host machine — the highest-privilege action a page can take. It reuses the same runner as scheduled refreshes: **argv spawn (never a shell)**, path confined to the workspace (symlink-aware), a `CRAFT_*`-only environment (no `PATH`, no credentials), and a 60s default timeout (15min max).
+A `script` grant lets a **local** page run a workspace-relative script on the host machine — the highest-privilege action a page can take. It reuses the same runner as scheduled refreshes: **argv spawn (never a shell)**, path confined to the workspace (symlink-aware), a minimal environment (the `MUSKEG_PAGE_*` / `MUSKEG_WORKSPACE_PATH` variables, your webhook secrets and your own `CRAFT_*` exports, as listed under [Scheduled refresh](#scheduled-refresh); no `PATH`, no API keys or OAuth tokens), and a 60s default timeout (15min max).
 
 ```js
 // Descriptor requested via grant-request:
 //   { kind: 'script', script: 'pages/<slug>/build.sh', runtime: 'bun'|'node'|'python3'?, args?: string[] }
 // The invocation is a BARE TRIGGER — script/runtime/args all come from the grant:
 window.parent.postMessage({
-  protocol: 'craft-pages/v1', type: 'action',
+  protocol: 'muskeg-pages/v1', type: 'action',
   requestId: crypto.randomUUID(), nonce,
   grantId: scriptGrant.id,
   invocation: { kind: 'script' }              // nothing else — the page cannot pass args
@@ -189,7 +193,7 @@ Rules specific to script grants:
 - **Match by descriptor** the same way as other kinds, but on `script` + `runtime` (defaulting to `bun`) + ordered `args` — there is no `sourceSlug`/`toolName`.
 - **Always mutating** — only fire from a real click handler; it will be rejected without fresh user activation.
 - **Not shareable.** A page that holds a script grant **cannot be published** at all (publish fails with `PAGE_SHARE_SCRIPT_GRANT`) — even the inert view-only path is refused, and stale/expired script grants count too. The user can remove the approval (⋯ → Approved actions, or inline in the Share dialog) and then publish; you cannot revoke grants with a tool. Mention this trade-off when adding a script action to a page the user may want to share.
-- The script's working directory is the workspace root; `CRAFT_PAGE_DIR` / `CRAFT_PAGE_DATA_DIR` / `CRAFT_WORKSPACE_PATH` point it at the page's own data. Running a script does **not** touch the page's scheduled-refresh status.
+- The script's working directory is the workspace root; `MUSKEG_PAGE_DIR` / `MUSKEG_PAGE_DATA_DIR` / `MUSKEG_WORKSPACE_PATH` point it at the page's own data. Running a script does **not** touch the page's scheduled-refresh status.
 
 ## Scheduled refresh
 
@@ -201,13 +205,13 @@ refresh: { cron: "*/15 * * * *", script: "scripts/refresh-build-health.ts" }
 
 The cron expression is validated on write: it must parse, must actually fire, and must not run more often than **every 5 minutes** (`*/5 * * * *` is the fastest accepted schedule) — an invalid spec makes `create_page`/`update_page` fail with the reason.
 
-The script must live **inside the workspace** and runs under **Bun** with a minimal environment: `CRAFT_WORKSPACE_PATH`, `CRAFT_PAGE_SLUG`, `CRAFT_PAGE_DIR`, `CRAFT_PAGE_DATA_DIR` (plus other `CRAFT_*` vars). Flow: update the store → export the snapshot → exit 0. The executor stamps `page.json` afterwards, which pushes the new snapshot to open renders.
+The script must live **inside the workspace** and runs under **Bun** with a minimal environment: `MUSKEG_WORKSPACE_PATH`, `MUSKEG_PAGE_SLUG`, `MUSKEG_PAGE_DIR`, `MUSKEG_PAGE_DATA_DIR`. A manual run has no event variables. The only extras are your webhook secrets (`MUSKEG_WH_*`, also passed as `CRAFT_WH_*`) and any `CRAFT_*` variables you export in your shell profile (a `MUSKEG_FOO` you export arrives as `CRAFT_FOO` only). Flow: update the store → export the snapshot → exit 0. The executor stamps `page.json` afterwards, which pushes the new snapshot to open renders.
 
 ```ts
 // scripts/refresh-build-health.ts  (Bun)
 import { openPageDataStore } from '@craft-agent/shared/pages/data-store';
 
-const store = openPageDataStore(process.env.CRAFT_WORKSPACE_PATH!, process.env.CRAFT_PAGE_SLUG!);
+const store = openPageDataStore(process.env.MUSKEG_WORKSPACE_PATH!, process.env.MUSKEG_PAGE_SLUG!);
 const res = await fetch('https://ci.example.com/api/summary');   // scripts CAN use the network
 const summary = await res.json();
 store.kvSet('summary', summary);
@@ -216,7 +220,7 @@ store.exportSnapshot();
 store.close();
 ```
 
-If `@craft-agent/shared` is not resolvable from the workspace (e.g. packaged installs), write a self-contained script with `bun:sqlite` against `$CRAFT_PAGE_DATA_DIR/store.sqlite` using this exact schema, and write the snapshot atomically (temp file + rename) to `$CRAFT_PAGE_DATA_DIR/snapshot.json`:
+If `@craft-agent/shared` is not resolvable from the workspace (e.g. packaged installs), write a self-contained script with `bun:sqlite` against `$MUSKEG_PAGE_DATA_DIR/store.sqlite` using this exact schema, and write the snapshot atomically (temp file + rename) to `$MUSKEG_PAGE_DATA_DIR/snapshot.json`:
 
 ```sql
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
@@ -250,7 +254,7 @@ What each numbered comment below this block points at, captured from the rendere
    screenshot: mark-3.png
 </page_design_feedback>
 
-Update the Craft Page "Weekly sales" (slug: weekly-sales) from my design feedback below. …
+Update the Muskeg Hub Page "Weekly sales" (slug: weekly-sales) from my design feedback below. …
 
 1. Call it "Enterprise"
 2. Make this the primary button
@@ -272,7 +276,7 @@ How to act on it:
 
 ## Sharing
 
-Users publish pages from the page's **Share** button: password-protectable public URL, opt-in data snapshot, instant revocation. Publishing is **off until the user turns it on** (the first Publish, or Settings → App → Sharing, asks them to confirm). By default it uploads to thecraftagents.com, a service run by the upstream Craft Agents project, not Muskeg Hub; the dialog names the destination and what is uploaded. With a Claude account connected, the desktop app's **Publish as Claude artifact** puts the page on claude.ai (with its current data snapshot, view-only). You don't publish or share pages or sessions yourself, and you can't turn sharing on: publishing is always the user's action. Remember: published copies block all network egress and disable source actions, which is why inline-everything authoring matters. `delete_page` unpublishes a published page first. If that fails or is refused, nothing is deleted and you get an error saying the public copy is still online: tell the user to unpublish it from the page's Share dialog, or retry later. Never try to work around it by deleting the page folder.
+Users publish pages from the page's **Share** button: password-protectable public URL, opt-in data snapshot, instant revocation. Publishing is **off until the user turns it on** (the first Publish, or Settings → App → Sharing, asks them to confirm). By default it uploads to thecraftagents.com, a service run by the upstream Craft Agents project, not Muskeg Hub; the dialog names the destination and what is uploaded. With a Claude account connected, the desktop app's **Publish as Claude artifact** puts the page on claude.ai (with its current data snapshot, view-only). You don't publish or share pages or sessions yourself, and you can't turn sharing on: publishing is always the user's action. Copies published through the upstream sharing service are served by its viewer, which may speak only `craft-pages/v1` (not verified), so a handler that accepts both names keeps working there. Remember: published copies block all network egress and disable source actions, which is why inline-everything authoring matters. `delete_page` unpublishes a published page first. If that fails or is refused, nothing is deleted and you get an error saying the public copy is still online: tell the user to unpublish it from the page's Share dialog, or retry later. Never try to work around it by deleting the page folder.
 
 ## Starter template
 
@@ -313,12 +317,13 @@ Users publish pages from the page's **Share** button: password-protectable publi
   }
 
   window.addEventListener('message', (event) => {
+    if (event.source && event.source !== window.parent) return;
     const msg = event.data;
-    if (!msg || msg.protocol !== 'craft-pages/v1') return;
+    if (!msg || !['muskeg-pages/v1', 'craft-pages/v1'].includes(msg.protocol)) return;
     if (msg.type === 'init') { nonce = msg.payload.nonce; render(msg.payload.snapshot); }
     else if (msg.type === 'data') { render(msg.payload.snapshot); }
   });
-  window.parent.postMessage({ protocol: 'craft-pages/v1', type: 'ready' }, '*');
+  window.parent.postMessage({ protocol: 'muskeg-pages/v1', type: 'ready' }, '*');
 </script>
 </body>
 </html>

@@ -6,9 +6,11 @@
 
 import { describe, test, expect } from 'bun:test'
 import {
+  PAGE_BRIDGE_DEFAULT_FRAME_PROTOCOL,
   PAGE_BRIDGE_PROTOCOL,
   PageActionRateLimiter,
   buildPageActionResultMessage,
+  createFrameProtocolTracker,
   buildPageDataMessage,
   buildPageGrantsMessage,
   buildPageInitMessage,
@@ -16,10 +18,12 @@ import {
   grantIdsEqual,
   isMutatingInvocation,
   isSafeExternalUrl,
+  parsePageBridgeEnvelope,
   parsePageBridgeMessage,
   reconcileGrantSummaries,
   type PageGrantSummary,
 } from '../page-bridge'
+import { PAGES_PROTOCOL, PAGES_PROTOCOL_LEGACY, isPagesProtocol as isPagesProtocolValue } from '@craft-agent/shared/pages/protocol'
 
 const validAction = {
   protocol: PAGE_BRIDGE_PROTOCOL,
@@ -369,5 +373,131 @@ describe('reconcileGrantSummaries', () => {
     expect(grantIdsEqual([summary('a')], [summary('a'), summary('b')])).toBe(false)
     expect(grantIdsEqual([summary('a')], [summary('b')])).toBe(false)
     expect(grantIdsEqual([], [])).toBe(true)
+  })
+})
+
+describe('protocol names (muskeg-pages/v1 current, craft-pages/v1 legacy)', () => {
+  const BOTH = ['muskeg-pages/v1', 'craft-pages/v1'] as const
+
+  test('constants', () => {
+    expect(PAGES_PROTOCOL).toBe('muskeg-pages/v1')
+    expect(PAGES_PROTOCOL_LEGACY).toBe('craft-pages/v1')
+    expect(PAGE_BRIDGE_PROTOCOL).toBe('muskeg-pages/v1')
+    // Before a page speaks, the host assumes the legacy name (see page-bridge.ts).
+    expect(PAGE_BRIDGE_DEFAULT_FRAME_PROTOCOL).toBe('craft-pages/v1')
+  })
+
+  test('accepts every message type under both protocols and reports the protocol used', () => {
+    const cases = [
+      { type: 'ready' },
+      { type: 'action-cancel', requestId: 'r', nonce: 'n' },
+      { type: 'open-url', nonce: 'n', url: 'https://example.com' },
+      { type: 'action', requestId: 'r', nonce: 'n', grantId: 'g', invocation: { kind: 'script' } },
+      {
+        type: 'grant-request',
+        nonce: 'n',
+        requests: [{ key: 'k', action: { kind: 'mcp', sourceSlug: 's', toolName: 't' } }],
+      },
+    ]
+    for (const protocol of BOTH) {
+      for (const body of cases) {
+        const env = parsePageBridgeEnvelope({ protocol, ...body })
+        expect(env?.protocol).toBe(protocol)
+        expect(env?.message.type as string).toBe(body.type)
+      }
+    }
+  })
+
+  test('both protocols parse to the identical message', () => {
+    const a = parsePageBridgeMessage({ ...validAction, protocol: 'muskeg-pages/v1' })
+    const b = parsePageBridgeMessage({ ...validAction, protocol: 'craft-pages/v1' })
+    expect(a).not.toBeNull()
+    expect(a).toEqual(b)
+  })
+
+  test('rejects other, unknown, near-miss and non-string protocol values', () => {
+    const bad: unknown[] = [
+      'craft-pages/v0', 'craft-pages/v2', 'muskeg-pages/v0', 'muskeg-pages/v2', 'muskeg-pages', 'craft-pages',
+      'craft-pages-design/v1', 'MUSKEG-PAGES/V1', 'Craft-Pages/v1', ' muskeg-pages/v1', 'muskeg-pages/v1 ',
+      'muskeg-pages/v1\n', 'muskeg-pages/v1/', 'xmuskeg-pages/v1', 'muskeg-pages/v1x', '', 'other',
+      null, undefined, 1, true, {}, [], ['muskeg-pages/v1'], { toString: () => 'muskeg-pages/v1' },
+    ]
+    for (const protocol of bad) {
+      expect(parsePageBridgeEnvelope({ protocol, type: 'ready' })).toBeNull()
+      expect(parsePageBridgeMessage({ protocol, type: 'ready' })).toBeNull()
+    }
+  })
+
+  test('the legacy name does not relax any shape validation', () => {
+    const malformed = [
+      { ...validAction, requestId: '' },
+      { ...validAction, nonce: 42 },
+      { ...validAction, nonce: undefined },
+      { ...validAction, invocation: { kind: 'api', method: 'TRACE', path: '/x' } },
+      { ...validAction, invocation: { kind: 'api', method: 'GET', path: '../etc/passwd' } },
+      { ...validAction, invocation: { kind: 'api', method: 'GET', path: '/x', params: [] } },
+      { type: 'open-url', nonce: '', url: 'https://example.com' },
+      { type: 'open-url', nonce: 'n', url: 'x'.repeat(3000) },
+      { type: 'grant-request', nonce: 'n', requests: [] },
+      { type: 'grant-request', nonce: 'n', requests: [{ key: 'k', action: { kind: 'script', script: '/abs/path' } }] },
+      { type: 'grant-request', nonce: 'n', requests: [{ key: 'k', action: { kind: 'script', script: '../x' } }] },
+      { type: 'eval' },
+      { type: 'init', payload: {} }, // host→page types are not valid incoming
+      {},
+    ]
+    for (const protocol of BOTH) {
+      for (const body of malformed) {
+        expect(parsePageBridgeEnvelope({ ...body, protocol })).toBeNull()
+      }
+      expect(
+        parsePageBridgeMessage({
+          ...validAction,
+          protocol,
+          invocation: { kind: 'api', method: 'GET', path: '/x', params: { blob: 'x'.repeat(300 * 1024) } },
+        }),
+      ).toBeNull()
+      const cyclic: Record<string, unknown> = { protocol, type: 'ready' }
+      cyclic.self = cyclic
+      expect(parsePageBridgeEnvelope(cyclic)).toBeNull()
+    }
+  })
+
+  test('envelope reports the canonical constant, not the page-supplied string', () => {
+    const env = parsePageBridgeEnvelope({ protocol: 'craft-pages/v1', type: 'ready' })
+    expect(env?.protocol).toBe(PAGES_PROTOCOL_LEGACY)
+    expect(isPagesProtocolValue(env?.protocol)).toBe(true)
+  })
+
+  test('builders default to the current protocol and stamp an explicit one', () => {
+    expect(buildPageDataMessage(null).protocol).toBe('muskeg-pages/v1')
+    expect(buildPageGrantsMessage([]).protocol).toBe('muskeg-pages/v1')
+    expect(buildPageActionResultMessage({ requestId: 'r', ok: true, durationMs: 1 }).protocol).toBe('muskeg-pages/v1')
+    expect(buildPageInitMessage({ slug: 's', kind: 'live' }, 'n', null).protocol).toBe('muskeg-pages/v1')
+    for (const protocol of BOTH) {
+      expect(buildPageInitMessage({ slug: 's', kind: 'live' }, 'n', null, [], protocol).protocol).toBe(protocol)
+      expect(buildPageGrantsMessage([], protocol).protocol).toBe(protocol)
+      expect(buildPageDataMessage(null, protocol).protocol).toBe(protocol)
+      expect(buildPageActionResultMessage({ requestId: 'r', ok: true, durationMs: 1 }, protocol).protocol).toBe(protocol)
+    }
+  })
+})
+
+describe('createFrameProtocolTracker', () => {
+  test('starts at the legacy default and follows the protocol the frame speaks', () => {
+    const t = createFrameProtocolTracker()
+    expect(t.current).toBe('craft-pages/v1')
+    t.observe('muskeg-pages/v1')
+    expect(t.current).toBe('muskeg-pages/v1')
+    t.observe('craft-pages/v1')
+    expect(t.current).toBe('craft-pages/v1')
+  })
+
+  test('reset (srcDoc change or iframe remount) returns to the default', () => {
+    const t = createFrameProtocolTracker()
+    t.observe('muskeg-pages/v1')
+    t.reset()
+    expect(t.current).toBe(PAGE_BRIDGE_DEFAULT_FRAME_PROTOCOL)
+    // a reloaded document's unsolicited init is therefore legacy again
+    expect(buildPageInitMessage({ slug: 's', kind: 'live' }, 'n', null, [], t.current).protocol).toBe('craft-pages/v1')
   })
 })
