@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { MAPPED_VIEW_TEAM_IDLE_HIDE_MS } from '@craft-agent/shared/projects/types'
 import type { AgentTeam, SessionDelegation } from '@craft-agent/shared/teams/types'
 import type { SessionMeta } from '@/atoms/sessions'
-import { buildMappedTree, filterInactiveTeams, oneLine } from '../mapped-tree'
+import { buildMappedTree, filterInactiveTeams, isBranchActive, oneLine } from '../mapped-tree'
 
 const H = 60 * 60 * 1000
 const NOW = 1_000 * H
@@ -163,4 +163,18 @@ test('live region: only state changes are announced, never the first render', ()
     { key: 'team:design', name: 'Design', state: 'working' },
   ])
   expect(stateChanges(b, b)).toEqual([])
+})
+
+test('active branch: a working node, and a team while any of its members runs; idle/failed/review are not', () => {
+  const tree = build([
+    lead('b1', 'backend', 'delivered', NOW - 2 * H),
+    member('b1m', 'b1', 'backend', 'dev', 'running', NOW - 1 * H, { isProcessing: true }),
+    lead('d1', 'design', 'failed', NOW - 2 * H),
+    lead('x1', 'ops', 'delivered', NOW - 2 * H),
+  ])
+  const by = (k: string) => tree.teams.find(t => t.key === k)!
+  expect(isBranchActive(by('backend'))).toBe(true)
+  expect(isBranchActive(by('backend').members[0]!)).toBe(true)
+  expect(isBranchActive(by('design'))).toBe(false)
+  expect(isBranchActive(by('ops'))).toBe(false)
 })

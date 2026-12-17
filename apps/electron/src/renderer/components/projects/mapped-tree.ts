@@ -241,6 +241,14 @@ export function buildMappedTree(input: BuildMappedTreeInput): MappedTree {
   }
 }
 
+/**
+ * A branch is "active" while work flows through it: the node is running, or (for a team) any of
+ * its members is. The Mapped view highlights and animates the connector leading into such a node.
+ */
+export function isBranchActive(node: MappedNode | MappedTeamNode): boolean {
+  return node.state === 'working' || ('running' in node && node.running)
+}
+
 export function isTeamInactive(team: MappedTeamNode, now: number, idleMs: number = MAPPED_VIEW_TEAM_IDLE_HIDE_MS): boolean {
   return now - team.lastActiveAt > idleMs && !team.running && !team.attention
 }

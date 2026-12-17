@@ -32,14 +32,14 @@ async function render(element: ReactElement): Promise<string> {
   return renderToStaticMarkup(<I18nextProvider i18n={i18n}>{element}</I18nextProvider>)
 }
 
-function view(sessions: SessionMeta[], opts: { showInactive?: boolean; hasPendingPrompt?: (id: string) => boolean; orientation?: 'horizontal' | 'vertical' } = {}) {
+function view(sessions: SessionMeta[], opts: { showInactive?: boolean; hasPendingPrompt?: (id: string) => boolean; orientation?: 'horizontal' | 'vertical'; initialExpanded?: string[] } = {}) {
   const tree = buildMappedTree({ orchestrator: ORCH, sessions: [ORCH, ...sessions], teams: [team], hasPendingPrompt: opts.hasPendingPrompt })
   const { visible, hidden } = filterInactiveTeams(tree, NOW)
   return (
     <MappedTreeView
       tree={tree} visibleTeams={visible} hiddenTeams={hidden} showInactive={opts.showInactive ?? false}
       onShowInactiveChange={() => {}} orientation={opts.orientation ?? 'horizontal'} canToggleOrientation
-      onOrientationChange={() => {}} now={NOW} onOpenSession={() => {}}
+      onOrientationChange={() => {}} now={NOW} onOpenSession={() => {}} initialExpanded={opts.initialExpanded}
     />
   )
 }
@@ -105,5 +105,97 @@ describe('MappedTreeView markup', () => {
 
   it('vertical orientation is exposed on the tree', async () => {
     expect(await render(view([], { orientation: 'vertical' }))).toContain('aria-orientation="vertical"')
+  })
+})
+
+const member = (id: string, parent: string, profile: string, status: SessionDelegation['status'], at: number, title: string, extra: Partial<SessionMeta> = {}) =>
+  mk(id, { parentSessionId: parent, team: { teamSlug: 'backend', profileId: profile }, delegation: del('member', status, at, title), lastMessageAt: at, ...extra })
+
+const attr = (html: string, name: string) => [...html.matchAll(new RegExp(`${name}="([^"]*)"`, 'g'))].map(m => m[1]!)
+
+describe('MappedTreeView node-link layout', () => {
+  const sessions = () => [
+    lead('l1', 'running', NOW - H, { isProcessing: true }),
+    member('m1', 'l1', 'dev', 'running', NOW - H, 'Write tests', { isProcessing: true }),
+    member('m0', 'l1', 'dev', 'delivered', NOW - 3 * H, 'Earlier task'),
+  ]
+
+  it('draws one aria-hidden connector per parent→child edge, under the tree', async () => {
+    const html = await render(view(sessions()))
+    const svg = /<svg[^>]*data-testid="mapped-edges"[^>]*>/.exec(html)![0]
+    expect(svg).toContain('aria-hidden="true"')
+    expect(svg).toContain('focusable="false"')
+    // orchestrator → team, team → member
+    expect(attr(html, 'data-edge').sort()).toEqual(['member:backend:dev', 'team:backend'])
+    const edgesSvg = /<svg[^>]*data-testid="mapped-edges".*?<\/svg>/s.exec(html)![0]
+    const paths = attr(edgesSvg, ' d')
+    expect(paths.length).toBeGreaterThanOrEqual(2)
+    for (const d of paths) expect(d).toMatch(/^M [\d. -]+ [LQ]/)
+  })
+
+  it('positions every card absolutely from the layout, in both orientations', async () => {
+    for (const orientation of ['horizontal', 'vertical'] as const) {
+      const html = await render(view(sessions(), { orientation }))
+      const styles = attr(html, 'style').filter(x => x.includes('position:absolute'))
+      expect(styles).toHaveLength(3)
+      expect(new Set(styles).size).toBe(3)
+      // horizontal: the team sits to the right of the orchestrator; vertical: below it
+      const left = (x: string) => Number(/left:([\d.]+)px/.exec(x)![1])
+      const top = (x: string) => Number(/top:([\d.]+)px/.exec(x)![1])
+      if (orientation === 'horizontal') expect(left(styles[1]!)).toBeGreaterThan(left(styles[0]!))
+      else expect(top(styles[1]!)).toBeGreaterThan(top(styles[0]!))
+    }
+  })
+
+  it('animates and accents only the connectors of working branches', async () => {
+    const working = await render(view(sessions()))
+    expect((working.match(/data-active="true"/g) ?? []).length).toBe(2) // team + its working member
+    expect(working).toContain('<animate attributeName="stroke-dashoffset"')
+    expect(working).toContain('stroke-accent')
+
+    const idle = await render(view([lead('l1', 'delivered', NOW - H)]))
+    expect(idle).not.toContain('data-active')
+    expect(idle).not.toContain('<animate')
+    expect(idle).toContain('stroke-foreground/30')
+  })
+
+  it('an idle member under a working team gets a quiet connector, the team and the working member are accented', async () => {
+    const html = await render(view([
+      lead('l1', 'running', NOW - H, { isProcessing: true }),
+      member('m1', 'l1', 'dev', 'delivered', NOW - 2 * H, 'Old'),
+    ]))
+    const active = [...html.matchAll(/data-edge="([^"]+)" data-active="true"/g)].map(m => m[1])
+    expect(active).toEqual(['team:backend'])
+    expect(html).toContain('data-edge="member:backend:dev" fill="none"')
+  })
+
+  it('keeps the history collapsed by default behind an expandable toggle with the task count', async () => {
+    const html = await render(view(sessions()))
+    expect(html).toContain('aria-label="Show recent tasks (1)"')
+    expect(html).toContain('aria-expanded="false"')
+    expect(html).not.toContain('Earlier task')
+  })
+
+  it('an expanded card lists its recent tasks and is taller than a collapsed one', async () => {
+    const collapsed = await render(view(sessions()))
+    const open = await render(view(sessions(), { initialExpanded: ['member:backend:dev'] }))
+    expect(open).toContain('Earlier task')
+    expect(open).toContain('aria-label="Hide recent tasks"')
+    expect(open).toContain('aria-label="Earlier task, Idle"')
+    const heights = (html: string) => attr(html, 'style').filter(x => x.includes('position:absolute')).map(x => Number(/height:([\d.]+)px/.exec(x)![1]))
+    expect(Math.max(...heights(open))).toBeGreaterThan(Math.max(...heights(collapsed)))
+  })
+
+  it('has zoom out / reset / in / fit controls and the orientation toggle, all labelled', async () => {
+    const html = await render(view(sessions()))
+    for (const label of ['Zoom out', 'Reset zoom to 100%', 'Zoom in', 'Fit to view', 'Vertical layout']) expect(html).toContain(`aria-label="${label}"`)
+    expect(html).toContain('>100%</button>')
+  })
+
+  it('shows the no-teams hint under a lone orchestrator, without a group', async () => {
+    const html = await render(view([]))
+    expect(html).toContain('No teams used yet')
+    expect(html).not.toContain('role="group" class="m-0 list-none p-0"')
+    expect(html).not.toContain('aria-owns')
   })
 })
