@@ -4,15 +4,20 @@
  * Used by team workers (docs/design/team-workers.md): a worker's model must be a strictly lower
  * tier than its member's live model. Unknown tiers fail closed (never "lower", on either side).
  *
- * Resolution order (first hit wins):
- *  1. A connection with modelSelectionMode 'userDefined3Tier' whose list has exactly three
- *     distinct models: the list is [Best, Balanced, Fast] by index. That is the order the Pi
- *     API-key setup (ApiKeyInput.tsx, `models = [bestModel, defaultModel, cheapModel]`) stores.
- *     Other userDefined3Tier lists (custom endpoints, or any list that merely differs from the
- *     provider defaults, see inferModelSelectionMode in storage.ts) have no defined order, so
- *     they are not read by index and fall through to the family table.
- *  2. The model-family table below, on the normalised id.
- *  3. Otherwise undefined (unknown).
+ * Two sources of tier, combined per side so that a wrong or hostile entry can never make a worker
+ * look cheaper, or a member look more capable, than it is:
+ *  - The model-family table below, on the normalised id.
+ *  - The connection's own Best/Balanced/Fast list, read by index, ONLY for a connection marked
+ *    `tierList: true`. That marker is written only by the Best/Balanced/Fast dropdown setup
+ *    (ApiKeyInput). `modelSelectionMode: 'userDefined3Tier'` alone proves nothing: free-form model
+ *    fields and `inferModelSelectionMode` set it for any list that differs from the provider
+ *    defaults, in whatever order the user typed it. The list must also hold exactly three distinct
+ *    models.
+ *
+ * When both know the model and disagree: as a MEMBER the lower tier counts (min), as a WORKER the
+ * higher tier counts (max). So `[haiku, sonnet, opus]` can never rank Opus as fast or Haiku as best.
+ * When only the (marked) list knows the model, the list decides; when only the table does, the
+ * table; otherwise the tier is unknown and is refused.
  *
  * ## Family table and why
  *
@@ -60,7 +65,10 @@ export type ModelTier = 'fast' | 'balanced' | 'best';
 
 export const MODEL_TIER_RANK: Record<ModelTier, number> = { fast: 1, balanced: 2, best: 3 };
 
-export type TierConnection = Pick<LlmConnection, 'slug' | 'models' | 'modelSelectionMode' | 'providerType' | 'piAuthProvider' | 'defaultModel'>;
+export type TierConnection = Pick<LlmConnection, 'slug' | 'models' | 'modelSelectionMode' | 'providerType' | 'piAuthProvider' | 'defaultModel'> & { tierList?: boolean };
+
+/** Which end of a disagreement counts: a member is judged by its lower tier, a worker by its higher one. */
+export type TierSide = 'member' | 'worker';
 
 const TIERS_BY_INDEX: readonly ModelTier[] = ['best', 'balanced', 'fast'];
 
@@ -116,22 +124,39 @@ function familyTier(id: string): ModelTier | undefined {
   return undefined;
 }
 
-/** Tier of `modelId` (optionally in the context of its connection), or undefined when unknown. */
-export function resolveModelTier(modelId: string, connection?: TierConnection): ModelTier | undefined {
+/** Tier from the connection's marked Best/Balanced/Fast list, or undefined (no marker, not three distinct entries, not listed). */
+function listTier(id: string, connection: TierConnection | undefined): ModelTier | undefined {
+  if (!connection || connection.modelSelectionMode !== 'userDefined3Tier' || connection.tierList !== true || !connection.models) return undefined;
+  const listed = Array.from(new Set(connection.models.map(m => normalizeModelIdForTier(idOf(m))).filter(Boolean)));
+  if (listed.length !== 3) return undefined;
+  const index = listed.indexOf(id);
+  return index >= 0 ? TIERS_BY_INDEX[index] : undefined;
+}
+
+/**
+ * Tier of `modelId` as seen from `side` (default 'member', the conservative reading for a model
+ * that is only displayed), or undefined when unknown. See the file comment for how the marked list
+ * and the family table combine.
+ */
+export function resolveModelTier(modelId: string, connection?: TierConnection, side: TierSide = 'member'): ModelTier | undefined {
   if (!modelId || typeof modelId !== 'string') return undefined;
   const id = normalizeModelIdForTier(modelId);
   if (!id) return undefined;
-
-  if (connection?.modelSelectionMode === 'userDefined3Tier' && connection.models) {
-    const listed = Array.from(new Set(connection.models.map(m => normalizeModelIdForTier(idOf(m))).filter(Boolean)));
-    if (listed.length === 3) {
-      const index = listed.indexOf(id);
-      if (index >= 0) return TIERS_BY_INDEX[index];
-    }
+  const family = familyTier(id);
+  const list = listTier(id, connection);
+  if (family && list) {
+    const lower = MODEL_TIER_RANK[family] <= MODEL_TIER_RANK[list] ? family : list;
+    const higher = lower === family ? list : family;
+    return side === 'member' ? lower : higher;
   }
-
-  return familyTier(id);
+  return family ?? list;
 }
+
+export const resolveMemberTier = (modelId: string, connection?: TierConnection): ModelTier | undefined =>
+  resolveModelTier(modelId, connection, 'member');
+
+export const resolveWorkerTier = (modelId: string, connection?: TierConnection): ModelTier | undefined =>
+  resolveModelTier(modelId, connection, 'worker');
 
 /** True only when both tiers are known and worker < member. */
 export function isStrictlyLowerTier(worker: ModelTier | undefined, member: ModelTier | undefined): boolean {
@@ -166,7 +191,7 @@ export function pickAutoWorkerModel(
   if (ids.length === 0) return undefined;
 
   const qualifies = (id: string, tier: ModelTier): boolean =>
-    resolveModelTier(id, connection) === tier && isStrictlyLowerTier(tier, memberTier);
+    resolveModelTier(id, connection, 'worker') === tier && isStrictlyLowerTier(tier, memberTier);
 
   // 1. The connection's own utility-model choice, when it is a known fast model.
   const mini = getMiniModel({ models: ids, providerType: connection.providerType, piAuthProvider: connection.piAuthProvider });

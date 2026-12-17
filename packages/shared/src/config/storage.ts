@@ -2948,6 +2948,11 @@ export function updateLlmConnection(slug: string, updates: Partial<Omit<LlmConne
     models: updates.models !== undefined ? updates.models : existing.models,
     defaultModel: updates.defaultModel !== undefined ? updates.defaultModel : existing.defaultModel,
     modelSelectionMode: updates.modelSelectionMode !== undefined ? updates.modelSelectionMode : existing.modelSelectionMode,
+    // The Best/Balanced/Fast marker belongs to one exact model list: a save that changes the models or
+    // the mode drops it unless the same save asserts it again (only the dropdown setup does).
+    tierList: updates.models !== undefined || updates.modelSelectionMode !== undefined
+      ? (updates.tierList === true ? true : undefined)
+      : existing.tierList,
     // Pi auth provider
     piAuthProvider: updates.piAuthProvider !== undefined ? updates.piAuthProvider : existing.piAuthProvider,
     // Custom endpoint protocol (Anthropic/OpenAI compatible)

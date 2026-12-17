@@ -110,34 +110,36 @@ describe('resolveModelTier: family table', () => {
   });
 });
 
-describe('resolveModelTier: userDefined3Tier', () => {
-  const custom = conn({
-    slug: 'custom',
-    providerType: 'pi_compat',
-    modelSelectionMode: 'userDefined3Tier',
-    models: ['big-model', 'mid-model', 'small-model'],
-  } as any);
+describe('resolveModelTier: Best/Balanced/Fast list (tierList marker)', () => {
+  const marked = (models: Array<string | { id: string }>, over: Record<string, unknown> = {}) =>
+    conn({ slug: 'custom', providerType: 'pi_compat', modelSelectionMode: 'userDefined3Tier', tierList: true, models, ...over } as any);
+  const custom = marked(['big-model', 'mid-model', 'small-model']);
 
-  it('reads the list as [Best, Balanced, Fast]', () => {
+  it('reads a marked list as [Best, Balanced, Fast] for models the family table does not know', () => {
     expect(resolveModelTier('big-model', custom)).toBe('best');
     expect(resolveModelTier('mid-model', custom)).toBe('balanced');
     expect(resolveModelTier('small-model', custom)).toBe('fast');
   });
 
-  it('wins over the family table (the user decided)', () => {
-    const swapped = conn({
-      slug: 'swapped',
-      modelSelectionMode: 'userDefined3Tier',
-      models: ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'],
-    });
-    expect(resolveModelTier('claude-haiku-5-5', swapped)).toBe('best');
-    expect(resolveModelTier('claude-opus-5-5', swapped)).toBe('fast');
+  it('without the marker the list is ignored: unknown models stay unknown', () => {
+    const unmarked = conn({ slug: 'u', providerType: 'pi_compat', modelSelectionMode: 'userDefined3Tier', models: ['big-model', 'mid-model', 'small-model'] } as any);
+    for (const id of ['big-model', 'mid-model', 'small-model']) expect(resolveModelTier(id, unmarked)).toBeUndefined();
+    const notThreeTier = conn({ slug: 'n', providerType: 'pi_compat', tierList: true, models: ['big-model', 'mid-model', 'small-model'] } as any);
+    expect(resolveModelTier('big-model', notThreeTier)).toBeUndefined();
+    const synced = marked(['x-1', 'x-2', 'x-3'], { modelSelectionMode: 'automaticallySyncedFromProvider' });
+    expect(resolveModelTier('x-1', synced)).toBeUndefined();
   });
 
   it('accepts { id } entries and pi/ forms', () => {
-    const c = conn({ slug: 'c', modelSelectionMode: 'userDefined3Tier', models: [{ id: 'pi/a-1' }, 'pi/b-2', { id: 'c-3' }] as any });
+    const c = marked([{ id: 'pi/a-1' }, 'pi/b-2', { id: 'c-3' }]);
     expect(resolveModelTier('a-1', c)).toBe('best');
     expect(resolveModelTier('pi/c-3', c)).toBe('fast');
+  });
+
+  it('a list that is not exactly three distinct models is not read by index', () => {
+    for (const models of [['m-a', 'm-b'], ['m-a', 'm-b', 'm-c', 'm-d'], ['m-a', 'm-a', 'm-b']]) {
+      expect(resolveModelTier('m-a', marked(models))).toBeUndefined();
+    }
   });
 
   it('a model outside the list falls back to the table, then unknown', () => {
@@ -145,16 +147,30 @@ describe('resolveModelTier: userDefined3Tier', () => {
     expect(resolveModelTier('other-model', custom)).toBeUndefined();
   });
 
-  it('a list that is not exactly three distinct models has no defined order: not read by index', () => {
-    const two = conn({ slug: 'two', modelSelectionMode: 'userDefined3Tier', models: ['m-a', 'm-b'] });
-    const four = conn({ slug: 'four', modelSelectionMode: 'userDefined3Tier', models: ['m-a', 'm-b', 'm-c', 'm-d'] });
-    const dup = conn({ slug: 'dup', modelSelectionMode: 'userDefined3Tier', models: ['m-a', 'm-a', 'm-b'] });
-    for (const c of [two, four, dup]) expect(resolveModelTier('m-a', c)).toBeUndefined();
-  });
-
-  it('is ignored on automatically synced connections', () => {
-    const synced = conn({ slug: 's', modelSelectionMode: 'automaticallySyncedFromProvider', models: ['x-1', 'x-2', 'x-3'] });
-    expect(resolveModelTier('x-1', synced)).toBeUndefined();
+  describe('a list never ranks a known model below (worker) or above (member) its family tier', () => {
+    const reversed = marked(['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5']);
+    it('worker side takes the higher tier of list and table', () => {
+      expect(resolveModelTier('claude-opus-5-5', reversed, 'worker')).toBe('best'); // list says fast
+      expect(resolveModelTier('claude-haiku-5-5', reversed, 'worker')).toBe('best'); // list says best
+      expect(resolveModelTier('claude-sonnet-5-5', reversed, 'worker')).toBe('balanced');
+    });
+    it('member side takes the lower tier of list and table', () => {
+      expect(resolveModelTier('claude-opus-5-5', reversed, 'member')).toBe('fast');
+      expect(resolveModelTier('claude-haiku-5-5', reversed, 'member')).toBe('fast');
+      expect(resolveModelTier('claude-sonnet-5-5', reversed, 'member')).toBe('balanced');
+    });
+    it('so no pair is ever "lower" through the list alone', () => {
+      for (const w of reversed.models as string[]) for (const m of reversed.models as string[]) {
+        const wt = resolveModelTier(w, reversed, 'worker');
+        const mt = resolveModelTier(m, reversed, 'member');
+        // the table alone is the bound: list can only make the answer more conservative
+        const table = (id: string) => resolveModelTier(id);
+        if (isStrictlyLowerTier(wt, mt)) expect(isStrictlyLowerTier(table(w), table(m))).toBe(true);
+      }
+    });
+    it('default side is the member (conservative) reading', () => {
+      expect(resolveModelTier('claude-opus-5-5', reversed)).toBe('fast');
+    });
   });
 });
 
@@ -204,8 +220,8 @@ describe('pickAutoWorkerModel', () => {
     expect(pickAutoWorkerModel(c, 'best')).toEqual({ model: 'gpt-6-luna', tier: 'fast' });
   });
 
-  it('uses the connection 3-tier list', () => {
-    const c = conn({ slug: 'c3', modelSelectionMode: 'userDefined3Tier', models: ['big-model', 'mid-model', 'small-model'] });
+  it('uses a marked connection 3-tier list', () => {
+    const c = conn({ slug: 'c3', modelSelectionMode: 'userDefined3Tier', tierList: true, models: ['big-model', 'mid-model', 'small-model'] } as any);
     expect(pickAutoWorkerModel(c, 'best')).toEqual({ model: 'small-model', tier: 'fast' });
     expect(pickAutoWorkerModel(c, 'balanced')).toEqual({ model: 'small-model', tier: 'fast' });
   });
@@ -294,8 +310,11 @@ describe('resolveWorkerModel', () => {
     expect(resolveWorkerModel({ config: auto, member: { connection: 'nope', model: 'x' }, connections })).toMatchObject({ ok: false, reason: 'member-tier-unknown' });
   });
 
-  it('works with a userDefined3Tier connection (custom models opt in)', () => {
-    const c = conn({ slug: 'c3', providerType: 'pi_compat', modelSelectionMode: 'userDefined3Tier', models: ['big-model', 'mid-model', 'small-model'] } as any);
+  it('works with a marked 3-tier connection (custom models opt in), and refuses an unmarked one', () => {
+    const unmarked = conn({ slug: 'c3', providerType: 'pi_compat', modelSelectionMode: 'userDefined3Tier', models: ['big-model', 'mid-model', 'small-model'] } as any);
+    expect(resolveWorkerModel({ config: auto, member: { connection: 'c3', model: 'big-model' }, connections: [unmarked] }))
+      .toMatchObject({ ok: false, reason: 'member-tier-unknown' });
+    const c = conn({ slug: 'c3', providerType: 'pi_compat', modelSelectionMode: 'userDefined3Tier', tierList: true, models: ['big-model', 'mid-model', 'small-model'] } as any);
     const r = resolveWorkerModel({ config: auto, member: { connection: 'c3', model: 'big-model' }, connections: [c] });
     expect(r.ok).toBe(true);
     expect(r.workerModel).toEqual({ connection: 'c3', model: 'small-model', tier: 'fast' });

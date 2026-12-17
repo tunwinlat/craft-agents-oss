@@ -82,6 +82,8 @@ export {
   getEffectiveHeaderNames,
 } from './source-helpers.ts';
 
+export { parseFrontmatter, FrontmatterEngineError, type ParsedFrontmatter } from './frontmatter.ts';
+
 // API credential parsing and request-auth assembly (shared with @craft-agent/shared)
 export {
   isBasicAuthCredential,
