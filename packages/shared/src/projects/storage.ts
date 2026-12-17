@@ -44,10 +44,22 @@ export function getWorkspaceProjectsPath(workspaceRootPath: string): string {
   return join(workspaceRootPath, 'projects');
 }
 
+/** A plain slug: what `generateProjectSlug` produces. Anything else (`..`, `/`, `\\`, NUL, uppercase) is not a project folder name. */
+const PROJECT_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,79}$/;
+
+export function isValidProjectSlug(slug: unknown): slug is string {
+  return typeof slug === 'string' && PROJECT_SLUG_PATTERN.test(slug);
+}
+
 /**
- * Get path to a project folder within a workspace.
+ * Get path to a project folder within a workspace. Throws for anything but a plain slug, so a
+ * slug that comes from a client, an agent or a hand-edited config.json can never leave
+ * `projects/` (`../../other-workspace/projects/x`).
  */
 export function getProjectPath(workspaceRootPath: string, projectSlug: string): string {
+  if (!isValidProjectSlug(projectSlug)) {
+    throw new Error(`Invalid project slug: ${JSON.stringify(String(projectSlug).slice(0, 80))}`);
+  }
   return join(getWorkspaceProjectsPath(workspaceRootPath), projectSlug);
 }
 
@@ -101,11 +113,16 @@ export function loadProjectConfig(
   workspaceRootPath: string,
   projectSlug: string,
 ): ProjectConfig | null {
+  // An invalid slug names no project (never a path)
+  if (!isValidProjectSlug(projectSlug)) return null;
   const configPath = join(getProjectPath(workspaceRootPath, projectSlug), 'config.json');
   if (!existsSync(configPath)) return null;
 
   try {
     const config = readJsonFileSync<ProjectConfig>(configPath);
+    // The folder name is authoritative: a `slug` in config.json that differs must not steer
+    // later path joins (memory, assets, saves) anywhere else.
+    config.slug = projectSlug;
 
     // Expand portable paths on read so consumers always see absolute paths.
     if (config.workingDirectory) {
@@ -361,6 +378,7 @@ export function deleteProject(workspaceRootPath: string, projectSlug: string): v
  * Check if a project exists in a workspace.
  */
 export function projectExists(workspaceRootPath: string, projectSlug: string): boolean {
+  if (!isValidProjectSlug(projectSlug)) return false;
   return existsSync(join(getProjectPath(workspaceRootPath, projectSlug), 'config.json'));
 }
 

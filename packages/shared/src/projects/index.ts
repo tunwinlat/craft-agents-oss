@@ -29,6 +29,7 @@ export {
   ensureProjectAssetsDir,
   getWorkspaceProjectsPath,
   getProjectPath,
+  isValidProjectSlug,
   getProjectAssetsPath,
   getProjectMemoryPath,
   MEMORY_FILENAME,
