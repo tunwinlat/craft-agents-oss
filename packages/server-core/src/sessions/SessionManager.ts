@@ -7,7 +7,7 @@ import { RemoteBrowserPaneManager } from './RemoteBrowserPaneManager'
 import { validateFilePath, getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
 import { createScopedLogger, CONSOLE_LOGGER, type PlatformServices, type Logger } from '@craft-agent/server-core/runtime'
 import { basename, dirname, join, resolve } from 'path'
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'fs'
 import { readFile, writeFile, mkdir } from 'fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import { type AgentEvent, type ChatOptions, getPermissionMode, setPermissionMode, setGuardedModeActiveResolver, clampPermissionMode, planExecutionMode, parsePermissionMode, hydratePreviousPermissionMode, getPermissionModeDiagnostics, type PermissionMode, unregisterSessionScopedToolCallbacks, mergeSessionScopedToolCallbacks, AbortReason, type AuthRequest, type AuthResult, type CredentialAuthRequest, type BrowserPaneFns, generateConversationSummary, resolveKeepBackgroundTasksAlive } from '@craft-agent/shared/agent'
@@ -1483,6 +1483,8 @@ export class SessionManager implements ISessionManager {
     },
     createSession: (workspaceId, options) => this.createSession(workspaceId, options),
     setOrchestratorName: (sessionId, name) => this.applyOrchestratorName(sessionId, name),
+    skippedOrchestratorName: (sessionId, keptName, fixedName) =>
+      sessionLog.info(`[orchestrator] Session ${sessionId} keeps its name "${keptName}" (fixed name would be "${fixedName}"): not a name the app gave`),
   })
   /** create_project calls per session (an agent can't flood the workspace with projects) and names being created right now. */
   private readonly projectCreateLimiter = new SlidingWindowLimiter(CREATE_PROJECT_RATE.max, CREATE_PROJECT_RATE.windowMs)
@@ -3109,10 +3111,28 @@ export class SessionManager implements ISessionManager {
    * stays sync — no microtask race window between the load and the enqueue.
    */
   private persistSession(managed: ManagedSession): void {
-    if (!managed.messagesLoaded) {
-      this.hydrateMessagesForColdPersist(managed)
+    if (!managed.messagesLoaded && !this.hydrateMessagesForColdPersist(managed)) {
+      // The history could not be read: writing the (empty) in-memory messages would replace it
+      sessionLog.error(`Not persisting session ${managed.id}: its file exists but could not be read, so the in-memory snapshot (${managed.messages.length} messages) would overwrite the history. Retried on the next change.`)
+      return
     }
     this.enqueuePersist(managed)
+  }
+
+  /**
+   * True when the session's file is there with content but `loadStoredSession` returned nothing for
+   * it: an I/O error (EIO, EMFILE, a cloud-evicted file) or an unreadable header. Not "no file yet"
+   * (a session that was never saved) and not an empty file (nothing to lose). A snapshot of the
+   * in-memory messages must never be written over such a file.
+   */
+  private storedSessionUnreadable(managed: ManagedSession): boolean {
+    try {
+      const file = getSessionFilePath(managed.workspace.rootPath, managed.id)
+      return existsSync(file) && statSync(file).size > 0
+    } catch {
+      // Present but not even stat-able: unreadable as well
+      return true
+    }
   }
 
   // Cold-persist hydration. Mirrors the messages/queue-recovery half of
@@ -3120,9 +3140,12 @@ export class SessionManager implements ISessionManager {
   // messagesLoaded=true so subsequent persistSession calls take the fast path.
   // Subsequent ensureMessagesLoaded calls also short-circuit, which is fine —
   // queue recovery has already run here.
-  private hydrateMessagesForColdPersist(managed: ManagedSession): void {
+  // Returns false (messagesLoaded stays false) when the file exists but could not be read: the
+  // caller must not write a snapshot then.
+  private hydrateMessagesForColdPersist(managed: ManagedSession): boolean {
     sessionLog.debug(`Cold-load triggered for persistSession on ${managed.id}`)
     const stored = loadStoredSession(managed.workspace.rootPath, managed.id)
+    if (!stored && this.storedSessionUnreadable(managed)) return false
     if (stored) {
       managed.messages = (stored.messages || []).map(storedToMessage)
       managed.tokenUsage = stored.tokenUsage
@@ -3165,6 +3188,7 @@ export class SessionManager implements ISessionManager {
       sessionLog.debug(`Cold-hydrated ${managed.messages.length} messages for session ${managed.id}`)
     }
     managed.messagesLoaded = true
+    return true
   }
 
   // Build the StoredSession snapshot and hand it to the persistence queue.
@@ -3684,7 +3708,8 @@ export class SessionManager implements ISessionManager {
       return existingPromise
     }
 
-    const loadPromise = this.loadMessagesFromDisk(managed)
+    // A header patch in flight (an orchestrator's name) lands first: the load syncs `name` from disk
+    const loadPromise = (this.pendingNamePatches.get(managed.id) ?? Promise.resolve()).then(() => this.loadMessagesFromDisk(managed))
     this.messageLoadingPromises.set(managed.id, loadPromise)
 
     try {
@@ -3699,6 +3724,11 @@ export class SessionManager implements ISessionManager {
    */
   private async loadMessagesFromDisk(managed: ManagedSession): Promise<void> {
     const storedSession = loadStoredSession(managed.workspace.rootPath, managed.id)
+    if (!storedSession && this.storedSessionUnreadable(managed)) {
+      // Not loaded: a later call retries, and persistSession refuses to write meanwhile
+      sessionLog.warn(`Could not read the history of session ${managed.id}; leaving it unloaded so it is retried and never overwritten`)
+      return
+    }
     if (storedSession) {
       managed.messages = (storedSession.messages || []).map(storedToMessage)
       managed.tokenUsage = storedSession.tokenUsage
@@ -6841,9 +6871,18 @@ export class SessionManager implements ISessionManager {
     return !!this.orchestratorProjectOf(managed)
   }
 
+  /** Header patches in flight, by session: a lazy message load waits for them (see applyOrchestratorName). */
+  private readonly pendingNamePatches = new Map<string, Promise<void>>()
+
   /**
-   * Give an orchestrator its fixed name (create, adopt, load-time fix-up, project rename). Drops the
-   * automatic-title bookkeeping so no later refresh treats the name as an automatic one.
+   * Give an orchestrator its fixed name (adopt, load-time fix-up, project rename; callers have
+   * already checked the current name may be replaced). Drops the automatic-title bookkeeping so no
+   * later refresh treats the name as an automatic one.
+   *
+   * A session whose messages are not loaded gets a metadata-only write: the name is patched into the
+   * header line and the message lines are copied over untouched (`patchHeader`). It never hydrates
+   * the transcript, so it can neither re-queue an orphaned queued message nor start a turn (this runs
+   * at server boot and on a project rename, unattended), and it can't truncate messages.
    */
   private applyOrchestratorName(sessionId: string, name: string): void {
     const managed = this.sessions.get(sessionId)
@@ -6851,18 +6890,28 @@ export class SessionManager implements ISessionManager {
     managed.name = name
     managed.autoTitle = undefined
     managed.titleDeferred = false
-    this.persistSession(managed)
+    if (managed.messagesLoaded) {
+      this.persistSession(managed)
+    } else {
+      const patch = sessionPersistenceQueue
+        // The latest name when the patch runs; the session's header is the only thing written
+        .patchHeader(managed.workspace.rootPath, sessionId, () => ({ name: managed.name ?? name }))
+        .catch((error) => sessionLog.warn(`[orchestrator] Could not write the name of session ${sessionId}:`, error))
+        .finally(() => { if (this.pendingNamePatches.get(sessionId) === patch) this.pendingNamePatches.delete(sessionId) })
+      this.pendingNamePatches.set(sessionId, patch)
+    }
     this.sendEvent({ type: 'title_generated', sessionId, title: name }, managed.workspace.id)
     sessionLog.info(`[orchestrator] Session ${sessionId} named "${name}"`)
   }
 
   /**
    * Bring the orchestrators of a workspace's orchestration projects to their fixed names. Called after
-   * a project update (a rename) and once per workspace at startup (existing prompt-named orchestrators).
+   * a project update (a rename; `renamed` carries the previous project name) and once per workspace at
+   * startup. Only a name the app gave is replaced, never one the user chose.
    */
-  syncOrchestratorNames(workspaceId: string): string[] {
+  syncOrchestratorNames(workspaceId: string, renamed?: { projectId: string; previousName: string }): string[] {
     const workspace = getWorkspaceByNameOrId(workspaceId)
-    return workspace ? this.orchestration.syncNames(workspace.id, workspace.rootPath) : []
+    return workspace ? this.orchestration.syncNames(workspace.id, workspace.rootPath, renamed) : []
   }
 
   async renameSession(sessionId: string, name: string): Promise<void> {

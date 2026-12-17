@@ -331,9 +331,10 @@ export interface ISessionManager {
   setProjectMode(workspaceId: string, projectSlug: string, mode: import('@craft-agent/shared/projects').ProjectMode): Promise<import('@craft-agent/shared/projects').ProjectConfig>
   /**
    * Bring the orchestrators of the workspace's orchestration projects to their fixed names
-   * ("<Project> · Orchestrator"), e.g. after a project rename. Idempotent; returns the renamed session ids.
+   * ("<Project> · Orchestrator"), e.g. after a project rename (`renamed` carries the previous project name).
+   * Idempotent; never replaces a name the user chose; returns the renamed session ids.
    */
-  syncOrchestratorNames(workspaceId: string): string[]
+  syncOrchestratorNames(workspaceId: string, renamed?: { projectId: string; previousName: string }): string[]
   /** Ids of the project's delegated sessions that are still working. */
   getRunningProjectDelegations(workspaceId: string, projectId: string): string[]
   getProviderUsage(sessionId: string): Promise<import('@craft-agent/shared/agent/provider-usage').ProviderUsage | null>

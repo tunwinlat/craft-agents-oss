@@ -19,6 +19,37 @@ export function orchestratorSessionName(projectName: string): string {
   return `${projectName.trim()}${ORCHESTRATOR_NAME_SEPARATOR}${ORCHESTRATOR_NAME_SUFFIX}`;
 }
 
+/** The name an orchestrator was created with before the fixed name: "<Project> orchestrator". */
+export function legacyOrchestratorSessionName(projectName: string): string {
+  return `${projectName.trim()} orchestrator`;
+}
+
+/**
+ * Whether the fixed name may replace the session's stored name. Only a name the app gave (or none)
+ * is replaced; a name the user chose is never overwritten:
+ *  - empty
+ *  - equal to `autoTitle`, the last title the app derived from the prompt (runtime only: it is not
+ *    stored, so it is unknown for a session loaded from disk)
+ *  - the legacy creation name "<Project> orchestrator" (case-insensitive)
+ *  - a previous fixed name "<OldProject> · Orchestrator", when `previousProjectName` is given (a rename)
+ */
+export function isReplaceableOrchestratorName(
+  session: { name?: string | null; autoTitle?: string | null },
+  projectName: string,
+  previousProjectName?: string,
+): boolean {
+  const name = session.name?.trim();
+  if (!name) return true;
+  if (session.autoTitle && name === session.autoTitle.trim()) return true;
+  const lower = name.toLowerCase();
+  if (lower === legacyOrchestratorSessionName(projectName).toLowerCase()) return true;
+  if (previousProjectName !== undefined) {
+    if (name === orchestratorSessionName(previousProjectName)) return true;
+    if (lower === legacyOrchestratorSessionName(previousProjectName).toLowerCase()) return true;
+  }
+  return false;
+}
+
 type NamedProject = Pick<ProjectConfig, 'name' | 'mode' | 'orchestratorSessionId'>;
 
 /**

@@ -79,7 +79,7 @@ export function registerProjectsHandlers(server: RpcServer, deps: HandlerDeps): 
     // Mode and orchestrator are server-owned (see projects:setMode); the rest is checked here
     const updated = updateProject(workspace.rootPath, projectSlug, validateProjectPatch(patch, existing))
     // A rename carries over to the orchestrator's fixed name ("<Project> · Orchestrator")
-    if (updated.name !== existing.name) deps.sessionManager.syncOrchestratorNames(workspace.id)
+    if (updated.name !== existing.name) deps.sessionManager.syncOrchestratorNames(workspace.id, { projectId: existing.id, previousName: existing.name })
     await broadcastChanged(workspaceId, workspace.rootPath)
     return updated
   })

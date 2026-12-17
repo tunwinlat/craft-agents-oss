@@ -59,6 +59,8 @@ export {
   orchestratorSessionName,
   fixedOrchestratorName,
   orchestratorDisplayName,
+  legacyOrchestratorSessionName,
+  isReplaceableOrchestratorName,
 } from './orchestrator-name.ts';
 
 export {

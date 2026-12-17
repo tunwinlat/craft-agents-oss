@@ -14,6 +14,7 @@ import {
   isOrchestratorSession,
   isProjectMode,
   orchestratorSessionName,
+  isReplaceableOrchestratorName,
   updateProject,
   type LoadedProject,
   type ProjectConfig,
@@ -26,6 +27,8 @@ import type { PermissionMode } from '@craft-agent/shared/agent'
 export interface OrchestrationSessionLike {
   id: string
   name?: string
+  /** Last title the app derived (runtime only, not stored: unknown for a session loaded from disk). */
+  autoTitle?: string
   workspaceId: string
   projectId?: string | null
   parentSessionId?: string
@@ -39,6 +42,7 @@ export interface OrchestrationSessionLike {
 export function toOrchestrationSession(m: {
   id: string
   name?: string
+  autoTitle?: string
   workspace: { id: string }
   projectId?: string | null
   parentSessionId?: string
@@ -50,6 +54,7 @@ export function toOrchestrationSession(m: {
   return {
     id: m.id,
     name: m.name,
+    autoTitle: m.autoTitle,
     workspaceId: m.workspace.id,
     projectId: m.projectId,
     parentSessionId: m.parentSessionId,
@@ -68,6 +73,8 @@ export interface OrchestrationHost {
    * the name, drops any automatic-title bookkeeping and tells clients. Only called when the name differs.
    */
   setOrchestratorName(sessionId: string, name: string): void
+  /** Optional: told when a name is kept because it is not one the app gave (see `isReplaceableOrchestratorName`). */
+  skippedOrchestratorName?(sessionId: string, keptName: string, fixedName: string): void
 }
 
 /** Who asked for the orchestrator. Absent for a user action (the RPC): the workspace defaults apply. It gets no first message: it stays idle until the user opens it. */
@@ -105,12 +112,19 @@ export { orchestratorSessionName }
  * delegation (the same session `isUsableOrchestrator` accepts, archived or not: an archived
  * orchestrator that is still the configured one is renamed too, it costs nothing). A project in
  * standard mode has no orchestrator identity: its former orchestrator is a normal session and is left alone.
+ *
+ * A name the user chose is never overwritten: only an empty name, the prompt-derived `autoTitle`,
+ * the legacy creation name "<Project> orchestrator" and (on a project rename, `previousName`) the
+ * previous fixed name are replaced (`isReplaceableOrchestratorName`); any other name is kept and
+ * reported through `skippedOrchestratorName`. The renderer shows the fixed name in orchestration
+ * mode regardless, so a kept name only shows in lists, search and standard mode.
  * Returns whether a name was written.
  */
 export function syncOrchestratorName(
-  host: Pick<OrchestrationHost, 'getSession' | 'setOrchestratorName'>,
+  host: Pick<OrchestrationHost, 'getSession' | 'setOrchestratorName' | 'skippedOrchestratorName'>,
   config: Pick<ProjectConfig, 'id' | 'name' | 'orchestratorSessionId'> & { mode?: ProjectMode },
   workspaceId: string,
+  options?: { previousName?: string },
 ): boolean {
   if (config.mode !== 'orchestration' || !config.orchestratorSessionId) return false
   const session = host.getSession(config.orchestratorSessionId)
@@ -118,9 +132,14 @@ export function syncOrchestratorName(
     || session.workspaceId !== workspaceId
     || session.projectId !== config.id
     || session.isPrivate
+    || session.delegation
     || session.parentSessionId) return false
   const name = orchestratorSessionName(config.name)
   if (session.name === name) return false
+  if (!isReplaceableOrchestratorName(session, config.name, options?.previousName)) {
+    host.skippedOrchestratorName?.(session.id, session.name ?? '', name)
+    return false
+  }
   host.setOrchestratorName(session.id, name)
   return true
 }
@@ -141,6 +160,7 @@ export function isUsableOrchestrator(
     && session.projectId === config.id
     && !session.isArchived
     && !session.isPrivate
+    && !session.delegation
     && !session.parentSessionId
 }
 
@@ -204,20 +224,26 @@ export class ProjectOrchestration {
   /**
    * Bring the orchestrators of a workspace's orchestration-mode projects to their fixed names: the
    * one-time fix-up of sessions named from their first prompt, and the follow-up after a project
-   * rename. Idempotent and best effort (an unreadable project is skipped). Returns the session ids renamed.
+   * rename (`renamed` names the project and its previous name, so a previous fixed name is replaced).
+   * Idempotent and best effort (an unreadable project is skipped). Returns the session ids renamed.
    */
-  syncNames(workspaceId: string, workspaceRootPath: string): string[] {
-    const renamed: string[] = []
+  syncNames(
+    workspaceId: string,
+    workspaceRootPath: string,
+    renamed?: { projectId: string; previousName: string },
+  ): string[] {
+    const written: string[] = []
     let projects: LoadedProject[] = []
     try {
       projects = loadWorkspaceProjects(workspaceRootPath)
     } catch {
-      return renamed
+      return written
     }
     for (const p of projects) {
-      if (syncOrchestratorName(this.host, p.config, workspaceId)) renamed.push(p.config.orchestratorSessionId!)
+      const previousName = renamed?.projectId === p.config.id ? renamed.previousName : undefined
+      if (syncOrchestratorName(this.host, p.config, workspaceId, { previousName })) written.push(p.config.orchestratorSessionId!)
     }
-    return renamed
+    return written
   }
 
   /**

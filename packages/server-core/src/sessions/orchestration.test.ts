@@ -25,6 +25,7 @@ describe('ProjectOrchestration', () => {
   let created: Array<{ workspaceId: string; options: CreateSessionOptions }>
   let gate: Promise<void> | undefined
   let renames: Array<{ id: string; name: string }>
+  let skipped: Array<{ id: string; kept: string; fixed: string }>
   let orch: ProjectOrchestration
 
   beforeEach(() => {
@@ -32,6 +33,7 @@ describe('ProjectOrchestration', () => {
     sessions = new Map()
     created = []
     renames = []
+    skipped = []
     gate = undefined
     orch = new ProjectOrchestration({
       getSession: id => sessions.get(id),
@@ -42,7 +44,8 @@ describe('ProjectOrchestration', () => {
         sessions.set(id, { id, name: options.name, workspaceId, projectId: options.projectId })
         return { id }
       },
-      setOrchestratorName: (id, name) => { renames.push({ id, name }); sessions.get(id)!.name = name },
+      setOrchestratorName: (id, name) => { renames.push({ id, name }); const s = sessions.get(id)!; s.name = name; s.autoTitle = undefined },
+      skippedOrchestratorName: (id, kept, fixed) => { skipped.push({ id, kept, fixed }) },
     })
   })
   afterEach(() => rmSync(root, { recursive: true, force: true }))
@@ -222,17 +225,32 @@ describe('ProjectOrchestration', () => {
       expect(renames).toEqual([])
     })
 
-    it('adopting an existing orchestrator (standard → orchestration) restores the fixed name', async () => {
+    it('adopting an existing orchestrator restores the fixed name only over a name the app gave', async () => {
       const p = project('Atlas')
       await orch.setMode(WS, root, p.slug, 'orchestration')
       await orch.setMode(WS, root, p.slug, 'standard')
-      // while standard it is a normal session: the user renamed it
+      // while standard it is a normal session: the user renamed it, and that name is theirs
       sessions.get('orch_1')!.name = 'My own name'
       expect(renames).toEqual([])
       await orch.setMode(WS, root, p.slug, 'orchestration')
       expect(created).toHaveLength(1) // adopted, not recreated
-      expect(sessions.get('orch_1')!.name).toBe('Atlas · Orchestrator')
-      expect(renames).toEqual([{ id: 'orch_1', name: 'Atlas · Orchestrator' }])
+      expect(sessions.get('orch_1')!.name).toBe('My own name')
+      expect(renames).toEqual([])
+      expect(skipped).toEqual([{ id: 'orch_1', kept: 'My own name', fixed: 'Atlas · Orchestrator' }])
+
+      // a name the app gave is replaced: the legacy creation name (any case), a prompt-derived autoTitle, none
+      for (const give of [
+        (s: OrchestrationSessionLike) => { s.name = 'atlas ORCHESTRATOR' },
+        (s: OrchestrationSessionLike) => { s.name = 'Plan the rele…'; s.autoTitle = 'Plan the rele…' },
+        (s: OrchestrationSessionLike) => { s.name = undefined },
+      ]) {
+        await orch.setMode(WS, root, p.slug, 'standard')
+        give(sessions.get('orch_1')!)
+        renames.length = 0
+        await orch.setMode(WS, root, p.slug, 'orchestration')
+        expect(sessions.get('orch_1')!.name).toBe('Atlas · Orchestrator')
+        expect(renames).toEqual([{ id: 'orch_1', name: 'Atlas · Orchestrator' }])
+      }
     })
 
     it('leaving orchestration keeps the name and the session id (lossless)', async () => {
@@ -246,20 +264,46 @@ describe('ProjectOrchestration', () => {
       expect(orch.syncNames(WS, root)).toEqual([])
     })
 
-    it('syncNames fixes a prompt-named orchestrator, follows a project rename, and is idempotent', async () => {
+    it('syncNames fixes a prompt-derived name, follows a project rename, and is idempotent', async () => {
       const p = project('Atlas')
       await orch.setMode(WS, root, p.slug, 'orchestration')
-      // legacy: named from the first prompt
-      sessions.get('orch_1')!.name = 'Please summarise the backlog and plan the rele…'
+      // legacy: named from the first prompt (the app's own title, still known in memory)
+      const s = sessions.get('orch_1')!
+      s.name = 'Please summarise the backlog and plan the rele…'
+      s.autoTitle = s.name
       expect(orch.syncNames(WS, root)).toEqual(['orch_1'])
-      expect(sessions.get('orch_1')!.name).toBe('Atlas · Orchestrator')
+      expect(s.name).toBe('Atlas · Orchestrator')
       expect(orch.syncNames(WS, root)).toEqual([])
       expect(renames).toHaveLength(1)
-      // project rename
+      // project rename: the previous fixed name is replaced
       updateProject(root, p.slug, { name: 'Atlas Prime' })
-      expect(orch.syncNames(WS, root)).toEqual(['orch_1'])
-      expect(sessions.get('orch_1')!.name).toBe('Atlas Prime · Orchestrator')
+      expect(orch.syncNames(WS, root, { projectId: p.id, previousName: 'Atlas' })).toEqual(['orch_1'])
+      expect(s.name).toBe('Atlas Prime · Orchestrator')
       expect(orch.syncNames(WS, root)).toEqual([])
+    })
+
+    it('syncNames never overwrites a name the user chose, and says so', async () => {
+      const p = project('Atlas')
+      await orch.setMode(WS, root, p.slug, 'orchestration')
+      const s = sessions.get('orch_1')!
+      s.name = 'Release planning' // chosen in standard mode; no autoTitle (unknown after a restart)
+      expect(orch.syncNames(WS, root)).toEqual([])
+      expect(s.name).toBe('Release planning')
+      expect(skipped).toEqual([{ id: 'orch_1', kept: 'Release planning', fixed: 'Atlas · Orchestrator' }])
+      // a prompt-derived name that differs from the app's last title is the user's: kept
+      s.autoTitle = 'Something else'
+      expect(orch.syncNames(WS, root)).toEqual([])
+      // a rename of the project doesn't change that, and an unrelated fixed-looking name is not "previous"
+      updateProject(root, p.slug, { name: 'Atlas Prime' })
+      s.name = 'Other · Orchestrator'
+      expect(orch.syncNames(WS, root, { projectId: p.id, previousName: 'Atlas' })).toEqual([])
+      expect(s.name).toBe('Other · Orchestrator')
+      // the previous fixed name is replaced only on the rename that names it, for that project
+      s.name = 'Atlas · Orchestrator'
+      expect(orch.syncNames(WS, root, { projectId: 'another', previousName: 'Atlas' })).toEqual([])
+      expect(orch.syncNames(WS, root, { projectId: p.id, previousName: 'Atlas' })).toEqual(['orch_1'])
+      expect(s.name).toBe('Atlas Prime · Orchestrator')
+      expect(renames.every(r => r.name === 'Atlas Prime · Orchestrator')).toBe(true)
     })
 
     it('syncNames names an orchestrator that has no name at all', async () => {
@@ -282,6 +326,7 @@ describe('ProjectOrchestration', () => {
       for (const [id, extra] of [
         ['priv', { isPrivate: true }],
         ['child', { parentSessionId: 'orch_1' }],
+        ['delegate', { delegation: { status: 'running' as const } }],
         ['foreign', { workspaceId: 'ws_other' }],
       ] as const) {
         sessions.set(id, { id, name: 'Keep me', workspaceId: WS, projectId: a.id, ...extra })
@@ -309,6 +354,11 @@ describe('ProjectOrchestration', () => {
     expect(isUsableOrchestrator(host, { id: 'p' }, WS)).toBe(false)
     expect(isUsableOrchestrator(host, { id: 'p', orchestratorSessionId: 'missing' }, WS)).toBe(false)
     expect(isUsableOrchestrator(host, { id: 'q', orchestratorSessionId: 's' }, WS)).toBe(false)
+    // a child by parent link or by delegation record is never one (both checks, everywhere)
+    sessions.set('kid', { id: 'kid', workspaceId: WS, projectId: 'p', parentSessionId: 's' })
+    sessions.set('deleg', { id: 'deleg', workspaceId: WS, projectId: 'p', delegation: { status: 'running' } })
+    expect(isUsableOrchestrator(host, { id: 'p', orchestratorSessionId: 'kid' }, WS)).toBe(false)
+    expect(isUsableOrchestrator(host, { id: 'p', orchestratorSessionId: 'deleg' }, WS)).toBe(false)
   })
 })
 

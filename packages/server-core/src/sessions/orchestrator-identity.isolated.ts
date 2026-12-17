@@ -1,5 +1,5 @@
 import { afterAll, expect, it, mock } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { chmodSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { HandlerDeps } from '../handlers/handler-deps'
@@ -29,7 +29,7 @@ mock.module('@craft-agent/shared/agent/backend', () => ({
 const { addWorkspace, saveConfig } = await import('@craft-agent/shared/config')
 const { RPC_CHANNELS } = await import('@craft-agent/shared/protocol')
 const { loadProject, updateProject, writeProjectState } = await import('@craft-agent/shared/projects')
-const { loadSession: loadStoredSession } = await import('@craft-agent/shared/sessions')
+const { loadSession: loadStoredSession, getSessionFilePath, readSessionHeader } = await import('@craft-agent/shared/sessions')
 const { SessionManager, setSessionPlatform } = await import('./SessionManager')
 const { registerProjectsHandlers } = await import('../handlers/rpc/projects')
 const { ORCHESTRATOR_NAME_FIXED_ERROR } = await import('./orchestration')
@@ -169,53 +169,74 @@ it('rename: refused in orchestration mode, allowed in standard mode, and auto-ti
   expect(managed.name).toBe('Release planning')
   expect(h.agent.regenerateTitle).not.toHaveBeenCalled()
 
-  // Back to orchestration: the fixed identity is restored (same session, nothing recreated)
+  // Back to orchestration: same session, nothing recreated, and the name the user chose is theirs
+  // (the renderer shows "<Project> · Orchestrator" in orchestration mode regardless)
   const back = await h.call(projects.SET_MODE, h.workspace.id, project.slug, 'orchestration')
   expect(back.orchestratorSessionId).toBe(orchestratorId)
-  expect(managed.name).toBe('Atlas · Orchestrator')
+  expect(managed.name).toBe('Release planning')
   expect([...h.runtime.sessions.values()].filter(s => s.projectId === project.id)).toHaveLength(1)
+
+  // A name the app gave (the legacy creation name) is replaced when entering again
+  await h.call(projects.SET_MODE, h.workspace.id, project.slug, 'standard')
+  await h.manager.renameSession(orchestratorId, 'atlas orchestrator')
+  await h.call(projects.SET_MODE, h.workspace.id, project.slug, 'orchestration')
+  expect(managed.name).toBe('Atlas · Orchestrator')
   await h.manager.flushAllSessions()
 })
 
-it('a project rename carries over; nothing else is renamed', async () => {
+it('a project rename carries over; nothing else is renamed; a name the user chose is kept', async () => {
   const h = harness('projectrename')
   const { project, orchestratorId } = await enter(h, 'Atlas')
   const other = await h.manager.createSession(h.workspace.id, { projectId: project.id, name: 'Atlas notes' })
   await h.call(projects.UPDATE, h.workspace.id, project.slug, { name: 'Atlas Prime' })
   expect(h.runtime.sessions.get(orchestratorId)!.name).toBe('Atlas Prime · Orchestrator')
   expect(h.runtime.sessions.get(other.id)!.name).toBe('Atlas notes')
+  await h.manager.flushAllSessions()
+  expect(loadStoredSession(h.workspace.rootPath, orchestratorId)!.name).toBe('Atlas Prime · Orchestrator')
   // an update that isn't a rename writes no name
   const before = h.runtime.sessions.get(orchestratorId)!.name
   await h.call(projects.UPDATE, h.workspace.id, project.slug, { description: 'x' })
   expect(h.runtime.sessions.get(orchestratorId)!.name).toBe(before)
+
+  // The user named it while the project was standard: a later rename never overwrites that
+  await h.call(projects.SET_MODE, h.workspace.id, project.slug, 'standard')
+  await h.manager.renameSession(orchestratorId, 'Release planning')
+  await h.call(projects.SET_MODE, h.workspace.id, project.slug, 'orchestration')
+  await h.call(projects.UPDATE, h.workspace.id, project.slug, { name: 'Atlas Final' })
+  expect(h.runtime.sessions.get(orchestratorId)!.name).toBe('Release planning')
+  await h.manager.flushAllSessions()
 })
 
-it('fixes an orchestrator that was named from its first prompt, once, at load', async () => {
+type Restarted = Runtime & Pick<InstanceType<typeof SessionManager>, 'syncOrchestratorNames' | 'flushAllSessions' | 'getSession'>
+const reload = async () => {
+  const restarted = new SessionManager()
+  await (restarted as unknown as { loadSessionsFromDiskAsync(): Promise<void> }).loadSessionsFromDiskAsync()
+  return restarted as unknown as Restarted
+}
+
+it('fixes an orchestrator that was named from its first prompt (in memory) and one with the legacy name (after a restart), once', async () => {
   const h = harness('fixup')
   const { orchestratorId } = await enter(h, 'Atlas')
   const plain = await h.manager.createSession(h.workspace.id, { name: 'Please summarise the backlog' })
   const managed = h.runtime.sessions.get(orchestratorId)!
-  // legacy state on disk: a prompt-derived, automatic name
-  managed.name = 'Please summarise the backlog and plan the rele…'
-  managed.autoTitle = managed.name
-  ;(h.manager as unknown as { persistSession(m: unknown): void }).persistSession(managed)
-  await h.manager.flushAllSessions()
-  expect(loadStoredSession(h.workspace.rootPath, orchestratorId)!.name).toContain('Please summarise')
+  const persist = (m: Managed) => (h.manager as unknown as { persistSession(m: unknown): void }).persistSession(m)
 
-  // A fresh server start reads the legacy name from disk and fixes it (the real load path)
-  const restarted = new SessionManager()
-  await (restarted as unknown as { loadSessionsFromDiskAsync(): Promise<void> }).loadSessionsFromDiskAsync()
-  const reloaded = (restarted as unknown as Runtime).sessions.get(orchestratorId)!
-  expect(reloaded.name).toBe('Atlas · Orchestrator')
-  expect((restarted as unknown as Runtime).sessions.get(plain.id)!.name).toBe('Please summarise the backlog')
+  // legacy name on disk: "<Project> orchestrator". A fresh server start fixes it (the real load path)
+  managed.name = 'Atlas orchestrator'
+  persist(managed)
+  await h.manager.flushAllSessions()
+  const restarted = await reload()
+  expect(restarted.sessions.get(orchestratorId)!.name).toBe('Atlas · Orchestrator')
+  expect(restarted.sessions.get(plain.id)!.name).toBe('Please summarise the backlog')
   await restarted.flushAllSessions()
   expect(loadStoredSession(h.workspace.rootPath, orchestratorId)!.name).toBe('Atlas · Orchestrator')
   // and a second start changes nothing
-  const again = new SessionManager()
-  await (again as unknown as { loadSessionsFromDiskAsync(): Promise<void> }).loadSessionsFromDiskAsync()
-  expect(again.syncOrchestratorNames(h.workspace.id)).toEqual([])
+  expect((await reload()).syncOrchestratorNames(h.workspace.id)).toEqual([])
 
-  // The running manager still holds the legacy name in memory: its sync fixes that too
+  // A prompt-derived name is replaced while the app still knows it is its own title (autoTitle is
+  // runtime only): the running manager holds the legacy name in memory, its sync fixes that
+  managed.name = 'Please summarise the backlog and plan the rele…'
+  managed.autoTitle = managed.name
   expect(h.manager.syncOrchestratorNames(h.workspace.id)).toEqual([orchestratorId])
   expect(managed.name).toBe('Atlas · Orchestrator')
   expect(managed.autoTitle).toBeUndefined()
@@ -225,11 +246,164 @@ it('fixes an orchestrator that was named from its first prompt, once, at load', 
   expect(h.manager.syncOrchestratorNames(h.workspace.id)).toEqual([])
   expect(h.runtime.sessions.get(plain.id)!.name).toBe('Please summarise the backlog')
 
+  // a name the user chose is never replaced, by the fix-up either (no autoTitle: it is the user's)
+  managed.name = 'Release planning'
+  managed.autoTitle = undefined
+  expect(h.manager.syncOrchestratorNames(h.workspace.id)).toEqual([])
+  expect(managed.name).toBe('Release planning')
+
   // standard mode: the former orchestrator is a normal session and keeps whatever name it has
   await h.call(projects.SET_MODE, h.workspace.id, loadProject(h.workspace.rootPath, 'atlas')!.config.slug, 'standard')
   managed.name = 'Kept'
   expect(h.manager.syncOrchestratorNames(h.workspace.id)).toEqual([])
   expect(managed.name).toBe('Kept')
+})
+
+// Security review #1: the fix-up and the rename sync must not load a cold session's transcript. Loading
+// re-queues an orphaned queued message and schedules its turn: at server boot, unattended.
+async function coldOrchestratorWithQueuedMessage(h: ReturnType<typeof harness>, name: string) {
+  const { project, orchestratorId } = await enter(h, 'Atlas')
+  const managed = h.runtime.sessions.get(orchestratorId)!
+  managed.name = name
+  managed.messages = [
+    { id: 'u1', role: 'user', content: 'Plan the release', timestamp: 1 },
+    { id: 'a1', role: 'assistant', content: 'Working on it', timestamp: 2 },
+    { id: 'u2', role: 'user', content: 'Then ship it', timestamp: 3, isQueued: true },
+  ]
+  ;(h.manager as unknown as { persistSession(m: unknown): void }).persistSession(managed)
+  await h.manager.flushAllSessions()
+  const file = getSessionFilePath(h.workspace.rootPath, orchestratorId)
+  expect(readFileSync(file, 'utf-8')).toContain('"isQueued":true')
+  return { project, orchestratorId, file }
+}
+
+const messageLines = (file: string) => readFileSync(file, 'utf-8').split('\n').filter(Boolean).slice(1)
+
+function trapTurns(restarted: Restarted) {
+  const turns = mock((..._args: unknown[]) => Promise.resolve())
+  ;(restarted as unknown as { processNextQueuedMessage: unknown }).processNextQueuedMessage = turns
+  return turns
+}
+
+it('the startup fix-up of a cold orchestrator with a queued message renames it without loading it or starting a turn', async () => {
+  const h = harness('coldfixup')
+  const { orchestratorId, file } = await coldOrchestratorWithQueuedMessage(h, 'Atlas orchestrator')
+  const before = messageLines(file)
+  const headerBefore = readSessionHeader(file)!
+
+  // The server boots: the fix-up runs inside the real load path. Count turns from the very start.
+  const turns = mock((..._args: unknown[]) => Promise.resolve())
+  const proto = SessionManager.prototype as unknown as { processNextQueuedMessage: unknown }
+  const original = proto.processNextQueuedMessage
+  proto.processNextQueuedMessage = turns
+  try {
+    const restarted = await reload()
+    await new Promise(resolve => setImmediate(resolve))
+    await new Promise(resolve => setTimeout(resolve, 20))
+    await restarted.flushAllSessions()
+
+    const cold = restarted.sessions.get(orchestratorId)!
+    expect(cold.name).toBe('Atlas · Orchestrator')
+    // never hydrated: nothing re-queued, no turn scheduled
+    expect(cold.messagesLoaded).toBe(false)
+    expect(cold.messageQueue).toHaveLength(0)
+    expect(turns).not.toHaveBeenCalled()
+  } finally {
+    proto.processNextQueuedMessage = original
+  }
+
+  // On disk: the name changed in the header; every message line is byte-identical and still queued
+  expect(messageLines(file)).toEqual(before)
+  expect(messageLines(file).join('\n')).toContain('"isQueued":true')
+  const header = readSessionHeader(file)!
+  expect(header.name).toBe('Atlas · Orchestrator')
+  expect(header.messageCount).toBe(headerBefore.messageCount)
+  expect(header.lastUsedAt).toBe(headerBefore.lastUsedAt)
+  expect(loadStoredSession(h.workspace.rootPath, orchestratorId)!.messages).toHaveLength(3)
+})
+
+it('a project rename renames a cold orchestrator the same way: header only, no turn', async () => {
+  const h = harness('coldrename')
+  const { project, orchestratorId, file } = await coldOrchestratorWithQueuedMessage(h, 'Atlas · Orchestrator')
+  const before = messageLines(file)
+  const restarted = await reload()
+  const turns = trapTurns(restarted)
+  const cold = restarted.sessions.get(orchestratorId)!
+  expect(cold.name).toBe('Atlas · Orchestrator')
+
+  updateProject(h.workspace.rootPath, project.slug, { name: 'Atlas Prime' })
+  expect(restarted.syncOrchestratorNames(h.workspace.id, { projectId: project.id, previousName: 'Atlas' })).toEqual([orchestratorId])
+  await new Promise(resolve => setTimeout(resolve, 20))
+  await restarted.flushAllSessions()
+
+  expect(cold.name).toBe('Atlas Prime · Orchestrator')
+  expect(cold.messagesLoaded).toBe(false)
+  expect(cold.messageQueue).toHaveLength(0)
+  expect(turns).not.toHaveBeenCalled()
+  expect(messageLines(file)).toEqual(before)
+  expect(readSessionHeader(file)!.name).toBe('Atlas Prime · Orchestrator')
+
+  // Opening it later is what loads the transcript (and recovers the queue, as before)
+  await restarted.getSession(orchestratorId)
+  expect(cold.messagesLoaded).toBe(true)
+  expect(cold.name).toBe('Atlas Prime · Orchestrator')
+  expect(cold.messages).toHaveLength(3)
+  await new Promise(resolve => setImmediate(resolve))
+  expect(turns).toHaveBeenCalled()
+  cold.messageQueue.length = 0
+})
+
+// Security review #2: a read error must not turn into an empty snapshot written over the history
+it('never writes over a session file that exists but cannot be read', async () => {
+  if (process.getuid?.() === 0) return // root reads a 000 file
+  const h = harness('unreadable')
+  const { orchestratorId, file } = await coldOrchestratorWithQueuedMessage(h, 'Atlas orchestrator')
+  const bytes = readFileSync(file)
+  const restarted = await reload()
+  const cold = restarted.sessions.get(orchestratorId)!
+  const persist = (m: Managed) => (restarted as unknown as { persistSession(m: unknown): void }).persistSession(m)
+
+  chmodSync(file, 0o000) // EACCES: loadStoredSession returns null although the file is there
+  try {
+    // a cold persist (any metadata change) refuses instead of writing `messages: []`
+    cold.name = 'Renamed while unreadable'
+    persist(cold)
+    await restarted.flushAllSessions()
+    expect(cold.messagesLoaded).toBe(false)
+    // a lazy load leaves it unloaded (retried later), not loaded-and-empty
+    await restarted.getSession(orchestratorId)
+    expect(cold.messagesLoaded).toBe(false)
+    // the header-only write can't read it either and leaves the file alone
+    cold.name = 'Atlas orchestrator'
+    expect(restarted.syncOrchestratorNames(h.workspace.id)).toEqual([orchestratorId])
+    await restarted.flushAllSessions()
+    await new Promise(resolve => setTimeout(resolve, 20))
+  } finally {
+    chmodSync(file, 0o600)
+  }
+  expect(readFileSync(file).equals(bytes)).toBe(true)
+
+  // Readable again: the next load gets the whole history, and a persist keeps it
+  const turns = trapTurns(restarted)
+  await restarted.getSession(orchestratorId)
+  expect(cold.messagesLoaded).toBe(true)
+  expect(cold.messages).toHaveLength(3)
+  cold.messageQueue.length = 0
+  persist(cold)
+  await restarted.flushAllSessions()
+  expect(loadStoredSession(h.workspace.rootPath, orchestratorId)!.messages).toHaveLength(3)
+  void turns
+})
+
+it('a brand-new session whose file is not written yet still persists (no file is not an unreadable file)', async () => {
+  const h = harness('newfile')
+  const session = await h.manager.createSession(h.workspace.id, { name: 'Fresh' })
+  await h.manager.flushAllSessions()
+  const managed = h.runtime.sessions.get(session.id)!
+  managed.name = 'Fresh 2'
+  ;(h.manager as unknown as { persistSession(m: unknown): void }).persistSession(managed)
+  await h.manager.flushAllSessions()
+  expect(loadStoredSession(h.workspace.rootPath, session.id)!.name).toBe('Fresh 2')
 })
 
 it('a private session is never an orchestrator, so it keeps normal naming (S9)', async () => {
