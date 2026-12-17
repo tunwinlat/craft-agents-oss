@@ -494,6 +494,8 @@ export const RPC_CHANNELS = {
     LIST_ASSETS: 'projects:listAssets',
     UPLOAD_ASSET: 'projects:uploadAsset',
     DELETE_ASSET: 'projects:deleteAsset',
+    /** (workspaceId, projectSlug, mode: ProjectMode) → ProjectConfig. Entering 'orchestration' ensures an orchestrator session exists. */
+    SET_MODE: 'projects:setMode',
     CHANGED: 'projects:changed',
   },
   pages: {

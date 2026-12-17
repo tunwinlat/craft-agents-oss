@@ -10,7 +10,18 @@ export type {
   CreateProjectInput,
   LoadedProject,
   ProjectPromptContext,
+  ProjectMode,
+  ProjectOrchestrationSettings,
 } from './types.ts';
+
+export {
+  ORCHESTRATOR_DEFAULT_COMPACT_WINDOW,
+  ORCHESTRATOR_DEFAULT_REPORT_MAX_CHARS,
+  MAPPED_VIEW_TEAM_IDLE_HIDE_MS,
+} from './types.ts';
+
+export { isProjectScoped } from './visibility.ts';
+export type { ProjectScopedSessionLike } from './visibility.ts';
 
 export {
   // Path utilities

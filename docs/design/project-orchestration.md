@@ -1,0 +1,190 @@
+# Projects redesign: separation, orchestration mode, create-from-chat, Mapped view
+
+Status: **accepted for implementation** on `feature/project-orchestration`. Phases (a)–(e) below.
+Line references are to the branch base (e8e50722) and drift as code changes; the symbol names are the stable anchor.
+`SM` = `packages/server-core/src/sessions/SessionManager.ts`.
+
+## 1. Goals
+
+1. **Separation.** A project is its own space. Its sessions do not appear in the main (non-project) session list. They are *not private*: sessions elsewhere can still read them through `list_sessions` / `read_session` / `get_session_info` with a project filter.
+2. **Orchestration mode** (opt-in per project). The project has one main chat, the orchestrator, which works through agent teams. Team and member sessions open on demand but are never listed.
+3. **Create a project from chat** via a `create_project` session tool.
+4. **Mapped view.** A tree orchestrator → teams → members showing current and past work. Idle teams (24h) drop out of the view only.
+5. **Bounded, cheap context** for an orchestrator chat that lives for weeks.
+
+Non-goals for this pass: per-agent persistent threads (§9), server-side filtering of the session list, changing private-session security.
+
+## 2. Current architecture (as found)
+
+| Area | Where | Notes |
+|---|---|---|
+| Project config | `packages/shared/src/projects/types.ts` (`ProjectConfig`), `storage.ts` | `{ws}/projects/{slug}/config.json`, `assets/`, `MEMORY.md`. `updateProject` spreads `{...existing, ...patch}`, so unknown fields survive. `loadProjectById` is an O(n) scan. |
+| Project RPC | `packages/server-core/src/handlers/rpc/projects.ts` | `UPDATE` forwards the patch unvalidated; `CREATE` drops `color`; `DELETE` unbinds `projectId` from sessions, pages and automations, then broadcasts `projects:changed`. |
+| Session binding | `shared/src/sessions/types.ts` (`projectId`, `projectOverride`), DTO `shared/src/protocol/dto.ts` | Moves: `SM.setSessionProjectId` + `sessions/project-move.ts`. Children follow their parent unless `projectOverride`. |
+| Project inheritance | `SM.createSession` (project resolution block), `sessions/spawn-options.ts` | A child created with `parentSessionId` or `branchFromSessionId` inherits `projectId`. **Team/member sessions therefore already carry the orchestrator's project.** |
+| Session list | `rpc/sessions.ts` `sessions:get` → all sessions of the workspace (private redacted) | No server-side project filtering. |
+| Main-list membership | `apps/electron/src/renderer/utils/session-buckets.ts` (`inPrimaryFilter`), fed by `AppShell.tsx` | One seam drives list, counts, next/first navigation and search. Already hides private sessions and buckets automation runs. The project "filter" is an include/exclude in `AppShell.tsx` over `projectId`. Web UI reuses this renderer (`apps/webui/vite.config.ts` alias). |
+| Private sessions | `server-core/src/sessions/private-access.ts`, `private-events.ts` | PIN unlock, `canSeeSession`, push filtering, redaction. A real access boundary. |
+| Session tools | `packages/session-tools-core/src/tool-defs.ts`, `handlers/*`, `context.ts`; callbacks in `SM` (`getSessionInfoFn`, `listSessionsFn`, `readSession`) | `list_sessions` filters: status, label, search, sort, paging. `get_session_info` lacks private and same-workspace checks (pre-existing gap). |
+| Teams | `SM.startDelegation`, `sessions/teams-runtime.ts`, `shared/src/teams/types.ts` | Child gets `parentSessionId`, `team {teamSlug, profileId}`, `delegation {kind, status, startedAt, updatedAt, summary, ...}`. Reports reach the parent in full up to `MAX_REPORT_CHARS = 12_000`, with a `read_session` pointer for the rest. |
+| New tool plumbing | tool-defs → handler → `SessionToolContext` → callback registry → `session-self-management-bindings.ts` → `SM` callback; display name in `packages/ui/.../tool-display.ts` | Handlers run **in the server** for Claude and native Codex; Pi receives JSON schemas and proxies calls back. A new tool needs a **server restart only**. |
+| System prompt | `shared/src/prompts/system.ts` (`getSystemPrompt`, `formatProjectContextForPrompt`) | Project block = description, details, asset manifest, `MEMORY.md` (capped at 5k tokens). Pinned once per agent instance (`claude-agent.ts`, `pi-agent.ts`, `native-codex-agent.ts`): stable prefix, but a weeks-long session never sees newer notes. |
+| Per-turn context | `SM` send path: `sessionContext` (fingerprinted, re-sent on change) and `turnContext` (every turn); fingerprints reset on compaction | The cache-friendly channel for changing state. |
+| Compaction | Claude SDK and Pi auto-compact at the global `autoCompactWindow` (default near the model's full window); Codex: manual `thread/compact/start` only | No per-session/project window today. |
+| `project_memory_append` | `session-tools-core/src/handlers/project-memory.ts` → `appendProjectMemoryEntry` | Append-only dated notes in `MEMORY.md` (multi-writer safe). |
+
+## 3. Data model and migration
+
+All new fields are optional (`packages/shared/src/projects/types.ts`):
+
+```ts
+ProjectConfig {
+  mode?: 'standard' | 'orchestration'        // absent = standard
+  orchestratorSessionId?: string             // server-set
+  orchestration?: { compactWindow?: number; reportMaxChars?: number }
+}
+```
+
+New project file: `projects/{slug}/STATE.md`: the orchestrator's **state ledger** (§7), single writer, replace-whole, capped.
+New persisted session field: `projectStateFingerprint` (same pattern as `teamContextFingerprint`).
+
+**No session flag** for roles. Roles derive from `projectId`, `project.mode`, `project.orchestratorSessionId`, `parentSessionId`, `team` and `delegation`. A persisted `projectRole` would drift from project config and need a header migration.
+
+**Migration: none on disk.** Missing `mode` = standard. Separation (§4) applies to existing projects immediately because it is a client list rule over existing `projectId`s; nothing is rewritten. Rollback = previous binary (old code ignores the new fields; `updateProject`'s spread keeps them).
+
+`projects:update` gains patch validation (reject unknown or ill-typed `mode`; `orchestratorSessionId` must reference a non-private session of the same workspace and project). `projects:create` honours `color`.
+
+## 4. Visibility rules
+
+One predicate, `isProjectScoped(s) = !!s.projectId && !s.isPrivate` (`packages/shared/src/projects/visibility.ts`), used by client and server.
+
+| Surface | Rule |
+|---|---|
+| Main list (All, statuses, Flagged, labels, views, Archived, automation-runs bucket), counts, next/first navigation, main search list | Exclude project-scoped sessions. Implemented in `inPrimaryFilter` only. |
+| Project space | `projectId === project.id`. Standard mode: all its sessions (with the normal status/flag/archive filters inside the space). Orchestration mode: see §5. |
+| Private session with a `projectId` | Private wins: stays in the Private list, keeps every private protection. |
+| Automation run bound to a project | Project wins: it appears in the project space, not the automation-runs bucket. |
+| Server `sessions:get`, push events, RPC search, Kanban data, navigate-by-id | **Unchanged.** Hiding at these layers would break Kanban, session trees, parent lookups and deep links. |
+| Session deep link / `navigate(sessionId)` | Always opens, wherever the session lives (the project space is selected around it). |
+| Main-list filter UI | The Projects filter submenu and the project grouping mode go away; the sidebar's project rows open project spaces. |
+| Unread / app badge | Standard project sessions count as today and roll up to a dot on the project's sidebar row. In orchestration projects, delegation sessions (`delegation` set, parent in the same project) do **not** count; their reports wake the orchestrator, which does. |
+
+**Agent tools** (server, same predicate):
+
+- `list_sessions` gains `project?: string` (id, slug, or `"*"` for all) and `parentSessionId?: string`.
+  - Default with no `project`: a caller **outside** any project sees non-project sessions only (like the UI) and the result carries `projectSessionsHidden: N` so the agent knows to ask. A caller **inside** a project defaults to its own project.
+  - Items gain `projectSlug`, `team` and `delegation {kind, status, updatedAt}`.
+  - Private filtering is unchanged (private sessions stay excluded except the caller).
+- `read_session` already reads across sessions; add `maxCharsPerMessage` (default 1500) so detail fetches stay bounded.
+- `get_session_info` adds `projectSlug`, `team`, `delegation`, and fixes the missing same-workspace and private checks (a non-private caller gets no info on a private session).
+- `get_project` is **not** added; `get_session_info` + `list_sessions` + the project folder paths cover it.
+
+Separation is **not an access boundary**. Anything a session could read before, it can still read. The only access change is tightening `get_session_info` for private sessions.
+
+## 5. Orchestration mode
+
+**Enter** (`projects:setMode(workspaceId, slug, 'orchestration')`, or `create_project` with `mode: 'orchestration'`):
+1. Validate; refuse if the project is archived.
+2. Ensure an orchestrator: if `orchestratorSessionId` points at an existing, non-archived, non-private session in this project, keep it. Otherwise create one: a default-profile session (not the coding profile: team tools are not in `CODING_PROFILE_TOOLS`), bound to the project, no `parentSessionId`, the project's working directory, named "<Project> orchestrator". Concurrent calls coalesce through a pending map (as `pendingAgentTaskSlugs` does).
+3. Persist `mode` and `orchestratorSessionId`, broadcast `projects:changed`.
+
+Existing project sessions are never moved or re-parented. In orchestration mode they are reachable under "Earlier sessions" in the project's session drawer.
+
+**Leave** (`setMode(..., 'standard')`): `mode` flips; `orchestratorSessionId` is kept so re-entering resumes the same chat. All project sessions list normally inside the space (team sessions nest under their parent as today).
+
+**Project space in orchestration mode:**
+- Shows only the orchestrator chat. "New chat" inside the space focuses the orchestrator instead of creating another top-level session.
+- A **Sessions** drawer lists everything else in the project (team/member sessions grouped under their team, earlier sessions), for on-demand opening.
+- A **Map** toggle switches the main pane between chat and the Mapped view (§8).
+- Orchestrator archived or deleted: the space shows an empty state with "Start orchestrator" (calls `setMode` again, which creates a new one). "Start fresh orchestrator" in the project menu does the same deliberately (pressure valve, §7).
+
+**Orchestrator behaviour:** it receives the existing chief context (team list) through `takeTeamContext`, plus the project state digest (§7). Its permission mode is the creator's, never looser.
+
+**Delete project:** existing behaviour unbinds all sessions, which would flood the main list with team sessions. In this pass: refuse delete while any delegation in the project is running, and keep the confirmation dialog text explicit about where sessions go. (A "delete with sessions → archive them" option is a follow-up.)
+
+## 6. `create_project` tool
+
+```ts
+create_project({
+  name: string (1–80),
+  description?: string (≤500),
+  details?: string (≤8000),              // injected as project context
+  mode?: 'standard' | 'orchestration',   // default 'standard'
+  workingDirectory?: string,             // absolute or ~-prefixed
+  createWorkingDirectory?: boolean,      // mkdir if missing (default false)
+  contextFiles?: { filename, content }[] (≤10, ≤200k chars each, total ≤1M), // saved as project assets
+  initialMemory?: string (≤4000),        // first MEMORY.md entry
+  color?: '#rrggbb',
+}) → { id, slug, name, folderPath, assetsPath, workingDirectory?, workingDirectoryCreated, mode, orchestratorSessionId?, warnings[] }
+```
+
+- Registry tool, `safeMode: 'block'` (refused in Explore). Ask mode: a permission prompt in `pre-tool-use.ts` beside the team/media prompts, showing name, directory and mode, with no "always allow". Guarded: decision model. Execute: runs.
+- Not in `CODING_PROFILE_TOOLS`. Refused from private sessions when `mode: 'orchestration'` (the project would otherwise publish private context).
+- **Idempotent on name:** if a non-archived project with the same normalised name exists, return an error naming the existing slug, so retries don't create `x-2`.
+- **Working directory:** absolute after `~` expansion; refuse `/`, the home root, system directories, the app config directory, and any workspace's `sessions/` or `tasks/` folders. `mkdir -p` only with `createWorkingDirectory: true`, and only below the home directory or the workspace default working directory. Refuse a path that is a file. Report whether it was created.
+- It never writes into the working directory (no AGENTS.md/CLAUDE.md, no `git init`). If the user wants those, the agent writes them afterwards with its normal file tools under the session's permission mode.
+- Broadcasts `projects:changed`; the UI updates live. It does not navigate; the agent tells the user where the project is.
+- The shipped doc `apps/electron/resources/docs/projects.md` (new) describes projects, modes, visibility, the tool and the conversation flow (infer, then one confirmation, §2 of the UX spec).
+
+## 7. Context strategy for a long-running orchestrator
+
+Rough costs below are estimates, not measurements, for a Claude-class model with prompt caching (cache read ≈ 0.1×, cache write ≈ 1.25× base input price).
+
+**Problem.** Every turn re-sends the whole conversation. With caching, a warm turn costs ≈ 0.1× its context size; a cold turn (cache expired after an idle gap) costs ≈ 1.25×. An orchestrator left to grow to the default window (up to ~1M tokens on large-context models) pays up to ~1.25M input-token-equivalents for the first turn after each break, and ~100k per warm turn. That's the cost the user feels.
+
+**Mechanisms, in order of impact:**
+
+1. **Delegation with short reports (biggest lever).** Heavy work stays in team sessions. In orchestration projects, reports delivered to the orchestrator are capped at `reportMaxChars` (default 1500 chars ≈ 400 tokens) instead of 12,000 (≈ 3k tokens), with the existing "use `read_session` for the rest" pointer; team prompts ask for a closing ≤10-line summary. 20 reports/day: ≈ 60k → ≈ 8k tokens of permanent history.
+2. **Bounded window, rolling compaction.** Orchestrators use `orchestration.compactWindow` (default 160k) instead of the global window: Claude and Pi honour it through `autoCompactWindow` at session-option build time. Native Codex has no window control: after a turn, if `contextUsage` exceeds the window, the server queues `/compact` (existing no-context turn path). Effect: worst-case cold turn ≈ 200k-equivalent instead of ~1.25M (≈ 6× cheaper); warm turns ≤ 16k-equivalent.
+3. **State ledger instead of history replay.** `STATE.md` holds goals, decisions, the team roster in use and open work, capped at ~6k chars (≈ 1.5k tokens). The orchestrator replaces it whole with a new `project_state_update` tool (orchestrator-only, `safeMode: 'block'`, capped, rate-limited). Durable lessons still go to `MEMORY.md` via `project_memory_append`. A new `takeProjectStateContext` hook adds a digest (`STATE.md` + a derived table of open delegations: id, team, status, one line) to the **user-message tail**, fingerprinted so it is sent only when it changes and re-sent after every compaction (compaction already resets fingerprints). Compaction can therefore be aggressive: what matters survives outside the transcript.
+4. **Stable prefix.** The system prompt and tool set stay fixed for the session's life (already true: project context is pinned per agent instance). All changing state rides the message tail. Avoid adding tools mid-session.
+5. **Bounded detail fetches.** `read_session` gets `maxCharsPerMessage`; `list_sessions` results stay paged.
+6. **Pressure valve.** "Start fresh orchestrator" creates a new orchestrator that starts from `STATE.md` + `MEMORY.md`; the old one stays readable.
+
+**Considered and deferred:** provider-native server-side compaction and context editing (clearing old tool results). Both are provider-specific; Muskeg Hub is multi-provider, and the SDK auto-compact already covers Claude. Revisit once item 2 is measured. Retrieval over old orchestrator history: `read_session` on the orchestrator itself plus search covers it for now.
+
+**Public patterns checked** (brief): long-lived assistants announced in late 2026 (Meta Muse, Claude Duet, ChatGPT Dots) show the same visible shape: one main thread + side threads + durable, user-visible memory. None publishes how its main thread is bounded. Anthropic documents server-side compaction, context editing and a memory tool; OpenAI documents server-side compaction. This design uses the same three ideas (compaction, external memory, sub-agents returning short summaries), implemented provider-neutrally.
+
+## 8. Mapped view
+
+- **Data:** derived on the client from session metas (no new RPC): the orchestrator → group project sessions by `team.teamSlug` where `delegation.kind` is `team` or `handover` (team node; past work = its delegated sessions, newest first) → members (`delegation.kind === 'member'`, parent = a lead). Depth cap 3 (`MAX_DELEGATION_DEPTH`) bounds the tree.
+- **Nodes are keyed by identity** (team slug, member profile id), not by session, so a team reused after 30h returns with its history.
+- **Node content:** name, state (working / idle / needs review / failed / stopped, icon + text, never colour alone), the current task one-liner (`delegation.summary`, truncated), and up to 3 recent tasks. Click or Enter opens that node's latest session; past tasks open their own session.
+- **24h rule (view only):** a team node is hidden when `now − max(lastMessageAt, delegation.updatedAt)` over its sessions exceeds `MAPPED_VIEW_TEAM_IDLE_HIDE_MS` **and** nothing is running **and** none of its sessions is failed or awaiting review (failures don't vanish silently). Recomputed on a one-minute tick. Footer: "Show N inactive teams". Nothing is deleted.
+- **Layout:** plain CSS flex tree, no new dependency. Horizontal by default, vertical on narrow panes; user toggle persisted per project.
+- **Accessibility:** ARIA tree pattern (`role="tree"/"treeitem"`, arrow keys, Home/End, Enter), descriptive accessible names ("Backend team, working: …"), polite live region for state changes.
+- **Strings:** all new UI strings go through the i18n locale files (parity, sort and coverage lints).
+
+## 9. Stretch idea: persistent per-agent threads
+
+**Recommendation: later (not in this pass).** Adopt the *identity* now (Mapped view nodes per team/member with history), not a thread per agent.
+
+- Each persistent member thread reintroduces the unbounded-context problem N times, and it is cheaper to start a member fresh with a precise brief than to replay its long history.
+- A group-chat UI invites talking to members directly and bypassing the orchestrator, which defeats the single-main-chat goal.
+- The value (continuity) is mostly delivered by identity-keyed nodes, the ledger and `read_session` on past work.
+- Revisit for **team leads only** once the §7 mechanisms are measured: a lead thread could reuse the same compaction window and ledger pattern.
+
+## 10. Phases and ownership
+
+| Phase | Scope | Owner |
+|---|---|---|
+| contract | Types, `projects:setMode` channel, `isProjectScoped` | lead (this commit) |
+| (a) server | Tool filters (`list_sessions`, `read_session`, `get_session_info` + private fix), `projects:update` validation, `color` on create | backend |
+| (a) client | `inPrimaryFilter` rule, project space route + list, filter-menu cleanup, unread dot | frontend |
+| (b) server | `projects:setMode`, orchestrator creation, unread rule, delete guard | backend |
+| (b) client | Orchestration space, Sessions drawer, mode toggle, empty states | frontend |
+| (c) | `create_project` tool, Ask prompt, shipped `projects.md` doc | backend |
+| (d) | `STATE.md`, `project_state_update`, `takeProjectStateContext`, per-project compact window, Codex compact trigger, report cap | backend (second stream) |
+| (e) | Mapped view | frontend |
+| review | Visibility/tool access and `create_project` path validation | security |
+| verify | Baseline vs integrated typecheck and tests | quality |
+| deploy plan | Server restart + Web UI staged rebuild + Electron rebuild | reliability |
+
+## 11. Risks
+
+- Hiding at the wrong layer breaks Kanban, navigation and trees: hide in list membership only.
+- Delete of an orchestration project floods the main list (guard + follow-up).
+- Behaviour change: agents outside projects no longer see project sessions in `list_sessions` by default (mitigated by `projectSessionsHidden` and `project: "*"`).
+- Codex orchestrators depend on the server-queued `/compact`.
+- `loadProjectById` is O(n) per call; cache if orchestration makes it hot.
+- `SessionManager.ts` is very large: new logic goes in new files (`projects/visibility.ts`, `sessions/orchestration.ts`, `sessions/project-state.ts`) with only hook calls in `SM`.
