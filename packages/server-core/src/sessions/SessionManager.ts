@@ -145,12 +145,12 @@ import {
   buildAssignmentMessage, buildChiefContext, buildProfileContext, buildPrivateDelegationReport, buildReportMessage, delegationTitle, describeTeams,
   describeResolutionFailure, effectiveProfileId, envelopeUntrusted, formatTranscript, neutralizeReportText, isDelegationStalled, leadOf, MAX_DELEGATION_DEPTH, MAX_HANDOVER_CHAIN, MAX_REPORT_ROUNDS, PRIVATE_DELEGATION_NAME, privateDelegationReportHeader, readDelegationReportHeader, resolveProfile, resolveTeam, safeTitle, summarize, TEAM_REPORT_TRUST_LINE, type SkillRef,
 } from './teams-runtime'
-import { planProjectMove, type ProjectChange, type ProjectMoveNode } from './project-move'
+import { checkProjectMove, planProjectMove, type ProjectChange, type ProjectMoveNode } from './project-move'
 import { ProjectOrchestration, toOrchestrationSession, runningDelegationsInProject, isMutedDelegationSession, orchestrationProjectIds, type OrchestratorRequester } from './orchestration'
 import { listSessionsForCaller, sessionInfoExtras, type QueryProject } from './session-query'
 import { createProjectFromTool, CREATE_PROJECT_RATE, SlidingWindowLimiter } from './create-project'
 import { canInspectSession } from './session-access'
-import { loadWorkspaceProjects } from '@craft-agent/shared/projects'
+import { loadProjectById, loadWorkspaceProjects } from '@craft-agent/shared/projects'
 import { currentProtectedReadPaths } from '@craft-agent/shared/agent/core/current-protected-paths'
 import { resolveConfigDir } from '@craft-agent/shared/config/paths'
 import { homedir as osHomedir } from 'node:os'
@@ -9296,8 +9296,16 @@ export class SessionManager implements ISessionManager {
           ?? (session.branchFromSessionPath ? basename(session.branchFromSessionPath) : undefined),
         projectId: session.projectId,
         projectOverride: session.projectOverride,
+        parentSessionId: session.parentSessionId,
+        delegated: !!session.delegation,
       })
     }
+    const infos = new Map<string, ReturnType<typeof loadProjectById>>()
+    const refusal = checkProjectMove(nodes, selected, projectId ?? undefined, id => {
+      if (!infos.has(id)) infos.set(id, loadProjectById(workspace.rootPath, id))
+      return infos.get(id)?.config
+    })
+    if (refusal) throw new Error(refusal)
     const changes = planProjectMove(nodes, selected, projectId ?? undefined)
     return { moved: await this.applyProjectChanges(workspace, changes) }
   }

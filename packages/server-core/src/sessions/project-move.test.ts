@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import { MAX_PROJECT_MOVE_SESSIONS } from '@craft-agent/shared/protocol'
 import {
+  checkProjectMove,
   planProjectMove,
   projectMoveDestination,
   projectMoveSelection,
@@ -159,5 +160,43 @@ describe('project move input checks', () => {
     expect(() => projectRestoreStates([{ ...entry, projectId: undefined }])).toThrow('projectId (or null)')
     expect(() => projectRestoreStates([null])).toThrow('each entry')
     expect(() => projectRestoreStates(Array.from({ length: MAX_PROJECT_MOVE_SESSIONS + 1 }, () => entry))).toThrow('at most')
+  })
+})
+
+describe('checkProjectMove: archived destination (P8)', () => {
+  const projects: Record<string, { name: string; archivedAt?: number }> = {
+    app: { name: 'App' },
+    old: { name: 'Atlas', archivedAt: 5 },
+  }
+  const get = (id: string) => projects[id]
+  const nodes: ProjectMoveNode[] = [
+    { id: 'plain' },
+    { id: 'inApp', projectId: 'app' },
+    { id: 'inOld', projectId: 'old' },
+  ]
+
+  it('refuses a move into an archived project and says to restore it first', () => {
+    const error = checkProjectMove(nodes, ['plain'], 'old', get)
+    expect(error).toBe("Restore Atlas first. An archived project doesn't take new sessions.")
+    expect(checkProjectMove(nodes, ['inApp'], 'old', get)).toMatch(/^Restore Atlas first/)
+    // any one archived-bound chat in a multi-selection refuses the whole move
+    expect(checkProjectMove(nodes, ['plain', 'inApp'], 'old', get)).toMatch(/^Restore Atlas first/)
+  })
+
+  it('allows a normal project, taking chats out of a project, and out of an archived one', () => {
+    expect(checkProjectMove(nodes, ['plain'], 'app', get)).toBeUndefined()
+    expect(checkProjectMove(nodes, ['inApp'], undefined, get)).toBeUndefined()
+    expect(checkProjectMove(nodes, ['inOld'], undefined, get)).toBeUndefined()
+    expect(checkProjectMove(nodes, ['inOld'], 'app', get)).toBeUndefined()
+  })
+
+  it('never refuses a move that changes nothing, even for an archived project', () => {
+    expect(checkProjectMove(nodes, ['inOld'], 'old', get)).toBeUndefined()
+    expect(checkProjectMove(nodes, ['unknown-id'], 'old', get)).toBeUndefined()
+    expect(checkProjectMove(nodes, [], 'old', get)).toBeUndefined()
+  })
+
+  it('an unknown destination is left to the caller to report', () => {
+    expect(checkProjectMove(nodes, ['plain'], 'missing', get)).toBeUndefined()
   })
 })

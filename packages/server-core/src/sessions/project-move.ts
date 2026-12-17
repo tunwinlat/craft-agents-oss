@@ -5,6 +5,7 @@
  */
 
 import { MAX_PROJECT_MOVE_SESSIONS, type SessionProjectState } from '@craft-agent/shared/protocol'
+import type { ProjectConfig } from '@craft-agent/shared/projects'
 
 /** What a move needs to know about a session of the workspace. */
 export interface ProjectMoveNode {
@@ -13,6 +14,10 @@ export interface ProjectMoveNode {
   listParentId?: string
   projectId?: string
   projectOverride?: true
+  /** `parentSessionId`: the session that started it (not the branch source) */
+  parentSessionId?: string
+  /** Delegated team/member work (`delegation` is set) */
+  delegated?: boolean
 }
 
 /** A session's project binding after a move. */
@@ -88,6 +93,33 @@ export function planProjectMove(
     changes.push({ id: node.id, projectId: destination, projectOverride })
   }
   return changes
+}
+
+/** The project fields a move needs. */
+export type MoveProjectInfo = Pick<ProjectConfig, 'name' | 'archivedAt' | 'mode' | 'orchestratorSessionId'>
+
+/**
+ * Why a move may not happen, or `undefined` (message for the person, shown as the command's error):
+ * - the destination project is archived (UX spec P8): "Restore <name> first";
+ * A move that leaves every chat where it is changes nothing and is never refused.
+ */
+export function checkProjectMove(
+  sessions: Iterable<ProjectMoveNode>,
+  selected: readonly string[],
+  destination: string | undefined,
+  getProject: (projectId: string) => MoveProjectInfo | undefined,
+): string | undefined {
+  const byId = new Map<string, ProjectMoveNode>()
+  for (const session of sessions) byId.set(session.id, session)
+  const leaving = selected.map(id => byId.get(id)).filter((node): node is ProjectMoveNode => !!node && node.projectId !== destination)
+  if (leaving.length === 0) return undefined
+
+  if (destination !== undefined) {
+    const target = getProject(destination)
+    if (target?.archivedAt) return `Restore ${target.name} first. An archived project doesn't take new sessions.`
+  }
+
+  return undefined
 }
 
 /**

@@ -415,6 +415,27 @@ describe('moving chat families between projects', () => {
       expect(['a', 'b', 'b-kid'].map(id => project(id))).toEqual(['app', undefined, undefined])
     })
 
+    it('refuses a move into an archived project and moves nothing (P8)', async () => {
+      saveProjectConfig(root, { id: 'old', slug: 'old', name: 'Atlas', createdAt: 1, updatedAt: 1, archivedAt: 5 })
+      seed('a', { projectId: 'app' })
+      seed('a-kid', { parentSessionId: 'a' })
+      seed('b')
+      const send = command()
+
+      await expect(send('a', { type: 'setProjectId', projectId: 'old' })).rejects.toThrow('Restore Atlas first.')
+      await expect(send('b', { type: 'setProjectId', projectId: 'old', additionalSessionIds: ['a'] })).rejects.toThrow('Restore Atlas first.')
+      expect(['a', 'a-kid', 'b'].map(id => project(id))).toEqual(['app', undefined, undefined])
+      expect(projectEvents()).toEqual([])
+
+      // Restored, the same move goes through; leaving an archived project was never blocked
+      saveProjectConfig(root, { id: 'old', slug: 'old', name: 'Atlas', createdAt: 1, updatedAt: 1 })
+      await send('a', { type: 'setProjectId', projectId: 'old' })
+      expect(project('a')).toBe('old')
+      saveProjectConfig(root, { id: 'old', slug: 'old', name: 'Atlas', createdAt: 1, updatedAt: 1, archivedAt: 5 })
+      await send('a', { type: 'setProjectId', projectId: null })
+      expect(project('a')).toBeUndefined()
+    })
+
     it('refuses malformed commands before anything moves', async () => {
       seed('a')
       seed('b')
