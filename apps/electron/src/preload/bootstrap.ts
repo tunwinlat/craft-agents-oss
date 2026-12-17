@@ -134,8 +134,11 @@ const crafty: CraftyApi = {
   transform: (request) => ipcRenderer.invoke('crafty:transform', request),
 }
 ;(api as ElectronAPI).crafty = crafty
-;(api as ElectronAPI).invokeOnServer = (url: string, token: string, channel: string, ...args: any[]) =>
-  ipcRenderer.invoke('server:invokeOnServer', url, token, channel, ...args)
+;// Typed remote-server operations: main validates the sender and arguments and calls one fixed channel
+;(api as ElectronAPI).createRemoteWorkspace = (params) => ipcRenderer.invoke('server:createRemoteWorkspace', params)
+;(api as ElectronAPI).importResourceToWorkspace = (targetWorkspaceId, bundle, mode) =>
+  ipcRenderer.invoke('server:importResourceToWorkspace', targetWorkspaceId, bundle, mode)
+;(api as ElectronAPI).copyServerToken = () => ipcRenderer.invoke('server:copyServerToken')
 ;(api as ElectronAPI).transferSessionToWorkspace = (sessionId: string, targetWorkspaceId: string, sessionIndex?: number, sessionCount?: number) =>
   ipcRenderer.invoke('session:transferToWorkspace', sessionId, targetWorkspaceId, sessionIndex, sessionCount)
 ;(api as ElectronAPI).onTransferProgress = (cb: (progress: { sessionIndex: number; sessionCount: number; chunkSent: number; chunkTotal: number }) => void) => {

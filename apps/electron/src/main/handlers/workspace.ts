@@ -63,7 +63,7 @@ export function registerWorkspaceGuiHandlers(server: RpcServer, deps: HandlerDep
 
   // Test connection to a remote Craft Agent Server.
   // Pure discovery — returns list of existing workspaces or needsWorkspace flag.
-  // Workspace creation is handled separately via invokeOnServer → server:createWorkspace.
+  // Workspace creation is handled separately via the createRemoteWorkspace IPC → server:createWorkspace.
   server.handle(RPC_CHANNELS.remote.TEST_CONNECTION, async (_ctx, url: string, token: string) => {
     const { client, error } = await connectToRemote(url, token)
     if (!client) return { ok: false, error }

@@ -13,7 +13,7 @@ loadShellEnv()
   if (warning) console.warn(warning)
 }
 
-import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, nativeTheme, shell } from 'electron'
 import { lstatSync } from 'fs'
 import { applyAppIdentity, lstatPathKind, getDeepLinkSchemesToRegister, releaseOwnedLegacySchemes, findDeepLinkArg } from './app-identity'
 import { getAppDeepLinkSchemes, getPrimaryDeepLinkScheme, PRODUCT_NAME } from '@craft-agent/shared/branding'
@@ -789,18 +789,6 @@ app.whenReady().then(async () => {
         return remove(workspaceId)
       })
 
-      // Cross-server RPC — invoke a channel on an arbitrary remote server
-      ipcMain.handle('server:invokeOnServer', async (_event, url: string, token: string, channel: string, ...args: unknown[]) => {
-        const { connectToRemote } = await import('./handlers/workspace')
-        const { client, error } = await connectToRemote(url, token)
-        if (!client) throw new Error(error ?? 'Connection failed')
-        try {
-          return await client.invoke(channel, ...args)
-        } finally {
-          client.destroy()
-        }
-      })
-
       // Transfer session to another workspace — orchestrated in main process so
       // bundles can be moved directly between owning servers. Every connection is
       // outbound from this process: remote sources/targets are reached over WS,
@@ -964,16 +952,46 @@ app.whenReady().then(async () => {
         enabled: serverModeEnabled,
       }
 
+      // Typed remote-server operations for the renderer (they replace the old arbitrary-URL
+      // cross-server IPC). Each validates its sender and arguments and calls one fixed channel.
+      {
+        const { registerRemoteServerOps, createSenderCheck } = await import('./handlers/remote-server-ops')
+        const { connectToRemote } = await import('./handlers/workspace')
+        const { getWorkspaces: getSavedWorkspaces } = await import('@craft-agent/shared/config')
+        const { isRendererAppUrl } = await import('./renderer-url')
+        registerRemoteServerOps(ipcMain, {
+          connectToRemote,
+          getWorkspaces: () => getSavedWorkspaces(),
+          getLocalServerToken: () => runningServerState.token || null,
+          writeClipboardText: (text) => clipboard.writeText(text),
+          // Main app windows only: not the Crafty window, a Pages iframe or a navigated-away page
+          checkSender: createSenderCheck(
+            (id) => {
+              const win = windowManager?.getWindowByWebContentsId(id)
+              return !!win && !win.isDestroyed()
+            },
+            (url) => isRendererAppUrl(url),
+          ),
+        })
+      }
+
+      // The renderer never receives the server token: config and status carry `hasToken` only,
+      // and the token reaches the clipboard through `server:copyServerToken` (main-side write).
       instance.wsServer.handle(RPC_CHANNELS.settings.GET_SERVER_CONFIG, async () => {
-        const { getServerConfig: getConfig } = await import('@craft-agent/shared/config')
-        return getConfig()
+        const { getServerConfig: getConfig, toPublicServerConfig } = await import('@craft-agent/shared/config')
+        return toPublicServerConfig(getConfig())
       })
 
       instance.wsServer.handle(RPC_CHANNELS.settings.SET_SERVER_CONFIG, async (_ctx: unknown, config: unknown) => {
-        const { setServerConfig: setConfig } = await import('@craft-agent/shared/config')
-        const cfg = config as import('@craft-agent/shared/config/server-config').ServerConfig
+        const { getServerConfig: getConfig, setServerConfig: setConfig, mergeServerConfigForSave } = await import('@craft-agent/shared/config')
+        if (typeof config !== 'object' || config === null) throw new Error('Invalid server config')
+        // The renderer holds no token: a save without one keeps the stored token
+        const cfg = mergeServerConfigForSave(
+          config as import('@craft-agent/shared/config/server-config').ServerConfig,
+          getConfig(),
+        )
         // Validate port range
-        if (cfg.port < 1024 || cfg.port > 65535) {
+        if (!Number.isInteger(cfg.port) || cfg.port < 1024 || cfg.port > 65535) {
           throw new Error(`Port must be between 1024 and 65535, got ${cfg.port}`)
         }
         // Validate cert/key files exist if provided
@@ -987,7 +1005,7 @@ app.whenReady().then(async () => {
       })
 
       instance.wsServer.handle(RPC_CHANNELS.settings.GET_SERVER_STATUS, async () => {
-        const { getServerConfig: getConfig } = await import('@craft-agent/shared/config')
+        const { getServerConfig: getConfig, tokenHintFor } = await import('@craft-agent/shared/config')
         const saved = getConfig()
         const protocol = runningServerState.tls ? 'wss' : 'ws'
 
@@ -1023,7 +1041,8 @@ app.whenReady().then(async () => {
           port: runningServerState.port,
           tls: runningServerState.tls,
           url: `${protocol}://${displayHost}:${runningServerState.port}`,
-          token: runningServerState.token,
+          hasToken: !!runningServerState.token,
+          tokenHint: tokenHintFor(runningServerState.token),
           needsRestart,
           insecureWarning: isInsecureBind,
         }
