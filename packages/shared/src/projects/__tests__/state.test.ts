@@ -2,7 +2,7 @@
  * STATE.md ledger: cap, atomic replace, no-op on identical content, digest rendering.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { createProject, getProjectPath } from '../storage.ts';
@@ -110,6 +110,16 @@ describe('reading STATE.md safely', () => {
     rmSync(getProjectStatePath(folder));
     mkdirSync(getProjectStatePath(folder));
     expect(readProjectState(folder).problem).toBe('not_file');
+  });
+
+  it('refuses a hard link to a file elsewhere (nlink > 1), and reads it again once the link is gone', () => {
+    const secret = join(tempDir, 'secret.txt');
+    writeFileSync(secret, 'TOP SECRET');
+    linkSync(secret, getProjectStatePath(folder));
+    expect(readProjectState(folder)).toEqual({ state: null, problem: 'hardlink' });
+    expect(loadProjectState(folder)).toBeNull();
+    rmSync(secret);
+    expect(readProjectState(folder)).toEqual({ state: 'TOP SECRET' });
   });
 
   it('refuses a file over the read cap without reading it', () => {

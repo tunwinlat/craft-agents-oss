@@ -3,7 +3,7 @@
  * (security retest S14): never follow a planted symlink, never read an unbounded file.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { appendProjectMemoryEntry, createProject, getProjectMemoryPath, loadProjectMemory } from '../storage.ts';
@@ -35,6 +35,14 @@ describe('loadProjectMemory', () => {
     symlinkSync(victim, memory);
     expect(loadProjectMemory(root, slug)).toBeNull();
     expect(readTextNoFollow(memory)).toEqual({ text: null, problem: 'symlink' });
+  });
+
+  it('does not read a hard link to a file elsewhere (nlink > 1)', () => {
+    linkSync(victim, memory);
+    expect(loadProjectMemory(root, slug)).toBeNull();
+    expect(readTextNoFollow(memory)).toEqual({ text: null, problem: 'hardlink' });
+    rmSync(victim);
+    expect(loadProjectMemory(root, slug)).toBe('SECRET-FROM-ELSEWHERE\n');
   });
 
   it('does not read a dangling symlink, a directory or a FIFO-like non-file', () => {

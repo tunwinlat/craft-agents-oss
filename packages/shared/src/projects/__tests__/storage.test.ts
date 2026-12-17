@@ -4,7 +4,7 @@
  * Uses real temp directories to exercise actual filesystem operations.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
-import { appendFileSync, mkdtempSync, readFileSync, writeFileSync, rmSync, existsSync } from 'fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, symlinkSync, writeFileSync, rmSync, existsSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { estimateTokensDensityAware } from '../../utils/large-response.ts';
@@ -12,7 +12,9 @@ import {
   appendProjectMemoryEntry,
   createProject,
   getProjectMemoryPath,
+  loadProject,
   loadProjectMemory,
+  loadWorkspaceProjects,
   sanitizeAssetFilename,
 } from '../storage.ts';
 
@@ -117,5 +119,43 @@ describe('appendProjectMemoryEntry', () => {
     const order = ['first note', 'added by another session', 'second note'].map(text => content.indexOf(text));
     expect(order.every(index => index >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
+  });
+});
+
+describe('loadProject: the folder must be a real folder under projects/', () => {
+  it('loads a normal project', () => {
+    const slug = makeProjectSlug('Plain');
+    expect(loadProject(workspaceRoot, slug)?.config.slug).toBe(slug);
+  });
+
+  it('refuses a project folder that is a symlink, to a folder inside or outside the workspace', () => {
+    const slug = makeProjectSlug('Linked');
+    const projects = join(workspaceRoot, 'projects');
+    // a symlink to a real project elsewhere in projects/ (an alias: not a project of its own)
+    symlinkSync(join(projects, slug), join(projects, 'alias'));
+    expect(loadProject(workspaceRoot, 'alias')).toBeNull();
+    // a symlink out of the workspace to a folder that holds a valid config.json
+    const outside = join(tempDir, 'outside');
+    mkdirSync(outside);
+    writeFileSync(join(outside, 'config.json'), readFileSync(join(projects, slug, 'config.json')));
+    symlinkSync(outside, join(projects, 'escaped'));
+    expect(loadProject(workspaceRoot, 'escaped')).toBeNull();
+    // and it is not listed either
+    expect(loadWorkspaceProjects(workspaceRoot).map(p => p.config.slug)).toEqual([slug]);
+  });
+
+  it('still loads when projects/ itself is a link (the check compares real paths)', () => {
+    const slug = makeProjectSlug('Moved');
+    const projects = join(workspaceRoot, 'projects');
+    const real = join(tempDir, 'real-projects');
+    renameSync(projects, real);
+    symlinkSync(real, projects);
+    expect(loadProject(workspaceRoot, slug)?.config.slug).toBe(slug);
+  });
+
+  it('a missing project is null, not an error', () => {
+    makeProjectSlug('Present');
+    expect(loadProject(workspaceRoot, 'nope')).toBeNull();
+    expect(loadProject(workspaceRoot, '../x')).toBeNull();
   });
 });

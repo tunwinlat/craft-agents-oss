@@ -263,6 +263,8 @@ describe('loadOrchestratorProject', () => {
     expect(loadOrchestratorProject(root, { id: 'orch', projectId: 'nope' })).toBeNull()
     expect(loadOrchestratorProject(root, { ...orch(), isPrivate: true })).toBeNull()
     expect(loadOrchestratorProject(root, { ...orch(), delegation: {} })).toBeNull()
+    // delegated by parent link alone is delegated too (same test as orchestration.ts)
+    expect(loadOrchestratorProject(root, { ...orch(), parentSessionId: 'someone' })).toBeNull()
   })
 
   it('treats a throwing loader as no project', () => {

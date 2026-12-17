@@ -15,7 +15,7 @@ export interface SafeTextRead {
   text: string | null;
   /** True when the file was bigger than `maxBytes` and only its start and end were read. */
   truncated?: boolean;
-  problem?: 'symlink' | 'not_file' | 'unreadable';
+  problem?: 'symlink' | 'hardlink' | 'not_file' | 'unreadable';
 }
 
 function readExactly(fd: number, length: number, position: number): Buffer {
@@ -30,8 +30,8 @@ function readExactly(fd: number, length: number, position: number): Buffer {
 }
 
 /**
- * Read a text file without following a symlink (lstat, then O_NOFOLLOW where the platform has it) and
- * without reading more than `maxBytes`. A larger file yields its first 30% and last 70% of `maxBytes`
+ * Read a text file without following a symlink (lstat, then O_NOFOLLOW where the platform has it),
+ * refusing a hard-linked file (`nlink > 1`), and without reading more than `maxBytes`. A larger file yields its first 30% and last 70% of `maxBytes`
  * (notes are appended at the end), joined by a marker line, so a long-lived file keeps working.
  */
 export function readTextNoFollow(path: string, maxBytes = MEMORY_MAX_READ_BYTES): SafeTextRead {
@@ -49,6 +49,8 @@ export function readTextNoFollow(path: string, maxBytes = MEMORY_MAX_READ_BYTES)
     fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
     const opened = fstatSync(fd);
     if (!opened.isFile()) return { text: null, problem: 'not_file' };
+    // A hard link to a file elsewhere is not a file this folder owns (nlink > 1)
+    if (opened.nlink > 1) return { text: null, problem: 'hardlink' };
     if (opened.size <= maxBytes) return { text: readExactly(fd, opened.size, 0).toString('utf-8') };
     const head = Math.floor(maxBytes * 0.3);
     const tail = maxBytes - head;
