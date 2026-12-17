@@ -213,9 +213,30 @@ describe('R12: create_worker and update_worker in Ask mode', () => {
     expect(gate('ask', 'mcp__session__create_worker', create, { permissionManager: everything }).type).toBe('prompt');
   });
 
-  it('a long instruction block is shown cut, saying by how much', () => {
-    const prompt = shouldPromptInAskMode('mcp__session__create_worker', { ...create, instructions: 'x'.repeat(9000) }, none, { workspaceRootPath: ws })!;
-    expect(prompt.command).toMatch(/more characters/);
+  it('instructions are shown whole, however long: the 8000 the tool accepts, and text over it flagged, never cut', () => {
+    const full = `${'a'.repeat(7990)}\nTAIL-MARKER-ssh`;
+    const prompt = shouldPromptInAskMode('mcp__session__create_worker', { ...create, instructions: full }, none, { workspaceRootPath: ws })!;
+    expect(prompt.command).toContain(full);
+    const over = shouldPromptInAskMode('mcp__session__create_worker', { ...create, instructions: `${'x'.repeat(9000)}TAIL` }, none, { workspaceRootPath: ws })!;
+    expect(over.command).toContain(`${'x'.repeat(9000)}TAIL`);
+    expect(over.command).toMatch(/over the 8000 the tool accepts/);
+  });
+
+  it('update_worker shows before and after of every changed field, instructions in full', () => {
+    const before = { name: 'Fmt', scope: 'old scope', instructions: 'OLD-INSTRUCTIONS', permissionMode: 'ask', sources: ['gh'], returns: 'diff' };
+    const after = `${'n'.repeat(7000)}NEW-TAIL`;
+    const prompt = shouldPromptInAskMode(
+      'mcp__session__update_worker',
+      { workerId: 'w', revision: 'r', reason: 'why', patch: { instructions: after, scope: 'new scope', permissionMode: 'guarded', sources: ['gh', 'notes'] } },
+      everything, { workspaceRootPath: ws }, undefined, undefined, undefined, undefined, before,
+    )!;
+    for (const expected of ['before: old scope', 'after:  new scope', 'before: ask', 'after:  guarded', 'before: gh', 'after:  gh, notes', 'OLD-INSTRUCTIONS', after]) {
+      expect(prompt.command).toContain(expected);
+    }
+    expect(prompt.remember).toBeUndefined();
+    // when the current content can't be read the prompt says so instead of passing a lone value off as a diff
+    const unknown = shouldPromptInAskMode('mcp__session__update_worker', { workerId: 'w', revision: 'r', reason: 'why', patch: { scope: 'x' } }, everything, { workspaceRootPath: ws })!;
+    expect(unknown.command).toContain('could not be read');
   });
 
   it('update_worker asks for instructions, scope, mode and sources, not for name or returns only', () => {

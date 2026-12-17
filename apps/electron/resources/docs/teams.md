@@ -208,7 +208,7 @@ workers:
 
 All keys are optional; a missing block means workers are off. A number above its ceiling is lowered to the ceiling with a warning, and a block that can't be parsed counts as `enabled: false`.
 
-**Do not edit the `workers:` block, or anything under `teams/{team}/workers/`, with file tools or shell commands.** For a session started by a lead or member this is blocked. Change team settings from Settings > Agent Teams, or ask the user to. When a user asks you to author a team with workers, write the rest of TEAM.md as usual and tell them to switch workers on in Settings; `team_validate` checks the block either way.
+**Do not edit the `workers:` block, or anything under `teams/{team}/workers/`, with file tools or shell commands.** For a session started by a lead or member, file tools are blocked and shell commands that name `teams/` paths are always shown to the user in Ask and Guarded. The checks read the command text (quotes and letter case included), so a script or variable that builds the path is out of their reach: never try to get around them, and in Execute nothing stops a shell command, which is that mode's documented trust level. Change team settings from Settings > Agent Teams, or ask the user to. When a user asks you to author a team with workers, write the rest of TEAM.md as usual and tell them to switch workers on in Settings; `team_validate` checks the block either way.
 
 ### Which model a worker runs on
 

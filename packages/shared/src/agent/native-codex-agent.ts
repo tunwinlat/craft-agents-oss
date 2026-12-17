@@ -239,6 +239,12 @@ export interface CodexPolicyRoots {
   desktopSecrets?: readonly string[];
   /** Ask/Guarded only: the X11 socket dir (Explore has no network, so connect() fails anyway). */
   x11Sockets?: readonly string[];
+  /**
+   * Paths that stay read-only even inside a writable root (a `read` entry, more specific than the
+   * grant above it). Used for the workspace `teams/` folder in delegated sessions (R11), so a command
+   * can't rewrite worker files or TEAM.md even when the working directory contains the workspace.
+   */
+  readOnlyPaths?: readonly string[];
 }
 
 /** The X11 server's socket dir. bubblewrap accepts the entry whether or not the dir exists. */
@@ -291,9 +297,12 @@ export function codexPermissionProfiles(roots: CodexPolicyRoots): Record<string,
   const exploreWrites = writable([roots.plans, roots.data, roots.tmp]);
   const workspaceWrites = writable([roots.cwd, roots.plans, roots.data, roots.tmp]);
   const common = [...roots.protectedPaths ?? [], ...roots.serviceSockets ?? [], ...roots.desktopSecrets ?? []];
+  const readOnly = writable([...roots.readOnlyPaths ?? []]);
   const filesystem = (writes: string[], deny: readonly string[]) => ({
     ':root': 'read',
     ...Object.fromEntries(writes.map(path => [path, 'write'])),
+    // Re-closed after the grants: a read entry is more specific than the writable root above it
+    ...Object.fromEntries(readOnly.filter(path => path !== ':root').map(path => [path, 'read'])),
     // Deny last: a protected path that is also a writable root stays denied.
     ...Object.fromEntries(sandboxDenyPaths(deny, { keepClearOf: writes }).map(path => [path, 'deny'])),
   });
@@ -1011,6 +1020,8 @@ export class NativeCodexAgent extends BaseAgent {
       serviceSockets: serviceSocketDenyPaths(),
       desktopSecrets: desktopCredentialDenyPaths(),
       x11Sockets: [X11_SOCKET_DIR],
+      // Delegated lines (lead, member, worker) can't write the team files from the sandbox (R11)
+      readOnlyPaths: resolveSessionRole(this._sessionId) === 'user' ? [] : [join(root, 'teams')],
     });
   }
 

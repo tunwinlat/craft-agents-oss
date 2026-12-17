@@ -52,3 +52,29 @@ export const WORKER_SESSION_TOOLS: readonly string[] = [
 export function isWorkerSessionTool(bareName: string): boolean {
   return WORKER_SESSION_TOOLS.includes(bareName);
 }
+
+/** A worker's current content, as the Ask prompt of `update_worker` shows it as the "before" side. */
+export interface WorkerSnapshot {
+  name: string;
+  scope: string;
+  instructions: string;
+  permissionMode: string;
+  sources: string[];
+  returns: string;
+}
+
+let workerLookup: ((sessionId: string, workerId: string) => WorkerSnapshot | null) | null = null;
+
+/** Registered by the session manager: reads the caller's own worker file (R1, R9 apply there). */
+export function setWorkerLookup(fn: ((sessionId: string, workerId: string) => WorkerSnapshot | null) | null): void {
+  workerLookup = fn;
+}
+
+/** The current content of the worker `workerId` of the member behind `sessionId`, or null when unavailable. */
+export function lookupWorkerForPrompt(sessionId: string, workerId: string): WorkerSnapshot | null {
+  try {
+    return workerLookup?.(sessionId, workerId) ?? null;
+  } catch {
+    return null;
+  }
+}

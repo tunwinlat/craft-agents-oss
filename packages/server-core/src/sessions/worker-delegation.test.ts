@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { getPermissionMode, setPermissionMode, setSessionRoleResolver, type PermissionMode } from '@craft-agent/shared/agent'
@@ -270,10 +270,49 @@ describe('team workers: server runtime', () => {
       expect(rt.isSourceAllowed(member, 'notes')).toBe(true)
     })
 
-    it('both activation entry points ask the worker runtime (structural guard)', () => {
+    /** A usable workspace source on disk, so a refusal can only be the worker's ceiling. */
+    const addSource = (slug: string) => {
+      mkdirSync(join(tmpRoot, 'sources', slug), { recursive: true })
+      writeFileSync(join(tmpRoot, 'sources', slug, 'config.json'), JSON.stringify({
+        id: `${slug}_id`, name: slug, slug, enabled: true, provider: 'test', type: 'local', local: { path: tmpRoot }, createdAt: 1, updatedAt: 1,
+      }))
+    }
+
+    it('a worker that calls a tool of a source outside its ceiling cannot activate it (both backends\' entry points), a source inside is not refused for that reason', async () => {
+      addSource('notes')
+      addSource('gh')
+      const member = memberSession()
+      const started = await start(member, seed('ecologist', { sources: ['gh'] }).id)
+      const child = (sm as any).sessions.get(started.sessionId) as Managed
+      expect(child.delegation!.worker!.sourceCeiling).toEqual(['gh'])
+
+      // onSourceActivationRequest: the gate's source_activation_needed path on Claude, Pi and Codex
+      expect(await (sm as any).requestSourceActivation(child, 'notes')).toBe(false)
+      expect(child.enabledSourceSlugs).toEqual(['gh'])
+      // an unknown source slug is refused the same way
+      expect(await (sm as any).requestSourceActivation(child, 'workspace-secret')).toBe(false)
+      expect(child.enabledSourceSlugs).toEqual(['gh'])
+
+      // activateSourceInSessionFn: the registry callback bodies are built in getOrCreateAgent; the
+      // shared decision both use is the runtime's, and a member (not a worker) is not subject to it
+      expect((sm as any).workers.isSourceAllowed(child, 'notes')).toBe(false)
+      expect((sm as any).workers.isSourceAllowed(member, 'notes')).toBe(true)
       const text = readFileSync(join(import.meta.dir, 'SessionManager.ts'), 'utf8')
-      const asks = text.match(/this\.workers\.isSourceAllowed\(managed, sourceSlug\)/g) ?? []
-      expect(asks.length).toBe(2) // activateSourceInSessionFn and onSourceActivationRequest
+      expect(text).toContain("return { ok: false, reason: \"This worker can't use that source.\" }")
+    })
+
+    it('a [skill:…] mention in a worker session does not pre-enable sources outside the ceiling; a normal session still gets them', async () => {
+      addSource('notes')
+      mkdirSync(join(tmpRoot, 'skills', 'digest'), { recursive: true })
+      writeFileSync(join(tmpRoot, 'skills', 'digest', 'SKILL.md'), '---\nname: "Digest"\ndescription: "Digest notes"\nrequiredSources:\n  - "notes"\n---\nDigest.\n')
+      const member = memberSession('member', 'ecologist', { sources: ['gh'] })
+      const started = await start(member, seed('ecologist', { sources: ['gh'] }).id)
+      const child = (sm as any).sessions.get(started.sessionId) as Managed
+      ;(sm as any).preEnableSkillSources(child, ['digest'])
+      expect(child.enabledSourceSlugs).toEqual(['gh'])
+      // control: the same call on a member session enables the skill's source
+      ;(sm as any).preEnableSkillSources(member, ['digest'])
+      expect(member.enabledSourceSlugs).toEqual(['gh', 'notes'])
     })
   })
 

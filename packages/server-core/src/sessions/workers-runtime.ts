@@ -33,7 +33,7 @@ import {
   WORKER_LIMITS, TeamStorageError, type DuplicateDecider, type WorkerPatch,
 } from '@craft-agent/shared/teams'
 import type { WorkersCapability, WorkerView, WorkersListResult, WorkerTaskStarted } from '@craft-agent/session-tools-core'
-import { effectiveProfileId, leadOf, MAX_DELEGATION_DEPTH, summarize, TEAM_REPORT_TRUST_LINE } from './teams-runtime'
+import { effectiveProfileId, leadOf, MAX_DELEGATION_DEPTH, safeLabel, summarize, TEAM_REPORT_TRUST_LINE } from './teams-runtime'
 import type { ManagedSession } from './SessionManager'
 
 /** Shared budget of a worker report's `data` + `diff` (below MAX_REPORT_CHARS). */
@@ -803,6 +803,21 @@ export class WorkersRuntime {
     return context
   }
 
+  /**
+   * The current content of one of the caller's workers, for the before side of the Ask prompt of
+   * `update_worker` (R12). Resolved through the same caller guard as the tool itself; null when the
+   * caller isn't a member of a workers-enabled team or the worker can't be read.
+   */
+  snapshotForPrompt(session: ManagedSession, workerId: string): { name: string; scope: string; instructions: string; permissionMode: string; sources: string[]; returns: string } | null {
+    try {
+      const c = this.callerOf(session)
+      const w = loadWorker(c.root, c.team.slug, c.memberId, workerId)
+      return w ? { name: w.name, scope: w.scope, instructions: w.instructions, permissionMode: w.permissionMode, sources: w.sources, returns: w.returns } : null
+    } catch {
+      return null
+    }
+  }
+
   /** Name, role and team for the report a worker task sends its member. */
   reportIdentity(child: ManagedSession): { profileName: string; role: string; teamName: string } | undefined {
     const w = child.delegation?.kind === 'worker' ? child.delegation.worker : undefined
@@ -810,7 +825,7 @@ export class WorkersRuntime {
     let name = w.workerId
     try { name = loadWorker(child.workspace.rootPath, w.teamSlug, w.memberId, w.workerId)?.name ?? w.workerId } catch { /* keep the id */ }
     const team = this.host.loadTeams(child.workspace.rootPath).find(t => t.slug === w.teamSlug)
-    return { profileName: name, role: 'worker', teamName: team?.name ?? w.teamSlug }
+    return { profileName: safeLabel(name), role: 'worker', teamName: safeLabel(team?.name ?? w.teamSlug) }
   }
 
   private costOf(child: ManagedSession): { costUsd: number; costUnknown: boolean } {

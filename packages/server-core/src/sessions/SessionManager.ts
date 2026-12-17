@@ -140,7 +140,7 @@ import { decideCodexCompact, resolveAutoCompactWindow, resolveReportMaxChars } f
 import type { TeamReportMeta } from '@craft-agent/core/types'
 import type { AgentTeam, SessionDelegation, SessionTeamBinding, TeamProfile } from '@craft-agent/shared/teams/types'
 import type { TeamsCapability, TeamDelegationReport, TeamDelegationStarted } from '@craft-agent/session-tools-core'
-import { resolveDelegationPermissionMode, setSessionRoleResolver } from '@craft-agent/shared/agent'
+import { resolveDelegationPermissionMode, setSessionRoleResolver, setWorkerLookup } from '@craft-agent/shared/agent'
 import {
   buildAssignmentMessage, buildChiefContext, buildProfileContext, buildPrivateDelegationReport, buildReportMessage, delegationTitle, describeTeams,
   describeResolutionFailure, effectiveProfileId, envelopeUntrusted, formatTranscript, neutralizeReportText, isDelegationStalled, leadOf, MAX_DELEGATION_DEPTH, MAX_HANDOVER_CHAIN, MAX_REPORT_ROUNDS, PRIVATE_DELEGATION_NAME, privateDelegationReportHeader, readDelegationReportHeader, resolveProfile, resolveTeam, safeTitle, summarize, TEAM_REPORT_TRUST_LINE, type SkillRef,
@@ -5939,93 +5939,7 @@ export class SessionManager implements ISessionManager {
       })
 
       // Wire up onSourceActivationRequest to auto-enable sources when agent tries to use them
-      managed.agent.onSourceActivationRequest = async (sourceSlug: string): Promise<boolean> => {
-        sessionLog.info(`Source activation request for session ${managed.id}:`, sourceSlug)
-
-        // R3: a worker session never auto-enables a source outside its ceiling (calling the source's
-        // tool is not a way in), whichever backend asked
-        if (!this.workers.isSourceAllowed(managed, sourceSlug)) {
-          sessionLog.warn(`Source ${sourceSlug} refused for worker session ${managed.id}: outside its source ceiling`)
-          return false
-        }
-
-        const workspaceRootPath = managed.workspace.rootPath
-
-        // Check if source is already enabled
-        if (managed.enabledSourceSlugs?.includes(sourceSlug)) {
-          sessionLog.info(`Source ${sourceSlug} already in enabledSourceSlugs, checking server status`)
-          // Source is in the list but server might not be active (e.g., build failed previously)
-        }
-
-        // Load the source to check if it exists and is ready
-        const sources = getSourcesBySlugs(workspaceRootPath, [sourceSlug])
-        if (sources.length === 0) {
-          sessionLog.warn(`Source ${sourceSlug} not found in workspace`)
-          return false
-        }
-
-        const source = sources[0]
-
-        // Check if source is usable (enabled and authenticated if auth is required)
-        if (!isSourceUsable(source)) {
-          sessionLog.warn(`Source ${sourceSlug} is not usable (disabled or requires authentication)`)
-          return false
-        }
-
-        // Track whether we added this slug (for rollback on failure)
-        const slugSet = new Set(managed.enabledSourceSlugs || [])
-        const wasAlreadyEnabled = slugSet.has(sourceSlug)
-
-        // Add to enabled sources if not already there
-        if (!wasAlreadyEnabled) {
-          slugSet.add(sourceSlug)
-          managed.enabledSourceSlugs = Array.from(slugSet)
-          sessionLog.info(`Added source ${sourceSlug} to session enabled sources`)
-        }
-
-        // Build server configs for all enabled sources
-        const allEnabledSources = getSourcesBySlugs(workspaceRootPath, managed.enabledSourceSlugs || [])
-        // Pass session path so large API responses can be saved to session folder
-        const sessionPath = getSessionStoragePath(workspaceRootPath, managed.id)
-        const { mcpServers, apiServers, errors } = await buildServersFromSources(allEnabledSources, sessionPath, managed.tokenRefreshManager, managed.agent?.getSummarizeCallback())
-
-        if (errors.length > 0) {
-          sessionLog.warn(`Source build errors during auto-enable:`, errors)
-        }
-
-        // Check if our target source was built successfully
-        const sourceBuilt = sourceSlug in mcpServers || sourceSlug in apiServers
-        if (!sourceBuilt) {
-          sessionLog.warn(`Source ${sourceSlug} failed to build`)
-          // Only remove if WE added it (not if it was already there)
-          if (!wasAlreadyEnabled) {
-            slugSet.delete(sourceSlug)
-            managed.enabledSourceSlugs = Array.from(slugSet)
-          }
-          return false
-        }
-
-        // Apply source servers to the agent
-        const intendedSlugs = allEnabledSources
-          .filter(isSourceUsable)
-          .map(s => s.config.slug)
-
-        await managed.agent!.setSourceServers(mcpServers, apiServers, intendedSlugs)
-
-        sessionLog.info(`Auto-enabled source ${sourceSlug} for session ${managed.id}`)
-
-        // Persist session with updated enabled sources
-        this.persistSession(managed)
-
-        // Notify renderer of source change
-        this.sendEvent({
-          type: 'sources_changed',
-          sessionId: managed.id,
-          enabledSourceSlugs: managed.enabledSourceSlugs || [],
-        }, managed.workspace.id)
-
-        return true
-      }
+      managed.agent.onSourceActivationRequest = (sourceSlug: string): Promise<boolean> => this.requestSourceActivation(managed, sourceSlug)
 
       // NOTE: Source reloading is now handled by ConfigWatcher callbacks
       // which detect filesystem changes and update all affected sessions.
@@ -8018,60 +7932,7 @@ export class SessionManager implements ISessionManager {
     // Pre-enable sources required by invoked skills (Issue #249)
     // This eliminates the two-turn penalty where the agent discovers missing sources at runtime.
     // Uses targeted loadSkillBySlug() instead of loadAllSkills() to avoid O(N) filesystem scans.
-    if (options?.skillSlugs?.length) {
-      try {
-        const workspaceRoot = managed.workspace.rootPath
-
-        const requiredSources = new Set<string>()
-        for (const slug of options.skillSlugs) {
-          const skill = loadSkillBySlug(workspaceRoot, slug, managed.workingDirectory)
-          if (skill?.metadata.requiredSources) {
-            for (const src of skill.metadata.requiredSources) {
-              requiredSources.add(src)
-            }
-          }
-        }
-
-        if (requiredSources.size > 0) {
-          const currentSlugs = new Set(managed.enabledSourceSlugs || [])
-          const toEnable: string[] = []
-          const skipped: string[] = []
-          const candidateSlugs = Array.from(requiredSources)
-          const loadedSources = getSourcesBySlugs(workspaceRoot, candidateSlugs)
-          const usableSources = new Set(
-            loadedSources
-              .filter(isSourceUsable)
-              .map(source => source.config.slug)
-          )
-
-          for (const srcSlug of candidateSlugs) {
-            if (currentSlugs.has(srcSlug)) continue
-            if (usableSources.has(srcSlug)) {
-              toEnable.push(srcSlug)
-            } else {
-              skipped.push(srcSlug)
-            }
-          }
-
-          if (skipped.length > 0) {
-            sessionLog.warn(`Skill requires sources that are not usable (missing or unauthenticated): ${skipped.join(', ')}`)
-          }
-
-          if (toEnable.length > 0) {
-            managed.enabledSourceSlugs = [...(managed.enabledSourceSlugs || []), ...toEnable]
-            sessionLog.info(`Pre-enabled sources for skill invocation: ${toEnable.join(', ')}`)
-            this.persistSession(managed)
-            this.sendEvent({
-              type: 'sources_changed',
-              sessionId,
-              enabledSourceSlugs: managed.enabledSourceSlugs,
-            }, managed.workspace.id)
-          }
-        }
-      } catch (e) {
-        sessionLog.warn(`Failed to pre-enable skill sources for session ${sessionId}:`, e)
-      }
-    }
+    if (options?.skillSlugs?.length) this.preEnableSkillSources(managed, options.skillSlugs)
 
     // Decision-model checks for this turn run while the agent is set up below.
     const preTurnDecisions = this.startPreTurnDecisions(managed, message, options, { activationResend, authRetry: _isAuthRetry, attachments })
@@ -10720,6 +10581,161 @@ export class SessionManager implements ISessionManager {
     return stopped
   }
 
+  /**
+   * Pre-enable the sources the invoked skills require (Issue #249), so the agent doesn't discover
+   * them missing at runtime. A team worker session is skipped: workers have no skills, and their
+   * sources are capped by `sourceCeiling` (R3), which a `[skill:…]` mention in the task must not widen.
+   */
+  private preEnableSkillSources(managed: ManagedSession, skillSlugs: readonly string[]): void {
+    if (isWorkerSession(managed)) return
+    const sessionId = managed.id
+    try {
+      const workspaceRoot = managed.workspace.rootPath
+
+      const requiredSources = new Set<string>()
+      for (const slug of skillSlugs) {
+        const skill = loadSkillBySlug(workspaceRoot, slug, managed.workingDirectory)
+        if (skill?.metadata.requiredSources) {
+          for (const src of skill.metadata.requiredSources) {
+            requiredSources.add(src)
+          }
+        }
+      }
+
+      if (requiredSources.size > 0) {
+        const currentSlugs = new Set(managed.enabledSourceSlugs || [])
+        const toEnable: string[] = []
+        const skipped: string[] = []
+        const candidateSlugs = Array.from(requiredSources)
+        const loadedSources = getSourcesBySlugs(workspaceRoot, candidateSlugs)
+        const usableSources = new Set(
+          loadedSources
+            .filter(isSourceUsable)
+            .map(source => source.config.slug)
+        )
+
+        for (const srcSlug of candidateSlugs) {
+          if (currentSlugs.has(srcSlug)) continue
+          if (usableSources.has(srcSlug)) {
+            toEnable.push(srcSlug)
+          } else {
+            skipped.push(srcSlug)
+          }
+        }
+
+        if (skipped.length > 0) {
+          sessionLog.warn(`Skill requires sources that are not usable (missing or unauthenticated): ${skipped.join(', ')}`)
+        }
+
+        if (toEnable.length > 0) {
+          managed.enabledSourceSlugs = [...(managed.enabledSourceSlugs || []), ...toEnable]
+          sessionLog.info(`Pre-enabled sources for skill invocation: ${toEnable.join(', ')}`)
+          this.persistSession(managed)
+          this.sendEvent({
+            type: 'sources_changed',
+            sessionId,
+            enabledSourceSlugs: managed.enabledSourceSlugs,
+          }, managed.workspace.id)
+        }
+      }
+    } catch (e) {
+      sessionLog.warn(`Failed to pre-enable skill sources for session ${sessionId}:`, e)
+    }
+  }
+
+  /**
+   * A backend asks to turn a source on because the model called one of its tools (the gate's
+   * `source_activation_needed`). A team worker session never enables a source outside its
+   * `sourceCeiling` (R3), so calling another source's tool is no way in.
+   */
+  private async requestSourceActivation(managed: ManagedSession, sourceSlug: string): Promise<boolean> {
+    sessionLog.info(`Source activation request for session ${managed.id}:`, sourceSlug)
+
+    // R3: a worker session never auto-enables a source outside its ceiling (calling the source's
+    // tool is not a way in), whichever backend asked
+    if (!this.workers.isSourceAllowed(managed, sourceSlug)) {
+      sessionLog.warn(`Source ${sourceSlug} refused for worker session ${managed.id}: outside its source ceiling`)
+      return false
+    }
+
+    const workspaceRootPath = managed.workspace.rootPath
+
+    // Check if source is already enabled
+    if (managed.enabledSourceSlugs?.includes(sourceSlug)) {
+      sessionLog.info(`Source ${sourceSlug} already in enabledSourceSlugs, checking server status`)
+      // Source is in the list but server might not be active (e.g., build failed previously)
+    }
+
+    // Load the source to check if it exists and is ready
+    const sources = getSourcesBySlugs(workspaceRootPath, [sourceSlug])
+    if (sources.length === 0) {
+      sessionLog.warn(`Source ${sourceSlug} not found in workspace`)
+      return false
+    }
+
+    const source = sources[0]
+
+    // Check if source is usable (enabled and authenticated if auth is required)
+    if (!isSourceUsable(source)) {
+      sessionLog.warn(`Source ${sourceSlug} is not usable (disabled or requires authentication)`)
+      return false
+    }
+
+    // Track whether we added this slug (for rollback on failure)
+    const slugSet = new Set(managed.enabledSourceSlugs || [])
+    const wasAlreadyEnabled = slugSet.has(sourceSlug)
+
+    // Add to enabled sources if not already there
+    if (!wasAlreadyEnabled) {
+      slugSet.add(sourceSlug)
+      managed.enabledSourceSlugs = Array.from(slugSet)
+      sessionLog.info(`Added source ${sourceSlug} to session enabled sources`)
+    }
+
+    // Build server configs for all enabled sources
+    const allEnabledSources = getSourcesBySlugs(workspaceRootPath, managed.enabledSourceSlugs || [])
+    // Pass session path so large API responses can be saved to session folder
+    const sessionPath = getSessionStoragePath(workspaceRootPath, managed.id)
+    const { mcpServers, apiServers, errors } = await buildServersFromSources(allEnabledSources, sessionPath, managed.tokenRefreshManager, managed.agent?.getSummarizeCallback())
+
+    if (errors.length > 0) {
+      sessionLog.warn(`Source build errors during auto-enable:`, errors)
+    }
+
+    // Check if our target source was built successfully
+    const sourceBuilt = sourceSlug in mcpServers || sourceSlug in apiServers
+    if (!sourceBuilt) {
+      sessionLog.warn(`Source ${sourceSlug} failed to build`)
+      // Only remove if WE added it (not if it was already there)
+      if (!wasAlreadyEnabled) {
+        slugSet.delete(sourceSlug)
+        managed.enabledSourceSlugs = Array.from(slugSet)
+      }
+      return false
+    }
+
+    // Apply source servers to the agent
+    const intendedSlugs = allEnabledSources
+      .filter(isSourceUsable)
+      .map(s => s.config.slug)
+
+    await managed.agent!.setSourceServers(mcpServers, apiServers, intendedSlugs)
+
+    sessionLog.info(`Auto-enabled source ${sourceSlug} for session ${managed.id}`)
+
+    // Persist session with updated enabled sources
+    this.persistSession(managed)
+
+    // Notify renderer of source change
+    this.sendEvent({
+      type: 'sources_changed',
+      sessionId: managed.id,
+      enabledSourceSlugs: managed.enabledSourceSlugs || [],
+    }, managed.workspace.id)
+
+    return true
+  }
+
   /** Running worker tasks of a team (optionally one member or one worker); for settings and the caps. */
   countRunningWorkerTasks(workspaceId: string, teamSlug: string, memberId?: string, workerId?: string): number {
     return this.workers.countRunningWorkerTasks(workspaceId, teamSlug, memberId, workerId)
@@ -10847,6 +10863,10 @@ export class SessionManager implements ISessionManager {
   private startTeamsRuntime(): void {
     if (this.teamsCompletionUnsubscribe) return
     // The gate and the backend adapters ask which role a session plays (worker / delegated / user)
+    setWorkerLookup((sessionId, workerId) => {
+      const session = this.sessions.get(sessionId)
+      return session ? this.workers.snapshotForPrompt(session, workerId) : null
+    })
     setSessionRoleResolver(sessionId => {
       const session = this.sessions.get(sessionId)
       if (!session) return undefined
