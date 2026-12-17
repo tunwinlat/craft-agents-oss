@@ -30,6 +30,7 @@ import type { LLMQueryRequest, LLMQueryResult } from './llm-tool.ts';
 import { consumeLlmQueryMessages } from './claude-llm-query.ts';
 import { debug } from '../utils/debug.ts';
 import { estimateTokensDensityAware, guardLargeResult, tokenLimitFor } from '../utils/large-response.ts';
+import { resolveSessionRole } from './session-role.ts';
 import { PendingSteers } from './backend/claude/pending-steers.ts';
 import { authFailureError, type ClaudeAuthFailure } from './backend/claude/auth-failure.ts';
 import type { RedirectMetadata, PendingSteer } from './backend/types.ts';
@@ -1604,6 +1605,7 @@ export class ClaudeAgent extends BaseAgent {
                 prerequisiteManager: this.prerequisiteManager,
                 keepSourceToolIntent: true,
                 rtkContext,
+                sessionRole: resolveSessionRole(sessionId),
                 onDebug: (msg) => this.onDebug?.(msg),
               };
               const baseResult = runPreToolUseChecks(preToolUseInput);

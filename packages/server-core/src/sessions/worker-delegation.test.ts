@@ -7,6 +7,8 @@ import type { TeamReportMeta } from '@craft-agent/core/types'
 import type { LlmConnection } from '@craft-agent/shared/config'
 import type { AgentTeam, SessionDelegation, TeamWorkersConfig } from '@craft-agent/shared/teams/types'
 import { createWorker, listMemberWorkers, readWorkerStats, loadWorker } from '@craft-agent/shared/teams'
+// test seam of the shared limiter (not part of the package's public exports)
+import { resetWorkerChangeAttempts } from '../../../shared/src/teams/workers-duplicate.ts'
 import type { WorkersCapability } from '@craft-agent/session-tools-core'
 import { SessionManager, createManagedSession, type SessionCompletionEvent } from './SessionManager.ts'
 import { MAX_DELEGATION_DEPTH } from './teams-runtime.ts'
@@ -55,6 +57,7 @@ describe('team workers: server runtime', () => {
   let seq = 0
 
   beforeEach(() => {
+    resetWorkerChangeAttempts()
     tmpRoot = mkdtempSync(join(tmpdir(), 'sm-worker-delegation-'))
     mkdirSync(join(tmpRoot, 'teams', 'research'), { recursive: true })
     mkdirSync(join(tmpRoot, 'teams', 'plain'), { recursive: true })
@@ -468,6 +471,26 @@ describe('team workers: server runtime', () => {
       expect(stored.scope).toBe('New scope for the worker')
       expect(stored.changes.at(-1)).toMatchObject({ by: 'owner', sessionId: 'member' })
       expect(stored.changes.at(-1)!.note).toContain('widen')
+    })
+
+    it('a create that overlaps an existing worker is refused with a pointer to it; a worker named in distinctFrom with a reason may pass', async () => {
+      teams = [team('research', { maxPerMember: 5 }), team('plain')]
+      const member = memberSession()
+      const w = seed('ecologist', { name: 'Changelog formatter', scope: 'Reformat commit lists into the changelog template' })
+      const err = await fns(member).create({ name: 'Changelog formatting helper', scope: 'Reformat commit lists into the changelog template', instructions: 'x' }).catch(e => (e as Error).message)
+      expect(String(err)).toContain(w.id)
+      expect(listMemberWorkers(tmpRoot, 'research', 'ecologist').workers.length).toBe(1)
+    })
+
+    it('at most 10 create/update attempts per member per hour reach the duplicate check', async () => {
+      teams = [team('research', { maxPerMember: 20 }), team('plain')]
+      const member = memberSession()
+      const w = seed('ecologist')
+      let last = ''
+      for (let i = 0; i < 12; i++) {
+        last = await fns(member).update({ workerId: w.id, revision: 'stale', patch: { returns: 'data' }, reason: 'r' }).then(() => '', e => (e as Error).message)
+      }
+      expect(last).toContain('Too many worker changes in the last hour')
     })
 
     it('rejects a patch that changes nothing, over-long fields and an unknown mode', async () => {

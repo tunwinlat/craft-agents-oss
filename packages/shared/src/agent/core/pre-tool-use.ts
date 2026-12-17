@@ -18,6 +18,11 @@
  */
 
 import { CREATE_PROJECT_TOOL, describeCreateProjectForPrompt } from './create-project-call.ts';
+import { resolveSessionRole, type SessionRole } from '../session-role.ts';
+import {
+  CREATE_WORKER_TOOL, UPDATE_WORKER_TOOL, commandNamesWorkerFiles, describeCreateWorkerForPrompt, describeUpdateWorkerForPrompt,
+  isSubstantiveWorkerUpdate, isWorkerFileWritePath, workerToolDenial,
+} from './worker-tool-call.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
@@ -671,6 +676,12 @@ export interface PreToolUseInput {
    * (Codex patches): Ask never remembers it, Guarded checks it inside the project too.
    */
   fileOperation?: FileOperation;
+  /**
+   * The session's part in a delegated line (worker, delegated, user). Adapters pass it; when they
+   * don't, the gate asks the session manager's resolver, so a worker call can't skip the worker
+   * rules by omitting it (R7, fail closed).
+   */
+  sessionRole?: SessionRole;
   /** Debug callback */
   onDebug?: (message: string) => void;
 }
@@ -804,6 +815,47 @@ export function runPreToolUseChecks(ctx: PreToolUseInput): PreToolUseCheckResult
       `[ModeSync] sessionId=${sessionId} incomingMode=${permissionMode} effectiveMode=${effectivePermissionMode} ` +
       `modeVersion=${diagnostics.modeVersion} changedBy=${diagnostics.lastChangedBy} changedAt=${diagnostics.lastChangedAt}`
     );
+  }
+
+  // ============================================================
+  // 0a. TEAM WORKERS: role rules (R5, R7, R11)
+  // ============================================================
+  const role: SessionRole = ctx.sessionRole ?? resolveSessionRole(sessionId);
+  if (role === 'worker') {
+    // Default-deny of session tools off the worker list, and of every delegation tool, in every mode
+    const denial = workerToolDenial(toolName);
+    if (denial) {
+      onDebug?.(`Worker session: blocking ${toolName}`);
+      return { type: 'block', reason: denial };
+    }
+  }
+  if (role === 'worker' || role === 'delegated') {
+    // Worker files and TEAM.md are changed through the worker tools, never by an agent in a delegated
+    // line. A hard block for the file tools; a shell command naming them goes to the user (never the
+    // decision model) like a protected read. Execute runs shell commands without prompts by definition.
+    if (FILE_WRITE_TOOLS.has(toolName)) {
+      const path = typeof input.file_path === 'string' ? input.file_path : typeof input.notebook_path === 'string' ? input.notebook_path : '';
+      if (isWorkerFileWritePath(path, workspaceRootPath, workingDirectory)) {
+        return {
+          type: 'block',
+          reason: 'Worker files and TEAM.md are changed with the worker tools (create_worker, update_worker, archive_worker) or by the user in Settings, not by editing files. This session cannot write them.',
+        };
+      }
+    } else if ((toolName === 'Bash' || toolName === 'Monitor') && effectivePermissionMode !== 'allow-all' && effectivePermissionMode !== 'safe') {
+      const command = typeof input.command === 'string' ? input.command : '';
+      if (command && commandNamesWorkerFiles(command)) {
+        const readOnly = isReadOnlyBashCommandWithConfig(command, permissionsConfigCache.getMergedConfig(permissionsContext));
+        if (!readOnly) {
+          return {
+            type: 'prompt',
+            promptType: 'bash',
+            description: `Execute: ${command} · names worker files or TEAM.md`,
+            command,
+            reason: 'This command names a worker file or a TEAM.md. Agents in a delegated line may not change those without you seeing it.',
+          };
+        }
+      }
+    }
   }
 
   // ============================================================
@@ -1413,6 +1465,22 @@ export function shouldPromptInAskMode(
     const call = describeCreateProjectForPrompt(input);
     return { promptType: 'api_mutation', description: call.description, command: call.command, reason: call.reason };
   }
+
+  // --- Team workers (R12): the instructions persist and run on every later task, so creating a worker
+  // or changing what one is told or may do is always asked in Ask mode, showing that content, with no
+  // "always allow". Starting a task, archiving and reviewing can't exceed the member's own power
+  // (the server clamps mode and sources at every start), so they don't prompt. Not part of the team
+  // escalation block below: delegate_to_worker never takes a looser mode than the member's.
+  if (toolName === CREATE_WORKER_TOOL) {
+    const call = describeCreateWorkerForPrompt(input);
+    return { promptType: 'api_mutation', description: call.description, command: call.command, reason: call.reason };
+  }
+  if (toolName === UPDATE_WORKER_TOOL) {
+    if (!isSubstantiveWorkerUpdate(input)) return null;
+    const call = describeUpdateWorkerForPrompt(input);
+    return { promptType: 'api_mutation', description: call.description, command: call.command, reason: call.reason };
+  }
+  if (/^mcp__session__(delegate_to_worker|archive_worker|review_worker_task)$/.test(toolName)) return null;
 
   // --- Agent Teams: starting a team with a looser permission mode than Ask needs approval ---
   const teamTool = /^mcp__session__(assign_team|delegate_to_member|handover_to_team)$/.exec(toolName)?.[1];

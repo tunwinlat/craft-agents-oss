@@ -57,7 +57,7 @@ import { NATIVE_CODEX_MODEL_PREFIX, NATIVE_CODEX_THREAD_CONFIG, readNativeCodexU
 import { enforceCraftRules } from './backend/codex/setup.ts';
 import { codexRateLimitsToUsage, type ProviderUsage } from './provider-usage.ts';
 import { hasMediaModels } from '../media/service.ts';
-import { getNativeCodexHost } from './backend/codex/session-runtime.ts';
+import { getNativeCodexHost, nativeCodexSessionHost } from './backend/codex/session-runtime.ts';
 import { getSessionToolProxyDefs, SESSION_TOOL_NAMES } from './backend/pi/session-tool-defs.ts';
 import { AbortReason, type BackendConfig, type ChatOptions, type PendingSteer, type RedirectMetadata, type SdkMcpServerConfig } from './backend/types.ts';
 import { BaseAgent } from './base-agent.ts';
@@ -68,6 +68,8 @@ import { getProtectedReadPaths } from './core/protected-paths.ts';
 import type { PermissionRemember } from './core/permission-remember.ts';
 import { privateToolDenial } from './core/private-tool-access.ts';
 import { runPreToolUseChecks, type FileOperation, type PreToolUseInput } from './core/pre-tool-use.ts';
+import { resolveSessionRole } from './session-role.ts';
+import { workerToolDenial } from './core/worker-tool-call.ts';
 import { getRtkPath } from './core/rtk-detector.ts';
 import type { RtkContext } from './core/rtk-rewrite.ts';
 import { LLM_QUERY_TIMEOUT_MS, type LLMQueryRequest, type LLMQueryResult } from './llm-tool.ts';
@@ -83,7 +85,7 @@ import { attachSessionSelfManagementBindings } from './session-self-management-b
 import type { ThinkingLevel } from './thinking-levels.ts';
 
 export {
-  isNativeCodexRuntimeConfigured, setNativeCodexHost, getNativeCodexHost, type NativeCodexHost,
+  isNativeCodexRuntimeConfigured, setNativeCodexHost, getNativeCodexHost, nativeCodexSupportsWorkerSessions, type NativeCodexHost,
 } from './backend/codex/session-runtime.ts';
 
 // Craft stores an opaque SDK ID in a shared field; a bare UUID has no provider provenance.
@@ -700,9 +702,11 @@ export class NativeCodexAgent extends BaseAgent {
     const starting = (async () => {
       // With Craft media models set up, images come from the user's chosen provider (generate_image /
       // edit_image), not Codex's built-in image generation, which Craft neither shows nor saves.
-      const sessionHost = hasMediaModels()
-        ? { ...host, disabledFeatures: [...host.disabledFeatures, 'image_generation'] }
-        : host;
+      // A team worker session also runs with the built-in sub-agents off (a worker never delegates)
+      const sessionHost = nativeCodexSessionHost(host, {
+        worker: this.isWorkerSession(),
+        extraDisabled: hasMediaModels() ? ['image_generation'] : [],
+      });
       // Private TMPDIR (short path: unix sockets are limited to ~108 chars). It is a writable root in
       // Ask/Guarded, so /tmp itself never has to be.
       // Profile rules are exactly Craft's at every start: foreign or symlinked rules are quarantined
@@ -934,6 +938,11 @@ export class NativeCodexAgent extends BaseAgent {
     }
   }
 
+  /** A team worker task session (docs/design/team-workers.md): sub-agents off, no delegation line in the prompt. */
+  private isWorkerSession(): boolean {
+    return resolveSessionRole(this._sessionId) === 'worker';
+  }
+
   /** `resumed`: the thread already has history from before the bridge was renamed (resume/fork). */
   private buildDeveloperInstructions(resumed = false): string {
     const systemPrompt = getSystemPrompt(
@@ -956,7 +965,9 @@ export class NativeCodexAgent extends BaseAgent {
       ...(resumed ? [LEGACY_BRIDGE_NOTE] : []),
       'The tool list updates when the user enables or disables sources during the conversation.',
       'Muskeg Hub tools accept optional `_displayName` (2-4 words) and `_intent` (one sentence) fields for the UI; include them.',
-      'To delegate or parallelize work, use your built-in sub-agents: they run inside this Muskeg Hub session and the user sees their work nested in it.',
+      // A team worker is a leaf: its sub-agents are off, so the prompt must not point at them
+      ...(this.isWorkerSession() ? ['You are a team worker: do the task yourself with your own tools. You cannot delegate or start other agents.']
+        : ['To delegate or parallelize work, use your built-in sub-agents: they run inside this Muskeg Hub session and the user sees their work nested in it.']),
       'Use session__spawn_session only when the user explicitly asks for a separate Muskeg Hub session.',
       'For images and videos use the Muskeg Hub media tools (session__generate_image, session__edit_image, session__generate_video, session__list_media_models): they use the user\'s chosen provider and show results in the chat.',
       '</codex_runtime>',
@@ -969,7 +980,7 @@ export class NativeCodexAgent extends BaseAgent {
       profile: this._agentProfile,
       hasEnabledSources: this.sourceManager.getIntendedSlugs().size > 0,
       hasProject: !!this.config.session?.projectId,
-    });
+    }, { worker: this.isWorkerSession() });
     if (this.config.miniModel) {
       const callLlm = sessionDefs.find(d => d.name === 'mcp__session__call_llm');
       if (callLlm) callLlm.description += `\n\nDefault fast model for this session: ${this.config.miniModel}.`;
@@ -1896,6 +1907,7 @@ export class NativeCodexAgent extends BaseAgent {
       permissionManager: this.permissionManager,
       prerequisiteManager: this.prerequisiteManager,
       rtkContext,
+      sessionRole: resolveSessionRole(sessionId),
       ...(options.fileOperation && { fileOperation: options.fileOperation }),
       onDebug: msg => this.debug(`CodexPreToolUse(${sessionId}): ${msg}`),
     });
@@ -2031,6 +2043,9 @@ export class NativeCodexAgent extends BaseAgent {
 
   private async executeSessionTool(toolName: string, args: Record<string, unknown>, call?: SessionToolCallOptions): Promise<{ content: string; isError: boolean }> {
     try {
+      // R7: a team worker session reaches only the worker allowlist, whatever the model calls
+      const workerDenial = resolveSessionRole(this._sessionId) === 'worker' ? workerToolDenial(`mcp__session__${toolName}`) : null;
+      if (workerDenial) return { content: workerDenial, isError: true };
       if (toolName === 'call_llm') {
         const result = await this.preExecuteCallLlm(args);
         return { content: result.text || '(Model returned empty response)', isError: false };

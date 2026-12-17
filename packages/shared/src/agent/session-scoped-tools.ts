@@ -25,6 +25,7 @@ import { createToolServer, type ToolServer } from './backend/claude/live-mcp-ser
 import { basename } from 'node:path';
 import { hasTeams, loadTeam } from '../teams/storage.ts';
 import type { SessionTeamBinding } from '../teams/types.ts';
+import { isWorkerSessionTool, resolveSessionRole } from './session-role.ts';
 
 // Import from session-tools-core: registry + schemas + base descriptions
 import {
@@ -180,17 +181,25 @@ export type SessionToolProfileOptions = Pick<SessionToolFilterOptions, 'profile'
 
 /**
  * The team tools a session should have loaded up front: a chief session in a workspace with teams
- * gets assign_team and check_delegations; a team lead gets delegate_to_member and check_delegations.
- * Members and workspaces without teams get none (the tools stay available through tool search).
+ * gets assign_team and check_delegations; a team lead gets delegate_to_member and check_delegations;
+ * a delegated member of a team with workers enabled gets list_workers and delegate_to_worker (and
+ * check_delegations, to follow the tasks). A worker session gets none. Other sessions and workspaces
+ * without teams get none (the tools stay available through tool search).
  */
 export function preloadedTeamTools(
   workspaceRootPath: string,
-  session?: { team?: SessionTeamBinding; triggeredBy?: unknown; hidden?: boolean } | null,
+  session?: { id?: string; team?: SessionTeamBinding; triggeredBy?: unknown; hidden?: boolean } | null,
 ): string[] {
   if (session?.hidden) return [];
+  // A worker session has no team binding and would read as a chief below (R5): check its role first
+  const role = session?.id ? resolveSessionRole(session.id) : 'user';
+  if (role === 'worker') return [];
   if (session?.team) {
     const team = loadTeam(workspaceRootPath, session.team.teamSlug);
-    return team?.lead === session.team.profileId ? ['delegate_to_member', 'check_delegations'] : [];
+    if (team?.lead === session.team.profileId) return ['delegate_to_member', 'check_delegations'];
+    // Only a delegated member can own workers (a user-driven team chat acts as the lead)
+    if (team?.workers?.enabled && role === 'delegated') return ['list_workers', 'delegate_to_worker', 'check_delegations'];
+    return [];
   }
   // Automation-triggered sessions get no team context (SessionManager.takeTeamContext), so no preload either.
   if (session?.triggeredBy) return [];
@@ -263,7 +272,8 @@ export function getSessionScopedTools(
     ? `${sessionId}::${workspaceRootPath}::coding:${profileOptions.hasEnabledSources ? 1 : 0}:${profileOptions.hasProject ? 1 : 0}`
     : `${sessionId}::${workspaceRootPath}`;
   // Which tools are preloaded changes the tool set (e.g. the first team is created mid-session).
-  const cacheKey = alwaysLoad.size > 0 ? `${baseKey}::load:${[...alwaysLoad].sort().join(',')}` : baseKey;
+  const isWorker = resolveSessionRole(sessionId) === 'worker';
+  const cacheKey = `${alwaysLoad.size > 0 ? `${baseKey}::load:${[...alwaysLoad].sort().join(',')}` : baseKey}${isWorker ? '::worker' : ''}`;
 
   // Return cached tools if available, but always create a fresh MCP server wrapper
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -309,7 +319,7 @@ export function getSessionScopedTools(
 
     // Tool visibility is centrally filtered in session-tools-core to avoid backend drift:
     // feature flags, the "Built-in browser" setting and the agent profile (coding mode).
-    const defs = getSessionToolDefs({
+    const allDefs = getSessionToolDefs({
       includeDeveloperFeedback: FEATURE_FLAGS.developerFeedback,
       // `decide` is advertised only while the decision layer is on; the tool list
       // is built per agent, so toggling the setting applies to new sessions.
@@ -320,6 +330,9 @@ export function getSessionScopedTools(
       includeMedia: hasMediaModels(),
       ...profileOptions,
     });
+    // A worker session is a leaf (R7): only the worker allowlist is exposed here. The gate and the
+    // worker session's own callbacks refuse the rest too.
+    const defs = isWorker ? allDefs.filter(def => isWorkerSessionTool(def.name)) : allDefs;
     const visible = new Set(defs.map(def => def.name));
 
     // Registry tools — all tools with handlers

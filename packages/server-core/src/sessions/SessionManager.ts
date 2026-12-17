@@ -156,6 +156,7 @@ import { resolveConfigDir } from '@craft-agent/shared/config/paths'
 import { homedir as osHomedir } from 'node:os'
 import { runGit } from '../services/git'
 import { addTurnUsage, branchStartTotals, type BranchParent } from './turn-usage'
+import { nativeCodexSupportsWorkerSessions } from '@craft-agent/shared/agent/codex'
 import { WorkersRuntime, isWorkerSession, MAX_WORKER_REPORT_ROUNDS, type WorkersHost } from './workers-runtime'
 
 // Import from server-core domain utilities
@@ -10786,7 +10787,12 @@ export class SessionManager implements ISessionManager {
       },
       connections: () => getLlmConnections(),
       defaultConnection: root => loadWorkspaceConfig(root)?.defaults?.defaultLlmConnection ?? getDefaultLlmConnection() ?? undefined,
-      backendRefusal: () => null,
+      // Native Codex runs worker sessions with its built-in sub-agents switched off; refuse only when that can't be guaranteed
+      backendRefusal: slug => {
+        if (getLlmConnection(slug)?.providerType !== 'codex') return null
+        const support = nativeCodexSupportsWorkerSessions()
+        return support.ok ? null : `Worker tasks can't run on ${slug}: ${support.reason}`
+      },
       log: sessionLog,
     }
   }
