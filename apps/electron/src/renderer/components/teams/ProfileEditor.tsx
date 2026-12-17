@@ -248,7 +248,7 @@ export function ProfileEditor({
 
 // ─────────────────────────────────────────────────────────────────────────────
 
-function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+export function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
   return (
     <div className="space-y-1.5">
       <Label className="text-label-sm font-medium text-secondary">{label}</Label>
@@ -258,8 +258,12 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
   )
 }
 
-/** Connection → model → thinking level. Empty values mean "workspace / connection default". */
-function ModelFields({
+/**
+ * Connection → model → thinking level. Empty values mean "workspace / connection default".
+ * `explicit` (team workers' assigned model) drops the "default" choices: a connection and a model
+ * must be picked. `showThinking: false` hides the thinking level.
+ */
+export function ModelFields({
   ready,
   portalContainer,
   info,
@@ -267,12 +271,16 @@ function ModelFields({
   model,
   thinkingLevel,
   onChange,
+  explicit = false,
+  showThinking = true,
 }: {
   info: TeamSetupInfo
   llmConnection: string
   model: string
   thinkingLevel: string
   onChange: (patch: Partial<Pick<ProfileDraft, 'llmConnection' | 'model' | 'thinkingLevel'>>) => void
+  explicit?: boolean
+  showThinking?: boolean
   /** Setup info loaded: until then the selects would reset a value missing from their (empty) options */
   ready: boolean
   /** Node inside the dialog to portal the select lists into (so they layer above the panel) */
@@ -287,7 +295,7 @@ function ModelFields({
   const unknownModel = !!model && !models.includes(model)
 
   return (
-    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+    <div className={cn('grid grid-cols-1 gap-3', showThinking ? 'sm:grid-cols-3' : 'sm:grid-cols-2')}>
       <Field label={t('teams.connection', 'Connection')}>
         <Select
           value={llmConnection || DEFAULT}
@@ -296,13 +304,14 @@ function ModelFields({
             if (!value || !ready) return
             const slug = value === DEFAULT ? '' : value
             const next = slug ? info.connections.find(c => c.slug === slug) : info.connections.find(c => c.isDefault)
-            // Keep the model only if the new connection offers it
-            onChange({ llmConnection: slug, model: model && next?.models.includes(model) ? model : '' })
+            // Keep the model only if the new connection offers it (an explicit pair always names one)
+            const keep = model && next?.models.includes(model) ? model : ''
+            onChange({ llmConnection: slug, model: keep || (explicit ? (next?.defaultModel ?? next?.models[0] ?? '') : '') })
           }}
         >
           <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
           <SelectContent container={portalContainer}>
-            <SelectItem value={DEFAULT}>{t('teams.workspaceDefault', 'Workspace default')}</SelectItem>
+            {!explicit && <SelectItem value={DEFAULT}>{t('teams.workspaceDefault', 'Workspace default')}</SelectItem>}
             {info.connections.map(c => (
               <SelectItem key={c.slug} value={c.slug}>
                 {c.name || c.slug}{c.isDefault ? ` · ${t('teams.defaultSuffix', 'default')}` : ''}
@@ -321,18 +330,20 @@ function ModelFields({
         <Select value={model || DEFAULT} disabled={!ready} onValueChange={(value) => { if (value && ready) onChange({ model: value === DEFAULT ? '' : value }) }}>
           <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
           <SelectContent container={portalContainer}>
-            <SelectItem value={DEFAULT}>
-              {selectedConnection?.defaultModel
-                ? t('teams.defaultModelNamed', 'Default ({{model}})', { model: selectedConnection.defaultModel })
-                : t('teams.defaultModel', 'Default')}
-            </SelectItem>
+            {!explicit && (
+              <SelectItem value={DEFAULT}>
+                {selectedConnection?.defaultModel
+                  ? t('teams.defaultModelNamed', 'Default ({{model}})', { model: selectedConnection.defaultModel })
+                  : t('teams.defaultModel', 'Default')}
+              </SelectItem>
+            )}
             {models.map(m => <SelectItem key={m} value={m}>{m}</SelectItem>)}
             {unknownModel && <SelectItem value={model}>{model} ({t('teams.missing', 'missing')})</SelectItem>}
           </SelectContent>
         </Select>
       </Field>
 
-      <Field label={t('teams.thinking', 'Thinking')}>
+      {showThinking && <Field label={t('teams.thinking', 'Thinking')}>
         <Select value={thinkingLevel || DEFAULT} onValueChange={(value) => { if (value) onChange({ thinkingLevel: value === DEFAULT ? '' : value }) }}>
           <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
           <SelectContent container={portalContainer}>
@@ -342,13 +353,13 @@ function ModelFields({
             ))}
           </SelectContent>
         </Select>
-      </Field>
+      </Field>}
     </div>
   )
 }
 
 /** Tap-to-toggle chips. Selected values that no longer exist stay visible so they can be removed. */
-function ChipPicker({
+export function ChipPicker({
   options,
   selected,
   onChange,

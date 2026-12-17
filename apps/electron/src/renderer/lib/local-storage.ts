@@ -56,6 +56,7 @@ export const KEYS = {
   showConnectionIcons: 'show-connection-icons',
   projectColorTreatment: 'project-color-treatment', // 'stripe' | 'stripe-tint'
   mappedViewOrientation: 'mapped-view-orientation', // 'horizontal' | 'vertical' (per project via suffix); absent = automatic
+  mappedViewWorkersShown: 'mapped-view-workers-shown', // string[] of member node ids whose idle workers are drawn (per project via suffix)
 
   // What's New
   whatsNewLastSeenVersion: 'whats-new-last-seen-version',

@@ -61,12 +61,27 @@ export function treeKeyNav(items: readonly TreeItem[], focusKey: string | undefi
   }
 }
 
-/** Flat display-order list for the Mapped tree: orchestrator, then each team followed by its members. */
-export function mappedTreeItems(teams: ReadonlyArray<{ key: string; members: ReadonlyArray<{ key: string }> }>, orchestratorKey = 'orchestrator'): TreeItem[] {
+/**
+ * Flat display-order list for the Mapped tree: orchestrator, then each team followed by its members,
+ * each member followed by the worker nodes drawn under it (`drawn`, by `member:<team>:<key>`; a
+ * "+n more" node counts as one more item).
+ */
+export function mappedTreeItems(
+  teams: ReadonlyArray<{ key: string; members: ReadonlyArray<{ key: string }> }>,
+  orchestratorKey = 'orchestrator',
+  drawn: ReadonlyMap<string, { nodes: ReadonlyArray<{ key: string }>; moreRunning: number }> = new Map(),
+): TreeItem[] {
   const items: TreeItem[] = [{ key: orchestratorKey, level: 1 }]
   for (const t of teams) {
     items.push({ key: `team:${t.key}`, level: 2 })
-    for (const m of t.members) items.push({ key: `member:${t.key}:${m.key}`, level: 3 })
+    for (const m of t.members) {
+      const memberKey = `member:${t.key}:${m.key}`
+      items.push({ key: memberKey, level: 3 })
+      const d = drawn.get(memberKey)
+      if (!d) continue
+      for (const w of d.nodes) items.push({ key: `worker:${t.key}:${m.key}:${w.key}`, level: 4 })
+      if (d.moreRunning > 0) items.push({ key: `workermore:${t.key}:${m.key}`, level: 4 })
+    }
   }
   return items
 }
