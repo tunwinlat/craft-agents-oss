@@ -26,7 +26,7 @@ const CLAUDE: LlmConnection = {
 const CUSTOM: LlmConnection = {
   slug: 'custom', name: 'Custom', providerType: 'anthropic_compat', authType: 'api_key', createdAt: 0,
   models: ['house-model-9'], defaultModel: 'house-model-9',
-} as LlmConnection
+} as unknown as LlmConnection
 
 const CONFIG: TeamWorkersConfig = {
   enabled: true, model: { mode: 'auto' }, maxPermissionMode: 'guarded', maxPerMember: 2, maxConcurrentPerMember: 2, maxConcurrentPerTeam: 3,
@@ -116,7 +116,7 @@ describe('team workers: server runtime', () => {
   }
 
   /** A chief → lead → member chain, the member being `memberId` of team `research`. */
-  function memberSession(id = 'member', memberId = 'ecologist', opts: { mode?: PermissionMode; model?: string; sources?: string[]; teamSlug?: string } = {}): Managed {
+  function memberSession(id = 'member', memberId = 'ecologist', opts: { mode?: PermissionMode; model?: string; connection?: string; sources?: string[]; teamSlug?: string } = {}): Managed {
     const chief = (sm as any).sessions.get('chief') ?? session('chief')
     const lead = (sm as any).sessions.get('lead') ?? session('lead', { parent: chief, team: [opts.teamSlug ?? 'research', 'lead'], delegation: { kind: 'team', depth: 1 } })
     return session(id, { parent: lead, team: [opts.teamSlug ?? 'research', memberId], delegation: { kind: 'member', depth: 2 }, ...opts })
@@ -613,7 +613,7 @@ describe('team workers: server runtime', () => {
       turnEnded({ sessionId: child.id, finalText: block({ outcome: 'fail' }) })
       await settle()
       expect(to('member').filter(a => a.message.startsWith('[Team update')).length).toBe(1)
-      expect(member.messages.some(m => m.role === 'info' && String(m.content).includes('already woken'.slice(0, 0) + 'has already woken the session 1 time'))).toBe(true)
+      expect(member.messages.some(m => m.role === 'info' && String(m.content).includes('has already woken the session 1 time on its own'))).toBe(true)
     })
 
     it('a task that ends in error or stop books a failure / nothing and reports like any delegation', async () => {

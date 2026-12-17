@@ -10482,7 +10482,7 @@ export class SessionManager implements ISessionManager {
     const maxRounds = delegation.kind === 'worker' ? MAX_WORKER_REPORT_ROUNDS : MAX_REPORT_ROUNDS
     if (rounds >= maxRounds) {
       sessionLog.info(`[teams] ${child.id} ${report.outcome} → recorded for ${parent.id} without a turn (report limit of ${maxRounds} reached)`)
-      await this.deferTeamReport(parent, message, `${profileName} ${report.outcome} its task (session ${child.id}), but this delegation has already woken the session ${maxRounds} time(s) on its own, so nothing was started automatically. Continue manually: send a message here (the report goes with it), or open that session.`, isPrivate)
+      await this.deferTeamReport(parent, message, `${profileName} ${report.outcome} its task (session ${child.id}), but this delegation has already woken the session ${maxRounds} ${maxRounds === 1 ? 'time' : 'times'} on its own, so nothing was started automatically. Continue manually: send a message here (the report goes with it), or open that session.`, isPrivate)
       this.clearReportPending(child, report.finishedAt)
       return
     }
