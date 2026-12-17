@@ -22,6 +22,8 @@
  * Its prompts carry no `remember` key, so "Always Allow" cannot whitelist them.
  */
 
+import { CREATE_PROJECT_TOOL, summarizeCreateProjectForJudge } from './create-project-call.ts';
+import { loadWorkspaceConfig } from '../../workspaces/storage.ts';
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { createPathCache, resolvePhysical, type PathCache } from './physical-path.ts';
@@ -105,6 +107,20 @@ function writeTarget(input: Record<string, unknown>, workingDirectory: string): 
   return { raw: isAbsolute(expanded) ? expanded : `${workingDirectory}/${expanded}`, target: resolve(workingDirectory, expanded) };
 }
 
+function expandHome(path: string): string {
+  const value = path.trim();
+  return value === '~' || value.startsWith('~/') ? `${homedir()}${value.slice(1)}` : value;
+}
+
+/** The workspace's default working directory, when one is configured (unreadable config: none). */
+function workspaceDefaultDirectory(workspaceRootPath: string): string | undefined {
+  try {
+    return loadWorkspaceConfig(workspaceRootPath)?.defaults?.workingDirectory || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Describe a call for the check, or `null` when it is read-only (nothing to
  * check) or of a kind the check does not judge.
@@ -152,6 +168,21 @@ export function getGuardedModeCall(
   if (mediaTool) {
     const media = describeMediaCall(mediaTool, input, mediaInputContextFor({ ...ctx, toolName, input }));
     return { toolName, promptType: 'mcp_mutation', description: media.description, command: media.details, arguments: input, workingDirectory };
+  }
+
+  // create_project binds a folder every future project session may write in without asking. A folder
+  // outside the caller's own working directory (and the workspace default) is always put to the
+  // person, never to the judge. What the judge does see is a summary: contextFiles as names and sizes.
+  if (toolName === CREATE_PROJECT_TOOL) {
+    const summary = summarizeCreateProjectForJudge(input);
+    const description = `Create project "${String(summary.name)}"${typeof input.workingDirectory === 'string' ? ` in ${input.workingDirectory}` : ''}`;
+    const bases = [ctx.workingDirectory, workspaceDefaultDirectory(ctx.workspaceRootPath)];
+    const dir = input.workingDirectory;
+    const outside = dir !== undefined && (typeof dir !== 'string' || !dir.trim() || !bases.some(base => isInside(base, expandHome(dir), createPathCache())));
+    return {
+      toolName, promptType: 'mcp_mutation', description, command: toolName, arguments: summary, workingDirectory,
+      ...(outside ? { alwaysAsk: 'outside_workspace' as const } : {}),
+    };
   }
 
   if (toolName.startsWith('mcp__') && !BOOKKEEPING_SESSION_TOOLS.has(toolName)) {

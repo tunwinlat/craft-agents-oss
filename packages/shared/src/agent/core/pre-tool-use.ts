@@ -17,6 +17,7 @@
  * 6. Ask-mode prompt decision: Determine if user approval is needed
  */
 
+import { CREATE_PROJECT_TOOL, describeCreateProjectForPrompt } from './create-project-call.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
@@ -1393,6 +1394,13 @@ export function shouldPromptInAskMode(
       reason: 'Uses credits on your media provider. "Always allow" covers only calls with the same model and options.',
       remember: { kind: 'command', key: call.rememberKey },
     };
+  }
+
+  // --- create_project: the folder, details and notes stand for every future session of the project.
+  // Always asked in Ask mode, showing that content, with no "always allow".
+  if (toolName === CREATE_PROJECT_TOOL) {
+    const call = describeCreateProjectForPrompt(input);
+    return { promptType: 'api_mutation', description: call.description, command: call.command, reason: call.reason };
   }
 
   // --- Agent Teams: starting a team with a looser permission mode than Ask needs approval ---

@@ -49,6 +49,7 @@ import { handleListSessions } from './handlers/list-sessions.ts';
 import { handleListBackgroundTasks } from './handlers/list-background-tasks.ts';
 import { handleCreateTask } from './handlers/create-task.ts';
 import { handleProjectMemoryAppend } from './handlers/project-memory.ts';
+import { handleCreateProject } from './handlers/create-project.ts';
 import {
   handleListPages,
   handleGetPage,
@@ -345,6 +346,21 @@ export const CreateTaskSchema = z.object({
 
 export const ProjectMemoryAppendSchema = z.object({
   note: z.string().max(4000).describe('Short Markdown note to add to the project memory (a dated heading naming this session is added)'),
+});
+
+export const CreateProjectSchema = z.object({
+  name: z.string().min(1).max(80).describe('Project name as the user wrote it, in Title Case (the slug is derived)'),
+  description: z.string().max(500).optional().describe('One or two lines shown in project lists'),
+  details: z.string().max(8000).optional().describe('Standing context for every session in the project (injected into its system prompt): stack, conventions, "see AGENTS.md". Keep it short; never put secrets or private content here.'),
+  mode: z.enum(['standard', 'orchestration']).optional().describe('standard (default) or orchestration (one main chat that works through agent teams). Choose orchestration only when the user asked for it.'),
+  workingDirectory: z.string().optional().describe('Folder the project works in: absolute or ~/-prefixed, inside the home directory, not hidden (no dot-folders). Omit to bind none.'),
+  createWorkingDirectory: z.boolean().optional().describe('Create the folder if it does not exist (default false). Only with the user\'s consent for this exact path.'),
+  contextFiles: z.array(z.object({
+    filename: z.string().min(1).max(255),
+    content: z.string().max(200_000),
+  })).max(10).optional().describe('Reference files saved as project assets (max 10, 200k characters each, 1M in total)'),
+  initialMemory: z.string().max(4000).optional().describe('First note in the project memory'),
+  color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional().describe('Accent color as #rrggbb'),
 });
 
 // Pages tools
@@ -746,6 +762,16 @@ IMPORTANT: never move a task into a closed status (such as "done" or "cancelled"
 Archiving removes a session from the active list and unread counts — it does NOT delete it (pass archived=false to restore). Use it to tidy up finished or superseded sessions.
 Requires an explicit sessionId and cannot target your own session. Use list_sessions / get_session_info to find the target session's ID.`,
 
+  create_project: `Create a workspace project from the conversation. Projects keep a body of work together: its sessions, working folder, standing context (details) and memory. Project sessions leave the main session list and live in the project's own space.
+
+Before calling: infer what you can (name from the request in Title Case; a matching folder; a one-line description; details such as "see AGENTS.md" or the stack from the README), then confirm with the user ONCE: name, folder (say whether it will be created), mode, and the details you will store. Ask a question only when something is ambiguous (several matching folders) or something will be created on disk. Never ask field by field. If the user said to orchestrate or manage the project with teams, use mode "orchestration"; otherwise "standard".
+
+Rules the server enforces: the folder must be inside the home directory (or the workspace default folder) and not hidden or a config/credentials location; it is created only with createWorkingDirectory true; a project with the same name must not already exist (the error names it: offer to open it instead); not available from private sessions, from team/member sessions, or (for orchestration) from automation runs. The project's orchestrator chat, if any, stays idle until the user opens it.
+
+It never writes into the working folder: no AGENTS.md, CLAUDE.md or git init. If the user wants those, write them afterwards with your normal file tools. Never overwrite an existing AGENTS.md/CLAUDE.md: read it and reference it in details instead. contextFiles are saved as project assets (names are sanitised).
+
+Returns { id, slug, folderPath, assetsPath, workingDirectory, workingDirectoryCreated, mode, orchestratorSessionId, contextFiles, warnings }. Tell the user the project is ready in the sidebar and report any warnings and exactly what was created.`,
+
   project_memory_append: `Add a note to this session's project memory (MEMORY.md, shown to every session in the project as <project_memory>). Append-only: the note is added at the end under a dated heading naming this session, and nothing else in the file changes.
 
 Use it for durable project knowledge: a decision, a gotcha, a convention, a user preference. Keep notes short. Never rewrite MEMORY.md with Write/Edit — other sessions add notes while you work, and your <project_memory> is a snapshot from when this session started. To correct an outdated note, append the correction. Fails when the session has no project.`,
@@ -928,6 +954,7 @@ export const SESSION_TOOL_DEFS: SessionToolDef[] = [
   { name: 'set_session_status', description: TOOL_DESCRIPTIONS.set_session_status, inputSchema: SetSessionStatusSchema, executionMode: 'registry', safeMode: 'block', handler: handleSetSessionStatus },
   { name: 'archive_session', description: TOOL_DESCRIPTIONS.archive_session, inputSchema: ArchiveSessionSchema, executionMode: 'registry', safeMode: 'block', handler: handleArchiveSession },
   { name: 'create_task', description: TOOL_DESCRIPTIONS.create_task, inputSchema: CreateTaskSchema, executionMode: 'registry', safeMode: 'block', handler: handleCreateTask },
+  { name: 'create_project', description: TOOL_DESCRIPTIONS.create_project, inputSchema: CreateProjectSchema, executionMode: 'registry', safeMode: 'block', handler: handleCreateProject },
   { name: 'project_memory_append', description: TOOL_DESCRIPTIONS.project_memory_append, inputSchema: ProjectMemoryAppendSchema, executionMode: 'registry', safeMode: 'block', handler: handleProjectMemoryAppend },
   // Pages tools (registry — use the grouped ctx.pages callbacks from SessionManager)
   { name: 'list_pages', description: TOOL_DESCRIPTIONS.list_pages, inputSchema: ListPagesSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, handler: handleListPages },

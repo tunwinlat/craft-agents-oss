@@ -458,6 +458,12 @@ export interface SessionToolContext {
    */
   appendProjectMemory?(input: ProjectMemoryAppendInput): Promise<ProjectMemoryAppendResult>;
 
+  /**
+   * Create a workspace project from chat (create_project). The backend enforces who may call it and
+   * validates the working directory. Injected by SessionManager.
+   */
+  createProject?(input: CreateProjectToolInput): Promise<CreateProjectToolResult>;
+
   // ============================================================
   // Pages (list_pages / get_page / create_page / update_page /
   //        write_page_data / delete_page)
@@ -641,6 +647,36 @@ export interface CreateTaskInput {
 export interface ProjectMemoryAppendInput {
   /** Markdown note; the backend adds a dated heading naming the session. */
   note: string;
+}
+
+/** Input for create_project. */
+export interface CreateProjectToolInput {
+  name: string;
+  description?: string;
+  /** Standing project context injected into every project session's prompt */
+  details?: string;
+  mode?: 'standard' | 'orchestration';
+  workingDirectory?: string;
+  createWorkingDirectory?: boolean;
+  contextFiles?: Array<{ filename: string; content: string }>;
+  initialMemory?: string;
+  color?: string;
+}
+
+/** Result of create_project. */
+export interface CreateProjectToolResult {
+  id: string;
+  slug: string;
+  name: string;
+  folderPath: string;
+  assetsPath: string;
+  workingDirectory?: string;
+  workingDirectoryCreated: boolean;
+  mode: 'standard' | 'orchestration';
+  orchestratorSessionId?: string;
+  /** Context files saved as project assets (names as stored) */
+  contextFiles: string[];
+  warnings: string[];
 }
 
 /** Result of project_memory_append. */

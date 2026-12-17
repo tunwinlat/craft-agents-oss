@@ -89,6 +89,10 @@ export interface SessionScopedToolCallbacks {
   createTaskFn?: (
     input: import('@craft-agent/session-tools-core').CreateTaskInput
   ) => Promise<import('@craft-agent/session-tools-core').CreateTaskResult>;
+  /** Create a workspace project from chat (create_project). */
+  createProjectFn?: (
+    input: import('@craft-agent/session-tools-core').CreateProjectToolInput
+  ) => Promise<import('@craft-agent/session-tools-core').CreateProjectToolResult>;
   /** Append a dated note to the session's project MEMORY.md (project_memory_append). */
   appendProjectMemoryFn?: (
     input: import('@craft-agent/session-tools-core').ProjectMemoryAppendInput

@@ -144,8 +144,12 @@ import {
 import { planProjectMove, type ProjectChange, type ProjectMoveNode } from './project-move'
 import { ProjectOrchestration, toOrchestrationSession, runningDelegationsInProject, isMutedDelegationSession, orchestrationProjectIds, type OrchestratorRequester } from './orchestration'
 import { listSessionsForCaller, sessionInfoExtras, type QueryProject } from './session-query'
+import { createProjectFromTool, CREATE_PROJECT_RATE, SlidingWindowLimiter } from './create-project'
 import { canInspectSession } from './session-access'
 import { loadWorkspaceProjects } from '@craft-agent/shared/projects'
+import { currentProtectedReadPaths } from '@craft-agent/shared/agent/core/current-protected-paths'
+import { resolveConfigDir } from '@craft-agent/shared/config/paths'
+import { homedir as osHomedir } from 'node:os'
 import { runGit } from '../services/git'
 import { addTurnUsage, branchStartTotals, type BranchParent } from './turn-usage'
 
@@ -1469,6 +1473,9 @@ export class SessionManager implements ISessionManager {
     },
     createSession: (workspaceId, options) => this.createSession(workspaceId, options),
   })
+  /** create_project calls per session (an agent can't flood the workspace with projects) and names being created right now. */
+  private readonly projectCreateLimiter = new SlidingWindowLimiter(CREATE_PROJECT_RATE.max, CREATE_PROJECT_RATE.windowMs)
+  private readonly pendingProjectNames = new Set<string>()
   private pendingDeltas: Map<string, PendingDelta> = new Map()
   private deltaFlushTimers: Map<string, NodeJS.Timeout> = new Map()
   // Config watchers for live updates (sources, etc.) - one per workspace
@@ -5549,6 +5556,39 @@ export class SessionManager implements ISessionManager {
             pending.delete(slug)
             if (!pending.size) this.pendingAgentTaskSlugs.delete(ws.id)
           }
+        },
+        // create_project — all rules (caller restrictions, folder validation, name clash, limits) live in
+        // sessions/create-project.ts; this only gathers the facts about the caller and the install.
+        createProjectFn: async (input) => {
+          const ws = managed.workspace
+          const wsConfig = loadWorkspaceConfig(ws.rootPath)
+          const defaultMode = parsePermissionMode(wsConfig?.defaults?.permissionMode ?? loadConfigDefaults().workspaceDefaults.permissionMode) ?? 'ask'
+          return createProjectFromTool(input, {
+            workspace: { id: ws.id, rootPath: ws.rootPath },
+            caller: {
+              id: managed.id,
+              name: managed.name,
+              isPrivate: managed.isPrivate === true,
+              inDelegatedLineage: this.inDelegatedLineage(managed),
+              unattended: !isAttendedSession(managed),
+              permissionMode: getPermissionMode(managed.id),
+              llmConnection: managed.llmConnection,
+              model: managed.model,
+              thinkingLevel: managed.thinkingLevel,
+            },
+            workspaceDefaultPermissionMode: defaultMode,
+            directoryContext: {
+              home: osHomedir(),
+              workspaceDefaultWorkingDir: wsConfig?.defaults?.workingDirectory || undefined,
+              configDir: resolveConfigDir(),
+              workspaceRoots: getWorkspaces().map(w => w.rootPath),
+              protectedPaths: currentProtectedReadPaths(),
+            },
+            orchestration: this.orchestration,
+            limiter: this.projectCreateLimiter,
+            pendingNames: this.pendingProjectNames,
+            broadcast: () => this.broadcastProjectsChanged(ws.id, ws.rootPath),
+          })
         },
         // project_memory_append — one O_APPEND write per note, so sessions sharing a
         // project never drop each other's notes (rewriting MEMORY.md from a
