@@ -827,20 +827,37 @@ export class NativeCodexAgent extends BaseAgent {
    * bridge, valid until `client` (the app-server it is sent to) closes. The token travels only in
    * this JSON-RPC config (to the bridge's env), never in argv; the socket refuses connections
    * without it (#11).
+   *
+   * The entry has a fixed `cwd`: the private socket dir. Codex starts a stdio MCP server in the
+   * app-server's cwd (the user's project) when none is given, and on a bun host `bun <script>` loads
+   * that directory's `bunfig.toml` and runs its `preload` outside every sandbox. The socket dir is 0700,
+   * Craft-owned and never a writable root, so nothing a project (or a sandboxed command) writes can
+   * reach the bridge's startup. `writableRoots` are this thread's writable roots; a socket dir inside
+   * one fails the request instead of starting the bridge.
    */
-  private async craftMcpConfig(client: CodexAppServerClient): Promise<Json> {
+  private async craftMcpConfig(client: CodexAppServerClient, writableRoots: readonly string[]): Promise<Json> {
     this.mcp ??= new CraftCodexMcpServer({
       listTools: () => this.availableTools().map(t => ({ name: toMuskegMcpToolName(t.name), description: t.description, inputSchema: t.inputSchema })),
       callTool: (name, args, meta) => this.runBridgeTool(name, args, meta),
     }, { onRejected: reason => this.debug(`Muskeg Hub MCP socket refused a connection: ${reason}`) });
     const mcp = this.mcp;
     const socket = await mcp.start();
+    const bridgeCwd = mcp.directory;
+    if (!bridgeCwd) throw new Error('The Muskeg Hub MCP socket directory is not available.');
+    const realCwd = realPath(bridgeCwd);
+    if (writableRoots.some(root => isSameOrAncestor(realPath(root), realCwd))) {
+      throw new Error('The Muskeg Hub MCP socket directory is inside a writable root of this thread.');
+    }
     const token = mcp.mintToken();
     client.onClose(() => mcp.revokeToken(token));
     return {
       mcp_servers: {
         [MUSKEG_MCP_SERVER_NAME]: {
-          command: process.execPath, args: [getCraftMcpBridgePath(), socket], env: { [MUSKEG_MCP_SECRET_ENV]: token },
+          // `env` is the secret and nothing else: no BUN_*, no NODE_OPTIONS (Codex adds only its own defaults).
+          // The one exception is Electron's main process (packaged app), where `process.execPath` is the
+          // Electron binary: without ELECTRON_RUN_AS_NODE it would start a second app instead of the relay.
+          command: process.execPath, args: [getCraftMcpBridgePath(), socket], cwd: bridgeCwd,
+          env: { ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}), [MUSKEG_MCP_SECRET_ENV]: token },
           tool_timeout_sec: 3_600, startup_timeout_sec: 30,
         },
       },
@@ -964,6 +981,13 @@ export class NativeCodexAgent extends BaseAgent {
     return codexPolicy(mode);
   }
 
+  /** Every path either permission profile can write for this thread (the union; see codexPermissionProfiles). */
+  private writableRoots(cwd: string): string[] {
+    const root = this.config.workspace.rootPath;
+    return [cwd, getSessionPlansPath(root, this._sessionId), getSessionDataPath(root, this._sessionId), this.clientTmpDir]
+      .filter((p): p is string => !!p);
+  }
+
   /** The thread's permission profiles: this session's writable roots, Craft's protected paths. */
   private permissionProfiles(cwd: string): Record<string, Json> {
     const root = this.config.workspace.rootPath;
@@ -1011,7 +1035,7 @@ export class NativeCodexAgent extends BaseAgent {
       cwd, approvalPolicy: policy.approvalPolicy, permissions: policy.permissions,
       developerInstructions: this.buildDeveloperInstructions(resumed),
       config: {
-        ...NATIVE_CODEX_THREAD_CONFIG, ...await this.craftMcpConfig(client),
+        ...NATIVE_CODEX_THREAD_CONFIG, ...await this.craftMcpConfig(client, this.writableRoots(cwd)),
         default_permissions: policy.permissions,
         permissions: this.permissionProfiles(cwd),
         projects: { [cwd]: untrusted, [realPath(cwd)]: untrusted },

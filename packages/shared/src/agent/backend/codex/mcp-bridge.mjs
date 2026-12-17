@@ -7,9 +7,9 @@
 import { connect } from 'node:net';
 
 const socketPath = process.argv[2];
-// MUSKEG_MCP_SECRET is what the agent sends. A runtime that preloads Muskeg Hub's env aliasing
-// (bunfig.toml in a dev checkout, the network interceptor) folds `MUSKEG_*` into `CRAFT_*` and drops
-// the MUSKEG key before this line runs, so the legacy name is read too.
+// MUSKEG_MCP_SECRET is what the agent sends. The agent starts this process in the private socket dir,
+// so a project's bunfig.toml preload (the Muskeg Hub env aliasing that folds `MUSKEG_*` into `CRAFT_*`
+// in a dev checkout) does not run here; the legacy name is still read in case some other launcher aliases it.
 const secret = process.env.MUSKEG_MCP_SECRET || process.env.CRAFT_MCP_SECRET;
 // Not inherited by anything this process might start.
 delete process.env.MUSKEG_MCP_SECRET;

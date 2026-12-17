@@ -173,6 +173,15 @@ export class CraftCodexMcpServer {
     private readonly options: { runtimeDirs?: string[]; onRejected?: (reason: string) => void } = {},
   ) {}
 
+  /**
+   * The private (0700) dir that holds the socket while the server runs. The agent also uses it as
+   * the bridge's working directory: Codex starts MCP servers in the app-server's cwd otherwise,
+   * which is the user's project, and bun would run that project's `bunfig.toml` preload there.
+   */
+  get directory(): string | undefined {
+    return this.dir;
+  }
+
   /** Start listening (idempotent). Returns the socket path for the bridge. */
   async start(): Promise<string> {
     if (this.socketPath) return this.socketPath;

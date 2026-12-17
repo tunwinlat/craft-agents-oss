@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -1079,6 +1079,105 @@ test('D11: threads never trust the project, and foreign profile rules are quaran
     console.warn = originalWarn;
     agent.destroy();
     branch.destroy();
+  }
+});
+
+test('GHSA-v36q: the MCP bridge starts in the private socket dir (never the project) on start, resume and fork', async () => {
+  const project = join(dir, 'project');
+  const agent = agentFor();
+  const branch = agentFor({
+    session: createMockSession({
+      id: SESSION, workspaceRootPath: join(dir, 'workspace'), workingDirectory: project,
+      branchFromSdkSessionId: `codex:${THREAD}`, branchFromSdkTurnId: TURN, branchFromMessageId: 'm1',
+    }),
+  });
+  agent.setPermissionMode('ask');
+  try {
+    await collectEvents(agent.chat('QUICK'));
+    agent.setPermissionMode('safe');
+    await collectEvents(agent.chat('QUICK')); // new runtime: thread/resume
+    await branch.ensureBranchReady(); // thread/fork
+    const configs = [
+      ['thread/start', messages().find(m => m.method === 'thread/start')!.params],
+      ['thread/resume', messages().find(m => m.method === 'thread/resume')!.params],
+      ['thread/fork', messages().find(m => m.method === 'thread/fork')!.params],
+    ] as const;
+    for (const [method, params] of configs) {
+      const bridge = params.config.mcp_servers.muskeg;
+      const socketDir = dirname(bridge.args[1] as string);
+      expect(bridge.cwd, method).toBe(socketDir);
+      expect(bridge.cwd, method).not.toBe(params.cwd);
+      expect(bridge.cwd, method).not.toBe(project);
+      expect(realpathSync(bridge.cwd).startsWith(realpathSync(project) + '/'), method).toBe(false);
+      expect(statSync(bridge.cwd).mode & 0o777, method).toBe(0o700);
+      // Hardening: the entry's env carries the secret and nothing else (no BUN_*, no NODE_OPTIONS).
+      expect(Object.keys(bridge.env), method).toEqual(['MUSKEG_MCP_SECRET']);
+      expect(bridge.args, method).toEqual([expect.stringMatching(/mcp-bridge\.mjs$/), join(socketDir, 's')]);
+      // Not inside (or equal to) any writable root of either permission profile, nor an ancestor-writable one.
+      const profiles = params.config.permissions as Record<string, { filesystem: Record<string, string> }>;
+      expect(Object.keys(profiles).sort(), method).toEqual(['muskeg-explore', 'muskeg-workspace']);
+      for (const [name, profileDef] of Object.entries(profiles)) {
+        const writable = Object.entries(profileDef.filesystem).filter(([, access]) => access === 'write').map(([path]) => path);
+        expect(writable.length, `${method} ${name}`).toBeGreaterThan(0);
+        for (const root of writable) {
+          const real = existsSync(root) ? realpathSync(root) : root; // plans/data may not exist yet
+          expect(realpathSync(bridge.cwd) === real || realpathSync(bridge.cwd).startsWith(real + '/'), `${method} ${name} ${root}`).toBe(false);
+        }
+      }
+    }
+  } finally {
+    agent.destroy();
+    branch.destroy();
+  }
+});
+
+test('packaged Electron: the bridge env adds ELECTRON_RUN_AS_NODE (and nothing else) so the binary runs as Node; elsewhere it is the secret only', async () => {
+  const versions = process.versions as Record<string, string | undefined>;
+  const hadElectron = Object.prototype.hasOwnProperty.call(versions, 'electron');
+  const original = versions.electron;
+  const setElectron = (value: string | undefined) => {
+    Object.defineProperty(process.versions, 'electron', { value, configurable: true, writable: true, enumerable: true });
+  };
+  const bridgeOf = async (electron: string | undefined) => {
+    setElectron(electron);
+    const agent = agentFor();
+    agent.setPermissionMode('ask');
+    try {
+      await collectEvents(agent.chat('QUICK'));
+      return messages().filter(m => m.method === 'thread/start').at(-1)!.params.config.mcp_servers.muskeg;
+    } finally {
+      agent.destroy();
+    }
+  };
+  try {
+    const plain = await bridgeOf(undefined);
+    expect(Object.keys(plain.env)).toEqual(['MUSKEG_MCP_SECRET']);
+
+    const electron = await bridgeOf('41.0.0');
+    expect(Object.keys(electron.env).sort()).toEqual(['ELECTRON_RUN_AS_NODE', 'MUSKEG_MCP_SECRET']);
+    expect(electron.env.ELECTRON_RUN_AS_NODE).toBe('1');
+    // The fixed cwd and the argv are the same in every runtime.
+    expect(electron.cwd).toBe(dirname(electron.args[1]));
+    expect(electron.args).toEqual([expect.stringMatching(/mcp-bridge\.mjs$/), join(electron.cwd, 's')]);
+    expect(electron.args.some((a: string) => a.startsWith('--'))).toBe(false);
+  } finally {
+    if (hadElectron) setElectron(original);
+    else delete versions.electron;
+  }
+});
+
+test('GHSA-v36q: a socket dir inside a writable root is refused instead of launching the bridge', async () => {
+  // The config dir (and so the socket dir) sits inside the project, which Ask makes a writable root.
+  const project = join(dir, 'project');
+  process.env.CRAFT_CONFIG_DIR = join(project, '.cfg');
+  const agent = agentFor();
+  agent.setPermissionMode('ask');
+  try {
+    const events = await collectEvents(agent.chat('QUICK'));
+    expect(events.some(e => e.type === 'error')).toBe(true);
+    expect(messages().some(m => m.method === 'thread/start')).toBe(false);
+  } finally {
+    agent.destroy();
   }
 });
 
