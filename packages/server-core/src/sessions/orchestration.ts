@@ -13,6 +13,7 @@ import {
   loadWorkspaceProjects,
   isOrchestratorSession,
   isProjectMode,
+  orchestratorSessionName,
   updateProject,
   type LoadedProject,
   type ProjectConfig,
@@ -24,6 +25,7 @@ import type { PermissionMode } from '@craft-agent/shared/agent'
 /** The session fields orchestration looks at. */
 export interface OrchestrationSessionLike {
   id: string
+  name?: string
   workspaceId: string
   projectId?: string | null
   parentSessionId?: string
@@ -36,6 +38,7 @@ export interface OrchestrationSessionLike {
 /** Adapter for the session store's own session type (structural, so no import of it here). */
 export function toOrchestrationSession(m: {
   id: string
+  name?: string
   workspace: { id: string }
   projectId?: string | null
   parentSessionId?: string
@@ -46,6 +49,7 @@ export function toOrchestrationSession(m: {
 }): OrchestrationSessionLike {
   return {
     id: m.id,
+    name: m.name,
     workspaceId: m.workspace.id,
     projectId: m.projectId,
     parentSessionId: m.parentSessionId,
@@ -59,6 +63,11 @@ export function toOrchestrationSession(m: {
 export interface OrchestrationHost {
   getSession(sessionId: string): OrchestrationSessionLike | undefined
   createSession(workspaceId: string, options: CreateSessionOptions): Promise<{ id: string }>
+  /**
+   * Give the orchestrator its fixed name. Not a user rename and not an auto-title: the host writes
+   * the name, drops any automatic-title bookkeeping and tells clients. Only called when the name differs.
+   */
+  setOrchestratorName(sessionId: string, name: string): void
 }
 
 /** Who asked for the orchestrator. Absent for a user action (the RPC): the workspace defaults apply. It gets no first message: it stays idle until the user opens it. */
@@ -83,8 +92,37 @@ export class OrchestrationError extends Error {
   }
 }
 
-export function orchestratorSessionName(projectName: string): string {
-  return `${projectName} orchestrator`
+/** Why a rename or a title refresh of a project's orchestrator is refused. */
+export const ORCHESTRATOR_NAME_FIXED_ERROR = "The orchestrator's name is fixed while the project is in orchestration mode."
+
+// The fixed name lives in shared (the renderer displays it too); re-exported for existing callers
+export { orchestratorSessionName }
+
+/**
+ * Make the project's orchestrator carry its fixed name ("<Project> · Orchestrator"). Idempotent:
+ * writes only when the name differs. Touches nothing but the session `config.orchestratorSessionId`
+ * names, and only when it belongs to this project in this workspace and is neither private nor a
+ * delegation (the same session `isUsableOrchestrator` accepts, archived or not: an archived
+ * orchestrator that is still the configured one is renamed too, it costs nothing). A project in
+ * standard mode has no orchestrator identity: its former orchestrator is a normal session and is left alone.
+ * Returns whether a name was written.
+ */
+export function syncOrchestratorName(
+  host: Pick<OrchestrationHost, 'getSession' | 'setOrchestratorName'>,
+  config: Pick<ProjectConfig, 'id' | 'name' | 'orchestratorSessionId'> & { mode?: ProjectMode },
+  workspaceId: string,
+): boolean {
+  if (config.mode !== 'orchestration' || !config.orchestratorSessionId) return false
+  const session = host.getSession(config.orchestratorSessionId)
+  if (!session
+    || session.workspaceId !== workspaceId
+    || session.projectId !== config.id
+    || session.isPrivate
+    || session.parentSessionId) return false
+  const name = orchestratorSessionName(config.name)
+  if (session.name === name) return false
+  host.setOrchestratorName(session.id, name)
+  return true
 }
 
 /**
@@ -164,6 +202,25 @@ export class ProjectOrchestration {
   }
 
   /**
+   * Bring the orchestrators of a workspace's orchestration-mode projects to their fixed names: the
+   * one-time fix-up of sessions named from their first prompt, and the follow-up after a project
+   * rename. Idempotent and best effort (an unreadable project is skipped). Returns the session ids renamed.
+   */
+  syncNames(workspaceId: string, workspaceRootPath: string): string[] {
+    const renamed: string[] = []
+    let projects: LoadedProject[] = []
+    try {
+      projects = loadWorkspaceProjects(workspaceRootPath)
+    } catch {
+      return renamed
+    }
+    for (const p of projects) {
+      if (syncOrchestratorName(this.host, p.config, workspaceId)) renamed.push(p.config.orchestratorSessionId!)
+    }
+    return renamed
+  }
+
+  /**
    * Enter orchestration: the project's orchestrator session id, creating the session if there is
    * none that can serve, with `mode` persisted. Concurrent callers share one creation.
    */
@@ -203,7 +260,9 @@ export class ProjectOrchestration {
     }
 
     if (isUsableOrchestrator(this.host, config, workspaceId)) {
-      // Already this project's orchestrator in orchestration mode: nothing to write
+      // Entering again restores the fixed identity (a name given while the project was standard is a normal name)
+      syncOrchestratorName(this.host, { ...config, mode: 'orchestration' }, workspaceId)
+      // Already this project's orchestrator in orchestration mode: nothing else to write
       if (isOrchestratorSession(config, config.orchestratorSessionId)) return config
       return updateProject(workspaceRootPath, slug, { mode: 'orchestration' })
     }

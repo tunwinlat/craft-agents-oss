@@ -54,6 +54,14 @@ export {
 export type { CodexCompactInput } from './orchestration-role.ts';
 
 export {
+  ORCHESTRATOR_NAME_SEPARATOR,
+  ORCHESTRATOR_NAME_SUFFIX,
+  orchestratorSessionName,
+  fixedOrchestratorName,
+  orchestratorDisplayName,
+} from './orchestrator-name.ts';
+
+export {
   STATE_FILENAME,
   PROJECT_STATE_MAX_CHARS,
   PROJECT_STATE_MAX_READ_BYTES,

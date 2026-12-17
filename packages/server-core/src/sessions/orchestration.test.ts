@@ -12,6 +12,7 @@ import {
   OrchestrationError,
   ProjectOrchestration,
   runningDelegationsInProject,
+  syncOrchestratorName,
   toOrchestrationSession,
   type OrchestrationSessionLike,
 } from './orchestration'
@@ -23,12 +24,14 @@ describe('ProjectOrchestration', () => {
   let sessions: Map<string, OrchestrationSessionLike>
   let created: Array<{ workspaceId: string; options: CreateSessionOptions }>
   let gate: Promise<void> | undefined
+  let renames: Array<{ id: string; name: string }>
   let orch: ProjectOrchestration
 
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), 'orchestration-'))
     sessions = new Map()
     created = []
+    renames = []
     gate = undefined
     orch = new ProjectOrchestration({
       getSession: id => sessions.get(id),
@@ -36,9 +39,10 @@ describe('ProjectOrchestration', () => {
         await gate
         created.push({ workspaceId, options })
         const id = `orch_${created.length}`
-        sessions.set(id, { id, workspaceId, projectId: options.projectId })
+        sessions.set(id, { id, name: options.name, workspaceId, projectId: options.projectId })
         return { id }
       },
+      setOrchestratorName: (id, name) => { renames.push({ id, name }); sessions.get(id)!.name = name },
     })
   })
   afterEach(() => rmSync(root, { recursive: true, force: true }))
@@ -56,7 +60,7 @@ describe('ProjectOrchestration', () => {
     expect(loadProject(root, p.slug)!.config).toMatchObject({ mode: 'orchestration', orchestratorSessionId: 'orch_1' })
     expect(created).toHaveLength(1)
     const o = created[0]!.options
-    expect(o).toMatchObject({ name: 'Atlas orchestrator', projectId: p.id, codingMode: false })
+    expect(o).toMatchObject({ name: 'Atlas · Orchestrator', projectId: p.id, codingMode: false })
     expect(o.parentSessionId).toBeUndefined()
     // Project working dir comes from createSession's project resolution: nothing overrides it here
     expect(o.workingDirectory).toBeUndefined()
@@ -163,6 +167,7 @@ describe('ProjectOrchestration', () => {
     const p = project()
     let fail = true
     const flaky = new ProjectOrchestration({
+      setOrchestratorName: () => {},
       getSession: id => sessions.get(id),
       createSession: async (workspaceId, options) => {
         if (fail) throw new Error('no connection')
@@ -200,6 +205,101 @@ describe('ProjectOrchestration', () => {
     }
     await expect(orch.setMode(WS, root, 'nope', 'orchestration')).rejects.toThrow(/Project not found/)
     expect(created).toHaveLength(0)
+  })
+
+  describe('fixed orchestrator name', () => {
+    it('is created with the fixed name, also for Start fresh (archive the old one, enter again)', async () => {
+      const p = project('Atlas')
+      await orch.setMode(WS, root, p.slug, 'orchestration')
+      expect(created[0]!.options.name).toBe('Atlas · Orchestrator')
+      // Start fresh: the renderer archives the current orchestrator, then enters orchestration again
+      sessions.get('orch_1')!.isArchived = true
+      const fresh = await orch.setMode(WS, root, p.slug, 'orchestration')
+      expect(fresh.orchestratorSessionId).toBe('orch_2')
+      expect(created[1]!.options.name).toBe('Atlas · Orchestrator')
+      expect(sessions.get('orch_2')!.name).toBe('Atlas · Orchestrator')
+      // the archived one is no longer the configured orchestrator: left as it was
+      expect(renames).toEqual([])
+    })
+
+    it('adopting an existing orchestrator (standard → orchestration) restores the fixed name', async () => {
+      const p = project('Atlas')
+      await orch.setMode(WS, root, p.slug, 'orchestration')
+      await orch.setMode(WS, root, p.slug, 'standard')
+      // while standard it is a normal session: the user renamed it
+      sessions.get('orch_1')!.name = 'My own name'
+      expect(renames).toEqual([])
+      await orch.setMode(WS, root, p.slug, 'orchestration')
+      expect(created).toHaveLength(1) // adopted, not recreated
+      expect(sessions.get('orch_1')!.name).toBe('Atlas · Orchestrator')
+      expect(renames).toEqual([{ id: 'orch_1', name: 'Atlas · Orchestrator' }])
+    })
+
+    it('leaving orchestration keeps the name and the session id (lossless)', async () => {
+      const p = project('Atlas')
+      await orch.setMode(WS, root, p.slug, 'orchestration')
+      const standard = await orch.setMode(WS, root, p.slug, 'standard')
+      expect(standard.orchestratorSessionId).toBe('orch_1')
+      expect(sessions.get('orch_1')!.name).toBe('Atlas · Orchestrator')
+      expect(renames).toEqual([])
+      // and a project rename while standard does not touch the former orchestrator
+      expect(orch.syncNames(WS, root)).toEqual([])
+    })
+
+    it('syncNames fixes a prompt-named orchestrator, follows a project rename, and is idempotent', async () => {
+      const p = project('Atlas')
+      await orch.setMode(WS, root, p.slug, 'orchestration')
+      // legacy: named from the first prompt
+      sessions.get('orch_1')!.name = 'Please summarise the backlog and plan the rele…'
+      expect(orch.syncNames(WS, root)).toEqual(['orch_1'])
+      expect(sessions.get('orch_1')!.name).toBe('Atlas · Orchestrator')
+      expect(orch.syncNames(WS, root)).toEqual([])
+      expect(renames).toHaveLength(1)
+      // project rename
+      updateProject(root, p.slug, { name: 'Atlas Prime' })
+      expect(orch.syncNames(WS, root)).toEqual(['orch_1'])
+      expect(sessions.get('orch_1')!.name).toBe('Atlas Prime · Orchestrator')
+      expect(orch.syncNames(WS, root)).toEqual([])
+    })
+
+    it('syncNames names an orchestrator that has no name at all', async () => {
+      const p = project('Atlas')
+      await orch.setMode(WS, root, p.slug, 'orchestration')
+      sessions.get('orch_1')!.name = undefined
+      expect(orch.syncNames(WS, root)).toEqual(['orch_1'])
+      expect(sessions.get('orch_1')!.name).toBe('Atlas · Orchestrator')
+    })
+
+    it('syncNames never touches other sessions: not the project\'s others, not private, not delegations, not another workspace', async () => {
+      const a = project('Atlas')
+      await orch.setMode(WS, root, a.slug, 'orchestration')
+      sessions.set('plain', { id: 'plain', name: 'Plain chat', workspaceId: WS, projectId: a.id })
+      sessions.set('elsewhere', { id: 'elsewhere', name: 'Other', workspaceId: WS, projectId: 'other' })
+      expect(orch.syncNames(WS, root)).toEqual([])
+      expect(sessions.get('plain')!.name).toBe('Plain chat')
+      expect(sessions.get('elsewhere')!.name).toBe('Other')
+      // a configured id that names a private session / a delegated child / a foreign-workspace session is skipped
+      for (const [id, extra] of [
+        ['priv', { isPrivate: true }],
+        ['child', { parentSessionId: 'orch_1' }],
+        ['foreign', { workspaceId: 'ws_other' }],
+      ] as const) {
+        sessions.set(id, { id, name: 'Keep me', workspaceId: WS, projectId: a.id, ...extra })
+        updateProject(root, a.slug, { orchestratorSessionId: id })
+        expect(orch.syncNames(WS, root)).toEqual([])
+        expect(sessions.get(id)!.name).toBe('Keep me')
+      }
+      // a missing session is fine too
+      updateProject(root, a.slug, { orchestratorSessionId: 'gone' })
+      expect(orch.syncNames(WS, root)).toEqual([])
+    })
+
+    it('syncOrchestratorName ignores a standard-mode project', () => {
+      sessions.set('s', { id: 's', name: 'Some name', workspaceId: WS, projectId: 'p' })
+      const host = { getSession: (id: string) => sessions.get(id), setOrchestratorName: () => { throw new Error('must not write') } }
+      expect(syncOrchestratorName(host, { id: 'p', name: 'P', orchestratorSessionId: 's', mode: 'standard' }, WS)).toBe(false)
+      expect(syncOrchestratorName(host, { id: 'p', name: 'P', orchestratorSessionId: 's' }, WS)).toBe(false)
+    })
   })
 
   it('isUsableOrchestrator needs the id to name a live, public, top-level session of the project', () => {

@@ -78,7 +78,7 @@ it('setMode creates a default-profile orchestrator bound to the project, reuses 
   const entered = await call(projects.SET_MODE, workspace.id, project.slug, 'orchestration')
   expect(entered).toMatchObject({ mode: 'orchestration', slug: project.slug })
   const orchestrator = runtime.sessions.get(entered.orchestratorSessionId)!
-  expect(orchestrator).toMatchObject({ name: 'Atlas orchestrator', projectId: project.id, workingDirectory: configDir })
+  expect(orchestrator).toMatchObject({ name: 'Atlas · Orchestrator', projectId: project.id, workingDirectory: configDir })
   expect(orchestrator.parentSessionId).toBeUndefined()
   expect(orchestrator.codingMode).not.toBe(true)
   expect(manager.getSessions(workspace.id)).toHaveLength(1)
@@ -234,7 +234,7 @@ it('list_sessions / get_session_info / read_session: project scope, private chec
   expect(def.hint).toBeDefined()
 
   const forAtlas = outside.listSessionsFn!({ project: 'atlas' })
-  expect(names(forAtlas)).toEqual(['Atlas notes', 'Atlas orchestrator', 'Team lead'])
+  expect(names(forAtlas)).toEqual(['Atlas notes', 'Atlas · Orchestrator', 'Team lead'])
   expect(forAtlas.sessions.find(s => s.name === 'Team lead')).toMatchObject({
     projectSlug: 'atlas', parentSessionId: entered.orchestratorSessionId,
     team: { teamSlug: 'sec', profileId: 'lead' }, delegation: { kind: 'team', status: 'running', updatedAt: 5 },
@@ -249,7 +249,7 @@ it('list_sessions / get_session_info / read_session: project scope, private chec
 
   // Inside a project the default is the project itself
   const inside = await start(inProject.id)
-  expect(names(inside.listSessionsFn!())).toEqual(['Atlas notes', 'Atlas orchestrator', 'Team lead'])
+  expect(names(inside.listSessionsFn!())).toEqual(['Atlas notes', 'Atlas · Orchestrator', 'Team lead'])
 
   // get_session_info: extras, and the missing checks
   expect(outside.getSessionInfoFn!(child.id)).toMatchObject({
@@ -309,7 +309,7 @@ it('create_project through the session tool: caller gates, folder binding, orche
   const orch = await tools.createProjectFn!({ name: 'Hub', mode: 'orchestration', workingDirectory: '~/src/atlas' })
   expect(orch).toMatchObject({ mode: 'orchestration' })
   const orchestrator = runtime.sessions.get(orch.orchestratorSessionId!)!
-  expect(orchestrator).toMatchObject({ name: 'Hub orchestrator', projectId: orch.id })
+  expect(orchestrator).toMatchObject({ name: 'Hub · Orchestrator', projectId: orch.id })
   expect(orchestrator.parentSessionId).toBeUndefined()
   expect(getPermissionMode(orchestrator.id)).toBe('ask')
   expect(orchestrator.messages).toHaveLength(0)

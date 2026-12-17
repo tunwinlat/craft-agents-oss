@@ -146,7 +146,7 @@ import {
   describeResolutionFailure, effectiveProfileId, envelopeUntrusted, formatTranscript, neutralizeReportText, isDelegationStalled, leadOf, MAX_DELEGATION_DEPTH, MAX_HANDOVER_CHAIN, MAX_REPORT_ROUNDS, PRIVATE_DELEGATION_NAME, privateDelegationReportHeader, readDelegationReportHeader, resolveProfile, resolveTeam, safeTitle, summarize, TEAM_REPORT_TRUST_LINE, type SkillRef,
 } from './teams-runtime'
 import { checkProjectMove, planProjectMove, type ProjectChange, type ProjectMoveNode } from './project-move'
-import { ProjectOrchestration, toOrchestrationSession, runningDelegationsInProject, isMutedDelegationSession, orchestrationProjectIds, type OrchestratorRequester } from './orchestration'
+import { ProjectOrchestration, toOrchestrationSession, runningDelegationsInProject, isMutedDelegationSession, orchestrationProjectIds, ORCHESTRATOR_NAME_FIXED_ERROR, type OrchestratorRequester } from './orchestration'
 import { listSessionsForCaller, sessionInfoExtras, type QueryProject } from './session-query'
 import { createProjectFromTool, CREATE_PROJECT_RATE, SlidingWindowLimiter } from './create-project'
 import { canInspectSession } from './session-access'
@@ -1482,6 +1482,7 @@ export class SessionManager implements ISessionManager {
       return m ? toOrchestrationSession(m) : undefined
     },
     createSession: (workspaceId, options) => this.createSession(workspaceId, options),
+    setOrchestratorName: (sessionId, name) => this.applyOrchestratorName(sessionId, name),
   })
   /** create_project calls per session (an agent can't flood the workspace with projects) and names being created right now. */
   private readonly projectCreateLimiter = new SlidingWindowLimiter(CREATE_PROJECT_RATE.max, CREATE_PROJECT_RATE.windowMs)
@@ -1801,6 +1802,7 @@ export class SessionManager implements ISessionManager {
   private async refreshTitleIfDrifted(managed: ManagedSession): Promise<void> {
     try {
       if (!managed.name || managed.name !== managed.autoTitle || managed.titleDeferred) return
+      if (this.isProjectOrchestrator(managed)) return
       // Auto-retries and nudges are hidden: they are not new user messages.
       const userMessages = managed.messages.filter(m => m.role === 'user' && !m.hidden).map(m => m.content)
       const checkedAt = managed.titleCheckedAtUserCount ?? 1
@@ -2978,6 +2980,13 @@ export class SessionManager implements ISessionManager {
       let totalSessions = 0
       for (const workspace of workspaces) {
         totalSessions += this.ingestWorkspaceSessions(workspace, await listStoredSessionsAsync(workspace.rootPath))
+        // Orchestrators named from their first prompt before the name was fixed get it now (idempotent)
+        try {
+          const renamed = this.orchestration.syncNames(workspace.id, workspace.rootPath)
+          if (renamed.length) sessionLog.info(`[orchestrator] Fixed the name of ${renamed.length} orchestrator session(s) in workspace ${workspace.id}`)
+        } catch (error) {
+          sessionLog.warn(`[orchestrator] Name fix-up failed for workspace ${workspace.id}:`, error)
+        }
       }
       sessionLog.info(`Loaded ${totalSessions} sessions from disk (metadata only, async)`)
     } catch (error) {
@@ -6822,9 +6831,44 @@ export class SessionManager implements ISessionManager {
     }
   }
 
+  /**
+   * Whether `managed` is the orchestrator of a project in orchestration mode (re-read from the project
+   * config each call, so a mode switch takes effect at once). Such a session has a fixed name:
+   * no auto-title (first prompt, drift refresh, regenerate) and no rename.
+   */
+  private isProjectOrchestrator(managed: ManagedSession): boolean {
+    return !!this.orchestratorProjectOf(managed)
+  }
+
+  /**
+   * Give an orchestrator its fixed name (create, adopt, load-time fix-up, project rename). Drops the
+   * automatic-title bookkeeping so no later refresh treats the name as an automatic one.
+   */
+  private applyOrchestratorName(sessionId: string, name: string): void {
+    const managed = this.sessions.get(sessionId)
+    if (!managed || managed.name === name) return
+    managed.name = name
+    managed.autoTitle = undefined
+    managed.titleDeferred = false
+    this.persistSession(managed)
+    this.sendEvent({ type: 'title_generated', sessionId, title: name }, managed.workspace.id)
+    sessionLog.info(`[orchestrator] Session ${sessionId} named "${name}"`)
+  }
+
+  /**
+   * Bring the orchestrators of a workspace's orchestration projects to their fixed names. Called after
+   * a project update (a rename) and once per workspace at startup (existing prompt-named orchestrators).
+   */
+  syncOrchestratorNames(workspaceId: string): string[] {
+    const workspace = getWorkspaceByNameOrId(workspaceId)
+    return workspace ? this.orchestration.syncNames(workspace.id, workspace.rootPath) : []
+  }
+
   async renameSession(sessionId: string, name: string): Promise<void> {
     const managed = this.sessions.get(sessionId)
     if (managed) {
+      // Orchestration mode fixes the orchestrator's name; in standard mode it renames like any session
+      if (this.isProjectOrchestrator(managed)) throw new Error(ORCHESTRATOR_NAME_FIXED_ERROR)
       managed.name = name
       this.persistSession(managed)
       // Notify renderer of the name change
@@ -6852,6 +6896,9 @@ export class SessionManager implements ISessionManager {
     if (!managed) {
       sessionLog.warn(`refreshTitle: Session ${sessionId} not found`)
       return { success: false, error: 'Session not found' }
+    }
+    if (this.isProjectOrchestrator(managed)) {
+      return { success: false, error: ORCHESTRATOR_NAME_FIXED_ERROR }
     }
 
     // Ensure messages are loaded from disk (lazy loading support)
@@ -6937,6 +6984,11 @@ export class SessionManager implements ISessionManager {
     try {
       const title = await agent.regenerateTitle(userMessages, assistantResponse, titleOptions)
       sessionLog.info(`refreshTitle: regenerateTitle returned: ${title ? `"${title}"` : 'null'}`)
+      if (title && this.isProjectOrchestrator(managed)) {
+        sessionLog.info(`refreshTitle: session ${sessionId} is a project orchestrator now, keeping "${managed.name}"`)
+        this.sendEvent({ type: 'title_regenerating', sessionId, isRegenerating: false }, managed.workspace.id)
+        return { success: false, error: ORCHESTRATOR_NAME_FIXED_ERROR }
+      }
       if (title && options?.onlyIfName !== undefined && managed.name !== options.onlyIfName) {
         sessionLog.info(`refreshTitle: session ${sessionId} was renamed meanwhile, keeping "${managed.name}"`)
         this.sendEvent({ type: 'title_regenerating', sessionId, isRegenerating: false }, managed.workspace.id)
@@ -7798,7 +7850,12 @@ export class SessionManager implements ISessionManager {
       const isFirstUserMessage = managed.messages.filter(m => m.role === 'user').length === 1
       // Smart titles: the first message was small talk; title this one if the name is still automatic.
       const titlesDeferredMessage = !isFirstUserMessage && !options?.hidden && managed.titleDeferred && managed.name === managed.autoTitle
-      if ((isFirstUserMessage && !managed.name && !managed.triggeredBy) || titlesDeferredMessage) {
+      // A project's orchestrator has a fixed name and is never titled from its prompts. One that
+      // somehow has no name yet gets the fixed one instead.
+      const wantsTitle = (isFirstUserMessage && !managed.name && !managed.triggeredBy) || titlesDeferredMessage
+      const isOrchestrator = wantsTitle && this.isProjectOrchestrator(managed)
+      if (isOrchestrator && !managed.name) this.syncOrchestratorNames(managed.workspace.id)
+      if (wantsTitle && !isOrchestrator) {
         managed.titleDeferred = false
         // Replace bracket mentions with their display labels (e.g. [skill:ws:commit] -> "Commit")
         // so titles show human-readable names instead of raw IDs
@@ -10898,6 +10955,7 @@ export class SessionManager implements ISessionManager {
    * If no agent exists, creates a temporary one using the session's connection.
    */
   private async generateTitle(managed: ManagedSession, userMessage: string): Promise<void> {
+    if (this.isProjectOrchestrator(managed)) return
     sessionLog.info(`[generateTitle] Starting for session ${managed.id}`)
 
     // Use existing agent or create temporary one
@@ -10956,7 +11014,10 @@ export class SessionManager implements ISessionManager {
         titleLanguage: titleLanguage ?? null,
       })
       const title = await agent.generateTitle(userMessage, { language: titleLanguage })
-      if (title && managed.autoTitle !== undefined && managed.name !== managed.autoTitle) {
+      if (title && this.isProjectOrchestrator(managed)) {
+        // Became a project's orchestrator while the title was generating: its fixed name wins.
+        sessionLog.info(`[generateTitle] Session ${managed.id} is a project orchestrator now, keeping "${managed.name}"`)
+      } else if (title && managed.autoTitle !== undefined && managed.name !== managed.autoTitle) {
         // Renamed while the title was generating: the user's (or an external) name wins.
         sessionLog.info(`[generateTitle] Session ${managed.id} was renamed meanwhile, keeping "${managed.name}"`)
       } else if (title) {

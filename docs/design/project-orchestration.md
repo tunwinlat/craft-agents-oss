@@ -88,7 +88,7 @@ Separation is **not an access boundary**. Anything a session could read before, 
 
 **Enter** (`projects:setMode(workspaceId, slug, 'orchestration')`, or `create_project` with `mode: 'orchestration'`):
 1. Validate; refuse if the project is archived.
-2. Ensure an orchestrator: if `orchestratorSessionId` points at an existing, non-archived, non-private session in this project, keep it. Otherwise create one: a default-profile session (not the coding profile: team tools are not in `CODING_PROFILE_TOOLS`), bound to the project, no `parentSessionId`, the project's working directory, named "<Project> orchestrator". Concurrent calls coalesce through a pending map (as `pendingAgentTaskSlugs` does).
+2. Ensure an orchestrator: if `orchestratorSessionId` points at an existing, non-archived, non-private session in this project, keep it. Otherwise create one: a default-profile session (not the coding profile: team tools are not in `CODING_PROFILE_TOOLS`), bound to the project, no `parentSessionId`, the project's working directory, named "<Project> · Orchestrator" (a fixed identity: never auto-titled, not renamable while the project is in orchestration mode; kept in sync with a project rename, fixed once at startup for orchestrators that were named from their first prompt, and unchanged when the project returns to standard mode, where the session is a normal one). Concurrent calls coalesce through a pending map (as `pendingAgentTaskSlugs` does).
 3. Persist `mode` and `orchestratorSessionId`, broadcast `projects:changed`.
 
 Existing project sessions are never moved or re-parented. In orchestration mode they are reachable under "Earlier sessions" in the project's session drawer.
