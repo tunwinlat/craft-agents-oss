@@ -438,8 +438,13 @@ export interface TranscriptMessage {
   hidden?: boolean
 }
 
-/** A readable transcript of a session's latest messages (read_session). */
-export function formatTranscript(name: string, messages: TranscriptMessage[], limit = 40): string {
+/** read_session: characters of one message shown unless the caller asks for more, and the most it can ask for. */
+export const READ_SESSION_DEFAULT_MESSAGE_CHARS = 1500
+export const READ_SESSION_MAX_MESSAGE_CHARS = 6000
+
+/** A readable transcript of a session's latest messages (read_session). Each message is cut to `maxCharsPerMessage`. */
+export function formatTranscript(name: string, messages: TranscriptMessage[], limit = 40, maxCharsPerMessage = READ_SESSION_DEFAULT_MESSAGE_CHARS): string {
+  const cap = Math.max(100, Math.min(Math.floor(maxCharsPerMessage) || READ_SESSION_DEFAULT_MESSAGE_CHARS, READ_SESSION_MAX_MESSAGE_CHARS))
   const visible = messages.filter(m => !m.hidden && (m.role === 'user' || m.role === 'assistant' || m.role === 'plan' || m.role === 'tool' || m.role === 'error'))
   const latest = visible.slice(-limit)
   const lines = [`Session "${name}" — ${latest.length} of ${visible.length} messages (latest last):`, '']
@@ -452,7 +457,8 @@ export function formatTranscript(name: string, messages: TranscriptMessage[], li
     const text = (m.content ?? '').trim()
     if (!text) continue
     const label = m.role === 'user' ? 'USER' : m.role === 'error' ? 'ERROR' : m.isIntermediate ? 'assistant (working)' : m.role === 'plan' ? 'PLAN' : 'ASSISTANT'
-    const shown = m.isIntermediate && text.length > 400 ? `${text.slice(0, 400)}…` : text.length > 6000 ? `${text.slice(0, 6000)}…` : text
+    const max = m.isIntermediate ? Math.min(400, cap) : cap
+    const shown = text.length > max ? `${text.slice(0, max)}… [cut at ${max} of ${text.length} characters; raise maxCharsPerMessage for more]` : text
     lines.push(`## ${label}`, shown, '')
   }
   return lines.join('\n')

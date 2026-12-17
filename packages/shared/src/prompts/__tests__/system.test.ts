@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, it, expect, mock, beforeEach } from 'bun:test'
 
 // Stub the preferences module so we can toggle `getCoAuthorPreference` per test
@@ -352,6 +354,16 @@ describe('coding agent profile', () => {
     expect(prompt).toContain('unified diffs')
     // All four modes stay listed: Claude snapshots the prompt, so a later switch must find its rule
     for (const mode of ['Explore', 'Ask to Edit', 'Guarded', 'Execute']) expect(prompt).toContain(mode)
+  })
+
+  it('points the default prompt at the Projects guide, which ships with the app', () => {
+    const prompt = getSystemPrompt(undefined, undefined, '/tmp/workspace', '/tmp/workspace')
+    expect(prompt).toContain(`| Projects | \`${DOC_REFS.projects}\``)
+    expect(DOC_REFS.projects).toBe('~/.craft-agent/docs/projects.md')
+    const guide = readFileSync(join(import.meta.dir, '../../../../../apps/electron/resources/docs/projects.md'), 'utf-8')
+    for (const text of ['create_project', 'list_sessions', 'projectSessionsHidden', 'Orchestration', 'never overwrite', 'git init']) {
+      expect(guide).toContain(text)
+    }
   })
 
   it('teaches the app features a coding session uses', () => {

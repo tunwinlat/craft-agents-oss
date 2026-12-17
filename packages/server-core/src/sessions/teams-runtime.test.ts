@@ -404,6 +404,33 @@ describe('messages', () => {
   })
 })
 
+describe('read_session message cap', () => {
+  const long = 'x'.repeat(5_000)
+  const msgs = [{ role: 'assistant', content: long }, { role: 'assistant', content: long, isIntermediate: true }, { role: 'user', content: 'short' }]
+
+  it('cuts each message to 1500 characters by default and says so', () => {
+    const t = formatTranscript('S', msgs)
+    expect(t).toContain('x'.repeat(1500) + '…')
+    expect(t).not.toContain('x'.repeat(1501))
+    expect(t).toContain('[cut at 1500 of 5000 characters')
+    expect(t).toContain('## USER\nshort')
+  })
+
+  it('honours maxCharsPerMessage, clamped to 100..6000', () => {
+    expect(formatTranscript('S', msgs, 40, 300)).toContain('x'.repeat(300) + '…')
+    expect(formatTranscript('S', msgs, 40, 1)).toContain('[cut at 100 of 5000')
+    const huge = formatTranscript('S', [msgs[0]!], 40, 999_999)
+    expect(huge).not.toContain('[cut at')
+    expect(huge).toContain(long)
+    expect(formatTranscript('S', [{ role: 'assistant', content: 'x'.repeat(9_000) }], 40, 999_999)).toContain('[cut at 6000 of 9000')
+  })
+
+  it('working notes stay at 400 characters or less', () => {
+    expect(formatTranscript('S', [msgs[1]!], 40, 6000)).toContain('[cut at 400 of 5000')
+    expect(formatTranscript('S', [msgs[1]!], 40, 150)).toContain('[cut at 150 of 5000')
+  })
+})
+
 describe('stall detection', () => {
   const delegation = { kind: 'member' as const, title: 't', task: 't', status: 'running' as const, startedAt: 0, updatedAt: 1_000 }
   it('only idle, unqueued running work past the grace period is stalled', () => {

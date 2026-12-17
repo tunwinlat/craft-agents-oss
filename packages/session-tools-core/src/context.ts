@@ -205,7 +205,7 @@ export interface TeamsCapability {
   handoverToTeam(req: { team: string; task: string; summary: string; title?: string; permissionMode?: string }): Promise<TeamDelegationStarted>;
   checkDelegations(): Promise<TeamDelegationReport[]>;
   /** Another session's conversation, as text. */
-  readSession(req: { sessionId: string; limit?: number }): Promise<string>;
+  readSession(req: { sessionId: string; limit?: number; maxCharsPerMessage?: number }): Promise<string>;
 }
 
 export interface MediaToolRequest {
@@ -459,6 +459,12 @@ export interface SessionToolContext {
   appendProjectMemory?(input: ProjectMemoryAppendInput): Promise<ProjectMemoryAppendResult>;
 
   /**
+   * Create a workspace project from chat (create_project). The backend enforces who may call it and
+   * validates the working directory. Injected by SessionManager.
+   */
+  createProject?(input: CreateProjectToolInput): Promise<CreateProjectToolResult>;
+
+  /**
    * Replace the project's STATE.md ledger (project_state_update). Throws unless the invoking
    * session is the project's orchestrator. Injected by SessionManager.
    */
@@ -647,6 +653,36 @@ export interface CreateTaskInput {
 export interface ProjectMemoryAppendInput {
   /** Markdown note; the backend adds a dated heading naming the session. */
   note: string;
+}
+
+/** Input for create_project. */
+export interface CreateProjectToolInput {
+  name: string;
+  description?: string;
+  /** Standing project context injected into every project session's prompt */
+  details?: string;
+  mode?: 'standard' | 'orchestration';
+  workingDirectory?: string;
+  createWorkingDirectory?: boolean;
+  contextFiles?: Array<{ filename: string; content: string }>;
+  initialMemory?: string;
+  color?: string;
+}
+
+/** Result of create_project. */
+export interface CreateProjectToolResult {
+  id: string;
+  slug: string;
+  name: string;
+  folderPath: string;
+  assetsPath: string;
+  workingDirectory?: string;
+  workingDirectoryCreated: boolean;
+  mode: 'standard' | 'orchestration';
+  orchestratorSessionId?: string;
+  /** Context files saved as project assets (names as stored) */
+  contextFiles: string[];
+  warnings: string[];
 }
 
 /** Result of project_memory_append. */
@@ -977,8 +1013,14 @@ export interface SessionInfo {
   updatedAt?: number;
   workingDirectory?: string;
   projectId?: string;
+  /** Slug of the project the session is bound to */
+  projectSlug?: string;
   /** The session this one is a sub-session of (a spawned session, a task's subtask) */
   parentSessionId?: string;
+  /** Agent Teams: the team (and profile) the session works as */
+  team?: SessionTeamInfo;
+  /** Agent Teams: set on a session another one delegated work to */
+  delegation?: SessionDelegationInfo;
   llmConnection?: string;
   model?: string;
   /** Media models the user picked for this chat, per role (see the media tools). */
@@ -986,6 +1028,19 @@ export interface SessionInfo {
   isActive: boolean;
   /** The task the session belongs to (its own session, or a subtask's) */
   task?: SessionTaskInfo;
+}
+
+/** The team binding of a session (list_sessions, get_session_info). */
+export interface SessionTeamInfo {
+  teamSlug: string;
+  profileId: string;
+}
+
+/** Summary of a delegated session's state (list_sessions, get_session_info). */
+export interface SessionDelegationInfo {
+  kind: string;
+  status: string;
+  updatedAt: number;
 }
 
 /** A task as get_session_info reports it; the content fields are absent when task.yaml can't be read. */
@@ -1105,10 +1160,13 @@ export interface SessionListItem {
   status: string;
   createdAt: number;
   projectId?: string;
+  projectSlug?: string;
   /** Set for a sub-session */
   parentSessionId?: string;
   /** Set for a task's sessions: get_session_info returns the task's content */
   taskSlug?: string;
+  team?: SessionTeamInfo;
+  delegation?: SessionDelegationInfo;
 }
 
 /** Options for list_sessions filtering and pagination. */
@@ -1119,6 +1177,10 @@ export interface ListSessionsOptions {
   sortBy?: 'recent' | 'name' | 'status';
   limit?: number;
   offset?: number;
+  /** A project id or slug, or "*" for all projects. Default: see the list_sessions description. */
+  project?: string;
+  /** Only the direct children of this session. */
+  parentSessionId?: string;
 }
 
 /** Paginated result from list_sessions. */
@@ -1126,6 +1188,9 @@ export interface ListSessionsResult {
   total: number;
   returned: number;
   sessions: SessionListItem[];
+  /** Project sessions the default scope left out (caller outside any project). */
+  projectSessionsHidden?: number;
+  hint?: string;
 }
 
 /**

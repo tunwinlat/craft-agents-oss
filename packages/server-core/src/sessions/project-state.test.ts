@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { createProject, loadProjectById, loadProjectState, updateProject, getProjectStatePath, writeProjectState, type LoadedProject } from '@craft-agent/shared/projects'
 import {
   DIGEST_MAX_CHARS,
@@ -104,7 +104,9 @@ describe('updateProjectStateForSession (project_state_update)', () => {
     const config = JSON.parse(readFileSync(configPath, 'utf-8'))
     writeFileSync(configPath, JSON.stringify({ ...config, slug: '../../escape' }))
     const loaded = loadProjectById(root, projectId)!
-    expect(loaded.config.slug).toBe('../../escape')
+    // The storage layer takes the slug from the folder name (S18), so the file's value never steers a path
+    expect(loaded.config.slug).toBe(basename(project.folderPath))
+    expect(loaded.folderPath).toBe(project.folderPath)
     const result = updateProjectStateForSession({ workspaceRootPath: root, session: orch(), content: 'safe', limiter: new ProjectStateWriteLimiter(), now: 1 })
     expect(result.path).toBe(join(project.folderPath, 'STATE.md'))
     expect(readFileSync(join(project.folderPath, 'STATE.md'), 'utf-8')).toBe('safe\n')

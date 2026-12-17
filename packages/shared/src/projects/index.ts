@@ -21,6 +21,27 @@ export {
 } from './types.ts';
 
 export {
+  validateProjectPatch,
+  validateOrchestrationSettings,
+  isProjectMode,
+  clampOrchestrationValue,
+  ProjectPatchError,
+  PROJECT_MODES,
+  ORCHESTRATION_COMPACT_WINDOW_RANGE,
+  ORCHESTRATION_REPORT_MAX_CHARS_RANGE,
+} from './validation.ts';
+export type { ProjectPatch } from './validation.ts';
+
+export {
+  validateProjectWorkingDirectory,
+  createValidatedWorkingDirectory,
+  expandWorkingDirectoryInput,
+  WorkingDirectoryError,
+  MAX_CREATED_LEVELS,
+} from './working-directory.ts';
+export type { WorkingDirectoryContext, ValidatedWorkingDirectory } from './working-directory.ts';
+
+export {
   isOrchestratorSession,
   AUTO_COMPACT_WINDOW_MIN,
   AUTO_COMPACT_WINDOW_MAX,
@@ -54,6 +75,7 @@ export {
   ensureProjectAssetsDir,
   getWorkspaceProjectsPath,
   getProjectPath,
+  isValidProjectSlug,
   getProjectAssetsPath,
   getProjectMemoryPath,
   MEMORY_FILENAME,
