@@ -120,3 +120,9 @@ export type {
 // Decision model
 export { handleDecide } from './decide.ts';
 export type { DecideArgs } from './decide.ts';
+
+// Team workers
+export {
+  handleListWorkers, handleCreateWorker, handleUpdateWorker,
+  handleDelegateToWorker, handleArchiveWorker, handleReviewWorkerTask,
+} from './workers.ts';
