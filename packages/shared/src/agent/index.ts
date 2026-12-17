@@ -37,6 +37,9 @@ export {
   type CredentialInputMode,
 } from './session-scoped-tools.ts';
 
+// Session role (worker / delegated / user) for the gate and adapters
+export { setSessionRoleResolver, resolveSessionRole, WORKER_SESSION_TOOLS, isWorkerSessionTool, type SessionRole } from './session-role.ts';
+
 // Export mode-manager - Centralized mode management
 export {
   // Permission Mode API (primary)
