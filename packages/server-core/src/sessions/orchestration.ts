@@ -73,6 +73,11 @@ export interface OrchestrationHost {
    * the name, drops any automatic-title bookkeeping and tells clients. Only called when the name differs.
    */
   setOrchestratorName(sessionId: string, name: string): void
+  /**
+   * Optional: told after a mode switch with the project's orchestrator session id, so the host can refresh what
+   * depends on the role (the session's `supportsBranching`). Not called for a project that has none.
+   */
+  orchestratorRoleChanged?(sessionId: string): void
   /** Optional: told when a name is kept because it is not one the app gave (see `isReplaceableOrchestratorName`). */
   skippedOrchestratorName?(sessionId: string, keptName: string, fixedName: string): void
 }
@@ -100,6 +105,8 @@ export class OrchestrationError extends Error {
 }
 
 /** Why a rename or a title refresh of a project's orchestrator is refused. */
+/** Refusal for a branch whose source is a project's orchestrator (the project has one main chat). */
+export const ORCHESTRATOR_BRANCH_ERROR = "The project orchestrator can't be branched."
 export const ORCHESTRATOR_NAME_FIXED_ERROR = "The orchestrator's name is fixed while the project is in orchestration mode."
 
 // The fixed name lives in shared (the renderer displays it too); re-exported for existing callers
@@ -215,7 +222,10 @@ export class ProjectOrchestration {
     const promise = this.applyMode(workspaceId, workspaceRootPath, project.config.slug, mode, requester)
     this.pending.set(key, { mode, requester: requesterKey, promise })
     try {
-      return await promise
+      const config = await promise
+      // The mode is saved: the orchestrator's role (and what the UI offers it) may have changed
+      if (config.orchestratorSessionId) this.host.orchestratorRoleChanged?.(config.orchestratorSessionId)
+      return config
     } finally {
       if (this.pending.get(key)?.promise === promise) this.pending.delete(key)
     }
