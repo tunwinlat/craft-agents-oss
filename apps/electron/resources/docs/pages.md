@@ -67,7 +67,7 @@ Rules that make pages work everywhere (local sandbox AND published copies):
 
 ### Bridge snippet (copy-paste)
 
-The bridge protocol is `muskeg-pages/v1`; its legacy name is `craft-pages/v1`. Send every message from the page (`ready`, `open-url`, `grant-request`, `action`) as `muskeg-pages/v1`, but make the inbound handler accept **both** names (as in the snippet below), and ignore messages whose `event.source` isn't `window.parent`. Page scripts get `MUSKEG_PAGE_*` / `MUSKEG_WORKSPACE_PATH` environment variables; the old `CRAFT_*` names are still set as legacy aliases (see [automations.md](./automations.md#environment-variables)).
+The bridge protocol is `muskeg-pages/v1`; its legacy name is `craft-pages/v1`. Send every message from the page (`ready`, `open-url`, `grant-request`, `action`) as `muskeg-pages/v1`, but make the inbound handler accept **both** names (as in the snippet below), and ignore messages that come from another frame (`event.source` set and not `window.parent`). Keep the check null-tolerant: the Claude artifact shim dispatches its messages locally with a `null` source, and a strict `event.source !== window.parent` check would drop them. Page scripts get `MUSKEG_PAGE_*` / `MUSKEG_WORKSPACE_PATH` environment variables; the old `CRAFT_*` names are still set as legacy aliases (see [automations.md](./automations.md#environment-variables)).
 
 ```html
 <script>
@@ -79,7 +79,7 @@ The bridge protocol is `muskeg-pages/v1`; its legacy name is `craft-pages/v1`. S
   }
 
   window.addEventListener('message', (event) => {
-    if (event.source !== window.parent) return;
+    if (event.source && event.source !== window.parent) return;
     const msg = event.data;
     if (!msg || !['muskeg-pages/v1', 'craft-pages/v1'].includes(msg.protocol)) return;
     if (msg.type === 'init') {           // { page: {slug, kind}, nonce, snapshot, grants }
@@ -317,7 +317,7 @@ Users publish pages from the page's **Share** button: password-protectable publi
   }
 
   window.addEventListener('message', (event) => {
-    if (event.source !== window.parent) return;
+    if (event.source && event.source !== window.parent) return;
     const msg = event.data;
     if (!msg || !['muskeg-pages/v1', 'craft-pages/v1'].includes(msg.protocol)) return;
     if (msg.type === 'init') { nonce = msg.payload.nonce; render(msg.payload.snapshot); }
