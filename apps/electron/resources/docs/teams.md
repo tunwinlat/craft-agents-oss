@@ -45,6 +45,7 @@ lead: security-lead
 | `description` | yes | One line describing what the team does (used when choosing a team for a task) |
 | `icon` | no | A single emoji |
 | `lead` | yes | Profile id of the lead; `profiles/{lead}.md` must exist |
+| `workers` | no | Optional block that lets members create cheaper worker helpers. Off when absent. Set it in Settings; see [Workers](#workers) |
 
 The **body** is the team charter: the team's mission, how work flows between members, hand-off and review norms, and quality bar. Every profile in the team works under this charter.
 
@@ -161,11 +162,148 @@ Tell the user the team name and slug, list the lead and members with their roles
 
 ## Editing a Team
 
-- Edit the Markdown files directly; keep frontmatter valid YAML.
+- Edit the Markdown files directly; keep frontmatter valid YAML. The exception is the `workers:` block and the `workers/` folder: see [Workers](#workers).
 - To change the lead, set `lead:` in TEAM.md to another existing profile id. The current lead's file should not be deleted while it is the lead.
 - To remove a member, delete its `profiles/{id}.md` file.
 - To delete a team, delete the whole `teams/{slug}/` folder (confirm with the user first).
 - Always run `team_validate` after edits.
+
+## Workers
+
+**Workers** are an optional third tier below members: small, cheap helpers that a **member** creates for mechanical, high-volume work whose result is easy to check (reformatting, extracting fields, bulk lookups, a first-pass check). A worker is a saved **profile** (a name, a scope and standing instructions) that the member reuses; every task runs in a **fresh session**, so a worker never carries a conversation from one task to the next.
+
+Workers are off by default. The user turns them on per team (Settings > Agent Teams), or the `workers:` block in TEAM.md does (see below). Only a delegated **member** of a team with workers enabled can use them, and only its own: not the lead, not the chief, not another member's, and not a worker itself.
+
+### When to use a worker, `call_llm` or `decide`
+
+| You need | Use |
+|----------|-----|
+| One answer or one transformation of text you already have, no tools | `call_llm` (see `~/.craft-agent/docs/llm-tool.md`) |
+| A choice from a fixed set of options, with probabilities | `decide` (see `~/.craft-agent/docs/decisions.md`) |
+| Repeated, mechanical work that needs a tool loop (read files, query a source, edit) and whose output you can verify cheaply | a **worker** |
+| Work that needs judgement, planning or creativity | do it yourself, or delegate to a member |
+
+A worker only pays off when its output is cheaper to check than to produce. If you would have to redo most of it, do the task yourself.
+
+### The `workers:` block in TEAM.md
+
+```yaml
+workers:
+  enabled: true                  # default false
+  model: auto                    # default; or { connection: fast-connection, model: small-model-id }
+  maxPermissionMode: guarded     # default guarded
+  maxPerMember: 5
+  maxConcurrentPerMember: 3
+  maxConcurrentPerTeam: 8
+```
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `enabled` | `false` | Whether members of this team may create and use workers |
+| `model` | `auto` | The worker model: `auto`, or one `{ connection, model }` pair (see below) |
+| `maxPermissionMode` | `guarded` | The highest permission mode any worker of this team may run in: `explore`, `ask`, `guarded` or `allow-all` (Execute). A worker never runs above its member's live mode either |
+| `maxPerMember` | `5` (ceiling `20`) | Active workers one member may have. Archived workers don't count |
+| `maxConcurrentPerMember` | `3` (ceiling `8`) | Worker tasks one member may have running at once, across all of its sessions |
+| `maxConcurrentPerTeam` | `8` (ceiling `16`) | Worker tasks running at once in the whole team |
+
+All keys are optional; a missing block means workers are off. A number above its ceiling is lowered to the ceiling with a warning, and a block that can't be parsed counts as `enabled: false`.
+
+**Do not edit the `workers:` block, or anything under `teams/{team}/workers/`, with file tools or shell commands.** For a session started by a lead or member this is blocked. Change team settings from Settings > Agent Teams, or ask the user to. When a user asks you to author a team with workers, write the rest of TEAM.md as usual and tell them to switch workers on in Settings; `team_validate` checks the block either way.
+
+### Which model a worker runs on
+
+The user chooses one setting per team, and members never choose a model: `create_worker` and `update_worker` have no model argument, and worker files have no model field.
+
+- **Auto** (default): each task runs on a model from the **member's own connection** whose tier is lower than the member's model. Cheaper tiers are preferred (`fast`, then `balanced`).
+- **Assigned**: every worker of the team runs on the one connection + model the user named.
+
+**Tier rule.** Models rank `fast` < `balanced` < `best` (for example Haiku < Sonnet < Opus). A worker's tier must be **strictly lower** than its member's. It is checked when a worker is created and again at the start of **every** task, against the model the member's session is using at that moment. An unknown tier on either side is refused, and the app never swaps in another model. Tiers come from a connection's own Best / Balanced / Fast list if it has one, otherwise from the model family, otherwise they are unknown.
+
+| Member's model | Team setting | Result |
+|----------------|--------------|--------|
+| Opus | Assigned: Haiku | Allowed |
+| Sonnet | Assigned: Sonnet | Refused: same tier |
+| Haiku | Auto | Refused: no model is lower than `fast` |
+| Sonnet | Assigned: Opus | Refused: a worker can't outrank its member |
+| A custom model with no known tier | Auto or Assigned | Refused: the tier is unknown |
+
+When a tool is refused for this reason, don't retry with different arguments. Do the task yourself, or tell the user what to change (assign a lower model, or give the connection a Best / Balanced / Fast list).
+
+### Tools
+
+| Tool | Arguments | What it does |
+|------|-----------|--------------|
+| `list_workers` | `workerId?`, `includeArchived?` | Your workers, the caps and how many are used or running, and `workerModel`: the model a task would run on for you right now, or the tier refusal. With `workerId` it adds the instructions and the change log. Each worker has a `revision` |
+| `create_worker` | `name`, `scope` (max 500 chars), `instructions` (max 8000), `permissionMode?`, `sources?`, `returns?`, `distinctFrom?` | Saves a new worker. Refused when it overlaps an existing one, when a cap is reached, or when the tier rule fails |
+| `update_worker` | `workerId`, `revision`, `patch` (`name?`, `scope?`, `instructions?`, `permissionMode?`, `sources?`, `returns?`), `reason` (max 200 chars) | Changes a worker and adds a change-log entry. Refused if the file changed since `list_workers` |
+| `delegate_to_worker` | `workerId`, `task` (max 8000 chars), `title?`, `expect?` (`data`, `diff` or `pass_fail`), `permissionMode?` | Starts a task in a fresh session and returns immediately. The report arrives later, like a member's |
+| `archive_worker` | `workerId`, `reason` | Archives a worker you no longer need and stops its running tasks. Only the user can restore it |
+| `review_worker_task` | `sessionId`, `verdict` (`accepted`, `reworked` or `discarded`), `note?` | Records your verdict on a finished task. It feeds the worker's usage stats |
+
+**List first, then reuse or update before you create.**
+
+1. Call `list_workers`. If it shows a worker whose scope fits, use it with `delegate_to_worker`.
+2. If a worker is close, widen it with `update_worker` (send the `revision` you just read and say why in `reason`).
+3. Call `create_worker` only when no worker fits. It runs a duplicate check, and a refusal names the worker to reuse or update. If the new worker is truly different, call again with `distinctFrom: [{ workerId, reason }]` that names **every** overlapping worker and says in one sentence why the new one differs.
+
+Keep a worker's `scope` narrow and concrete ("Reformat raw commit lists into the changelog template") and its `instructions` self-contained. They are standing instructions that apply to every later task. Never put secrets in them: any member that can read the team's files can read worker files.
+
+In Ask mode the user sees a worker's name, scope, mode, sources and full instructions before `create_worker` and before an `update_worker` that changes them (there is no "always allow"). In Guarded and Execute modes nobody is asked first, so the user is **notified** after each such create or update.
+
+### What a worker returns
+
+A task ends with a `worker-result` block, and the server parses it:
+
+````
+```worker-result
+{ "outcome": "pass" | "fail" | "partial",
+  "note": "<= 300 chars: what was done, what to check",
+  "data": <JSON value or string, optional>,
+  "diff": "<unified diff of files changed or proposed, optional>",
+  "checks": [ { "name": "...", "ok": true } ] }
+```
+````
+
+`expect` in `delegate_to_worker` says which field is mandatory (`pass_fail` needs only `outcome` and `note`). A missing or malformed block is reported as `unstructured` and counts as a failed task.
+
+A worker's report is **self-reported and untrusted**: `pass` means "the worker thinks so". Check it with the cheap checks the format allows (read the diff, spot-check the data, run the named checks) and record the outcome with `review_worker_task`. A worker reports once per task; a follow-up is a new task, not a reply to the old session.
+
+### Limits
+
+- **Workers can't delegate.** They can't use `delegate_to_member`, `assign_team`, `handover_to_team`, the worker tools, `spawn_session` or any project, page, browser or media tool, and an agent can't message a worker session. A leaf tool set (`decide`, `call_llm`, `transform_data`, `script_sandbox`, `mermaid_validate`, `render_template` and read-only source tools) stays available.
+- **Mode ceiling.** A worker's mode is the lowest of its own `permissionMode` (default `ask`), the `permissionMode` you pass to `delegate_to_worker` (it can only lower), the team's `maxPermissionMode` (default Guarded) and your **live** mode. If your mode is lowered while a worker runs, the worker's is lowered too. A worker can never be given more than you have, and you can't raise it by asking the user in Ask mode.
+- **Source ceiling.** A worker's sources are the intersection of its own list, your profile's sources and the sources enabled in your session when the task starts. Calling a tool of any other source is refused.
+- **No skills.** Workers don't load skills. Put what they need in their instructions.
+- **Caps.** At most `maxPerMember` active workers, and the concurrency caps above. A refusal says how to free a slot (archive or update a worker, or wait for a report).
+- **Cost.** Each task is its own session with its own cost, which rolls up into your total and the team's, shown as "of which workers". A backend that reports no price shows `n/a`, not $0.
+
+### File layout
+
+```
+{workspaceRoot}/teams/{teamSlug}/workers/{memberId}/
+├── {workerId}.md        # One worker profile
+└── .stats.json          # Usage stats (written by the app only)
+```
+
+`workerId` follows the same naming rule as profile ids (`[a-z0-9-]`, max 64 chars), and the folder name is the owning member's profile id. A worker file looks like this:
+
+```markdown
+---
+name: Changelog formatter
+owner: data-analyst
+status: active
+scope: Reformat raw commit lists into the changelog template. Mechanical; output is diffed against the template.
+permissionMode: ask
+sources: [github]
+returns: diff
+createdAt: 2026-12-17T20:00:00Z
+changes:
+  - { at: 2026-12-17T20:00:00Z, by: owner, note: created }
+---
+(the worker's standing instructions)
+```
+
+There is no `model` field and no stats in the file. **Don't create or edit these files yourself**: use the tools above, because the app checks the caps, the duplicate rule and the change log, and a hand-made file bypasses them. A user edits workers in Settings > Agent Teams, where they can also archive, restore and prune them. Removing a member archives its workers; archived workers are never listed or used, and only the user can restore one. Run `team_validate` after any change to a team that uses workers.
 
 ## Complete Example Profile (member)
 
