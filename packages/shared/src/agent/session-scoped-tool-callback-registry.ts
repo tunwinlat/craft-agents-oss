@@ -89,10 +89,18 @@ export interface SessionScopedToolCallbacks {
   createTaskFn?: (
     input: import('@craft-agent/session-tools-core').CreateTaskInput
   ) => Promise<import('@craft-agent/session-tools-core').CreateTaskResult>;
+  /** Create a workspace project from chat (create_project). */
+  createProjectFn?: (
+    input: import('@craft-agent/session-tools-core').CreateProjectToolInput
+  ) => Promise<import('@craft-agent/session-tools-core').CreateProjectToolResult>;
   /** Append a dated note to the session's project MEMORY.md (project_memory_append). */
   appendProjectMemoryFn?: (
     input: import('@craft-agent/session-tools-core').ProjectMemoryAppendInput
   ) => Promise<import('@craft-agent/session-tools-core').ProjectMemoryAppendResult>;
+  /** Replace the project's STATE.md ledger; orchestrator only (project_state_update). */
+  updateProjectStateFn?: (
+    input: import('@craft-agent/session-tools-core').ProjectStateUpdateInput
+  ) => Promise<import('@craft-agent/session-tools-core').ProjectStateUpdateResult>;
   /**
    * Pages tools (list/get/create/update/write data/delete) — grouped in one
    * object because the six operations always ship together. Wired by

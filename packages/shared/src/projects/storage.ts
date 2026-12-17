@@ -26,6 +26,7 @@ import { generateUniqueSlug } from '../utils/slug.ts';
 import { debug } from '../utils/debug.ts';
 import { expandPath, toPortablePath } from '../utils/paths.ts';
 import { estimateTokensDensityAware } from '../utils/large-response.ts';
+import { appendTextNoFollow, readTextNoFollow } from './safe-file.ts';
 import type {
   ProjectConfig,
   ProjectAsset,
@@ -44,10 +45,22 @@ export function getWorkspaceProjectsPath(workspaceRootPath: string): string {
   return join(workspaceRootPath, 'projects');
 }
 
+/** A plain slug: what `generateProjectSlug` produces. Anything else (`..`, `/`, `\\`, NUL, uppercase) is not a project folder name. */
+const PROJECT_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,79}$/;
+
+export function isValidProjectSlug(slug: unknown): slug is string {
+  return typeof slug === 'string' && PROJECT_SLUG_PATTERN.test(slug);
+}
+
 /**
- * Get path to a project folder within a workspace.
+ * Get path to a project folder within a workspace. Throws for anything but a plain slug, so a
+ * slug that comes from a client, an agent or a hand-edited config.json can never leave
+ * `projects/` (`../../other-workspace/projects/x`).
  */
 export function getProjectPath(workspaceRootPath: string, projectSlug: string): string {
+  if (!isValidProjectSlug(projectSlug)) {
+    throw new Error(`Invalid project slug: ${JSON.stringify(String(projectSlug).slice(0, 80))}`);
+  }
   return join(getWorkspaceProjectsPath(workspaceRootPath), projectSlug);
 }
 
@@ -101,11 +114,16 @@ export function loadProjectConfig(
   workspaceRootPath: string,
   projectSlug: string,
 ): ProjectConfig | null {
+  // An invalid slug names no project (never a path)
+  if (!isValidProjectSlug(projectSlug)) return null;
   const configPath = join(getProjectPath(workspaceRootPath, projectSlug), 'config.json');
   if (!existsSync(configPath)) return null;
 
   try {
     const config = readJsonFileSync<ProjectConfig>(configPath);
+    // The folder name is authoritative: a `slug` in config.json that differs must not steer
+    // later path joins (memory, assets, saves) anywhere else.
+    config.slug = projectSlug;
 
     // Expand portable paths on read so consumers always see absolute paths.
     if (config.workingDirectory) {
@@ -159,17 +177,13 @@ export function loadProjectMemory(
   maxTokens = 5000,
 ): string | null {
   const memoryPath = getProjectMemoryPath(workspaceRootPath, projectSlug);
-  if (!existsSync(memoryPath)) return null;
 
-  let content: string;
-  try {
-    content = readFileSync(memoryPath, 'utf-8');
-  } catch (error) {
-    debug('[loadProjectMemory] Failed to read MEMORY.md:', projectSlug, error);
-    return null;
-  }
-
-  if (!content.trim()) return null;
+  // MEMORY.md reaches every project session's system prompt and many sessions can influence it:
+  // never follow a symlink planted there, and never read an unbounded file
+  const read = readTextNoFollow(memoryPath);
+  if (read.problem) debug('[loadProjectMemory] Refused to read MEMORY.md:', projectSlug, read.problem);
+  const content = read.text;
+  if (content === null || !content.trim()) return null;
 
   const tokens = estimateTokensDensityAware(content);
   if (tokens <= maxTokens) return content;
@@ -204,12 +218,13 @@ export function appendProjectMemoryEntry(
   const path = getProjectMemoryPath(workspaceRootPath, projectSlug);
   mkdirSync(getProjectPath(workspaceRootPath, projectSlug), { recursive: true });
   const cleanHeading = heading.replace(/\s+/g, ' ').trim();
-  // Reading only to pick the blank line before the heading; the write itself never rewrites.
-  const existing = existsSync(path) ? readFileSync(path, 'utf-8') : '';
-  const separator = existing === '' ? '' : existing.endsWith('\n') ? '\n' : '\n\n';
-  const chunk = `${separator}## ${cleanHeading}\n\n${note.trim()}\n`;
-  appendFileSync(path, chunk, 'utf-8');
-  return { path, heading: cleanHeading, bytesAppended: Buffer.byteLength(chunk, 'utf-8') };
+  // One O_APPEND write; only the file's last bytes are looked at, to pick the blank line before the
+  // heading. A symlink at MEMORY.md is refused, never written through.
+  const bytesAppended = appendTextNoFollow(path, last => {
+    const separator = last === '' ? '' : last.endsWith('\n') ? '\n' : '\n\n';
+    return `${separator}## ${cleanHeading}\n\n${note.trim()}\n`;
+  });
+  return { path, heading: cleanHeading, bytesAppended };
 }
 
 // ============================================================
@@ -309,6 +324,7 @@ export function createProject(
     workingDirectory: input.workingDirectory,
     details: input.details,
     colorTheme: input.colorTheme,
+    color: input.color,
     createdAt: now,
     updatedAt: now,
   };
@@ -361,6 +377,7 @@ export function deleteProject(workspaceRootPath: string, projectSlug: string): v
  * Check if a project exists in a workspace.
  */
 export function projectExists(workspaceRootPath: string, projectSlug: string): boolean {
+  if (!isValidProjectSlug(projectSlug)) return false;
   return existsSync(join(getProjectPath(workspaceRootPath, projectSlug), 'config.json'));
 }
 

@@ -52,4 +52,13 @@ describe('the shared project picker', () => {
     expect(await checkedRow(null)).toContain('No project')
     expect(await checkedRow('app')).toContain('App project')
   })
+
+  it('does not offer archived projects, except the one the chats are already in (P8)', async () => {
+    const withArchived = [...projects, { id: 'old', slug: 'old', name: 'Old project', archived: true }]
+    const offered = await render(<ProjectMenuItems projects={withArchived} activeProjectId={null} onSelect={() => {}} menu={recordingMenu().menu} />)
+    expect(offered).toContain('App project')
+    expect(offered).not.toContain('Old project')
+    const current = await render(<ProjectMenuItems projects={withArchived} activeProjectId="old" onSelect={() => {}} menu={recordingMenu().menu} />)
+    expect(current).toContain('Old project')
+  })
 })

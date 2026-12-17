@@ -55,6 +55,7 @@ export const KEYS = {
   // Appearance
   showConnectionIcons: 'show-connection-icons',
   projectColorTreatment: 'project-color-treatment', // 'stripe' | 'stripe-tint'
+  mappedViewOrientation: 'mapped-view-orientation', // 'horizontal' | 'vertical' (per project via suffix); absent = automatic
 
   // What's New
   whatsNewLastSeenVersion: 'whats-new-last-seen-version',

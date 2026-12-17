@@ -133,6 +133,10 @@ import { buildBackendRuntimeSignature, buildRestartRequiredSignature, filterAtta
 import { validateArchiveTarget } from './archive-guards'
 import { spawnedSessionOptions, spawnRequestError } from './spawn-options'
 import { loadTeams, validateTeam, getTeamSetupInfo } from '@craft-agent/shared/teams'
+import {
+  buildProjectStateDigest, decideProjectStateSend, loadOrchestratorProject, updateProjectStateForSession,
+} from './project-state.ts'
+import { decideCodexCompact, resolveAutoCompactWindow, resolveReportMaxChars } from '@craft-agent/shared/projects'
 import type { TeamReportMeta } from '@craft-agent/core/types'
 import type { AgentTeam, SessionDelegation, SessionTeamBinding, TeamProfile } from '@craft-agent/shared/teams/types'
 import type { TeamsCapability, TeamDelegationReport, TeamDelegationStarted } from '@craft-agent/session-tools-core'
@@ -141,7 +145,15 @@ import {
   buildAssignmentMessage, buildChiefContext, buildProfileContext, buildPrivateDelegationReport, buildReportMessage, delegationTitle, describeTeams,
   describeResolutionFailure, effectiveProfileId, envelopeUntrusted, formatTranscript, neutralizeReportText, isDelegationStalled, leadOf, MAX_DELEGATION_DEPTH, MAX_HANDOVER_CHAIN, MAX_REPORT_ROUNDS, PRIVATE_DELEGATION_NAME, privateDelegationReportHeader, readDelegationReportHeader, resolveProfile, resolveTeam, safeTitle, summarize, TEAM_REPORT_TRUST_LINE, type SkillRef,
 } from './teams-runtime'
-import { planProjectMove, type ProjectChange, type ProjectMoveNode } from './project-move'
+import { checkProjectMove, planProjectMove, type ProjectChange, type ProjectMoveNode } from './project-move'
+import { ProjectOrchestration, toOrchestrationSession, runningDelegationsInProject, isMutedDelegationSession, orchestrationProjectIds, type OrchestratorRequester } from './orchestration'
+import { listSessionsForCaller, sessionInfoExtras, type QueryProject } from './session-query'
+import { createProjectFromTool, CREATE_PROJECT_RATE, SlidingWindowLimiter } from './create-project'
+import { canInspectSession } from './session-access'
+import { loadProjectById, loadWorkspaceProjects } from '@craft-agent/shared/projects'
+import { currentProtectedReadPaths } from '@craft-agent/shared/agent/core/current-protected-paths'
+import { resolveConfigDir } from '@craft-agent/shared/config/paths'
+import { homedir as osHomedir } from 'node:os'
 import { runGit } from '../services/git'
 import { addTurnUsage, branchStartTotals, type BranchParent } from './turn-usage'
 
@@ -831,6 +843,12 @@ interface ManagedSession {
   taskDraft?: boolean
   // Tasks Conductor: fingerprint of the task context last sent to this task session's agent
   taskContextFingerprint?: string
+  // Projects: fingerprint of the project state digest last sent (orchestrator sessions; re-sent when it changes and after compaction)
+  projectStateFingerprint?: string
+  // Projects: the project state digest this turn carried (resent on an auth retry)
+  turnProjectStateContext?: string | null
+  // Projects: loop guard for the server-queued /compact of a native Codex orchestrator (runtime only)
+  orchestratorCompact?: { queued: boolean; afterCompact: boolean; futile: number }
   // Working directory for this session (used by agent for bash commands)
   workingDirectory?: string
   // SDK cwd for session storage - set once at creation, never changes.
@@ -1457,6 +1475,19 @@ export class SessionManager implements ISessionManager {
   /** Test seam for HANDOFF_SUMMARY_WAIT_MS. */
   private handoffSummaryWaitMs = HANDOFF_SUMMARY_WAIT_MS
   // Delta batching for performance - reduces IPC events from 50+/sec to ~20/sec
+  /** Orchestration mode of projects: orchestrator creation, with concurrent calls coalesced (sessions/orchestration.ts). */
+  private readonly orchestration = new ProjectOrchestration({
+    getSession: (id) => {
+      const m = this.sessions.get(id)
+      return m ? toOrchestrationSession(m) : undefined
+    },
+    createSession: (workspaceId, options) => this.createSession(workspaceId, options),
+  })
+  /** create_project calls per session (an agent can't flood the workspace with projects) and names being created right now. */
+  private readonly projectCreateLimiter = new SlidingWindowLimiter(CREATE_PROJECT_RATE.max, CREATE_PROJECT_RATE.windowMs)
+  private readonly pendingProjectNames = new Set<string>()
+  /** The user's home directory, for the folders an agent may bind to a project. A seam for tests. */
+  protected homeDirectory: () => string = () => osHomedir()
   private pendingDeltas: Map<string, PendingDelta> = new Map()
   private deltaFlushTimers: Map<string, NodeJS.Timeout> = new Map()
   // Config watchers for live updates (sources, etc.) - one per workspace
@@ -2060,6 +2091,96 @@ export class SessionManager implements ISessionManager {
     this.persistSession(managed)
     sessionLog.info(`[task-context] Sending task "${managed.taskSlug}" with this turn of session ${managed.id}`)
     return context
+  }
+
+  /**
+   * The project state digest an orchestrator session sends with this turn: its STATE.md ledger and
+   * the table of its running delegations, on the user-message tail (the system prompt stays a stable
+   * prefix). Sent once and again whenever it changes (`projectStateFingerprint`), and after every
+   * compaction, which resets the fingerprint. Only for the project's orchestrator. An auth retry
+   * re-sends what the rejected attempt carried. `null` = nothing to send.
+   */
+  private takeProjectStateContext(managed: ManagedSession, authRetry?: boolean): string | null {
+    if (authRetry) return managed.turnProjectStateContext ?? null
+    managed.turnProjectStateContext = null
+    const project = this.orchestratorProjectOf(managed)
+    if (!project) return null
+    let context: string | null = null
+    try {
+      context = buildProjectStateDigest({ project, orchestrator: managed, sessions: this.sessions.values() })
+    } catch (e) {
+      sessionLog.warn(`[project-state] Could not build the digest for session ${managed.id}:`, e)
+      return null
+    }
+    const { send, fingerprint } = decideProjectStateSend(context, managed.projectStateFingerprint)
+    if (!send) return null
+    managed.projectStateFingerprint = fingerprint
+    managed.turnProjectStateContext = send
+    this.persistSession(managed)
+    sessionLog.info(`[project-state] Sending the project state digest with this turn of session ${managed.id}`)
+    return send
+  }
+
+  /**
+   * Native Codex has no window setting, so after an orchestrator's turn ends the server compacts it
+   * once its context passed the project's window: a hidden `/compact`, which takes the same
+   * no-context path as the user's. At most one per turn: the compaction turn's own end never
+   * queues another.
+   */
+  private async maybeQueueOrchestratorCompact(managed: ManagedSession, reason: 'complete' | 'interrupted' | 'error' | 'timeout'): Promise<void> {
+    const state = managed.orchestratorCompact ??= { queued: false, afterCompact: false, futile: 0 }
+    if (state.queued) {
+      // The compaction turn itself ended: never queue another from it. The next real turn's usage
+      // says whether it helped; a failed compaction counts as one that did not.
+      state.queued = false
+      state.afterCompact = reason === 'complete'
+      if (reason !== 'complete') state.futile++
+      return
+    }
+    if (reason !== 'complete') return
+    const project = this.orchestratorProjectOf(managed)
+    if (!project) return
+    const connection = managed.llmConnection ? getLlmConnection(managed.llmConnection) : undefined
+    const eligible = connection?.providerType === 'codex' || !!managed.model?.startsWith('codex/')
+    if (!eligible) return
+    let global: number | undefined
+    try {
+      const { getAutoCompactWindow } = await import('@craft-agent/shared/config/storage')
+      global = getAutoCompactWindow()
+    } catch {
+      global = undefined
+    }
+    const window = resolveAutoCompactWindow(project.config, managed.id, global)
+    const usage = managed.tokenUsage
+    const verdict = decideCodexCompact({
+      eligible, window, contextUsage: usage?.contextUsage, inputTokens: usage?.inputTokens,
+      afterCompact: state.afterCompact, futile: state.futile,
+    })
+    state.futile = verdict.futile
+    state.afterCompact = false
+    if (!verdict.queue) {
+      if (verdict.futile > 0) sessionLog.warn(`[orchestrator] Session ${managed.id} is still over its ${window}-token window after ${verdict.futile} compaction(s); not queueing another`)
+      return
+    }
+    state.queued = true
+    sessionLog.info(`[orchestrator] Session ${managed.id} passed its ${window}-token window; queueing /compact`)
+    setImmediate(() => {
+      this.admitMessage(managed.id, '/compact', undefined, undefined, { hidden: true }).catch(err => {
+        state.queued = false
+        sessionLog.warn(`[orchestrator] Could not queue /compact for session ${managed.id}:`, err)
+      })
+    })
+  }
+
+  /** The loaded project when `managed` is its project's orchestrator (re-checked each call), else null. */
+  private orchestratorProjectOf(managed: ManagedSession) {
+    return loadOrchestratorProject(managed.workspace.rootPath, managed)
+  }
+
+  /** `{ maxChars }` for a report delivered to `parent` when it is an orchestrator, else nothing (the default cap). */
+  private orchestratorReportCap(parent: ManagedSession): { maxChars?: number } {
+    const project = this.orchestratorProjectOf(parent)
+    return project ? { maxChars: resolveReportMaxChars(project.config, parent.id, 0) } : {}
   }
 
   /**
@@ -3373,6 +3494,37 @@ export class SessionManager implements ISessionManager {
     return result
   }
 
+  /**
+   * Switch a project's mode (the `projects:setMode` RPC and `create_project`). Entering orchestration
+   * makes sure an orchestrator session exists. Without a requester (a user action) the orchestrator
+   * gets the workspace defaults; with one it is never looser than the requester's permission mode.
+   * The caller broadcasts `projects:changed`.
+   */
+  async setProjectMode(workspaceId: string, projectSlug: string, mode: import('@craft-agent/shared/projects').ProjectMode, requester?: OrchestratorRequester): Promise<import('@craft-agent/shared/projects').ProjectConfig> {
+    const workspace = getWorkspaceByNameOrId(workspaceId)
+    if (!workspace) throw new Error(`Workspace not found: ${workspaceId}`)
+    return this.orchestration.setMode(workspace.id, workspace.rootPath, projectSlug, mode, requester)
+  }
+
+  getRunningProjectDelegations(workspaceId: string, projectId: string): string[] {
+    return runningDelegationsInProject(Array.from(this.sessions.values(), toOrchestrationSession), workspaceId, projectId)
+  }
+
+  private broadcastProjectsChanged(workspaceId: string, workspaceRootPath: string): void {
+    if (!this.eventSink) return
+    this.eventSink(RPC_CHANNELS.projects.CHANGED, { to: 'workspace', workspaceId }, workspaceId, loadWorkspaceProjects(workspaceRootPath))
+  }
+
+  /** The workspace's projects as id/slug pairs, for the session tools' project filter. */
+  private queryProjects(workspaceRootPath: string): QueryProject[] {
+    try {
+      return loadWorkspaceProjects(workspaceRootPath).map(p => ({ id: p.config.id, slug: p.config.slug }))
+    } catch (error) {
+      sessionLog.warn('[projects] Could not load projects for a session tool:', error)
+      return []
+    }
+  }
+
   getSessions(workspaceId?: string): Session[] {
     // Returns session metadata only - messages are NOT included to save memory
     // Use getSession(id) to load messages for a specific session
@@ -3434,9 +3586,24 @@ export class SessionManager implements ISessionManager {
       hasUnreadByWorkspace[workspace.id] = false
     }
 
+    // Orchestration projects per workspace, read lazily: only a delegated session with unread work needs it
+    const orchestrationProjects = new Map<string, Set<string>>()
+    const getOrchestrationProjects = (rootPath: string): Set<string> => {
+      let ids = orchestrationProjects.get(rootPath)
+      if (!ids) { ids = orchestrationProjectIds(rootPath); orchestrationProjects.set(rootPath, ids) }
+      return ids
+    }
+    const lookup = (id: string) => {
+      const m = this.sessions.get(id)
+      return m ? toOrchestrationSession(m) : undefined
+    }
+
     for (const session of this.sessions.values()) {
       if (session.hidden || session.isArchived || isPrivateSession(session)) continue
       if (!session.hasUnread) continue
+      // Orchestration projects: a delegated session's report wakes the orchestrator, which counts instead
+      if (session.delegation && session.projectId
+        && isMutedDelegationSession(toOrchestrationSession(session), lookup, getOrchestrationProjects(session.workspace.rootPath))) continue
 
       const workspaceId = session.workspace.id
       byWorkspace[workspaceId] = (byWorkspace[workspaceId] ?? 0) + 1
@@ -4629,7 +4796,11 @@ export class SessionManager implements ISessionManager {
         agentProfile: managed.codingMode ? 'coding' : undefined,
         debugMode: _platform?.isDebugMode ? { enabled: true, logFilePath: _platform.getLogFilePath?.() } : undefined,
         enable1MContext: await (async () => { const { getEnable1MContext } = await import('@craft-agent/shared/config/storage'); return getEnable1MContext(); })(),
-        autoCompactWindow: await (async () => { const { getAutoCompactWindow } = await import('@craft-agent/shared/config/storage'); return getAutoCompactWindow(); })(),
+        // An orchestrator compacts at its project's window (default 160k), never above the global setting
+        autoCompactWindow: await (async () => {
+          const { getAutoCompactWindow } = await import('@craft-agent/shared/config/storage')
+          return resolveAutoCompactWindow(this.orchestratorProjectOf(managed)?.config, managed.id, getAutoCompactWindow())
+        })(),
         // Image resize callback — prevents oversized images from entering conversation history
         onImageResize: async (filePath: string, maxSizeBytes: number): Promise<string | null> => {
           try {
@@ -5492,11 +5663,52 @@ export class SessionManager implements ISessionManager {
             if (!pending.size) this.pendingAgentTaskSlugs.delete(ws.id)
           }
         },
+        // create_project — all rules (caller restrictions, folder validation, name clash, limits) live in
+        // sessions/create-project.ts; this only gathers the facts about the caller and the install.
+        createProjectFn: async (input) => {
+          const ws = managed.workspace
+          const wsConfig = loadWorkspaceConfig(ws.rootPath)
+          const defaultMode = parsePermissionMode(wsConfig?.defaults?.permissionMode ?? loadConfigDefaults().workspaceDefaults.permissionMode) ?? 'ask'
+          return createProjectFromTool(input, {
+            workspace: { id: ws.id, rootPath: ws.rootPath },
+            caller: {
+              id: managed.id,
+              name: managed.name,
+              isPrivate: managed.isPrivate === true,
+              inDelegatedLineage: this.inDelegatedLineage(managed),
+              unattended: !isAttendedSession(managed),
+              permissionMode: getPermissionMode(managed.id),
+              llmConnection: managed.llmConnection,
+              model: managed.model,
+              thinkingLevel: managed.thinkingLevel,
+            },
+            workspaceDefaultPermissionMode: defaultMode,
+            directoryContext: {
+              home: this.homeDirectory(),
+              workspaceDefaultWorkingDir: wsConfig?.defaults?.workingDirectory || undefined,
+              configDir: resolveConfigDir(),
+              workspaceRoots: getWorkspaces().map(w => w.rootPath),
+              protectedPaths: currentProtectedReadPaths(),
+            },
+            orchestration: this.orchestration,
+            limiter: this.projectCreateLimiter,
+            pendingNames: this.pendingProjectNames,
+            broadcast: () => this.broadcastProjectsChanged(ws.id, ws.rootPath),
+          })
+        },
         // project_memory_append — one O_APPEND write per note, so sessions sharing a
         // project never drop each other's notes (rewriting MEMORY.md from a
         // session-start snapshot did). The project is read at call time.
+        // project_state_update: replaces STATE.md; the orchestrator only, capped and rate limited
+        updateProjectStateFn: async (input) => updateProjectStateForSession({
+          workspaceRootPath: managed.workspace.rootPath,
+          session: managed,
+          content: input.content,
+        }),
         appendProjectMemoryFn: async (input) => {
           if (!managed.projectId) throw new Error('This session is not bound to a project.')
+          // MEMORY.md goes into every project session's system prompt: a private session must not publish there
+          if (managed.isPrivate) throw new Error('A private session cannot add to the project memory: the notes are shown to every session in the project. Tell the user what you would have noted instead.')
           const { loadProjectById, appendProjectMemoryEntry } = await import('@craft-agent/shared/projects')
           const project = loadProjectById(managed.workspace.rootPath, managed.projectId)
           if (!project) throw new Error(`Project ${managed.projectId} not found.`)
@@ -5550,7 +5762,12 @@ export class SessionManager implements ISessionManager {
         getSessionInfoFn: (sessionId?: string) => {
           const targetId = sessionId ?? managed.id
           const session = this.sessions.get(targetId)
-          if (!session) return null
+          // Same workspace, and a private session only from a private one (as read_session):
+          // anything else looks like "not found", so existence doesn't leak.
+          if (!session || !canInspectSession(
+            { isPrivate: managed.isPrivate, workspaceId: managed.workspace.id },
+            { isPrivate: session.isPrivate, workspaceId: session.workspace.id },
+          )) return null
           return {
             id: session.id,
             name: session.name ?? session.id,
@@ -5560,6 +5777,7 @@ export class SessionManager implements ISessionManager {
             createdAt: session.createdAt ?? 0,
             workingDirectory: session.workingDirectory,
             projectId: session.projectId,
+            ...sessionInfoExtras(session, this.queryProjects(session.workspace.rootPath)),
             parentSessionId: session.parentSessionId,
             llmConnection: session.llmConnection,
             model: session.model,
@@ -5568,58 +5786,13 @@ export class SessionManager implements ISessionManager {
             task: this.taskInfoForSession(session),
           }
         },
-        listSessionsFn: (options) => {
-          const DEFAULT_LIMIT = 20
-          const MAX_LIMIT = 100
-          const limit = Math.min(options?.limit ?? DEFAULT_LIMIT, MAX_LIMIT)
-          const offset = options?.offset ?? 0
-
-          // Private sessions stay out of the agent's listing (only the session itself is exempt)
-          let sessions = this.getSessions(managed.workspace.id).filter(s => !s.isPrivate || s.id === managed.id)
-
-          // Filter
-          if (options?.status) {
-            sessions = sessions.filter(s => s.sessionStatus === options.status)
-          }
-          if (options?.label) {
-            // By label id: valued entries (`priority::3`) carry the id before the separator
-            sessions = sessions.filter(s => s.labels?.some(entry => entry === options.label || extractLabelId(entry) === options.label))
-          }
-          if (options?.search) {
-            const needle = options.search.toLowerCase()
-            sessions = sessions.filter(s => s.name?.toLowerCase().includes(needle))
-          }
-
-          // Sort
-          const sortBy = options?.sortBy ?? 'recent'
-          if (sortBy === 'recent') {
-            sessions.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
-          } else if (sortBy === 'name') {
-            sessions.sort((a, b) => (a.name ?? '').localeCompare(b.name ?? ''))
-          } else if (sortBy === 'status') {
-            sessions.sort((a, b) => (a.sessionStatus ?? '').localeCompare(b.sessionStatus ?? ''))
-          }
-
-          const total = sessions.length
-
-          // Paginate
-          const page = sessions.slice(offset, offset + limit)
-
-          return {
-            total,
-            returned: page.length,
-            sessions: page.map(s => ({
-              id: s.id,
-              name: s.name ?? s.id,
-              labels: s.labels ?? [],
-              status: s.sessionStatus ?? 'todo',
-              createdAt: s.createdAt ?? 0,
-              projectId: s.projectId,
-              parentSessionId: s.parentSessionId,
-              taskSlug: s.taskSlug,
-            })),
-          }
-        },
+        listSessionsFn: (options) => listSessionsForCaller(
+          this.getSessions(managed.workspace.id),
+          { id: managed.id, isPrivate: managed.isPrivate, projectId: managed.projectId },
+          this.queryProjects(managed.workspace.rootPath),
+          options,
+          extractLabelId,
+        ),
         listBackgroundTasksFn: (sessionId?: string) => {
           const targetId = sessionId ?? managed.id
           const now = Date.now()
@@ -7856,6 +8029,7 @@ export class SessionManager implements ISessionManager {
       const sessionContext = isCompactCommand ? null : [
         this.takeTeamContext(managed, _isAuthRetry),
         this.takeTaskSessionContext(managed, _isAuthRetry),
+        this.takeProjectStateContext(managed, _isAuthRetry),
       ].filter(Boolean).join('\n\n') || null
       // Team reports recorded while this session wasn't woken by them go with this turn
       const deferredReports = isCompactCommand ? null : this.takeDeferredTeamReports(managed, _isAuthRetry)
@@ -8534,6 +8708,7 @@ export class SessionManager implements ISessionManager {
           void this.applyTurnOutcome(managed, currentFinalMessageId)
           if (!managed.triggeredBy) void this.refreshTitleIfDrifted(managed)
         }
+        void this.maybeQueueOrchestratorCompact(managed, reason)
       }
 
       // 6. Always persist
@@ -9121,8 +9296,16 @@ export class SessionManager implements ISessionManager {
           ?? (session.branchFromSessionPath ? basename(session.branchFromSessionPath) : undefined),
         projectId: session.projectId,
         projectOverride: session.projectOverride,
+        parentSessionId: session.parentSessionId,
+        delegated: !!session.delegation,
       })
     }
+    const infos = new Map<string, ReturnType<typeof loadProjectById>>()
+    const refusal = checkProjectMove(nodes, selected, projectId ?? undefined, id => {
+      if (!infos.has(id)) infos.set(id, loadProjectById(workspace.rootPath, id))
+      return infos.get(id)?.config
+    })
+    if (refusal) throw new Error(refusal)
     const changes = planProjectMove(nodes, selected, projectId ?? undefined)
     return { moved: await this.applyProjectChanges(workspace, changes) }
   }
@@ -9738,12 +9921,12 @@ export class SessionManager implements ISessionManager {
         this.checkStalledDelegations()
         return this.delegationReports(managed.id)
       },
-      readSession: async ({ sessionId, limit }) => {
+      readSession: async ({ sessionId, limit, maxCharsPerMessage }) => {
         const target = this.sessions.get(sessionId)
         if (!target || target.workspace.id !== managed.workspace.id) throw new Error(`Session ${sessionId} not found in this workspace.`)
         if (target.isPrivate && !managed.isPrivate) throw new Error('That session is private and can only be read from inside the Private list.')
         await this.ensureMessagesLoaded(target)
-        return formatTranscript(target.name ?? target.id, target.messages as never[], limit ?? 40)
+        return formatTranscript(target.name ?? target.id, target.messages as never[], limit ?? 40, maxCharsPerMessage)
       },
     }
   }
@@ -9898,6 +10081,8 @@ export class SessionManager implements ISessionManager {
       },
       task: req.task,
       summary: req.summary,
+      // An orchestrator's context is precious: ask for a short closing summary (in the message, not the system prompt)
+      closingSummary: this.orchestratorProjectOf(parent) ? true : undefined,
     })
     // Admission only: a failure inside the turn ends that turn (onProcessingStopped) and the
     // completion listener reports it. Only a message that was never admitted fails it here (#23).
@@ -10112,6 +10297,8 @@ export class SessionManager implements ISessionManager {
       title: report.title,
       outcome: report.outcome,
       text: report.text,
+      // A report to an orchestrator is capped far below the default: it stays in a weeks-long history
+      ...this.orchestratorReportCap(parent),
     })
     const deferral = this.reportDeferral(parent) ?? report.deferReason
     if (deferral) {
@@ -11245,10 +11432,11 @@ export class SessionManager implements ISessionManager {
             statusType: 'compaction_complete',
           }
           managed.messages.push(compactionMessage)
-          // Team and task context are sent once (and again when they change). Compaction may
+          // Team, task and project state context are sent once (and again when they change). Compaction may
           // summarize them away, so send them again with the next turn.
           managed.teamContextFingerprint = undefined
           managed.taskContextFingerprint = undefined
+          managed.projectStateFingerprint = undefined
           this.persistSession(managed)
 
           if (isManualCompactionComplete) {

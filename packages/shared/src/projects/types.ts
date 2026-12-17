@@ -52,7 +52,36 @@ export interface ProjectConfig {
   archivedAt?: number;
   /** Per-project Kanban columns. Absent → the board uses the default 3 columns. */
   kanbanColumns?: KanbanColumnDef[];
+  /** How the project space works. Absent → 'standard' (all optional so older configs stay valid). */
+  mode?: ProjectMode;
+  /**
+   * Orchestration mode: id of the project's single main chat. Set by the server when the
+   * project enters orchestration mode; kept (harmless) if the project switches back.
+   */
+  orchestratorSessionId?: string;
+  /** Orchestration tuning. Every field is optional; defaults live in code. */
+  orchestration?: ProjectOrchestrationSettings;
 }
+
+/**
+ * - 'standard': the project space lists all of its sessions.
+ * - 'orchestration': the project space shows one orchestrator chat; team and member
+ *   sessions it spawns open on demand (Mapped view) and are not listed.
+ */
+export type ProjectMode = 'standard' | 'orchestration';
+
+export interface ProjectOrchestrationSettings {
+  /** Auto-compaction window (tokens) for the orchestrator session. Default: ORCHESTRATOR_DEFAULT_COMPACT_WINDOW. */
+  compactWindow?: number;
+  /** Max characters of a team/member report delivered to the orchestrator. Default: ORCHESTRATOR_DEFAULT_REPORT_MAX_CHARS. */
+  reportMaxChars?: number;
+}
+
+/** Defaults for orchestration projects (see docs/design/project-orchestration.md §7). */
+export const ORCHESTRATOR_DEFAULT_COMPACT_WINDOW = 160_000;
+export const ORCHESTRATOR_DEFAULT_REPORT_MAX_CHARS = 1_500;
+/** Mapped view: a team node with no activity for this long drops out of the view (view-only). */
+export const MAPPED_VIEW_TEAM_IDLE_HIDE_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Project asset (resolved at read time from the assets folder)

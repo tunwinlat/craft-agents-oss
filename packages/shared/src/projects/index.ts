@@ -10,7 +10,67 @@ export type {
   CreateProjectInput,
   LoadedProject,
   ProjectPromptContext,
+  ProjectMode,
+  ProjectOrchestrationSettings,
 } from './types.ts';
+
+export {
+  ORCHESTRATOR_DEFAULT_COMPACT_WINDOW,
+  ORCHESTRATOR_DEFAULT_REPORT_MAX_CHARS,
+  MAPPED_VIEW_TEAM_IDLE_HIDE_MS,
+} from './types.ts';
+
+export {
+  validateProjectPatch,
+  validateOrchestrationSettings,
+  isProjectMode,
+  clampOrchestrationValue,
+  ProjectPatchError,
+  PROJECT_MODES,
+  ORCHESTRATION_COMPACT_WINDOW_RANGE,
+  ORCHESTRATION_REPORT_MAX_CHARS_RANGE,
+} from './validation.ts';
+export type { ProjectPatch } from './validation.ts';
+
+export {
+  validateProjectWorkingDirectory,
+  createValidatedWorkingDirectory,
+  expandWorkingDirectoryInput,
+  WorkingDirectoryError,
+  MAX_CREATED_LEVELS,
+} from './working-directory.ts';
+export type { WorkingDirectoryContext, ValidatedWorkingDirectory } from './working-directory.ts';
+
+export {
+  isOrchestratorSession,
+  AUTO_COMPACT_WINDOW_MIN,
+  AUTO_COMPACT_WINDOW_MAX,
+  resolveAutoCompactWindow,
+  resolveReportMaxChars,
+  shouldQueueCodexCompact,
+  decideCodexCompact,
+  CODEX_COMPACT_MAX_FUTILE,
+} from './orchestration-role.ts';
+export type { CodexCompactInput } from './orchestration-role.ts';
+
+export {
+  STATE_FILENAME,
+  PROJECT_STATE_MAX_CHARS,
+  PROJECT_STATE_MAX_READ_BYTES,
+  ProjectStateError,
+  getProjectStatePath,
+  normalizeProjectState,
+  readProjectState,
+  loadProjectState,
+  writeProjectState,
+} from './state.ts';
+export type { WriteProjectStateResult, ProjectStateRead } from './state.ts';
+
+export { readTextNoFollow, appendTextNoFollow, UnsafeFileError, MEMORY_MAX_READ_BYTES } from './safe-file.ts';
+export type { SafeTextRead } from './safe-file.ts';
+
+export { isProjectScoped } from './visibility.ts';
+export type { ProjectScopedSessionLike } from './visibility.ts';
 
 export {
   // Path utilities
@@ -18,6 +78,7 @@ export {
   ensureProjectAssetsDir,
   getWorkspaceProjectsPath,
   getProjectPath,
+  isValidProjectSlug,
   getProjectAssetsPath,
   getProjectMemoryPath,
   MEMORY_FILENAME,

@@ -90,8 +90,12 @@ export { handleListBackgroundTasks } from './list-background-tasks.ts';
 export type { ListBackgroundTasksArgs } from './list-background-tasks.ts';
 export { handleCreateTask } from './create-task.ts';
 export type { CreateTaskArgs } from './create-task.ts';
+export { handleCreateProject } from './create-project.ts';
+export type { CreateProjectArgs } from './create-project.ts';
 export { handleProjectMemoryAppend } from './project-memory.ts';
 export type { ProjectMemoryAppendArgs } from './project-memory.ts';
+export { handleProjectStateUpdate } from './project-state.ts';
+export type { ProjectStateUpdateArgs } from './project-state.ts';
 export { handleArchiveSession } from './archive-session.ts';
 export type { ArchiveSessionArgs } from './archive-session.ts';
 

@@ -49,12 +49,15 @@ import { getSettingsPageComponent } from '@/pages/settings/settings-pages'
 import { AutomationInfoPage } from '../automations/AutomationInfoPage'
 import ProjectInfoPage from '@/pages/ProjectInfoPage'
 import { KanbanBoardContainer } from './kanban/KanbanBoardContainer'
+import { ProjectSpacePanel } from '../projects/ProjectSpacePanel'
+import { projectsAtom } from '@/atoms/projects'
 import { PagesHome } from '../pages/PagesHome'
 import { PageView } from '../pages/PageView'
 import { canSetAutomationProject, type ExecutionEntry } from '../automations/types'
 import { automationsAtom } from '@/atoms/automations'
 import { SendResourceToWorkspaceDialog, type SendResourceType } from './SendResourceToWorkspaceDialog'
 import { sharedProjectId } from '@/lib/project-move'
+import { selectionMoveLock } from '@/lib/project-move-lock'
 
 export interface MainContentPanelProps {
   /** Whether both sidebar and navigator are hidden (focus mode / CMD+.) */
@@ -107,6 +110,7 @@ export function MainContentPanel({
   const privateUnlocked = useAtomValue(privateUnlockedWorkspacesAtom)
   const setPrivatePinPrompt = useSetAtom(privatePinPromptAtom)
   const automations = useAtomValue(automationsAtom)
+  const projects = useAtomValue(projectsAtom)
 
   // Execution history for the selected automation
   const selectedAutomationId = isAutomationsNavigation(navState) ? navState.details?.automationId : undefined
@@ -209,6 +213,11 @@ export function MainContentPanel({
   const activeProjectId = useMemo(() => sharedProjectId(selectedMetas, selectedIds.size), [selectedMetas, selectedIds])
 
   // One command for the whole selection: the server moves the chats nested under them too
+  const projectMoveLock = useMemo(
+    () => selectionMoveLock(selectedMetas, projects.map(p => p.config), sessionMetaMap),
+    [selectedMetas, projects, sessionMetaMap],
+  )
+
   const handleBatchSetProject = useCallback((projectId: string | null) => {
     onSetSessionProjects?.([...selectedIds], projectId)
   }, [selectedIds, onSetSessionProjects])
@@ -417,6 +426,27 @@ export function MainContentPanel({
       )
     }
 
+    // A project space: an orchestration project shows its orchestrator chat (or the Mapped view)
+    // instead of a list + chat. A project that no longer exists has nothing to show.
+    if (navState.filter.kind === 'project') {
+      const slug = navState.filter.projectSlug
+      const project = projects.find(p => p.config.slug === slug)?.config
+      if (!project) {
+        return wrapWithStoplight(
+          <Panel variant="grow" className={className}>
+            <DetailEmptyState message={t("projectSpace.notFound")} />
+          </Panel>
+        )
+      }
+      if (project.mode === 'orchestration') {
+        return wrapWithStoplight(
+          <Panel variant="grow" className={className}>
+            <ProjectSpacePanel project={project} sessionId={navState.details?.sessionId} />
+          </Panel>
+        )
+      }
+    }
+
     // Multi-select mode: show batch actions panel
     if (isMultiSelectActive) {
       return wrapWithStoplight(
@@ -432,6 +462,7 @@ export function MainContentPanel({
             projects={projectMenuOptions}
             activeProjectId={activeProjectId}
             onSetProject={onSetSessionProjects ? handleBatchSetProject : undefined}
+            projectMoveLock={projectMoveLock}
             onArchive={handleBatchArchive}
             onClearSelection={clearMultiSelect}
           />

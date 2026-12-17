@@ -151,9 +151,25 @@ export function attachSessionSelfManagementBindings(
     enumerable: true,
   });
 
+  Object.defineProperty(context, 'createProject', {
+    get() {
+      return getSessionScopedToolCallbacks(sessionId)?.createProjectFn;
+    },
+    configurable: true,
+    enumerable: true,
+  });
+
   Object.defineProperty(context, 'appendProjectMemory', {
     get() {
       return getSessionScopedToolCallbacks(sessionId)?.appendProjectMemoryFn;
+    },
+    configurable: true,
+    enumerable: true,
+  });
+
+  Object.defineProperty(context, 'updateProjectState', {
+    get() {
+      return getSessionScopedToolCallbacks(sessionId)?.updateProjectStateFn;
     },
     configurable: true,
     enumerable: true,

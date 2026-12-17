@@ -20,7 +20,7 @@ const projects = [{ id: 'app', slug: 'app', name: 'App project' }]
 
 async function render(element: ReactElement): Promise<string> {
   const i18n = createInstance()
-  await i18n.init({ lng: 'en', keySeparator: false, resources: { en: { translation: { 'multiSelect.moveToProject': 'Move to Project' } } } })
+  await i18n.init({ lng: 'en', keySeparator: false, resources: { en: { translation: { 'multiSelect.moveToProject': 'Move to Project', 'sessionMenu.projectLockedOrchestrator': 'Part of orchestration' } } } })
   return renderToStaticMarkup(<I18nextProvider i18n={i18n}>{element}</I18nextProvider>)
 }
 
@@ -32,5 +32,12 @@ describe('Move to Project in the multi-select panel', () => {
   it('is left out without projects or without a handler', async () => {
     expect(await render(<MultiSelectPanel count={2} projects={[]} onSetProject={() => {}} />)).not.toContain('Move to Project')
     expect(await render(<MultiSelectPanel count={2} projects={projects} />)).not.toContain('Move to Project')
+  })
+
+  it('is disabled, with the reason, when the selection holds an orchestrator (P6)', async () => {
+    const html = await render(<MultiSelectPanel count={2} projects={projects} onSetProject={() => {}} projectMoveLock="orchestrator" />)
+    expect(html).toContain('Move to Project')
+    expect(html).toMatch(/<button[^>]*disabled[^>]*title="Part of orchestration"/)
+    expect(html).toContain('Part of orchestration</span>')
   })
 })

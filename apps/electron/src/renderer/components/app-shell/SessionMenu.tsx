@@ -48,6 +48,8 @@ import { useSessionMenuActions } from '@/hooks/useSessionMenuActions'
 import { usePrivateSessionMove } from '@/hooks/usePrivateSessionMove'
 
 import { ProjectMenuItems, type SessionMenuProjectOption } from './ProjectMenuItems'
+import { projectMoveLockKey } from './project-move-lock-text'
+import type { ProjectMoveLock } from '@/lib/project-move-lock'
 export type { SessionMenuProjectOption } from './ProjectMenuItems'
 
 export interface SessionMenuProps {
@@ -65,6 +67,8 @@ export interface SessionMenuProps {
   projects?: SessionMenuProjectOption[]
   /** Callback for binding/unbinding the session to a project. `null` = unbind. */
   onSetProjectId?: (projectId: string | null) => void
+  /** Set for a project's orchestrator or a session it delegated: it can't be moved (UX P6) */
+  projectMoveLock?: ProjectMoveLock | null
   /** Callbacks */
   onRename: () => void
   onFlag: () => void
@@ -100,6 +104,7 @@ export function SessionMenu({
   hasTransferTargets,
   projects = [],
   onSetProjectId,
+  projectMoveLock,
 }: SessionMenuProps) {
   const { t } = useTranslation()
 
@@ -208,7 +213,16 @@ export function SessionMenu({
       )}
 
       {/* Projects submenu - workspace projects + "No project" to clear binding */}
-      {projects.length > 0 && onSetProjectId && (
+      {projects.length > 0 && onSetProjectId && projectMoveLock && (
+        <MenuItem disabled title={t(projectMoveLockKey(projectMoveLock))}>
+          <FolderKanban className="h-3.5 w-3.5" />
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span>{t("sessionMenu.projects")}</span>
+            <span className="text-label-sm text-tertiary">{t(projectMoveLockKey(projectMoveLock))}</span>
+          </span>
+        </MenuItem>
+      )}
+      {projects.length > 0 && onSetProjectId && !projectMoveLock && (
         <Sub>
           <SubTrigger className="pr-2">
             <FolderKanban className="h-3.5 w-3.5" />

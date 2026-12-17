@@ -323,6 +323,14 @@ export interface ISessionManager {
   refreshTitle(sessionId: string): Promise<{ success: boolean; title?: string; error?: string }>
   refreshBadge(): void
   getUnreadSummary(): UnreadSummary
+  /**
+   * Switch a project between standard and orchestration mode (entering orchestration makes sure the
+   * orchestrator session exists). Throws on an unknown project or mode, or an archived project.
+   * The caller broadcasts `projects:changed`.
+   */
+  setProjectMode(workspaceId: string, projectSlug: string, mode: import('@craft-agent/shared/projects').ProjectMode): Promise<import('@craft-agent/shared/projects').ProjectConfig>
+  /** Ids of the project's delegated sessions that are still working. */
+  getRunningProjectDelegations(workspaceId: string, projectId: string): string[]
   getProviderUsage(sessionId: string): Promise<import('@craft-agent/shared/agent/provider-usage').ProviderUsage | null>
 
   // ---------------------------------------------------------------------------

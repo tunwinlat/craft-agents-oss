@@ -113,6 +113,6 @@ export async function handleCheckDelegations(ctx: SessionToolContext): Promise<T
   });
 }
 
-export async function handleReadSession(ctx: SessionToolContext, args: { sessionId: string; limit?: number }): Promise<ToolResult> {
-  return run(ctx, teams => teams.readSession({ sessionId: required(args?.sessionId, 'sessionId'), limit: args?.limit }));
+export async function handleReadSession(ctx: SessionToolContext, args: { sessionId: string; limit?: number; maxCharsPerMessage?: number }): Promise<ToolResult> {
+  return run(ctx, teams => teams.readSession({ sessionId: required(args?.sessionId, 'sessionId'), limit: args?.limit, maxCharsPerMessage: args?.maxCharsPerMessage }));
 }

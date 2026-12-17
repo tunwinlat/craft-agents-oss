@@ -289,10 +289,11 @@ export function KanbanBoardContainer() {
     return result
   }, [metaMap, statusesById, specNodesBySlug])
 
-  // Project filter: empty selection = show all. While a filter is active, tiles
-  // with no project are hidden (an explicit "No project" option is a later add).
+  // Project filter: empty selection = the all-tasks board, which leaves out project sessions (they
+  // live in their project space; pick the project to see its board). While a filter is active,
+  // tiles with no project are hidden (an explicit "No project" option is a later add).
   const visibleTasks = React.useMemo(() => {
-    if (projectFilter.length === 0) return tasks
+    if (projectFilter.length === 0) return tasks.filter(task => task.projectId === undefined)
     const allow = new Set(projectFilter)
     return tasks.filter(task => task.projectId !== undefined && allow.has(task.projectId))
   }, [tasks, projectFilter])

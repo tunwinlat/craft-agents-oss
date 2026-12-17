@@ -109,13 +109,6 @@ describe('computeCollapsedPagination', () => {
       expect(result.hasMore).toBe(true)
     })
 
-    it('project grouping windows each group, sessions without a project included', () => {
-      const projects = sessions.map((s, i) => ({ ...s, projectId: i < 3 ? undefined : 'p1' }))
-      const result = computeCollapsedPagination(projects, 1, undefined, 'project')
-
-      expect(result.paginatedItems.map(s => s.id)).toEqual(['done1', 'open1'])
-    })
-
     it('a collapsed group is counted, not windowed, and the rest stay per group', () => {
       const result = computeCollapsedPagination(sessions, 1, new Set(['status-done']), 'status')
 
@@ -172,14 +165,13 @@ describe('paginateFamilies', () => {
     expect(page.collapsedGroupsMeta).toEqual([{ key: '2026-03-06T00:00:00.000Z', count: 3 }])
   })
 
-  it("groups a family by its root's status and project, and as unread when any member is", () => {
-    const collapsed = (groupKey: string, mode: 'status' | 'unread' | 'project') =>
+  it("groups a family by its root's status, and as unread when any member is", () => {
+    const collapsed = (groupKey: string, mode: 'status' | 'unread') =>
       paginateFamilies(families, 50, new Set([groupKey]), mode, none)
 
     expect(collapsed('status-todo', 'status').collapsedGroupsMeta).toEqual([{ key: 'status-todo', count: 3 }])
     expect(collapsed('status-todo', 'status').rows.map(r => r.item.id)).toEqual(['solo'])
     expect(collapsed('unread-yes', 'unread').collapsedGroupsMeta).toEqual([{ key: 'unread-yes', count: 3 }])
-    expect(collapsed('project-p1', 'project').collapsedGroupsMeta).toEqual([{ key: 'project-p1', count: 3 }])
   })
 
   it('counts families in sessions in per-group windows', () => {

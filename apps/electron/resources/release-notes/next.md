@@ -7,6 +7,9 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 - **Page groups** — Sort the Pages library into groups: drag a Page onto another to group the two, collapse a group from its header, and rename or ungroup it from its ⋯ menu. Every move is also in a Page's **Move to group** menu, and the sidebar's Pages list shows the groups as folders.
 - **Design mode for Pages** — Click **Design** in a Page's header, then click an element, select text or paint over an area and write what should change. **Send to agent** opens a new chat with your comments, and Muskeg Hub updates the Page.
 - **Automations can put their sessions in a project** — Pick a project in an automation's **Project** menu, and the sessions its prompts start join that project (its working folder, context and memory). A project's page lists its automations in a new **Automations** tab.
+- **Create a project from chat** — Ask the agent to "create a project for …" and it proposes one confirmation (name, folder, mode, details), then creates it with the new `create_project` tool. The folder must be a non-hidden folder in your home directory; a missing folder is created only if you agree, and nothing is ever written into it (no `AGENTS.md`, `CLAUDE.md` or `git init`). In Ask mode the permission prompt shows the folder, details, first memory note and reference-file names. See the new Projects guide in the `docs` folder.
+- **Orchestration mode for projects** — Switch a project to **Orchestration** (`projects:setMode`) for one main chat, the orchestrator, that works through agent teams. It starts idle with your workspace's default permission mode. Switching back keeps the chat and loses nothing. Deleting a project is refused while one of its delegations is still running.
+- **`list_sessions` understands projects** — Agents outside a project see only sessions outside projects and a `projectSessionsHidden` count; pass `project` (slug, id or `"*"`) or `parentSessionId` to look further. Items carry `projectSlug`, `team` and `delegation`, and `read_session` cuts each message to `maxCharsPerMessage` (default 1500 characters).
 
 ## Improvements
 
@@ -23,6 +26,8 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 
 - **Google AI Studio setup works again** — Gemini 2.5 Flash and 2.5 Pro were shut down by Google on December 1, so setting up a Google AI Studio key failed with "Model not found". Setup now starts with Google's current models, skips ones your key can't use, and names the model in any error. Connections and chats still set to Gemini 2.5 Flash/Pro move to Gemini 3.5 Flash Lite and Gemini 3.8 Flash, and web search with a Gemini key uses the chat's model.
 - **Rename puts the cursor in the name field** — Choosing **Rename** in a Page's ⋯ menu now focuses the name field.
+- **Agents can no longer inspect private or other-workspace sessions** — `get_session_info` now answers "not found" for a private session (unless asked from a private session) and for a session in another workspace, as `read_session` already did.
+- **Project names can't reach other workspaces** — A project name or id that contains path parts (`../`) is now treated as "not found" instead of being resolved against another workspace's folder.
 
 ## Breaking Changes
 
