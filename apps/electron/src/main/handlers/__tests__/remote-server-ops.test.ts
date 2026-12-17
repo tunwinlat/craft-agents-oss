@@ -88,8 +88,8 @@ const validCreate = { url: 'wss://remote.example.ts.net:9100', token: TOKEN, nam
 
 describe('createRemoteWorkspace: failure paths', () => {
   const badUrls: Array<[string, string]> = [
-    ['http', 'http://remote.example.ts.net:9100'],
-    ['https', 'https://remote.example.ts.net'],
+    ['http with credentials', 'http://user:pw@remote.example.ts.net:9100'],
+    ['https with a fragment', 'https://remote.example.ts.net/#frag'],
     ['file', 'file:///etc/passwd'],
     ['javascript', 'javascript:alert(1)'],
     ['data', 'data:text/plain,hi'],
@@ -197,6 +197,26 @@ describe('validateRemoteUrl: canonical form', () => {
     await createRemoteWorkspace(h.deps, h.trustedEvent(), { ...validCreate, url: 'wss://REMOTE.example.ts.net:9100' })
     expect(h.connects[0]?.url).toBe('wss://remote.example.ts.net:9100/')
   })
+
+  it('normalizes http: to ws: and https: to wss:, keeping host, port, path and query', () => {
+    expect(validateRemoteUrl('https://example.ts.net')).toBe('wss://example.ts.net/')
+    expect(validateRemoteUrl('HTTPS://Example.TS.net:9100/path?x=1')).toBe('wss://example.ts.net:9100/path?x=1')
+    expect(validateRemoteUrl('http://127.0.0.1:9100')).toBe('ws://127.0.0.1:9100/')
+    expect(validateRemoteUrl('http://example.ts.net:443')).toBe('ws://example.ts.net:443/')
+    expect(validateRemoteUrl('https://example.ts.net:80')).toBe('wss://example.ts.net:80/')
+  })
+
+  it('connects to the normalized ws(s) form of an http(s) url', async () => {
+    const h = harness()
+    await createRemoteWorkspace(h.deps, h.trustedEvent(), { ...validCreate, url: 'https://REMOTE.example.ts.net' })
+    expect(h.connects[0]?.url).toBe('wss://remote.example.ts.net/')
+  })
+
+  it('still refuses every other scheme', () => {
+    for (const url of ['file:///etc/passwd', 'javascript:alert(1)', 'ftp://example.ts.net', 'data:text/plain,hi', 'ssh://example.ts.net', 'blob:https://example.ts.net/x']) {
+      expect(() => validateRemoteUrl(url)).toThrow('ws:// or wss://')
+    }
+  })
 })
 
 describe('importResourceToWorkspace: failure paths', () => {
@@ -223,7 +243,7 @@ describe('importResourceToWorkspace: failure paths', () => {
   })
 
   it('refuses a stored url with a bad scheme (hand-edited config)', async () => {
-    const h = harness({ workspaces: [{ id: 'w', remoteServer: { url: 'http://a.example.ts.net', token: 't', remoteWorkspaceId: 'r' } }] })
+    const h = harness({ workspaces: [{ id: 'w', remoteServer: { url: 'ftp://a.example.ts.net', token: 't', remoteWorkspaceId: 'r' } }] })
     await expect(importResourceToWorkspace(h.deps, h.trustedEvent(), 'w', BUNDLE, 'skip')).rejects.toThrow('ws:// or wss://')
     expect(h.connects).toEqual([])
   })

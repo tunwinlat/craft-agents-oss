@@ -15,10 +15,11 @@ function register(): Handler {
 describe('remote:testConnection: argument validation', () => {
   // None of these may open a connection: a bad argument returns a failed test straight away.
   const cases: Array<[string, unknown, unknown, string]> = [
-    ['http scheme', 'http://remote.example.ts.net', 'tok', 'ws:// or wss://'],
-    ['https scheme', 'https://remote.example.ts.net', 'tok', 'ws:// or wss://'],
+    ['ftp scheme', 'ftp://remote.example.ts.net', 'tok', 'ws:// or wss://'],
     ['file scheme', 'file:///etc/passwd', 'tok', 'ws:// or wss://'],
     ['javascript scheme', 'javascript:alert(1)', 'tok', 'ws:// or wss://'],
+    ['http URL credentials', 'http://user:pw@remote.example.ts.net', 'tok', 'credentials'],
+    ['https fragment', 'https://remote.example.ts.net/#x', 'tok', 'fragment'],
     ['URL credentials', 'wss://user:pw@remote.example.ts.net', 'tok', 'credentials'],
     ['username only', 'ws://user@remote.example.ts.net', 'tok', 'credentials'],
     ['fragment', 'wss://remote.example.ts.net/#x', 'tok', 'fragment'],
