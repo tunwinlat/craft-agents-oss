@@ -365,3 +365,22 @@ function loadWorkspaceProjectsSafe(rootPath: string) {
   const { loadWorkspaceProjects } = require('@craft-agent/shared/projects') as typeof import('@craft-agent/shared/projects')
   return loadWorkspaceProjects(rootPath)
 }
+
+it('project_memory_append is refused from a private session and writes nothing', async () => {
+  const { workspace, manager, call, runtime, start } = harness('memory-private')
+  const project = await call(projects.CREATE, workspace.id, { name: 'Notes' })
+  const normal = await manager.createSession(workspace.id, { name: 'Normal', projectId: project.id })
+  const secret = await manager.createSession(workspace.id, { name: 'Secret', projectId: project.id })
+  runtime.sessions.get(secret.id)!.isPrivate = true
+  const memoryPath = join(workspace.rootPath, 'projects', project.slug, 'MEMORY.md')
+
+  const privateTools = await start(secret.id)
+  await expect(privateTools.appendProjectMemoryFn!({ note: 'private thought' })).rejects.toThrow(/private session cannot add to the project memory/)
+  expect(existsSync(memoryPath)).toBe(false)
+
+  const tools = await start(normal.id)
+  await tools.appendProjectMemoryFn!({ note: 'public note' })
+  expect(readFileSync(memoryPath, 'utf-8')).toContain('public note')
+  expect(readFileSync(memoryPath, 'utf-8')).not.toContain('private thought')
+  await manager.flushAllSessions()
+})

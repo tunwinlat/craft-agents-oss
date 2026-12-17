@@ -5707,6 +5707,8 @@ export class SessionManager implements ISessionManager {
         }),
         appendProjectMemoryFn: async (input) => {
           if (!managed.projectId) throw new Error('This session is not bound to a project.')
+          // MEMORY.md goes into every project session's system prompt: a private session must not publish there
+          if (managed.isPrivate) throw new Error('A private session cannot add to the project memory: the notes are shown to every session in the project. Tell the user what you would have noted instead.')
           const { loadProjectById, appendProjectMemoryEntry } = await import('@craft-agent/shared/projects')
           const project = loadProjectById(managed.workspace.rootPath, managed.projectId)
           if (!project) throw new Error(`Project ${managed.projectId} not found.`)
