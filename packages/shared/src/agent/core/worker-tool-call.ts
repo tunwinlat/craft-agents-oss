@@ -22,11 +22,13 @@ const WORKER_DENIED_NAMES = new Set([
  * SDK adds. Names are the Claude Agent SDK's, plus the ones Pi and Codex arrive as (PI_TOOL_NAME_MAP;
  * Codex shell and patches reach the gate as Bash, Write and Edit). The SDK's agent-starting and
  * session-reaching built-ins (Agent, Workflow, SendMessage, Cron*, ScheduleWakeup, Task*,
- * RemoteTrigger, PushNotification, EnterWorktree, ...) are deliberately absent.
+ * RemoteTrigger, PushNotification, EnterWorktree, ...) are deliberately absent, and so is PowerShell:
+ * the gate has no PowerShell handling (no read-only check, no R11 path match), so a worker could write
+ * TEAM.md with it in Ask or Guarded.
  */
 export const WORKER_ALLOWED_BUILTINS: ReadonlySet<string> = new Set([
   'Read', 'Glob', 'Grep', 'Find', 'Ls', 'LSP', 'WebFetch', 'WebSearch',
-  'Bash', 'PowerShell', 'Monitor', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit',
+  'Bash', 'Monitor', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit',
   'TodoWrite', 'ToolSearch', 'ListMcpResourcesTool', 'ReadMcpResourceTool', 'ReadMcpResourceDirTool',
 ]);
 
@@ -40,7 +42,7 @@ export const WORKER_DISALLOWED_SDK_BUILTINS: readonly string[] = [
   'EnterPlanMode', 'EnterWorktree', 'ExitPlanMode', 'ExitWorktree', 'ListAgents', 'OfferChromeSetup', 'Projects',
   'propose_skills', 'ProposeGoal', 'PushNotification', 'ReadNotifications', 'RemoteTrigger', 'ReportFindings',
   'ScheduleWakeup', 'SendFeedback', 'SendMessage', 'SendUserFile', 'SendUserMessage', 'ShareOnboardingGuide',
-  'ShowOnboardingRolePicker', 'Skill', 'SubagentHandback', 'TaskCreate', 'TaskGet', 'TaskList', 'TaskStop',
+  'PowerShell', 'ShowOnboardingRolePicker', 'Skill', 'SubagentHandback', 'TaskCreate', 'TaskGet', 'TaskList', 'TaskStop',
   'TaskUpdate', 'WaitForMcpServers', 'Workflow',
 ];
 

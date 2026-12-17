@@ -295,9 +295,18 @@ export function serviceSocketDenyPaths(
 export function codexPermissionProfiles(roots: CodexPolicyRoots): Record<string, Json> {
   const writable = (paths: Array<string | undefined>) => paths.filter((p): p is string => !!p && isAbsolute(p));
   const exploreWrites = writable([roots.plans, roots.data, roots.tmp]);
-  const workspaceWrites = writable([roots.cwd, roots.plans, roots.data, roots.tmp]);
   const common = [...roots.protectedPaths ?? [], ...roots.serviceSockets ?? [], ...roots.desktopSecrets ?? []];
   const readOnly = writable([...roots.readOnlyPaths ?? []]);
+  // A working directory inside a read-only path (a delegated session started in `<workspace>/teams/…`)
+  // is not granted write: the cwd grant would be the more specific entry and beat the read entry.
+  // Literal and real paths are both checked, so a symlinked cwd can't slip through.
+  const insideReadOnly = (path: string | undefined): boolean => {
+    if (!path || !isAbsolute(path)) return false;
+    const forms = [path];
+    try { forms.push(realpathSync(path)); } catch { /* not created yet: the literal form only */ }
+    return forms.some(form => readOnly.some(base => form === base || form.startsWith(base.endsWith(sep) ? base : `${base}${sep}`)));
+  };
+  const workspaceWrites = writable([insideReadOnly(roots.cwd) ? undefined : roots.cwd, roots.plans, roots.data, roots.tmp]);
   const filesystem = (writes: string[], deny: readonly string[]) => ({
     ':root': 'read',
     ...Object.fromEntries(writes.map(path => [path, 'write'])),
