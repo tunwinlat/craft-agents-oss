@@ -322,6 +322,14 @@ export const RPC_CHANNELS = {
     ADD_PROFILE: 'teams:addProfile',
     SAVE_PROFILE: 'teams:saveProfile',
     DELETE_PROFILE: 'teams:deleteProfile',
+    /** Team workers: (workspaceId, teamSlug) → TeamWorkersInfo */
+    LIST_WORKERS: 'teams:listWorkers',
+    /** (workspaceId, teamSlug, memberId, workerId, update: TeamWorkerUserUpdate, revision) → { success, error?, revision? } */
+    SAVE_WORKER: 'teams:saveWorker',
+    /** (workspaceId, teamSlug, memberId, workerId) → { success, error? } — permanent delete, user only */
+    DELETE_WORKER: 'teams:deleteWorker',
+    /** (workspaceId, teamSlug, items: Array<{memberId, workerId}>, opts: { delete: boolean }) → { success, archived, deleted, error? } */
+    PRUNE_WORKERS: 'teams:pruneWorkers',
     /** Push: a workspace's teams changed on disk (payload: workspaceId, AgentTeam[]) */
     CHANGED: 'teams:changed',
   },

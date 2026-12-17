@@ -448,7 +448,10 @@ export interface TokenUsage {
   outputTokens: number;
   totalTokens: number;
   contextTokens: number;
+  /** Known spend. A turn that reported tokens but no price adds 0 and sets `costUnknown`. */
   costUsd: number;
+  /** Some turn reported output tokens without a price: `costUsd` is a lower bound. */
+  costUnknown?: true;
   cacheReadTokens?: number;
   cacheCreationTokens?: number;
   contextWindow?: number;
