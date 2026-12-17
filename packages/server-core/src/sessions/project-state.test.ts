@@ -218,7 +218,7 @@ describe('digest body and envelope', () => {
   it('is deterministic and caps the rows', () => {
     const rows = Array.from({ length: 25 }, (_, i) => ({ id: `s${i}`, team: 't', status: 'running', summary: '' }))
     const a = renderProjectStateDigestBody({ statePath: '/p', ledger: { state: null }, delegations: rows })!
-    expect(a).toBe(renderProjectStateDigestBody({ statePath: '/p', ledger: { state: null }, delegations: rows }))
+    expect(a).toBe(renderProjectStateDigestBody({ statePath: '/p', ledger: { state: null }, delegations: rows })!)
     expect(a).toContain('| s19 |')
     expect(a).not.toContain('| s20 |')
     expect(a).toContain('(+5 more; use check_delegations)')
