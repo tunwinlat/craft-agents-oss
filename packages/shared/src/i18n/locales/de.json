@@ -865,6 +865,8 @@
   "media.video.loadFailed": "Das Video konnte nicht geladen werden.",
   "media.video.loadRemote": "Video von {{host}} laden",
   "media.video.loading": "Video wird geladen …",
+  "media.video.openRemote": "Video von {{host}} im Browser öffnen",
+  "media.video.openRemoteNotice": "Beim Öffnen im Browser wird {{host}} kontaktiert und Ihre IP-Adresse dorthin übermittelt.",
   "media.video.remoteNotice": "Beim Laden wird {{host}} kontaktiert und Ihre IP-Adresse dorthin übermittelt.",
   "media.video.unavailable": "Die Videovorschau ist hier nicht verfügbar.",
   "media.video.unsupportedScheme": "Dieser Videoquellentyp wird nicht unterstützt. Verwenden Sie einen lokalen Dateipfad oder einen https-Link.",

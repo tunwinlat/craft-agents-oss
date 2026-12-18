@@ -15,7 +15,7 @@ import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
 import en from '../../../../../shared/src/i18n/locales/en.json'
 import { PlatformProvider } from '../../../context/PlatformContext'
-import { MarkdownVideoBlock, RemoteVideoPlaceholder, VideoBlockView, classifyVideoSrc, planVideoLoad } from '../MarkdownVideoBlock'
+import { MarkdownVideoBlock, RemoteVideoPlaceholder, VideoBlockView, activateRemoteVideo, classifyVideoSrc, planVideoLoad, remoteVideoMode } from '../MarkdownVideoBlock'
 
 async function i18nFor() {
   const i18n = createInstance()
@@ -128,6 +128,45 @@ describe('VideoBlockView (the states the block moves through)', () => {
   it('never renders a <video> for a rejected source, even if a url were passed in', async () => {
     const html = await view('http://example.com/v.mp4', { url: 'http://example.com/v.mp4' })
     expect(html).toContain('plain http')
+    expect(html).not.toContain('<video')
+  })
+})
+
+describe('remote video on desktop (CSP has no remote media-src): the click opens the system browser', () => {
+  const open = () => {}
+  it('picks external only when the host cannot play inline and can open URLs', () => {
+    expect(remoteVideoMode({ playRemoteMediaInline: false, onOpenUrl: open })).toBe('external')
+    expect(remoteVideoMode({ playRemoteMediaInline: true, onOpenUrl: open })).toBe('inline')
+    expect(remoteVideoMode({ onOpenUrl: open })).toBe('inline') // unset: Web UI, viewer
+    expect(remoteVideoMode({})).toBe('inline')
+    // No way to open a URL: don't pretend; stay inline rather than a dead button.
+    expect(remoteVideoMode({ playRemoteMediaInline: false })).toBe('inline')
+  })
+
+  it('external click opens the URL and does not approve inline playback; inline click approves and does not open', () => {
+    const calls: string[] = []
+    const actions = { approve: (u: string) => calls.push(`approve:${u}`), openUrl: (u: string) => calls.push(`open:${u}`) }
+    activateRemoteVideo('external', 'https://cdn.example.com/v.mp4', actions)
+    expect(calls).toEqual(['open:https://cdn.example.com/v.mp4'])
+    calls.length = 0
+    activateRemoteVideo('inline', 'https://cdn.example.com/v.mp4', actions)
+    expect(calls).toEqual(['approve:https://cdn.example.com/v.mp4'])
+  })
+
+  it('external mode never plans an inline load: nothing approves the URL, so no <video>', () => {
+    const source = classifyVideoSrc('https://cdn.example.com/v.mp4')
+    expect(planVideoLoad(source, null, true)).toEqual({ action: 'none' })
+  })
+
+  it('labels the button and notice for the browser', async () => {
+    const html = renderToStaticMarkup(
+      <I18nextProvider i18n={await i18nFor()}>
+        <VideoBlockView spec={{ src: 'https://cdn.example.com/v.mp4' }} source={classifyVideoSrc('https://cdn.example.com/v.mp4')}
+          url={null} error={null} captionId="cap" remoteMode="external" onLoadRemote={() => {}} />
+      </I18nextProvider>,
+    )
+    expect(html).toContain('Open video from cdn.example.com in browser')
+    expect(html).toContain('Opening it in your browser')
     expect(html).not.toContain('<video')
   })
 })

@@ -865,6 +865,8 @@
   "media.video.loadFailed": "動画を読み込めませんでした。",
   "media.video.loadRemote": "{{host}} から動画を読み込む",
   "media.video.loading": "動画を読み込み中…",
+  "media.video.openRemote": "{{host}} の動画をブラウザーで開く",
+  "media.video.openRemoteNotice": "ブラウザーで開くと {{host}} に接続し、IP アドレスが相手に伝わります。",
   "media.video.remoteNotice": "読み込むと {{host}} に接続し、IP アドレスが相手に伝わります。",
   "media.video.unavailable": "ここでは動画プレビューを利用できません。",
   "media.video.unsupportedScheme": "この種類の動画ソースには対応していません。ローカルのファイルパスか https リンクを使ってください。",

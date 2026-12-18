@@ -10,6 +10,8 @@
  *    the web UI), and played from a blob URL.
  *  - `https:` links never load by themselves. The block shows a "Load video from <host>" button and
  *    only then hands the URL to <video>, so merely rendering a message makes no request to a remote host.
+ *    Where the host can't play remote media inline (the desktop CSP), the button opens the URL in the
+ *    system browser instead (`playRemoteMediaInline: false` + `onOpenUrl`).
  *  - `http:` and every other scheme (javascript:, data:, file:, blob:, ...) are rejected with a message.
  */
 import * as React from 'react'
@@ -91,6 +93,26 @@ export function planVideoLoad(source: VideoSrcKind, approvedUrl: string | null, 
   }
 }
 
+export type RemoteVideoMode = 'inline' | 'external'
+
+/**
+ * Where a remote video goes after the click. Inline unless the host says it can't play remote media
+ * (the desktop CSP) and offers a way to open the URL in the system browser.
+ */
+export function remoteVideoMode(platform: { playRemoteMediaInline?: boolean; onOpenUrl?: unknown }): RemoteVideoMode {
+  return platform.playRemoteMediaInline === false && typeof platform.onOpenUrl === 'function' ? 'external' : 'inline'
+}
+
+/** The click on a remote video: approve it for inline playback, or hand the URL to the system browser. */
+export function activateRemoteVideo(
+  mode: RemoteVideoMode,
+  url: string,
+  actions: { approve: (url: string) => void; openUrl?: (url: string) => void },
+): void {
+  if (mode === 'external') actions.openUrl?.(url)
+  else actions.approve(url)
+}
+
 /** Placeholder for a remote video: nothing is fetched until the user presses the button. */
 export function RemoteVideoPlaceholder({ loadLabel, notice, url, onLoad }: { loadLabel: string; notice: string; url: string; onLoad: () => void }) {
   return (
@@ -116,12 +138,14 @@ interface VideoBlockViewProps {
   url: string | null
   error: string | null
   captionId: string
+  /** What the button does: load inline, or open the system browser. */
+  remoteMode?: RemoteVideoMode
   onLoadRemote: (url: string) => void
   className?: string
 }
 
 /** What the block shows for a given state. No hooks besides translation, so tests can render each state. */
-export function VideoBlockView({ spec, source, url, error, captionId, onLoadRemote, className }: VideoBlockViewProps) {
+export function VideoBlockView({ spec, source, url, error, captionId, remoteMode = 'inline', onLoadRemote, className }: VideoBlockViewProps) {
   const { t } = useTranslation()
   const rejected = source.kind === 'rejected'
     ? t(source.reason === 'insecure' ? 'media.video.insecure' : 'media.video.unsupportedScheme')
@@ -144,8 +168,8 @@ export function VideoBlockView({ spec, source, url, error, captionId, onLoadRemo
         />
       ) : source.kind === 'remote' ? (
         <RemoteVideoPlaceholder
-          loadLabel={t('media.video.loadRemote', { host: source.host })}
-          notice={t('media.video.remoteNotice', { host: source.host })}
+          loadLabel={t(remoteMode === 'external' ? 'media.video.openRemote' : 'media.video.loadRemote', { host: source.host })}
+          notice={t(remoteMode === 'external' ? 'media.video.openRemoteNotice' : 'media.video.remoteNotice', { host: source.host })}
           url={source.url}
           onLoad={() => onLoadRemote(source.url)}
         />
@@ -165,7 +189,9 @@ export function VideoBlockView({ spec, source, url, error, captionId, onLoadRemo
 
 export function MarkdownVideoBlock({ code, className }: { code: string; className?: string }) {
   const { t } = useTranslation()
-  const { onReadFileBinary } = usePlatform()
+  const platform = usePlatform()
+  const { onReadFileBinary, onOpenUrl } = platform
+  const remoteMode = remoteVideoMode(platform)
   const spec = React.useMemo(() => parseSpec(code), [code])
   const source = React.useMemo(() => (spec ? classifyVideoSrc(spec.src) : null), [spec])
   const [localUrl, setLocalUrl] = React.useState<string | null>(null)
@@ -211,7 +237,8 @@ export function MarkdownVideoBlock({ code, className }: { code: string; classNam
       url={plan.action === 'play-remote' ? plan.url : localUrl}
       error={plan.action === 'unavailable' ? t('media.video.unavailable') : localError}
       captionId={captionId}
-      onLoadRemote={setApprovedUrl}
+      remoteMode={remoteMode}
+      onLoadRemote={(url) => activateRemoteVideo(remoteMode, url, { approve: setApprovedUrl, openUrl: onOpenUrl })}
       className={className}
     />
   )

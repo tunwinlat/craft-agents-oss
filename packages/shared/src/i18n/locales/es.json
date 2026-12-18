@@ -865,6 +865,8 @@
   "media.video.loadFailed": "No se pudo cargar el vídeo.",
   "media.video.loadRemote": "Cargar vídeo de {{host}}",
   "media.video.loading": "Cargando vídeo…",
+  "media.video.openRemote": "Abrir el vídeo de {{host}} en el navegador",
+  "media.video.openRemoteNotice": "Al abrirlo en el navegador se contacta con {{host}} y se le comparte su dirección IP.",
   "media.video.remoteNotice": "Al cargar se contacta con {{host}} y se le comparte su dirección IP.",
   "media.video.unavailable": "La vista previa de vídeo no está disponible aquí.",
   "media.video.unsupportedScheme": "Este tipo de origen de vídeo no es compatible. Use una ruta de archivo local o un enlace https.",

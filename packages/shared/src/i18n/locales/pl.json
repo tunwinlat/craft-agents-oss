@@ -887,6 +887,8 @@
   "media.video.loadFailed": "Nie udało się wczytać filmu.",
   "media.video.loadRemote": "Wczytaj film z {{host}}",
   "media.video.loading": "Wczytywanie filmu…",
+  "media.video.openRemote": "Otwórz film z {{host}} w przeglądarce",
+  "media.video.openRemoteNotice": "Otwarcie w przeglądarce łączy się z {{host}} i udostępnia mu Twój adres IP.",
   "media.video.remoteNotice": "Wczytanie łączy się z {{host}} i udostępnia mu Twój adres IP.",
   "media.video.unavailable": "Podgląd filmu nie jest tu dostępny.",
   "media.video.unsupportedScheme": "Ten typ źródła wideo nie jest obsługiwany. Użyj lokalnej ścieżki pliku lub łącza https.",

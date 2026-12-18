@@ -865,6 +865,8 @@
   "media.video.loadFailed": "无法加载视频。",
   "media.video.loadRemote": "从 {{host}} 加载视频",
   "media.video.loading": "正在加载视频…",
+  "media.video.openRemote": "在浏览器中打开 {{host}} 的视频",
+  "media.video.openRemoteNotice": "在浏览器中打开会连接 {{host}}，并向其透露您的 IP 地址。",
   "media.video.remoteNotice": "加载时会连接 {{host}}，并向其透露您的 IP 地址。",
   "media.video.unavailable": "此处无法预览视频。",
   "media.video.unsupportedScheme": "不支持此类视频来源。请使用本地文件路径或 https 链接。",
