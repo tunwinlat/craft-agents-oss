@@ -11,7 +11,7 @@
  * returned in its literal and its real (symlink-resolved) form.
  */
 import { readdirSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { resolvePhysical, resolvePhysicalPath, type PathCache } from './physical-path.ts';
 
 /** Top-level config-dir entries agents may read: workspaces (sessions, skills, sources), docs, UI config. */
@@ -32,6 +32,11 @@ export const CONFIG_DIR_KNOWN_PROTECTED_ENTRIES: readonly string[] = Object.free
 export interface ProtectedReadPathsInput {
   /** Craft's config dir (CRAFT_CONFIG_DIR). */
   configDir: string;
+  /**
+   * Further config dirs protected by the same rules, e.g. the default `~/.craft-agent` while
+   * `CRAFT_CONFIG_DIR` points elsewhere: it can still hold another instance's tokens.
+   */
+  extraConfigDirs?: readonly string[];
   /** The Native Codex profile (CODEX_HOME), when Codex is set up; may live outside the config dir. */
   codexHome?: string;
   /** systemd `$CREDENTIALS_DIRECTORY` of the server, when set. */
@@ -73,8 +78,8 @@ export function getProtectedReadPaths(input: ProtectedReadPathsInput): string[] 
     out.add(resolveThroughExistingAncestor(literal));
   };
 
-  const configDir = input.configDir;
-  if (configDir && isAbsolute(configDir)) {
+  for (const configDir of [input.configDir, ...(input.extraConfigDirs ?? [])]) {
+    if (!configDir || !isAbsolute(configDir)) continue;
     const readable = new Set(CONFIG_DIR_READABLE_ENTRIES);
     const names = new Set(CONFIG_DIR_KNOWN_PROTECTED_ENTRIES);
     try {
@@ -85,10 +90,8 @@ export function getProtectedReadPaths(input: ProtectedReadPathsInput): string[] 
     for (const name of names) {
       if (!readable.has(name)) add(join(configDir, name));
     }
-  }
-  // WhatsApp auth state: one per workspace dir under the config dir (enumerated like the top level,
-  // so a workspace created later is covered at the next call), and the legacy `<root>/messaging`.
-  if (configDir && isAbsolute(configDir)) {
+    // WhatsApp auth state: one per workspace dir under the config dir (enumerated like the top
+    // level, so a workspace created later is covered at the next call).
     try {
       for (const id of readdirSync(join(configDir, 'workspaces'))) {
         add(join(configDir, 'workspaces', id, ...MESSAGING_PROTECTED_SUBPATH));
@@ -97,12 +100,34 @@ export function getProtectedReadPaths(input: ProtectedReadPathsInput): string[] 
       // No workspaces dir yet.
     }
   }
+  // The legacy `<root>/messaging` of workspaces registered outside the config dir.
   for (const root of input.workspaceRoots ?? []) {
     if (root && isAbsolute(root)) add(join(root, ...MESSAGING_PROTECTED_SUBPATH));
   }
   add(input.codexHome);
   add(input.credentialsDir);
   return [...out].sort();
+}
+
+/**
+ * Files whose siblings named `<name>.*` are protected too, even when they do not exist: dated
+ * backups (`config.json.bak-<date>`) and migration copies (`credentials.enc.legacy-*`, `.corrupt-*`,
+ * `.tmp`). The listing above covers the ones on disk; this covers one created between a check and
+ * the read that follows it. Applied to every protected entry with one of these names.
+ */
+export const PROTECTED_NAME_PREFIX_STEMS: readonly string[] = Object.freeze(['config.json', 'credentials.enc']);
+
+/** Whether `path` is, or lies under, `<dir of a stem>/<stem>.<anything>` for a protected stem entry. */
+function isWithinProtectedNamePrefix(path: string, protectedPaths: readonly string[], caseInsensitive: boolean): boolean {
+  const fold = (v: string) => (caseInsensitive ? v.toLowerCase() : v);
+  for (const entry of protectedPaths) {
+    const stem = PROTECTED_NAME_PREFIX_STEMS.find(name => fold(basename(entry)) === fold(name));
+    if (!stem) continue;
+    const rel = relative(fold(dirname(entry)), fold(path));
+    if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) continue;
+    if (rel.split(sep)[0]!.startsWith(`${fold(stem)}.`)) return true;
+  }
+  return false;
 }
 
 function isWithin(path: string, root: string, caseInsensitive: boolean): boolean {
@@ -132,5 +157,7 @@ export function isProtectedReadPath(
   // not the agent's shell, so it cannot be judged: treated as protected.
   const physical = resolvePhysical(path, { cwd, cache: options.cache });
   if (physical.opaque) return true;
-  return protectedPaths.some(root => isWithin(literal, root, caseInsensitive) || isWithin(physical.path, root, caseInsensitive));
+  return protectedPaths.some(root => isWithin(literal, root, caseInsensitive) || isWithin(physical.path, root, caseInsensitive))
+    || isWithinProtectedNamePrefix(literal, protectedPaths, caseInsensitive)
+    || isWithinProtectedNamePrefix(physical.path, protectedPaths, caseInsensitive);
 }

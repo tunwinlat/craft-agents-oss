@@ -81,7 +81,10 @@ describe('isProtectedReadPath', () => {
     expect(isProtectedReadPath(join(config, 'docs/sources.md'), paths)).toBe(false);
     expect(isProtectedReadPath(join(config, 'workspaces/ws/skills/a'), paths)).toBe(false);
     expect(isProtectedReadPath(config, paths)).toBe(false); // listing the dir itself is allowed
-    expect(isProtectedReadPath(join(config, 'credentials.enc.txt'), paths)).toBe(false);
+    // `credentials.enc.*` and `config.json.*` are protected by name prefix even when absent
+    expect(isProtectedReadPath(join(config, 'credentials.enc.txt'), paths)).toBe(true);
+    // a different name in the same dir is not covered by the prefix rule (and is not on disk)
+    expect(isProtectedReadPath(join(config, 'credentials.encx'), paths)).toBe(false);
   });
 
   it('resolves relative paths, dot segments and symlinks to protected files', () => {
@@ -109,5 +112,34 @@ describe('resolveThroughExistingAncestor', () => {
     const link = join(dir, 'cfg-link');
     symlinkSync(config, link);
     expect(resolveThroughExistingAncestor(join(link, 'a/b.txt'))).toBe(join(config, 'a/b.txt'));
+  });
+});
+
+describe('extra config dirs and name prefixes', () => {
+  it('protects an extra config dir with the same rules, including its codex profile', () => {
+    const other = join(dir, 'other-config');
+    for (const d of ['codex', 'workspaces/ws/messaging/whatsapp-auth', 'docs']) mkdirSync(join(other, d), { recursive: true });
+    writeFileSync(join(other, 'config.json'), 'dummy');
+    const paths = getProtectedReadPaths({ configDir: config, extraConfigDirs: [other] });
+    for (const name of ['codex', 'config.json', 'credentials.enc', 'logs']) expect(paths).toContain(join(other, name));
+    expect(paths).toContain(join(other, 'workspaces', 'ws', 'messaging', 'whatsapp-auth'));
+    expect(paths).not.toContain(join(other, 'docs'));
+    expect(paths).toContain(join(config, 'config.json'));
+  });
+
+  it('refuses absent config.json.* and credentials.enc.* names next to a protected entry, and what is under them', () => {
+    const paths = getProtectedReadPaths({ configDir: config });
+    for (const name of ['config.json.bak-2099-01-01', 'config.json.tmp', 'credentials.enc.corrupt-9', 'credentials.enc.x/y', 'config.json.d/z']) {
+      expect(isProtectedReadPath(join(config, name), paths)).toBe(true);
+    }
+    expect(isProtectedReadPath(join(config, 'CONFIG.JSON.bak-1'), paths, { platform: 'darwin' })).toBe(true);
+  });
+
+  it('leaves similar names elsewhere readable', () => {
+    const paths = getProtectedReadPaths({ configDir: config });
+    expect(isProtectedReadPath(join(dir, 'config.json.bak'), paths)).toBe(false);
+    expect(isProtectedReadPath(join(config, 'workspaces', 'ws', 'config.json.bak'), paths)).toBe(false);
+    expect(isProtectedReadPath(join(config, 'docs', 'credentials.enc.md'), paths)).toBe(false);
+    expect(isProtectedReadPath(join(config, 'workspaces', 'ws', 'notes.md'), paths)).toBe(false);
   });
 });

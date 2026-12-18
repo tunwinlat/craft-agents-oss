@@ -97,14 +97,16 @@ describe('validateFilePath refuses the app config secrets', () => {
 
   it('refuses the ~/ form', async () => {
     // `~` expands against os.homedir(), which Bun caches at startup (setting process.env.HOME in a
-    // test does not move it), so this uses the default config dir of the real home (~/.craft-agent)
-    // and must not depend on what exists there. Only names the deny list covers even when the file
-    // is absent are asserted: the known secret names (config.json, credentials.enc and its legacy
-    // backup). Dated `config.json.bak-*` names are default-denied from a directory listing, so they
-    // are covered above against the seeded config dir, not through `~`. Nothing is read.
+    // test does not move it), so this runs against the default config dir of whatever home the
+    // process started with (~/.craft-agent). The names asserted are refused by name, whether or
+    // not the file exists, so the result is the same on a dev box and on a CI runner with an empty
+    // home. That includes a dated backup and a migration copy that are absent. Nothing is read.
+    // The default-dir cases with a seeded home run in a child process in
+    // validate-file-path-default-config-dir.test.ts.
     delete process.env.CRAFT_CONFIG_DIR
     try {
       await expect(validateFilePath('~/.craft-agent/config.json')).rejects.toThrow(DENIED)
+      await expect(validateFilePath('~/.craft-agent/config.json.bak-2026-12-17')).rejects.toThrow(DENIED)
       await expect(validateFilePath('~/.craft-agent/credentials.enc')).rejects.toThrow(DENIED)
       await expect(validateFilePath('~/.craft-agent/credentials.enc.legacy-craft-v2.bak')).rejects.toThrow(DENIED)
       await expect(validateFilePath('~/.craft-agent/logs/server.log')).rejects.toThrow(DENIED)
@@ -157,7 +159,8 @@ describe('validateFilePath refuses the app config secrets', () => {
       await expect(validateFilePath(join(outsideConfigDir, 'credentials.enc'))).rejects.toThrow(DENIED)
       await expect(validateFilePath(join(outsideConfigDir, 'config.json'), [outsideConfigDir])).rejects.toThrow(DENIED)
       await expect(validateFilePath(join(links, 'to-outside-config'))).rejects.toThrow(DENIED)
-      // the default config dir is an ordinary folder now, not protected
+      // the seeded folder under the fake home is not the process's real default config dir
+      // (homedir() is cached), so with CRAFT_CONFIG_DIR elsewhere it is an ordinary folder
       await expect(validateFilePath(join(configDir, 'config.json'))).resolves.toBe(join(configDir, 'config.json'))
     } finally {
       process.env.CRAFT_CONFIG_DIR = configDir

@@ -4,6 +4,7 @@
  * agent asks Craft to read (tool calls, call_llm attachments); Craft's own reads never use this.
  */
 import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { resolveConfigDir } from '../../config/paths.ts';
 import { expandPath } from '../../utils/paths.ts';
@@ -25,14 +26,27 @@ export function registeredWorkspaceRoots(configDir: string): string[] {
   }
 }
 
+/**
+ * Config dirs besides the active one that the same rules cover: the default `<home>/.craft-agent`
+ * when `CRAFT_CONFIG_DIR` points elsewhere. It can hold another instance's tokens, and the file
+ * viewer and the agent must not reach them just because this instance runs from another dir.
+ * `home` is a parameter so tests can point it at a seeded folder.
+ */
+export function additionalProtectedConfigDirs(configDir: string, home: string = homedir()): string[] {
+  const defaultDir = resolveConfigDir({}, home);
+  return defaultDir === configDir ? [] : [defaultDir];
+}
+
 /** Recomputed per call (one directory listing), so new entries and env changes apply at once. */
-export function currentProtectedReadPaths(): string[] {
-  const configDir = resolveConfigDir();
+export function currentProtectedReadPaths(env: NodeJS.ProcessEnv = process.env, home: string = homedir()): string[] {
+  const configDir = resolveConfigDir(env, home);
+  const extraConfigDirs = additionalProtectedConfigDirs(configDir, home);
   return getProtectedReadPaths({
     configDir,
-    codexHome: nativeCodexProfileDir(configDir),
-    credentialsDir: process.env.CREDENTIALS_DIRECTORY,
-    workspaceRoots: registeredWorkspaceRoots(configDir),
+    extraConfigDirs,
+    codexHome: nativeCodexProfileDir(configDir, env),
+    credentialsDir: env.CREDENTIALS_DIRECTORY,
+    workspaceRoots: [configDir, ...extraConfigDirs].flatMap(registeredWorkspaceRoots),
   });
 }
 
