@@ -5,11 +5,11 @@
  */
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { resolveConfigDir } from '../../config/paths.ts';
 import { expandPath } from '../../utils/paths.ts';
 import { nativeCodexProfileDir } from '../backend/codex/setup.ts';
-import { getProtectedReadPaths, isProtectedReadPath } from './protected-paths.ts';
+import { getProtectedReadPaths, isProtectedReadPath, resolveThroughExistingAncestor } from './protected-paths.ts';
 
 /**
  * Registered workspace roots, read straight from the config file. Not `getWorkspaces()`: this runs
@@ -34,7 +34,11 @@ export function registeredWorkspaceRoots(configDir: string): string[] {
  */
 export function additionalProtectedConfigDirs(configDir: string, home: string = homedir()): string[] {
   const defaultDir = resolveConfigDir({}, home);
-  return defaultDir === configDir ? [] : [defaultDir];
+  const same = resolve(defaultDir) === resolve(configDir)
+    || resolveThroughExistingAncestor(resolve(defaultDir)) === resolveThroughExistingAncestor(resolve(configDir));
+  // An active dir inside the default one (`<default>/profiles/work`) still gets the default dir's
+  // secrets protected; getProtectedReadPaths leaves out the entries that hold the active dir.
+  return same ? [] : [defaultDir];
 }
 
 /** Recomputed per call (one directory listing), so new entries and env changes apply at once. */

@@ -17,6 +17,7 @@ const root = realpathSync(mkdtempSync(join(tmpdir(), 'default-cfg-')))
 const home = join(root, 'home')
 const defaultDir = join(home, '.craft-agent') // another instance's config dir
 const activeDir = join(root, 'active-state') // CRAFT_CONFIG_DIR, outside home
+const nestedDir = join(defaultDir, 'profiles', 'work') // CRAFT_CONFIG_DIR inside the default dir
 const links = join(home, 'links')
 
 function seed(dir: string) {
@@ -35,6 +36,10 @@ beforeAll(() => {
   mkdirSync(links, { recursive: true })
   seed(defaultDir)
   seed(activeDir)
+  seed(nestedDir)
+  mkdirSync(join(nestedDir, 'workspaces', 'ws1', 'sessions', 's1', 'plans'), { recursive: true })
+  writeFileSync(join(nestedDir, 'workspaces', 'ws1', 'sessions', 's1', 'plans', 'p.md'), 'plan')
+  seed(join(defaultDir, 'profiles', 'other'))
   writeFileSync(join(home, 'readme.txt'), 'ordinary')
   symlinkSync(join(defaultDir, 'config.json'), join(links, 'to-default-config'))
   symlinkSync(defaultDir, join(links, 'to-default-dir'))
@@ -113,3 +118,36 @@ describe('the default config dir stays protected when CRAFT_CONFIG_DIR points el
     for (const t of targets) expect(result[t]).toBe(`resolved:${t}`)
   })
 })
+
+describe('a CRAFT_CONFIG_DIR inside the default config dir', () => {
+  const env = { CRAFT_CONFIG_DIR: nestedDir }
+
+  it('keeps the instance own session and plan files readable', () => {
+    const targets = [
+      join(nestedDir, 'workspaces', 'ws1', 'sessions', 's1', 'plans', 'p.md'),
+      join(nestedDir, 'workspaces', 'ws1', 'sessions', 's1', 'plans', 'not-yet-written.md'),
+      join(nestedDir, 'workspaces', 'ws1', 'notes.md'),
+      join(nestedDir, 'docs', 'sources.md'),
+      join(defaultDir, 'workspaces', 'ws1', 'notes.md'),
+    ]
+    const result = probe(env, targets)
+    for (const t of targets) expect(result[t]).toBe(`resolved:${t}`)
+  })
+
+  it('still refuses the default dir secrets, a sibling instance and its own secrets', () => {
+    const targets = [
+      join(defaultDir, 'config.json'),
+      '~/.craft-agent/config.json',
+      join(defaultDir, 'credentials.enc'),
+      join(defaultDir, 'codex', 'auth.json'),
+      join(defaultDir, 'config.json.bak-2099-01-01'),
+      join(defaultDir, 'config.json~'),
+      join(defaultDir, 'profiles', 'other', 'config.json'),
+      join(nestedDir, 'config.json'),
+      join(nestedDir, 'config.json.bak-2099-01-01'),
+    ]
+    const result = probe(env, targets)
+    for (const t of targets) expect(result[t]).toBe(DENIED)
+  })
+})
+

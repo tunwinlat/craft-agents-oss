@@ -78,8 +78,35 @@ export function getProtectedReadPaths(input: ProtectedReadPathsInput): string[] 
     out.add(resolveThroughExistingAncestor(literal));
   };
 
-  for (const configDir of [input.configDir, ...(input.extraConfigDirs ?? [])]) {
+  // An entry of an extra config dir can contain the active config dir (`CRAFT_CONFIG_DIR` set to
+  // `<default>/profiles/work`: `profiles` holds it). Protecting that entry whole would lock the
+  // instance out of its own sessions, plans and sandbox folders. Such an entry is replaced by its
+  // children, minus the one on the way to the active dir (which has its own rules), so sibling
+  // instances stay protected and every ancestor of the active dir stays unprotected.
+  const caseInsensitive = process.platform === 'darwin' || process.platform === 'win32';
+  const activeForms =
+    input.configDir && isAbsolute(input.configDir)
+      ? [resolve(input.configDir), resolveThroughExistingAncestor(resolve(input.configDir))]
+      : [];
+  const formsOf = (path: string) => [resolve(path), resolveThroughExistingAncestor(resolve(path))];
+  const holdsActive = (path: string) =>
+    formsOf(path).some(form => activeForms.some(active => isWithin(active, form, caseInsensitive)));
+  const isActive = (path: string) =>
+    formsOf(path).some(form => activeForms.some(active => isWithin(form, active, caseInsensitive) && isWithin(active, form, caseInsensitive)));
+  const addUnlessHoldingActive = (path: string) => {
+    if (!holdsActive(path)) return add(path);
+    if (isActive(path)) return; // the active dir itself: its own rules apply
+    try {
+      for (const name of readdirSync(path)) addUnlessHoldingActive(join(path, name));
+    } catch {
+      // Unreadable: nothing to add below it.
+    }
+  };
+
+  const configDirs = [input.configDir, ...(input.extraConfigDirs ?? [])];
+  for (const [index, configDir] of configDirs.entries()) {
     if (!configDir || !isAbsolute(configDir)) continue;
+    const addEntry = index === 0 ? add : addUnlessHoldingActive;
     const readable = new Set(CONFIG_DIR_READABLE_ENTRIES);
     const names = new Set(CONFIG_DIR_KNOWN_PROTECTED_ENTRIES);
     try {
@@ -88,7 +115,7 @@ export function getProtectedReadPaths(input: ProtectedReadPathsInput): string[] 
       // Missing or unreadable: the known names still apply.
     }
     for (const name of names) {
-      if (!readable.has(name)) add(join(configDir, name));
+      if (!readable.has(name)) addEntry(join(configDir, name));
     }
     // WhatsApp auth state: one per workspace dir under the config dir (enumerated like the top
     // level, so a workspace created later is covered at the next call).
@@ -110,14 +137,17 @@ export function getProtectedReadPaths(input: ProtectedReadPathsInput): string[] 
 }
 
 /**
- * Files whose siblings named `<name>.*` are protected too, even when they do not exist: dated
+ * Files whose siblings named `<name>.*`, `<name>~*`, `<name>-*` and `<name>_*` are protected too, even when they do not exist: dated
  * backups (`config.json.bak-<date>`) and migration copies (`credentials.enc.legacy-*`, `.corrupt-*`,
  * `.tmp`). The listing above covers the ones on disk; this covers one created between a check and
  * the read that follows it. Applied to every protected entry with one of these names.
  */
 export const PROTECTED_NAME_PREFIX_STEMS: readonly string[] = Object.freeze(['config.json', 'credentials.enc']);
 
-/** Whether `path` is, or lies under, `<dir of a stem>/<stem>.<anything>` for a protected stem entry. */
+/** What may follow a stem: `.` (dated backups, `.tmp`), `~` (editor backups), `-` and `_` (`-old`, `_bak`). */
+const NAME_PREFIX_SEPARATORS = '.~-_';
+
+/** Whether `path` is, or lies under, `<dir of a stem>/<stem><separator><anything>` for a protected stem entry. */
 function isWithinProtectedNamePrefix(path: string, protectedPaths: readonly string[], caseInsensitive: boolean): boolean {
   const fold = (v: string) => (caseInsensitive ? v.toLowerCase() : v);
   for (const entry of protectedPaths) {
@@ -125,7 +155,9 @@ function isWithinProtectedNamePrefix(path: string, protectedPaths: readonly stri
     if (!stem) continue;
     const rel = relative(fold(dirname(entry)), fold(path));
     if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) continue;
-    if (rel.split(sep)[0]!.startsWith(`${fold(stem)}.`)) return true;
+    const first = rel.split(sep)[0]!;
+    const next = first.charAt(stem.length);
+    if (first.startsWith(fold(stem)) && next && NAME_PREFIX_SEPARATORS.includes(next)) return true;
   }
   return false;
 }
