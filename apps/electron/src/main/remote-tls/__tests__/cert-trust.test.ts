@@ -321,6 +321,26 @@ describe('sanitizeCertText', () => {
     expect(sanitizeCertText('ab\u202Ecd\u202Aef\u2066gh\u2069ij\u200Ek\u061Cl')).toBe('abcdefghijkl')
   })
 
+  it('removes zero-width, word-joiner and tag characters', () => {
+    const tags = String.fromCodePoint(0xE0049, 0xE0067, 0xE006E, 0xE0072)
+    expect(sanitizeCertText('tr\u200Bu\u200Cs\u200Dt\u2060ed\uFEFF\u00AD' + tags)).toBe('trusted')
+    // Hidden text can't be smuggled between visible words either.
+    expect(sanitizeCertText('a\u2060 \u200B b')).toBe('a b')
+  })
+
+  it('keeps at most two combining marks after a character', () => {
+    const zalgo = 'e' + '\u0301'.repeat(40) + 'x'
+    expect(sanitizeCertText(zalgo)).toBe('e\u0301\u0301x')
+    expect(sanitizeCertText('e\u0301')).toBe('e\u0301')
+    expect(sanitizeCertText('\u0301\u0301\u0301\u0301')).toBe('\u0301\u0301')
+  })
+
+  it('caps the length by characters, not UTF-16 units', () => {
+    const cleaned = sanitizeCertText('\u{1F600}'.repeat(300))
+    expect(Array.from(cleaned)).toHaveLength(100)
+    expect(cleaned.endsWith('…')).toBe(true)
+  })
+
   it('caps the length', () => {
     const cleaned = sanitizeCertText('x'.repeat(500))
     expect(cleaned.length).toBe(100)

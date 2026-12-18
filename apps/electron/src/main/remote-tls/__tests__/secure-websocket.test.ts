@@ -84,7 +84,7 @@ interface Scenario {
   proxyMode?: 'tunnel' | 'deny' | 'fake101'
   trustCa?: boolean
   pin?: 'leaf' | 'selfA' | 'selfB' | null
-  proxy?: 'none' | 'connect' | 'dead-first'
+  proxy?: 'none' | 'connect' | 'dead-first' | 'socks5'
   prompt?: 'none' | 'trust' | 'decline'
   attempts?: number
 }
@@ -191,6 +191,26 @@ describe('remote socket: the certificate must be valid for the server we asked f
     expect(r.proxyConnects).toHaveLength(1)
     expect(r.attempts[0].opened).toBe(false)
     expect(r.attempts[0].error).toContain('is not trusted')
+    expect(r.tokenReceived).toBe(false)
+  })
+})
+
+describe('remote socket: SOCKS5', () => {
+  t('tunnels through a SOCKS5 proxy', async () => {
+    const r = await run({ serverCert: 'selfA', pin: 'selfA', host: 'server.test', proxy: 'socks5' })
+    expect(r.attempts[0].opened).toBe(true)
+    expect(r.proxyConnects).toHaveLength(1)
+    expect(r.proxyConnects[0]).toMatch(/^server\.test:\d+$/)
+    expect(r.tokenReceived).toBe(true)
+  })
+
+  t('checks an IP target through SOCKS5 against that IP, not against the proxy name', async () => {
+    // As for the HTTP proxy: chain-valid, valid for `localhost` (the proxy's name), not for the IP.
+    const r = await run({ serverCert: 'nameOnly', trustCa: true, host: '10.255.255.1', proxy: 'socks5', proxyHost: 'localhost' })
+    expect(r.proxyConnects).toEqual([expect.stringMatching(/^10\.255\.255\.1:\d+$/)])
+    expect(r.attempts[0].opened).toBe(false)
+    expect(r.attempts[0].error).toContain('is not trusted')
+    expect(r.serverConnections).toBe(0)
     expect(r.tokenReceived).toBe(false)
   })
 })

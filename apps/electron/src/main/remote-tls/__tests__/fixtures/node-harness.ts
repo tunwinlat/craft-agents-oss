@@ -10,7 +10,7 @@
 import { readFileSync } from 'node:fs'
 import { createServer as createHttpServer, type IncomingMessage } from 'node:http'
 import { createServer as createHttpsServer } from 'node:https'
-import { connect as netConnect, type AddressInfo, type Socket } from 'node:net'
+import { connect as netConnect, createServer as createNetServer, type AddressInfo, type Socket } from 'node:net'
 import { join } from 'node:path'
 import { X509Certificate } from 'node:crypto'
 import { WebSocketServer } from 'ws'
@@ -31,7 +31,7 @@ interface Scenario {
   trustCa: boolean
   /** Pin to preload for the endpoint: a cert stem, or none. */
   pin: 'leaf' | 'selfA' | 'selfB' | null
-  proxy: 'none' | 'connect' | 'dead-first'
+  proxy: 'none' | 'connect' | 'dead-first' | 'socks5'
   prompt: 'none' | 'trust' | 'decline'
   attempts: number
 }
@@ -85,6 +85,29 @@ async function main() {
   })
   await new Promise<void>((resolve) => proxyServer.listen(0, '127.0.0.1', resolve))
   const proxyPort = (proxyServer.address() as AddressInfo).port
+
+  // A minimal SOCKS5 server (no authentication, CONNECT only) that, like the HTTP proxy, maps any
+  // non-loopback target to loopback.
+  const socksServer = createNetServer((client) => {
+    client.on('error', () => client.destroy())
+    client.once('data', () => {
+      client.write(Buffer.from([5, 0])) // version 5, no authentication
+      client.once('data', (req: Buffer) => {
+        const atyp = req[3]
+        const port = req.readUInt16BE(req.length - 2)
+        const host = atyp === 1 ? [...req.subarray(4, 8)].join('.') : atyp === 3 ? req.subarray(5, 5 + req[4]).toString() : '::1'
+        proxyConnects.push(`${host}:${port}`)
+        const upstream = netConnect(port, host.startsWith('127.') ? host : '127.0.0.1', () => {
+          client.write(Buffer.from([5, 0, 0, 1, 0, 0, 0, 0, 0, 0]))
+          upstream.pipe(client)
+          client.pipe(upstream)
+        })
+        upstream.on('error', () => client.destroy())
+      })
+    })
+  })
+  await new Promise<void>((resolve) => socksServer.listen(0, '127.0.0.1', resolve))
+  const socksPort = (socksServer.address() as AddressInfo).port
   // A port nothing listens on.
   const deadServer = createHttpServer()
   await new Promise<void>((resolve) => deadServer.listen(0, '127.0.0.1', resolve))
@@ -93,6 +116,7 @@ async function main() {
 
   const resolveProxy = async (): Promise<string> =>
     scenario.proxy === 'connect' ? `PROXY ${scenario.proxyHost}:${proxyPort}`
+      : scenario.proxy === 'socks5' ? `SOCKS5 ${scenario.proxyHost}:${socksPort}`
       : scenario.proxy === 'dead-first' ? `PROXY ${scenario.proxyHost}:${deadPort}; PROXY ${scenario.proxyHost}:${proxyPort}`
         : 'DIRECT'
 
@@ -161,6 +185,7 @@ async function main() {
   process.stdout.write(JSON.stringify(result) + '\n')
   httpsServer.close()
   proxyServer.close()
+  socksServer.close()
   process.exit(0)
 }
 

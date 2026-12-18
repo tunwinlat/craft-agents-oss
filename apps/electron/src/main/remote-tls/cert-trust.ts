@@ -48,18 +48,21 @@ export function electronFingerprint(value: unknown): string | null {
 
 /**
  * Certificate fields are chosen by whoever runs the server and are shown in a dialog the user bases
- * a trust decision on, so they must not be able to add lines or reorder text to look like part of
- * the dialog. Removes control characters, line and paragraph separators and bidirectional
- * formatting characters (turning line breaks into spaces), collapses whitespace and caps the length.
+ * a trust decision on, so they must not be able to add lines or reorder or hide text. Turns line
+ * breaks and other control characters into spaces; removes every format character (`\p{Cf}`:
+ * bidirectional controls, zero-width characters, U+2060, tag characters); keeps at most two
+ * combining marks in a row; collapses whitespace; and caps the length in characters.
  */
 export const MAX_CERT_TEXT_LENGTH = 100
 export function sanitizeCertText(value: string, max = MAX_CERT_TEXT_LENGTH): string {
   const cleaned = value
     .replace(/[\u0000-\u001F\u007F-\u009F\u2028\u2029]+/g, ' ')
-    .replace(/[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, '')
+    .replace(/\p{Cf}/gu, '')
+    .replace(/(\p{M}{2})\p{M}+/gu, '$1')
     .replace(/\s+/g, ' ')
     .trim()
-  return cleaned.length > max ? `${cleaned.slice(0, max - 1)}…` : cleaned
+  const chars = Array.from(cleaned)
+  return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : cleaned
 }
 
 /** `host:port` for a ws/wss/http/https URL, lower-cased, with the scheme's default port filled in. */
