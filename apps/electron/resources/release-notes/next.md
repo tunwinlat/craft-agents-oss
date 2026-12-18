@@ -35,6 +35,7 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 - **Rename puts the cursor in the name field** — Choosing **Rename** in a Page's ⋯ menu now focuses the name field.
 - **Agents can no longer inspect private or other-workspace sessions** — `get_session_info` now answers "not found" for a private session (unless asked from a private session) and for a session in another workspace, as `read_session` already did.
 - **Project names can't reach other workspaces** — A project name or id that contains path parts (`../`) is now treated as "not found" instead of being resolved against another workspace's folder.
+- **Team members no longer show up as a blank "New chat" row** — When a delegated member's name and team details reached the app before the member itself, the list could show an unnamed top-level row that stayed until you reloaded. The app now fetches the session first, and if that fails it refreshes the session list instead.
 
 ## Breaking Changes
 

@@ -62,6 +62,7 @@ import {
   type SessionMeta,
   type BackgroundTask,
 } from '@/atoms/sessions'
+import { createSessionHydrationController } from '@/lib/session-hydration'
 import { isPrivateLockedError, isPrivateUnlockedFor, privateUnlockedWorkspacesAtom, withoutWorkspaces } from '@/atoms/private-sessions'
 import { fileDataUrlLoader, rethrowReportingPrivateLock, setPrivateLockedFileHandler } from '@/lib/file-loaders'
 import { sourcesAtom } from '@/atoms/sources'
@@ -1057,7 +1058,31 @@ export default function App() {
       }
     }
 
-    const cleanup = window.electronAPI.onSessionEvent((event: SessionEvent) => {
+    // Loads sessions the window hears about before it has them (see lib/session-hydration.ts)
+    const hydration = createSessionHydrationController<Session, SessionEvent>({
+      fetchSession: (id) => window.electronAPI.getSessionMessages(id),
+      applySession: (createdSession) => {
+        if (store.get(sessionMetaMapAtom).has(createdSession.id)) {
+          replaceLoadedSession(createdSession)
+        } else {
+          addSession(createdSession)
+        }
+        syncSessionOptionsFromSession(createdSession)
+      },
+      recover: async (id, error) => {
+        // A private session created while Private is locked for this connection: its messages are
+        // refused, so it comes from the (redacted) session list instead (#14)
+        const privateLocked = isPrivateLockedError(error)
+        if (error && !privateLocked) console.error(`Failed to load session ${id} from a session event:`, error)
+        await refreshSessionListMetadataFromServer({
+          removeMissing: false,
+          reason: privateLocked ? 'private-session-created' : 'session-created-recovery',
+        })
+      },
+      replay: (heldEvent) => handleSessionEvent(heldEvent),
+    })
+
+    const handleSessionEvent = (event: SessionEvent): void => {
       if (!('sessionId' in event)) return
 
       const sessionId = event.sessionId
@@ -1091,29 +1116,7 @@ export default function App() {
 
       // Session lifecycle events are handled explicitly (not by the agent event processor).
       if (event.type === 'session_created') {
-        window.electronAPI.getSessionMessages(sessionId)
-          .then((createdSession: Session | null) => {
-            if (createdSession) {
-              const existingMeta = store.get(sessionMetaMapAtom).has(sessionId)
-              if (existingMeta) {
-                replaceLoadedSession(createdSession)
-              } else {
-                addSession(createdSession)
-              }
-              syncSessionOptionsFromSession(createdSession)
-              return
-            }
-            return window.electronAPI.getSessions().then(initializeSessions)
-          })
-          .catch((error: unknown) => {
-            // A private session created while Private is locked for this connection: its messages
-            // are refused, so add it from the (redacted) session list instead (#14)
-            if (isPrivateLockedError(error)) {
-              void refreshSessionListMetadataFromServer({ removeMissing: false, reason: 'private-session-created' })
-              return
-            }
-            console.error('Failed to handle session_created event:', error)
-          })
+        void hydration.hydrate(sessionId)
         return
       }
 
@@ -1128,6 +1131,14 @@ export default function App() {
       // session/message processing, which would re-render the session for every progress tick).
       if (event.type === 'task_activity') {
         handleBackgroundTaskEvent(store, sessionId, event, agentEvent)
+        return
+      }
+
+      // A session this window has not loaded yet (its `session_created` fetch is still running, or was
+      // lost): never build a blank session from the event, which would show as a top-level "New chat"
+      // row (#54). Fetch it first (shared with `session_created`), then apply state-only events on top.
+      if (!store.get(sessionAtomFamily(sessionId)) && !store.get(sessionMetaMapAtom).has(sessionId)) {
+        hydration.deferUnknown(sessionId, event)
         return
       }
 
@@ -1233,7 +1244,9 @@ export default function App() {
       const newMetaMap = new Map(metaMap)
       newMetaMap.set(sessionId, extractSessionMeta(updatedSession))
       store.set(sessionMetaMapAtom, newMetaMap)
-    })
+    }
+
+    const cleanup = window.electronAPI.onSessionEvent(handleSessionEvent)
 
     return () => {
       cleanup()
@@ -1248,7 +1261,6 @@ export default function App() {
     updateSessionDirect,
     replaceLoadedSession,
     showSessionNotification,
-    initializeSessions,
     addSession,
     removeSession,
     syncSessionOptionsFromSession,
