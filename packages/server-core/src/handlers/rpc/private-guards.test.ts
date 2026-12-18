@@ -328,6 +328,23 @@ describe('other session reads', () => {
     expect(imageCalls).toHaveLength(1)
   })
 
+  it('inline image previews: a locked connection is refused even when an unlocked one just cached the same file (guard before cache)', async () => {
+    const { call, locked, imageCalls, sessions, advance } = unlockedHarness()
+    const pic = join(sessions.get('priv')!.sessionFolderPath as string, 'inline.png')
+    writeFileSync(pic, 'png-bytes')
+    const preview = await call(UNLOCKED, RPC_CHANNELS.file.READ_IMAGE_PREVIEW, pic) as { dataUrl: string; sourceWidth: number }
+    expect(preview.dataUrl).toBe(`data:image/png;base64,${Buffer.from('PIXELS').toString('base64')}`)
+    expect(preview.sourceWidth).toBe(8)
+    expect(await call(UNLOCKED, RPC_CHANNELS.file.READ_IMAGE_PREVIEW, pic)).toEqual(preview)
+    expect(imageCalls).toHaveLength(1) // second request served from the cache
+    await locked(call(LOCKED, RPC_CHANNELS.file.READ_IMAGE_PREVIEW, pic))
+    await locked(call(LOCKED, RPC_CHANNELS.file.READ_IMAGE_PREVIEW, pic, 1280))
+    // The unlock lapsing makes the same, now-cached, request refused too
+    advance(PRIVATE_UNLOCK_TTL_MS)
+    await locked(call(UNLOCKED, RPC_CHANNELS.file.READ_IMAGE_PREVIEW, pic))
+    expect(imageCalls).toHaveLength(1)
+  })
+
   it('fs:search never lists files of a locked private session', async () => {
     const { call } = unlockedHarness()
     const lockedHits = await call(LOCKED, RPC_CHANNELS.fs.SEARCH, root, 'notes') as Array<{ path: string }>
