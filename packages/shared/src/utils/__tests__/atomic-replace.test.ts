@@ -1,5 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
+import {
+  chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { renameSync } from 'node:fs';
@@ -136,6 +138,7 @@ describe('atomic replace', () => {
 
     it('does not retry other errors, nor EPERM on other platforms', async () => {
       let calls = 0;
+      writeFileSync(`${target}.tmp`, 'new contents');
       restore = setAtomicReplaceOpsForTests({ rename: async () => { calls++; throw errno('EPERM'); } });
       await expect(replaceFile(`${target}.tmp`, target, { platform: 'linux', retryDelaysMs: [1, 1] })).rejects.toThrow('EPERM');
       expect(calls).toBe(1);
@@ -182,5 +185,149 @@ describe('atomic replace', () => {
     mkdirSync(join(dir, 'nope'));
     await atomicWriteFile(missing, 'x');
     expect(readFileSync(missing, 'utf-8')).toBe('x');
+  });
+
+  describe('permissions (umask 022 would otherwise widen a 0600 file to 0644)', () => {
+    const posix = process.platform === 'win32' ? it.skip : it;
+    let previousUmask: number;
+    beforeEach(() => { previousUmask = process.umask(0o022); });
+    afterEach(() => { process.umask(previousUmask); });
+
+    const modeOf = (path: string) => statSync(path).mode & 0o777;
+
+    posix('a 0600 target stays 0600 (async, sync and the shared writer)', async () => {
+      chmodSync(target, 0o600);
+      await atomicWriteFile(target, 'one');
+      expect(modeOf(target)).toBe(0o600);
+      atomicWriteFileSyncDurable(target, 'two');
+      expect(modeOf(target)).toBe(0o600);
+      atomicWriteFileSync(target, 'three');
+      expect(modeOf(target)).toBe(0o600);
+      expect(readFileSync(target, 'utf-8')).toBe('three');
+    });
+
+    posix('other modes are kept too, also a 0644 file and a read-only-for-group one', async () => {
+      chmodSync(target, 0o640);
+      await atomicWriteFile(target, 'one');
+      expect(modeOf(target)).toBe(0o640);
+      chmodSync(target, 0o644);
+      atomicWriteFileSync(target, 'two');
+      expect(modeOf(target)).toBe(0o644);
+    });
+
+    posix('replaceFile gives the temp file the target mode (header patches use it)', async () => {
+      chmodSync(target, 0o600);
+      writeFileSync(`${target}.tmp`, 'new');
+      chmodSync(`${target}.tmp`, 0o644);
+      await replaceFile(`${target}.tmp`, target);
+      expect(modeOf(target)).toBe(0o600);
+    });
+
+    posix('a new file gets options.mode, and the default mode without one', async () => {
+      const a = join(dir, 'new-a.json');
+      atomicWriteFileSync(a, '{}', { mode: 0o600 });
+      expect(modeOf(a)).toBe(0o600);
+      const b = join(dir, 'new-b.json');
+      await atomicWriteFile(b, '{}', { mode: 0o600 });
+      expect(modeOf(b)).toBe(0o600);
+      const c = join(dir, 'new-c.json');
+      atomicWriteFileSync(c, '{}');
+      expect(modeOf(c)).toBe(0o644); // unchanged behavior: 0666 & ~umask
+    });
+
+    posix('options.mode does not override the mode of an existing target', () => {
+      chmodSync(target, 0o644);
+      atomicWriteFileSync(target, 'x', { mode: 0o600 });
+      expect(modeOf(target)).toBe(0o644);
+    });
+  });
+
+  describe('symlinked targets', () => {
+    const posix = process.platform === 'win32' ? it.skip : it;
+
+    posix('atomicWriteFileSync writes through the link: the link stays, the file it points to is replaced', () => {
+      const realDir = join(dir, 'real');
+      mkdirSync(realDir);
+      const real = join(realDir, 'config.json');
+      writeFileSync(real, 'old', { mode: 0o600 });
+      const link = join(dir, 'config.json');
+      symlinkSync(real, link);
+
+      atomicWriteFileSync(link, 'new');
+
+      expect(lstatSync(link).isSymbolicLink()).toBe(true);
+      expect(readFileSync(real, 'utf-8')).toBe('new');
+      expect(statSync(real).mode & 0o777).toBe(0o600);
+      expect(readdirSync(realDir)).toEqual(['config.json']); // temp file was beside the real file
+      expect(readdirSync(dir).sort()).toEqual(['config.json', 'data.txt', 'real']);
+    });
+
+    posix('follows a chain of links and a relative one, and creates the file behind a dangling link', () => {
+      const real = join(dir, 'real.json');
+      symlinkSync('real.json', join(dir, 'a.json')); // relative, dangling
+      symlinkSync(join(dir, 'a.json'), join(dir, 'b.json'));
+      atomicWriteFileSync(join(dir, 'b.json'), 'created');
+      expect(lstatSync(join(dir, 'b.json')).isSymbolicLink()).toBe(true);
+      expect(readFileSync(real, 'utf-8')).toBe('created');
+    });
+
+    posix('refuses a link loop instead of spinning', () => {
+      symlinkSync(join(dir, 'y'), join(dir, 'x'));
+      symlinkSync(join(dir, 'x'), join(dir, 'y'));
+      expect(() => atomicWriteFileSync(join(dir, 'x'), 'data')).toThrow();
+    });
+
+    posix('without followSymlinks (the session writers) the link is replaced by a regular file', async () => {
+      const real = join(dir, 'real.txt');
+      writeFileSync(real, 'untouched');
+      const link = join(dir, 'link.txt');
+      symlinkSync(real, link);
+      await atomicWriteFile(link, 'new');
+      expect(lstatSync(link).isSymbolicLink()).toBe(false);
+      expect(readFileSync(link, 'utf-8')).toBe('new');
+      expect(readFileSync(real, 'utf-8')).toBe('untouched');
+    });
+  });
+
+  describe('a directory fsync that fails after the rename', () => {
+    const failing = () => setAtomicReplaceOpsForTests({
+      syncDirectory: async () => { throw errno('EIO'); },
+      syncDirectorySync: () => { throw errno('EIO'); },
+    });
+
+    it('async: the write counts as done (the data is committed) and a warning is logged', async () => {
+      const warn = spyOn(console, 'warn').mockImplementation(() => {});
+      restore = failing();
+      try {
+        await atomicWriteFile(target, 'new contents');
+        expect(readFileSync(target, 'utf-8')).toBe('new contents');
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(String(warn.mock.calls[0]![0])).toContain('syncing its directory');
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('sync: the same', () => {
+      const warn = spyOn(console, 'warn').mockImplementation(() => {});
+      restore = failing();
+      try {
+        atomicWriteFileSyncDurable(target, 'new contents');
+        atomicWriteFileSync(target, 'newer');
+        expect(readFileSync(target, 'utf-8')).toBe('newer');
+        expect(warn).toHaveBeenCalledTimes(2);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('a failed rename still throws (only the directory sync is forgiven)', async () => {
+      restore = setAtomicReplaceOpsForTests({
+        rename: async () => { throw errno('EIO'); },
+        syncDirectory: async () => { throw errno('EIO'); },
+      });
+      await expect(atomicWriteFile(target, 'x')).rejects.toThrow('EIO');
+      expect(readFileSync(target, 'utf-8')).toBe('old contents');
+    });
   });
 });

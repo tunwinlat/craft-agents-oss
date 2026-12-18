@@ -13,18 +13,22 @@
  *  - `session.jsonl` is missing or invalid: the newest candidate with a valid header is moved into
  *    place (an invalid `session.jsonl` is first set aside); every other candidate is set aside
  *  - nothing is deleted when no valid `session.jsonl` exists: files that can't be used are renamed
- *    to `session.jsonl.corrupt-<timestamp>[-n]`, so they can be inspected or repaired by hand
+ *    to `session.jsonl.corrupt-<timestamp>-<random>` (a name that is free, checked right before
+ *    the rename), so they can be inspected or repaired by hand
  *  - a file that can't be read at all (I/O error, cloud-evicted) leaves the folder untouched
+ *  - only regular files are ever promoted: a temp file that is a symlink (or anything else) is
+ *    set aside by renaming it, which moves the link, never what it points to
  *  - a folder whose `session.jsonl` is being written by this process is skipped
+ *  - the decision and the actions run without yielding, each action re-checks its file's identity
+ *    (inode, size, mtime), and a folder already being recovered is skipped
  */
 
-import { existsSync, renameSync, statSync, unlinkSync } from 'node:fs';
-import { rename, stat, unlink } from 'node:fs/promises';
+import { lstatSync, renameSync, unlinkSync } from 'node:fs';
+import type { Stats } from 'node:fs';
+import { lstat } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
-import {
-  inspectSessionHeaderFile, inspectSessionHeaderFileAsync,
-  type SessionHeaderState,
-} from './jsonl.ts';
+import { inspectSessionHeaderFile, type SessionHeaderState } from './jsonl.ts';
 import { isAtomicWriteInFlight } from '../utils/atomic-replace.ts';
 import { debug } from '../utils/debug.ts';
 
@@ -56,7 +60,7 @@ interface Candidate {
   mtimeMs: number;
 }
 
-type Action =
+export type Action =
   | { op: 'remove'; name: string }
   | { op: 'quarantine'; name: string }
   | { op: 'promote'; name: string };
@@ -88,8 +92,12 @@ function candidateNames(): string[] {
   return CANDIDATE_SUFFIXES.map(suffix => SESSION_FILE_NAME + suffix);
 }
 
-function quarantineName(stamp: number, attempt: number): string {
-  return `${SESSION_FILE_NAME}${SESSION_CORRUPT_INFIX}${stamp}${attempt === 0 ? '' : `-${attempt}`}`;
+/** Never reuses a name: a random part, and the name is checked to be free right before the rename. */
+function newQuarantinePath(sessionDir: string, stamp: number): string {
+  for (;;) {
+    const target = join(sessionDir, `${SESSION_FILE_NAME}${SESSION_CORRUPT_INFIX}${stamp}-${randomBytes(3).toString('hex')}`);
+    if (!lstatOrNull(target)) return target;
+  }
 }
 
 function describe(actions: Action[]): SessionRecoveryOutcome {
@@ -111,117 +119,141 @@ function logOutcome(sessionDir: string, outcome: SessionRecoveryOutcome, promote
 }
 
 // ---------------------------------------------------------------------------------------------
-// Sync
+// File identity
 // ---------------------------------------------------------------------------------------------
 
-function pickQuarantineTargetSync(sessionDir: string, stamp: number): string {
-  for (let attempt = 0; ; attempt++) {
-    const target = join(sessionDir, quarantineName(stamp, attempt));
-    if (!existsSync(target)) return target;
-  }
+/** What identifies a file between looking at it and acting on it. */
+interface Identity { dev: number; ino: number; mtimeMs: number; size: number; regular: boolean }
+
+function lstatOrNull(path: string): Stats | null {
+  try { return lstatSync(path); } catch { return null; }
 }
+
+function identityOf(st: Stats | null): Identity | null {
+  return st ? { dev: st.dev, ino: st.ino, mtimeMs: st.mtimeMs, size: st.size, regular: st.isFile() } : null;
+}
+
+function sameIdentity(a: Identity | null, b: Identity | null): boolean {
+  if (!a || !b) return a === b;
+  return a.dev === b.dev && a.ino === b.ino && a.mtimeMs === b.mtimeMs && a.size === b.size;
+}
+
+interface Looked {
+  state: SessionHeaderState;
+  identity: Identity | null;
+}
+
+/**
+ * Classify one file by its header. Uses `lstat`, so a symlink is never followed: a main file that
+ * is not a regular file is `unreadable` (left alone); a temp file that is not a regular file (a
+ * symlink to somewhere else, a directory, a FIFO) is `invalid`, so it is never promoted and only
+ * ever renamed (which moves the link, not what it points to) or unlinked. The file is looked at
+ * again after its header was read: one that changed meanwhile is `unreadable`.
+ */
+function look(path: string, kind: 'main' | 'candidate'): Looked {
+  const before = identityOf(lstatOrNull(path));
+  if (!before) return { state: 'missing', identity: null };
+  if (!before.regular) return { state: kind === 'main' ? 'unreadable' : 'invalid', identity: before };
+  const state = inspectSessionHeaderFile(path);
+  const after = identityOf(lstatOrNull(path));
+  if (!sameIdentity(before, after)) return { state: 'unreadable', identity: after };
+  return { state, identity: before };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Recovery
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Folders being recovered right now in this process. Recovery runs start to finish without yielding
+ * to the event loop (the async variant only does its cheap "is there a temp file" check
+ * asynchronously), so two runs cannot interleave; this keeps that true if the code is ever split
+ * up: a second caller, sync or async, skips a folder that is already being recovered.
+ */
+const recovering = new Set<string>();
+
+/** Tests only: runs just before each recovery action, so a test can change the folder under it. */
+export const recoveryTestHooks: { beforeAction?: (op: Action['op'], name: string) => void } = {};
 
 /**
  * Recover or clean up the temp files of one session folder. Never throws: a failure is logged and
  * leaves the folder as it was. Call before reading the folder's `session.jsonl`.
+ *
+ * Each action re-checks the file it acts on (same inode, size and mtime as when it was looked at)
+ * and stops, leaving the rest of the folder alone, when one changed; a temp file is only ever
+ * moved onto `session.jsonl` while that name is still free.
  */
 export function recoverSessionFolder(sessionDir: string): SessionRecoveryResult {
   const none: SessionRecoveryResult = { outcome: 'none', quarantined: [] };
   const jsonlFile = join(sessionDir, SESSION_FILE_NAME);
+  if (recovering.has(sessionDir)) return none;
+  recovering.add(sessionDir);
   try {
-    const present = candidateNames().filter(name => existsSync(join(sessionDir, name)));
+    const present = candidateNames().filter(name => lstatOrNull(join(sessionDir, name)));
     if (present.length === 0) return none;
     if (isAtomicWriteInFlight(jsonlFile)) return none;
 
-    const main = inspectSessionHeaderFile(jsonlFile);
-    const candidates: Candidate[] = present.map(name => {
-      const path = join(sessionDir, name);
-      let mtimeMs = 0;
-      try { mtimeMs = statSync(path).mtimeMs; } catch { /* vanished: inspect says missing */ }
-      return { name, state: inspectSessionHeaderFile(path), mtimeMs };
-    }).filter(c => c.state !== 'missing');
+    const main = look(jsonlFile, 'main');
+    const candidates = present
+      .map(name => ({ name, ...look(join(sessionDir, name), 'candidate') }))
+      .filter(c => c.state !== 'missing');
 
-    const actions = planSessionRecovery(main, candidates);
+    const actions = planSessionRecovery(main.state, candidates.map(c => ({
+      name: c.name, state: c.state, mtimeMs: c.identity?.mtimeMs ?? 0,
+    })));
+    if (actions.length === 0) return none;
+
+    const expected = new Map<string, Identity | null>([[SESSION_FILE_NAME, main.identity]]);
+    for (const c of candidates) expected.set(c.name, c.identity);
+
     const stamp = Date.now();
+    const done: Action[] = [];
     const quarantined: string[] = [];
     let promoted: string | undefined;
     for (const action of actions) {
       const path = join(sessionDir, action.name);
+      recoveryTestHooks.beforeAction?.(action.op, action.name);
+      if (!sameIdentity(expected.get(action.name) ?? null, identityOf(lstatOrNull(path)))) {
+        console.warn(`[sessions] ${path} changed while it was being checked; leaving ${sessionDir} as it is`);
+        break;
+      }
       if (action.op === 'remove') {
         try { unlinkSync(path); } catch { /* already gone */ }
       } else if (action.op === 'quarantine') {
-        const target = pickQuarantineTargetSync(sessionDir, stamp);
+        const target = newQuarantinePath(sessionDir, stamp);
         renameSync(path, target);
         quarantined.push(target);
+        expected.set(action.name, null);
       } else {
+        // session.jsonl must still be absent (or already set aside by this run): never replace one
+        if (lstatOrNull(jsonlFile)) {
+          console.warn(`[sessions] ${jsonlFile} appeared while ${sessionDir} was being recovered; leaving ${action.name} as it is`);
+          break;
+        }
         renameSync(path, jsonlFile);
         promoted = action.name;
       }
+      done.push(action);
     }
-    const outcome = describe(actions);
+    const outcome = describe(done);
     logOutcome(sessionDir, outcome, promoted, quarantined);
     return { outcome, quarantined };
   } catch (error) {
     console.warn(`[sessions] Could not check leftover temp files in ${sessionDir}; left as they are:`, error);
     return none;
+  } finally {
+    recovering.delete(sessionDir);
   }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Async
-// ---------------------------------------------------------------------------------------------
-
-async function existsAsync(path: string): Promise<boolean> {
-  try { await stat(path); return true; } catch { return false; }
-}
-
-async function pickQuarantineTargetAsync(sessionDir: string, stamp: number): Promise<string> {
-  for (let attempt = 0; ; attempt++) {
-    const target = join(sessionDir, quarantineName(stamp, attempt));
-    if (!(await existsAsync(target))) return target;
-  }
-}
-
-/** Async {@link recoverSessionFolder}, for the startup listing. */
+/**
+ * Async {@link recoverSessionFolder}, for the startup listing. The common case, a folder without a
+ * temp file, costs two asynchronous `lstat` calls and nothing else; only a folder that has one is
+ * handled by the synchronous routine (a few small reads and renames), so the whole decision runs
+ * without interleaving with a concurrent `listSessions` on the same folder.
+ */
 export async function recoverSessionFolderAsync(sessionDir: string): Promise<SessionRecoveryResult> {
-  const none: SessionRecoveryResult = { outcome: 'none', quarantined: [] };
-  const jsonlFile = join(sessionDir, SESSION_FILE_NAME);
-  try {
-    // Healthy folders have no temp file: stop after these two lookups
-    const found = await Promise.all(candidateNames().map(async name => {
-      try { return { name, mtimeMs: (await stat(join(sessionDir, name))).mtimeMs }; } catch { return null; }
-    }));
-    const present = found.filter((f): f is { name: string; mtimeMs: number } => f !== null);
-    if (present.length === 0) return none;
-    if (isAtomicWriteInFlight(jsonlFile)) return none;
-
-    const main = await inspectSessionHeaderFileAsync(jsonlFile);
-    const candidates = (await Promise.all(present.map(async ({ name, mtimeMs }): Promise<Candidate> => ({
-      name, mtimeMs, state: await inspectSessionHeaderFileAsync(join(sessionDir, name)),
-    })))).filter(c => c.state !== 'missing');
-
-    const actions = planSessionRecovery(main, candidates);
-    const stamp = Date.now();
-    const quarantined: string[] = [];
-    let promoted: string | undefined;
-    for (const action of actions) {
-      const path = join(sessionDir, action.name);
-      if (action.op === 'remove') {
-        await unlink(path).catch(() => { /* already gone */ });
-      } else if (action.op === 'quarantine') {
-        const target = await pickQuarantineTargetAsync(sessionDir, stamp);
-        await rename(path, target);
-        quarantined.push(target);
-      } else {
-        await rename(path, jsonlFile);
-        promoted = action.name;
-      }
-    }
-    const outcome = describe(actions);
-    logOutcome(sessionDir, outcome, promoted, quarantined);
-    return { outcome, quarantined };
-  } catch (error) {
-    console.warn(`[sessions] Could not check leftover temp files in ${sessionDir}; left as they are:`, error);
-    return none;
-  }
+  const found = await Promise.all(candidateNames().map(name => lstat(join(sessionDir, name)).then(() => true, () => false)));
+  if (!found.some(Boolean)) return { outcome: 'none', quarantined: [] };
+  return recoverSessionFolder(sessionDir);
 }

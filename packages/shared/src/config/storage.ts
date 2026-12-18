@@ -339,7 +339,7 @@ export function saveConfig(config: StoredConfig): void {
     })),
   };
 
-  atomicWriteFileSync(CONFIG_FILE, JSON.stringify(storageConfig, null, 2));
+  atomicWriteFileSync(CONFIG_FILE, JSON.stringify(storageConfig, null, 2), { mode: 0o600 });
 }
 
 // Legacy updateApiKey() removed - use setupLlmConnection IPC handler instead.
@@ -1285,7 +1285,7 @@ function loadDraftsData(): DraftsData {
 function saveDraftsData(data: DraftsData): void {
   ensureConfigDir();
   data.updatedAt = Date.now();
-  atomicWriteFileSync(DRAFTS_FILE, JSON.stringify(data, null, 2));
+  atomicWriteFileSync(DRAFTS_FILE, JSON.stringify(data, null, 2), { mode: 0o600 });
 }
 
 /**
