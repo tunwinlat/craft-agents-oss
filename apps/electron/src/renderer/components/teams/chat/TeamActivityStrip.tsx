@@ -29,18 +29,21 @@ import { navigate, routes } from '@/lib/navigate'
 import { cn } from '@/lib/utils'
 import {
   activeDelegationCount,
-  buildVisibleDelegationRows,
+  buildDelegationRowsFromIndex,
   canStopDelegation,
   countDelegations,
   delegationDisplayStatus,
   formatAge,
   formatDuration,
+  indexDelegations,
+  sameDelegationIndex,
   sameDelegationRows,
   stripExpanded,
   summaryParts,
   teamBadgeInfo,
   type DelegationCounts,
   type DelegationDisplayStatus,
+  type DelegationIndex,
   type DelegationRow,
   type HasPendingPrompt,
 } from './team-chat-helpers'
@@ -57,13 +60,29 @@ function orchestratorIdsOf(projects: ReadonlyArray<{ config: { mode?: string; or
   return ids
 }
 
+/**
+ * The workspace's delegated sessions by parent, shared by every strip. Each session-map update costs
+ * one cheap pass (a property check per session, allocation only for delegated ones), and the index
+ * keeps its identity while no delegated session changed, so a streamed delta in an ordinary session
+ * wakes no strip and builds no rows.
+ */
+const delegationIndexAtom = (() => {
+  let previous: DelegationIndex | undefined
+  return atom<DelegationIndex>(get => {
+    const next = indexDelegations(get(sessionMetaMapAtom).values())
+    if (previous && sameDelegationIndex(previous, next)) return previous
+    previous = next
+    return next
+  })
+})()
+
 /** Re-renders only when a delegated session's shown fields change, not on every streamed delta. */
 function useDelegationRows(sessionId: string): DelegationRow[] {
   const rowsAtom = React.useMemo(
     () => selectAtom(
       // Orchestrator ids (one per orchestration project) decide whether private children are left out
-      atom(get => ({ map: get(sessionMetaMapAtom), ids: orchestratorIdsOf(get(projectsAtom)) })),
-      ({ map, ids }) => buildVisibleDelegationRows(sessionId, map.values(), ids),
+      atom(get => ({ index: get(delegationIndexAtom), ids: orchestratorIdsOf(get(projectsAtom)) })),
+      ({ index, ids }) => buildDelegationRowsFromIndex(sessionId, index, ids.has(sessionId)),
       sameDelegationRows,
     ),
     [sessionId],
@@ -84,7 +103,7 @@ function useNow(active: boolean): number {
 }
 
 export function TeamActivityStrip({ sessionId, workspaceId }: TeamActivityStripProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const rows = useDelegationRows(sessionId)
   const teams = useTeams(workspaceId)
   const { pendingPermissions } = useAppShellContext()
@@ -108,13 +127,14 @@ export function TeamActivityStrip({ sessionId, workspaceId }: TeamActivityStripP
       onToggle={() => setExpandedOverride(!expanded)}
       teams={teams}
       t={t}
+      locale={i18n.language}
     />
   )
 }
 
 type T = ReturnType<typeof useTranslation>['t']
 
-function TeamActivityStripBody({ rows, counts, hasPendingPrompt, expanded, onToggle, teams, t }: {
+function TeamActivityStripBody({ rows, counts, hasPendingPrompt, expanded, onToggle, teams, t, locale }: {
   rows: DelegationRow[]
   counts: DelegationCounts
   hasPendingPrompt: HasPendingPrompt
@@ -122,6 +142,7 @@ function TeamActivityStripBody({ rows, counts, hasPendingPrompt, expanded, onTog
   onToggle: () => void
   teams: readonly AgentTeam[]
   t: T
+  locale: string
 }) {
   const now = useNow(expanded && activeDelegationCount(counts) > 0)
   const listId = React.useId()
@@ -162,6 +183,7 @@ function TeamActivityStripBody({ rows, counts, hasPendingPrompt, expanded, onTog
               now={now}
               teams={teams}
               t={t}
+              locale={locale}
             />
           ))}
         </ul>
@@ -213,18 +235,19 @@ const actionButton = cn(
   'transition-[background-color,color] duration-micro ease-out-subtle hover:duration-instant',
 )
 
-function DelegationRowView({ row, status, now, teams, t }: {
+function DelegationRowView({ row, status, now, teams, t, locale }: {
   row: DelegationRow
   status: DelegationDisplayStatus
   now: number
   teams: readonly AgentTeam[]
   t: T
+  locale: string
 }) {
   const { session, depth } = row
   const { delegation } = session
-  const { onSendMessage } = useAppShellContext()
   const [messageOpen, setMessageOpen] = React.useState(false)
   const [draft, setDraft] = React.useState('')
+  const [sending, setSending] = React.useState(false)
   const [stopping, setStopping] = React.useState(false)
   const inputRef = React.useRef<HTMLInputElement>(null)
 
@@ -232,10 +255,10 @@ function DelegationRowView({ row, status, now, teams, t }: {
   const info = session.team ? teamBadgeInfo(teams, session.team) : undefined
   const who = info?.role ? `${info.label} — ${info.role}` : info?.label
   const done = status === 'delivered' || status === 'failed' || status === 'stopped'
-  const age = formatAge(now - delegation.updatedAt)
+  const age = formatAge(now - delegation.updatedAt, locale)
   const time = done
     ? (age ? t('teams.activity.ago', '{{age}} ago', { age }) : t('teams.activity.justNow', 'just now'))
-    : formatDuration(now - delegation.startedAt)
+    : formatDuration(now - delegation.startedAt, locale)
   const timeTitle = done
     ? new Date(delegation.updatedAt).toLocaleString()
     : t('teams.activity.elapsedTitle', 'Started {{time}}', { time: new Date(delegation.startedAt).toLocaleString() })
@@ -255,13 +278,24 @@ function DelegationRowView({ row, status, now, teams, t }: {
       setStopping(false)
     }
   }
-  const send = () => {
+  // "Message sent" only once the server has taken the message (the RPC resolves when it is stored);
+  // a failure keeps the text and the form open so nothing is lost
+  const send = async () => {
     const text = draft.trim()
-    if (!text) return
-    onSendMessage(session.id, text)
-    setDraft('')
-    setMessageOpen(false)
-    toast.success(t('teams.activity.messageSent', 'Message sent to {{name}}', { name: info?.label ?? delegation.title }))
+    if (!text || sending) return
+    setSending(true)
+    try {
+      await window.electronAPI.sendMessage(session.id, text)
+      setDraft('')
+      setMessageOpen(false)
+      toast.success(t('teams.activity.messageSent', 'Message sent to {{name}}', { name: info?.label ?? delegation.title }))
+    } catch (error) {
+      toast.error(t('teams.activity.sendFailed', 'Could not send the message'), {
+        description: (error instanceof Error ? error.message : String(error)).trim() || t('teams.genericError', 'Something went wrong. Try again.'),
+      })
+    } finally {
+      setSending(false)
+    }
   }
 
   return (
@@ -318,18 +352,19 @@ function DelegationRowView({ row, status, now, teams, t }: {
       {messageOpen && (
         <form
           className="mt-1.5 flex items-center gap-1 pl-7"
-          onSubmit={(e) => { e.preventDefault(); send() }}
+          onSubmit={(e) => { e.preventDefault(); void send() }}
         >
           <input
             ref={inputRef}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
+            readOnly={sending}
             onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); setMessageOpen(false) } }}
             placeholder={t('teams.activity.messagePlaceholder', 'Message {{name}}…', { name: info?.label ?? delegation.title })}
             aria-label={t('teams.activity.messageLabel', 'Message to this session')}
             className="h-7 in-data-compact:h-9 min-w-0 flex-1 rounded-md border border-subtle bg-background px-2 text-label-sm outline-none focus:border-strong"
           />
-          <button type="submit" className={actionButton} disabled={!draft.trim()}
+          <button type="submit" className={actionButton} disabled={!draft.trim() || sending}
             aria-label={t('teams.activity.send', 'Send')} title={t('teams.activity.send', 'Send')}>
             <Send aria-hidden="true" className="size-4" />
           </button>

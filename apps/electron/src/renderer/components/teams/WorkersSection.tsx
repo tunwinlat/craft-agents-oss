@@ -28,6 +28,7 @@ import { SettingsRadioGroup, SettingsRadioCard } from '@/components/settings/Set
 import { useAvailablePermissionModes } from '@/hooks/useAvailablePermissionModes'
 import { cn } from '@/lib/utils'
 import { ModelFields } from './ProfileEditor'
+import { SetupLoadError } from './form-controls'
 import { WorkerRow } from './WorkerRow'
 import { WorkerEditor } from './WorkerEditor'
 import { PruneWorkersDialog } from './PruneWorkersDialog'
@@ -50,7 +51,7 @@ export interface WorkersSectionProps {
 export function WorkersSection({ workspaceId, team, workers }: WorkersSectionProps) {
   const { t } = useTranslation()
   const { info, loading, error, unsupported, reload } = workers
-  const { info: setup, loaded: setupLoaded } = useTeamSetupInfo(workspaceId, true)
+  const { info: setup, loaded: setupLoaded, error: setupError, retry: retrySetup } = useTeamSetupInfo(workspaceId, true)
   // Saved config: the live team (follows teams:changed), else what the server reports
   const config = effectiveWorkersConfig(team.workers ?? info?.config)
   const enabled = config.enabled
@@ -196,6 +197,7 @@ function ModelPicker({ config, setup, setupLoaded, disabled, onSave }: {
             disabled={disabled}
             expandedContent={config.model.mode === 'assigned' ? (
               <div className="space-y-2 px-3.5 pb-3 pl-10">
+                {setupError && <SetupLoadError error={setupError} onRetry={retrySetup} className="" />}
                 <ModelFields
                   ready={setupLoaded}
                   portalContainer={null}
