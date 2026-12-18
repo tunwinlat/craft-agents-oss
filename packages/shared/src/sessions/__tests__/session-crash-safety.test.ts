@@ -273,6 +273,18 @@ describe('session crash safety', () => {
       expect(filesOf('weird')).toEqual(['session.jsonl', 'session.jsonl.tmp'])
     })
 
+    it('async: an unreadable session.jsonl leaves its folder alone and listSessionsAsync still lists the others', async () => {
+      folder('weird', { 'session.jsonl.tmp': fileContent('weird', 'x') })
+      mkdirSync(join(dirOf('weird'), 'session.jsonl'))
+      folder('ok', { 'session.jsonl.tmp': fileContent('ok', 'y') })
+
+      expect((await recoverSessionFolderAsync(dirOf('weird'))).outcome).toBe('none')
+      const listed = await listSessionsAsync(root, { perFileTimeoutMs: 2000 })
+
+      expect(ids(listed)).toEqual(['ok'])
+      expect(filesOf('weird')).toEqual(['session.jsonl', 'session.jsonl.tmp'])
+    })
+
     it('reports what it did', async () => {
       folder('a', { 'session.jsonl.tmp': fileContent('a', 'x') })
       folder('b', { 'session.jsonl.tmp': TRUNCATED })
