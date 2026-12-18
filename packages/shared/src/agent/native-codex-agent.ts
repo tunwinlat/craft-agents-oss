@@ -57,6 +57,7 @@ import { NATIVE_CODEX_MODEL_PREFIX, NATIVE_CODEX_THREAD_CONFIG, readNativeCodexU
 import { enforceCraftRules } from './backend/codex/setup.ts';
 import { codexRateLimitsToUsage, type ProviderUsage } from './provider-usage.ts';
 import { hasMediaModels } from '../media/service.ts';
+import { codexRuntimeStale, shouldRestartCodexRuntime, type CodexRuntimeShape } from './backend/codex/runtime-restart.ts';
 import { getNativeCodexHost, nativeCodexSessionHost } from './backend/codex/session-runtime.ts';
 import { getSessionToolProxyDefs, SESSION_TOOL_NAMES } from './backend/pi/session-tool-defs.ts';
 import { AbortReason, type BackendConfig, type ChatOptions, type PendingSteer, type RedirectMetadata, type SdkMcpServerConfig } from './backend/types.ts';
@@ -687,6 +688,12 @@ export class NativeCodexAgent extends BaseAgent {
   }
 
   /** A Codex turn (or compaction) is running in the app-server. */
+  /** What the running app-server was started with (undefined: none yet). */
+  private runtimeShape(): CodexRuntimeShape | undefined {
+    if (this.clientProfile === undefined || this.clientCwd === undefined || this.clientMediaOn === undefined) return undefined;
+    return { profile: this.clientProfile, cwd: this.clientCwd, mediaOn: this.clientMediaOn };
+  }
+
   private turnInFlight(): boolean {
     const active = this.active;
     return !!active && !active.settled && (!!active.turnId || active.acceptAnyTurn === true);
@@ -713,7 +720,7 @@ export class NativeCodexAgent extends BaseAgent {
       // Restart between turns and resume the same thread.
       // Media models added or removed in Settings change whether Codex's built-in image_generation is
       // on, and that is fixed when the app-server starts (#42): restart between turns, the thread resumes.
-      if ((this.clientProfile === profile && this.clientCwd === cwd && this.matchesPrivateFolders(privateFolders) && this.clientMediaOn === hasMediaModels()) || this.turnInFlight()) return this.client;
+      if (!shouldRestartCodexRuntime(this.runtimeShape(), { profile, cwd, mediaOn: hasMediaModels() }, this.matchesPrivateFolders(privateFolders), this.turnInFlight())) return this.client;
       this.debug(`Restarting the Codex app-server (${profile} env, cwd ${cwd})`);
       this.closeClient();
     }
@@ -1296,7 +1303,7 @@ export class NativeCodexAgent extends BaseAgent {
     for (let attempt = 0; ; attempt++) {
       const folders = await this.privateFolders();
       const live = this.permissionManager.getPermissionMode();
-      if (this.client === client && !client.isClosed && this.clientProfile === envProfileFor(live) && this.clientCwd === this.runCwd() && this.clientMediaOn === hasMediaModels() && this.matchesPrivateFolders(folders)) break;
+      if (this.client === client && !client.isClosed && !codexRuntimeStale(this.runtimeShape(), { profile: envProfileFor(live), cwd: this.runCwd(), mediaOn: hasMediaModels() }, this.matchesPrivateFolders(folders))) break;
       if (attempt >= MAX_RUNTIME_RESTARTS) {
         if (!this.matchesPrivateFolders(folders)) {
           throw new Error('Private file access changed while Codex started. Send the message again.');
