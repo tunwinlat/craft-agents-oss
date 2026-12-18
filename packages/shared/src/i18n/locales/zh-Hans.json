@@ -1203,6 +1203,7 @@
   "private.pin.error.invalidFormat": "PIN 必须是 6 位数字。",
   "private.pin.error.lockedOut": "尝试次数过多。请在 {{time}} 后重试。",
   "private.pin.error.notEnabled": "私密会话尚未开启。",
+  "private.pin.error.serverBusy": "服务器繁忙。请稍后重试。",
   "private.pin.error.wrongPin": "PIN 错误。",
   "private.pin.error.wrongPinAttempts_one": "PIN 错误。还剩 {{count}} 次尝试。",
   "private.pin.error.wrongPinAttempts_other": "PIN 错误。还剩 {{count}} 次尝试。",

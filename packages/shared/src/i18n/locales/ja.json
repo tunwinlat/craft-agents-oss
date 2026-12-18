@@ -1203,6 +1203,7 @@
   "private.pin.error.invalidFormat": "PIN は 6 桁の数字にしてください。",
   "private.pin.error.lockedOut": "試行回数が多すぎます。{{time}} 後にもう一度お試しください。",
   "private.pin.error.notEnabled": "プライベートセッションはオンになっていません。",
+  "private.pin.error.serverBusy": "サーバーが混み合っています。しばらくしてからもう一度お試しください。",
   "private.pin.error.wrongPin": "PIN が正しくありません。",
   "private.pin.error.wrongPinAttempts_one": "PIN が正しくありません。残り {{count}} 回です。",
   "private.pin.error.wrongPinAttempts_other": "PIN が正しくありません。残り {{count}} 回です。",

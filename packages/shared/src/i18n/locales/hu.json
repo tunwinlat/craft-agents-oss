@@ -1203,6 +1203,7 @@
   "private.pin.error.invalidFormat": "A PIN-kódnak pontosan 6 számjegyből kell állnia.",
   "private.pin.error.lockedOut": "Túl sok próbálkozás. Próbáld újra {{time}} múlva.",
   "private.pin.error.notEnabled": "A privát munkamenetek nincsenek bekapcsolva.",
+  "private.pin.error.serverBusy": "A kiszolgáló foglalt. Próbáld újra egy pillanat múlva.",
   "private.pin.error.wrongPin": "Hibás PIN-kód.",
   "private.pin.error.wrongPinAttempts_one": "Hibás PIN-kód. Még {{count}} próbálkozás maradt.",
   "private.pin.error.wrongPinAttempts_other": "Hibás PIN-kód. Még {{count}} próbálkozás maradt.",

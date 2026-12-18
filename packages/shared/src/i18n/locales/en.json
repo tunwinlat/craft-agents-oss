@@ -1203,6 +1203,7 @@
   "private.pin.error.invalidFormat": "The PIN must be exactly 6 digits.",
   "private.pin.error.lockedOut": "Too many attempts. Try again in {{time}}.",
   "private.pin.error.notEnabled": "Private sessions are not turned on.",
+  "private.pin.error.serverBusy": "The server is busy. Try again in a moment.",
   "private.pin.error.wrongPin": "Wrong PIN.",
   "private.pin.error.wrongPinAttempts_one": "Wrong PIN. {{count}} attempt left.",
   "private.pin.error.wrongPinAttempts_other": "Wrong PIN. {{count}} attempts left.",

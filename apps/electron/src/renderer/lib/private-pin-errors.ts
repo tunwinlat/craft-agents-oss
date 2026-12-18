@@ -31,6 +31,16 @@ export function lockoutRemainingMs(failure: Pick<PinFailure, 'retryAfterMs'>, re
   return Math.max(0, receivedAt + failure.retryAfterMs - now)
 }
 
+/**
+ * A `locked_out` answer shorter than this is the server asking to retry while it is busy hashing
+ * PINs, not a real lockout (those start at 30 s). It gets a plain "server is busy" message.
+ */
+export const PRIVATE_PIN_REAL_LOCKOUT_MIN_MS = 30_000
+
+export function isServerBusy(failure: PinFailure): boolean {
+  return failure.code === 'locked_out' && typeof failure.retryAfterMs === 'number' && failure.retryAfterMs < PRIVATE_PIN_REAL_LOCKOUT_MIN_MS
+}
+
 /** True when this failure starts or continues a lockout, so the dialog shows a live countdown. */
 export function isLockout(failure: PinFailure): boolean {
   return failure.code === 'locked_out' || (failure.code === undefined && !!failure.retryAfterMs)
@@ -50,6 +60,7 @@ export function pinErrorMessage(failure: PinFailure, t: Translate, remainingMs?:
         ? t('private.pin.error.wrongPinAttempts', { count: failure.attemptsLeft })
         : t('private.pin.error.wrongPin')
     case 'locked_out':
+      if (isServerBusy(failure)) return t('private.pin.error.serverBusy')
       return t('private.pin.error.lockedOut', { time: formatLockoutTime(remainingMs ?? failure.retryAfterMs ?? 0) })
     default:
       // No code (older server) or one this client doesn't know: show the server's text

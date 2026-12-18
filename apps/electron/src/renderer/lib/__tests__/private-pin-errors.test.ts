@@ -2,7 +2,7 @@ import { describe, it, expect } from 'bun:test'
 import { createInstance } from 'i18next'
 import en from '../../../../../../packages/shared/src/i18n/locales/en.json'
 import pl from '../../../../../../packages/shared/src/i18n/locales/pl.json'
-import { formatLockoutTime, isLockout, lockoutRemainingMs, pinErrorMessage, type Translate } from '../private-pin-errors'
+import { formatLockoutTime, isLockout, isServerBusy, lockoutRemainingMs, pinErrorMessage, type Translate } from '../private-pin-errors'
 
 async function translator(lng: 'en' | 'pl'): Promise<Translate> {
   const i18n = createInstance()
@@ -36,6 +36,21 @@ describe('pinErrorMessage', () => {
     const failure = { error: 'x', code: 'locked_out' as const, retryAfterMs: 30_000 }
     expect(pinErrorMessage(failure, t)).toBe('Too many attempts. Try again in 0:30.')
     expect(pinErrorMessage(failure, t, 12_100)).toBe('Too many attempts. Try again in 0:13.')
+  })
+
+  it('a short locked_out (server busy hashing, 3 s) is not shown as a lockout countdown', async () => {
+    const t = await translator('en')
+    const busy = { error: 'x', code: 'locked_out' as const, retryAfterMs: 3000 }
+    expect(isServerBusy(busy)).toBe(true)
+    expect(pinErrorMessage(busy, t)).toBe('The server is busy. Try again in a moment.')
+    // The message stays the same while the short wait counts down
+    expect(pinErrorMessage(busy, t, 1000)).toBe('The server is busy. Try again in a moment.')
+    // A real lockout starts at 30 s
+    const real = { error: 'x', code: 'locked_out' as const, retryAfterMs: 30_000 }
+    expect(isServerBusy(real)).toBe(false)
+    expect(pinErrorMessage(real, t)).toBe('Too many attempts. Try again in 0:30.')
+    expect(isServerBusy({ error: 'x', code: 'locked_out' })).toBe(false)
+    expect(isServerBusy({ error: 'x', retryAfterMs: 3000 })).toBe(false)
   })
 
   it('without a code (older server) shows the server text as it is', async () => {

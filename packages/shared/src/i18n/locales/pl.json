@@ -1227,6 +1227,7 @@
   "private.pin.error.invalidFormat": "PIN musi mieć dokładnie 6 cyfr.",
   "private.pin.error.lockedOut": "Zbyt wiele prób. Spróbuj ponownie za {{time}}.",
   "private.pin.error.notEnabled": "Sesje prywatne nie są włączone.",
+  "private.pin.error.serverBusy": "Serwer jest zajęty. Spróbuj ponownie za chwilę.",
   "private.pin.error.wrongPin": "Nieprawidłowy PIN.",
   "private.pin.error.wrongPinAttempts_few": "Nieprawidłowy PIN. Zostały {{count}} próby.",
   "private.pin.error.wrongPinAttempts_many": "Nieprawidłowy PIN. Zostało {{count}} prób.",
