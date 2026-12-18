@@ -566,9 +566,11 @@ export type SessionCommand =
   /**
    * Dismiss the session's "failed" status (error as last message and/or failed delegation). Records
    * `failedDismissal` keyed to the current failure, persists it and pushes `session_metadata_changed`
-   * `{ failedDismissal }`. Returns `{ dismissed: boolean }`; `false` (no-op) when nothing is failing.
-   * `errorMessageId`: the id of the error message the client is showing (its `lastErrorMessageId`).
-   * Pass it: some errors are only displayed, never persisted, so the server cannot derive their id.
+   * `{ failedDismissal, lastErrorMessageId? }`: adopt BOTH, because a live error message has a local id
+   * in the renderer and the dismissal is keyed to the server's. Returns `{ dismissed: boolean }`;
+   * `false` (no-op) when nothing is failing.
+   * `errorMessageId`: the id of the error message the client is showing. Pass it: some errors are only
+   * displayed, never persisted. The server uses it only when it has no failing error of its own.
    */
   | { type: 'dismissFailedStatus'; errorMessageId?: string }
   | { type: 'setActiveViewing'; workspaceId: string }
