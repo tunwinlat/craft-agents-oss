@@ -100,7 +100,7 @@ export function WorkersSection({ workspaceId, team, workers }: WorkersSectionPro
 
       {/* Settings stay visible while workers are off, dimmed and inert; their values are kept */}
       <div className={cn('space-y-4', !enabled && 'opacity-60')} aria-disabled={!enabled || undefined}>
-        <ModelPicker config={config} setup={setup} setupLoaded={setupLoaded} disabled={!enabled || saving} onSave={saveConfig} />
+        <ModelPicker config={config} setup={setup} setupLoaded={setupLoaded} setupError={setupError} onRetrySetup={retrySetup} disabled={!enabled || saving} onSave={saveConfig} />
         <LimitsCard config={config} disabled={!enabled || saving} onSave={saveConfig} />
       </div>
 
@@ -156,8 +156,10 @@ export function WorkersSection({ workspaceId, team, workers }: WorkersSectionPro
 
 // ── Worker model + permission mode ──────────────────────────────────────────
 
-function ModelPicker({ config, setup, setupLoaded, disabled, onSave }: {
+function ModelPicker({ config, setup, setupLoaded, setupError, onRetrySetup, disabled, onSave }: {
   config: TeamWorkersConfig
+  setupError: string | null
+  onRetrySetup: () => void
   setup: ReturnType<typeof useTeamSetupInfo>['info']
   setupLoaded: boolean
   disabled: boolean
@@ -197,7 +199,7 @@ function ModelPicker({ config, setup, setupLoaded, disabled, onSave }: {
             disabled={disabled}
             expandedContent={config.model.mode === 'assigned' ? (
               <div className="space-y-2 px-3.5 pb-3 pl-10">
-                {setupError && <SetupLoadError error={setupError} onRetry={retrySetup} className="" />}
+                {setupError && <SetupLoadError error={setupError} onRetry={onRetrySetup} className="" />}
                 <ModelFields
                   ready={setupLoaded}
                   portalContainer={null}
