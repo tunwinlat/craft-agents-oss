@@ -1,8 +1,8 @@
-import { existsSync, readFileSync, statSync, writeFileSync, unlinkSync, mkdtempSync, renameSync } from 'fs';
+import { existsSync, readFileSync, statSync, writeFileSync, unlinkSync, mkdtempSync } from 'fs';
 import { extname, basename, resolve, join, relative, sep } from 'path';
 import { execSync } from 'child_process';
 import { tmpdir } from 'os';
-import { randomBytes } from 'crypto';
+import { atomicWriteFileSyncDurable, uniqueTmpPath } from './atomic-replace.ts';
 
 /**
  * Strip UTF-8 BOM (Byte Order Mark) from a string.
@@ -31,20 +31,21 @@ export function readJsonFileSync<T = unknown>(filePath: string): T {
 
 /**
  * Atomically write a file by writing to a temp file then renaming.
- * This prevents partial writes from corrupting the file on crash/interrupt.
- * Uses write-to-temp-then-rename pattern which is atomic on POSIX systems.
+ * This prevents partial writes from corrupting the file on crash/interrupt: the target keeps its
+ * previous contents until the rename replaces it in one step, and is never deleted first. The temp
+ * file is fsynced before the rename and a rename Windows refuses (EPERM/EBUSY/EACCES) is retried
+ * briefly; see `utils/atomic-replace.ts`.
  */
 export function atomicWriteFileSync(filePath: string, data: string): void {
   // Unique temp name per write: a fixed `${filePath}.tmp` lets two concurrent
   // writers to the same target (e.g. a page's refresh script and a host one-shot
   // both regenerating snapshot.json) clobber each other's temp mid-rename,
   // producing a torn/empty file or ENOENT. pid + random keeps them disjoint.
-  const tmpPath = `${filePath}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+  const tmpPath = uniqueTmpPath(filePath);
   try {
-    writeFileSync(tmpPath, data);
-    renameSync(tmpPath, filePath);
+    atomicWriteFileSyncDurable(filePath, data, { tmpFile: tmpPath });
   } catch (error) {
-    // Clean up temp file if rename failed
+    // Clean up temp file if the write or rename failed
     try { unlinkSync(tmpPath); } catch {}
     throw error;
   }
