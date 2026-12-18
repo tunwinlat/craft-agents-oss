@@ -299,7 +299,9 @@ export interface ElectronAPI {
   getServerHomeDir(): Promise<string>
 
   // Server mode configuration
-  getServerConfig(): Promise<import('@craft-agent/shared/config/server-config').ServerConfig>
+  /** The saved config without the token (`hasToken` instead). */
+  getServerConfig(): Promise<import('@craft-agent/shared/config/server-config').PublicServerConfig>
+  /** Any `config.token` is ignored: main keeps the stored token, or generates one when server mode is first enabled. */
   setServerConfig(config: import('@craft-agent/shared/config/server-config').ServerConfig): Promise<void>
   getServerStatus(): Promise<import('@craft-agent/shared/config/server-config').ServerStatus>
 
@@ -312,7 +314,18 @@ export interface ElectronAPI {
   setDefaultZoomLevel?(level: number): Promise<number>
   /** Crafty, the system-wide helper (Electron on macOS only; see `shared/crafty.ts`). */
   crafty?: import('./crafty').CraftyApi
-  invokeOnServer(url: string, token: string, channel: string, ...args: any[]): Promise<any>
+  /**
+   * Create a workspace on a remote server the user entered a URL (ws:// or wss://) and token for.
+   * Main validates the arguments and calls the one fixed create-workspace channel.
+   */
+  createRemoteWorkspace(params: { url: string; token: string; name: string }): Promise<{ id: string; name: string }>
+  /**
+   * Import a resource bundle into a saved remote workspace. Main resolves the URL and token from
+   * saved config by `targetWorkspaceId`; the renderer supplies neither.
+   */
+  importResourceToWorkspace(targetWorkspaceId: string, bundle: ResourceBundle, mode: ResourceImportMode): Promise<ResourceImportResult>
+  /** Copies the local server token to the system clipboard from main. False when there is none. */
+  copyServerToken(): Promise<boolean>
 
   // Remote session transfer (main-process orchestrated, supports chunked upload)
   transferSessionToWorkspace(sessionId: string, targetWorkspaceId: string, sessionIndex?: number, sessionCount?: number): Promise<{ sessionId: string }>

@@ -6,6 +6,7 @@ import { slugify } from "@/lib/slugify"
 import { Input } from "../ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select"
 import { AddWorkspaceContainer, AddWorkspaceStepHeader, AddWorkspacePrimaryButton, AddWorkspaceSecondaryButton } from "./primitives"
+import { createWorkspaceOnRemoteServer } from "./remote-workspace-actions"
 
 const CREATE_NEW_VALUE = '__create_new__'
 
@@ -150,14 +151,12 @@ export function AddWorkspaceStep_ConnectRemote({
     const defaultBasePath = `${homeDir}/.craft-agent/workspaces`
 
     if (isCreateNew || isFreshServer) {
-      // Create new workspace on remote server via direct RPC, then connect locally
+      // Create new workspace on the remote server (main-process typed operation), then connect locally
       const name = newWorkspaceName.trim()
       if (!name) return
 
       try {
-        const created = await window.electronAPI.invokeOnServer(
-          serverUrl, token, 'server:createWorkspace', name
-        ) as { id: string; name: string }
+        const created = await createWorkspaceOnRemoteServer(window.electronAPI, serverUrl, token, name)
 
         const { slug, path } = await resolveUniqueSlug(name)
         const finalPath = path || `${defaultBasePath}/${slug}`

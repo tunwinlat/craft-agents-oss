@@ -2,6 +2,8 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { resolve } from 'path'
+import { rendererDevCsp } from './vite-renderer-csp'
+import { rendererBuildInput } from './vite-renderer-inputs'
 
 // NOTE: Source map upload to Sentry is intentionally disabled.
 // To re-enable, uncomment the sentryVitePlugin below and add SENTRY_AUTH_TOKEN,
@@ -22,6 +24,8 @@ export default defineConfig({
       },
     }),
     tailwindcss(),
+    // Adds dev-server loopback sources to the renderer CSP in `vite dev` only; production keeps none.
+    rendererDevCsp(),
     // Sentry source map upload — intentionally disabled. See CLAUDE.md for re-enabling instructions.
     // sentryVitePlugin({
     //   org: process.env.SENTRY_ORG,
@@ -40,14 +44,8 @@ export default defineConfig({
     emptyDirBeforeWrite: true,
     sourcemap: true,  // Source maps generated for debugging. Not uploaded to Sentry (see CLAUDE.md).
     rollupOptions: {
-      input: {
-        main: resolve(__dirname, 'src/renderer/index.html'),
-        playground: resolve(__dirname, 'src/renderer/playground.html'),
-        'browser-toolbar': resolve(__dirname, 'src/renderer/browser-toolbar.html'),
-        'browser-empty-state': resolve(__dirname, 'src/renderer/browser-empty-state.html'),
-        // Crafty (spike): the transparent companion/panel window
-        crafty: resolve(__dirname, 'src/renderer/crafty.html'),
-      }
+      // The component playground is dev-server only and not built: see vite-renderer-inputs.ts.
+      input: rendererBuildInput(__dirname),
     }
   },
   resolve: {

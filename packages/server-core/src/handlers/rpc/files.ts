@@ -10,7 +10,7 @@ import { readFileAttachment, validateImageForClaudeAPI, IMAGE_LIMITS } from '@cr
 import { getSessionAttachmentsPath, validateSessionId } from '@craft-agent/shared/sessions'
 import { getWorkspaceByNameOrId } from '@craft-agent/shared/config'
 import { resizeImageForAPI, inspectImageBuffer, isHeicMime, isHeicBuffer, decodeHeicToJpeg, thumbnailCache } from '@craft-agent/server-core/services'
-import { sanitizeFilename, validateFilePath, getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
+import { sanitizeFilename, validateFilePath, assertNotAppSecret, getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
 import { MarkItDown } from 'markitdown-js'
 import type { RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
@@ -204,6 +204,8 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
     try {
       if (!path || typeof path !== 'string' || !isAbsolute(path)) return null
       await guardPath(ctx, path)
+      // No home-dir restriction here (drafts may sit anywhere), but never the app's own secrets.
+      await assertNotAppSecret(path)
       const info = await stat(path).catch(() => null)
       if (!info || !info.isFile()) return null
       if (info.size > USER_ATTACHMENT_MAX_BYTES) {

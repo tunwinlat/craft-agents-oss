@@ -81,7 +81,10 @@ describe('isProtectedReadPath', () => {
     expect(isProtectedReadPath(join(config, 'docs/sources.md'), paths)).toBe(false);
     expect(isProtectedReadPath(join(config, 'workspaces/ws/skills/a'), paths)).toBe(false);
     expect(isProtectedReadPath(config, paths)).toBe(false); // listing the dir itself is allowed
-    expect(isProtectedReadPath(join(config, 'credentials.enc.txt'), paths)).toBe(false);
+    // `credentials.enc.*` and `config.json.*` are protected by name prefix even when absent
+    expect(isProtectedReadPath(join(config, 'credentials.enc.txt'), paths)).toBe(true);
+    // a different name in the same dir is not covered by the prefix rule (and is not on disk)
+    expect(isProtectedReadPath(join(config, 'credentials.encx'), paths)).toBe(false);
   });
 
   it('resolves relative paths, dot segments and symlinks to protected files', () => {
@@ -109,5 +112,93 @@ describe('resolveThroughExistingAncestor', () => {
     const link = join(dir, 'cfg-link');
     symlinkSync(config, link);
     expect(resolveThroughExistingAncestor(join(link, 'a/b.txt'))).toBe(join(config, 'a/b.txt'));
+  });
+});
+
+describe('extra config dirs and name prefixes', () => {
+  it('protects an extra config dir with the same rules, including its codex profile', () => {
+    const other = join(dir, 'other-config');
+    for (const d of ['codex', 'workspaces/ws/messaging/whatsapp-auth', 'docs']) mkdirSync(join(other, d), { recursive: true });
+    writeFileSync(join(other, 'config.json'), 'dummy');
+    const paths = getProtectedReadPaths({ configDir: config, extraConfigDirs: [other] });
+    for (const name of ['codex', 'config.json', 'credentials.enc', 'logs']) expect(paths).toContain(join(other, name));
+    expect(paths).toContain(join(other, 'workspaces', 'ws', 'messaging', 'whatsapp-auth'));
+    expect(paths).not.toContain(join(other, 'docs'));
+    expect(paths).toContain(join(config, 'config.json'));
+  });
+
+  it('refuses absent config.json.* and credentials.enc.* names next to a protected entry, and what is under them', () => {
+    const paths = getProtectedReadPaths({ configDir: config });
+    for (const name of ['config.json.bak-2099-01-01', 'config.json.tmp', 'credentials.enc.corrupt-9', 'credentials.enc.x/y', 'config.json.d/z']) {
+      expect(isProtectedReadPath(join(config, name), paths)).toBe(true);
+    }
+    expect(isProtectedReadPath(join(config, 'CONFIG.JSON.bak-1'), paths, { platform: 'darwin' })).toBe(true);
+  });
+
+  it('also refuses absent names that continue a stem with ~, - or _ (editor and manual backups)', () => {
+    const paths = getProtectedReadPaths({ configDir: config });
+    for (const name of ['config.json~', 'config.json-old', 'config.json_bak', 'credentials.enc_bak', 'credentials.enc-2026/x', 'config.json~/y']) {
+      expect(isProtectedReadPath(join(config, name), paths)).toBe(true);
+    }
+    // a longer name that merely starts with the stem is a different file
+    for (const name of ['config.jsonx', 'config.json2', 'credentials.encx', 'config.jso', 'config-json']) {
+      expect(isProtectedReadPath(join(config, name), paths)).toBe(false);
+    }
+  });
+
+  it('leaves similar names elsewhere readable', () => {
+    const paths = getProtectedReadPaths({ configDir: config });
+    expect(isProtectedReadPath(join(dir, 'config.json.bak'), paths)).toBe(false);
+    expect(isProtectedReadPath(join(config, 'workspaces', 'ws', 'config.json.bak'), paths)).toBe(false);
+    expect(isProtectedReadPath(join(config, 'docs', 'credentials.enc.md'), paths)).toBe(false);
+    expect(isProtectedReadPath(join(config, 'workspaces', 'ws', 'notes.md'), paths)).toBe(false);
+  });
+});
+
+describe('an active config dir nested inside an extra (default) config dir', () => {
+  // <extra> is the default dir; the active dir is <extra>/profiles/work, so `profiles` holds it.
+  let extra: string;
+  let active: string;
+  beforeEach(() => {
+    extra = join(dir, 'default');
+    active = join(extra, 'profiles', 'work');
+    for (const d of ['logs', 'codex', 'workspaces/ws', 'profiles/other/workspaces/ws', 'profiles/work/workspaces/ws/sessions/s1/plans', 'profiles/work/logs']) {
+      mkdirSync(join(extra, d), { recursive: true });
+    }
+    for (const f of ['config.json', 'credentials.enc', 'profiles/other/config.json', 'profiles/work/config.json', 'profiles/work/workspaces/ws/sessions/s1/plans/p.md']) {
+      writeFileSync(join(extra, f), 'dummy');
+    }
+  });
+
+  it('protects the default dir secrets but no entry that holds the active dir', () => {
+    const paths = getProtectedReadPaths({ configDir: active, extraConfigDirs: [extra] });
+    for (const name of ['config.json', 'credentials.enc', 'logs', 'codex']) expect(paths).toContain(join(extra, name));
+    expect(paths).toContain(join(extra, 'profiles', 'other')); // a sibling instance stays protected
+    // neither the active dir nor any ancestor of it (below or at the default dir) is a deny entry
+    for (const held of [extra, join(extra, 'profiles'), active]) expect(paths).not.toContain(held);
+    expect(paths.filter(p => active === p || active.startsWith(p + '/'))).toEqual([]);
+    // the active dir keeps its own rules
+    for (const name of ['config.json', 'logs']) expect(paths).toContain(join(active, name));
+    expect(paths).not.toContain(join(active, 'workspaces'));
+  });
+
+  it('keeps the active dir sessions and plans readable and the default and sibling secrets refused', () => {
+    const paths = getProtectedReadPaths({ configDir: active, extraConfigDirs: [extra] });
+    expect(isProtectedReadPath(join(active, 'workspaces/ws/sessions/s1/plans/p.md'), paths)).toBe(false);
+    expect(isProtectedReadPath(join(active, 'workspaces/ws/sessions/s1/plans/new.md'), paths)).toBe(false);
+    expect(isProtectedReadPath(join(extra, 'workspaces/ws'), paths)).toBe(false);
+    for (const target of [join(extra, 'config.json'), join(extra, 'credentials.enc'), join(extra, 'profiles/other/config.json'), join(active, 'config.json'), join(extra, 'config.json.bak-2099-01-01')]) {
+      expect(isProtectedReadPath(target, paths)).toBe(true);
+    }
+  });
+
+  it('holds when the active dir is spelled through a symlink', () => {
+    const link = join(dir, 'link-to-work');
+    symlinkSync(active, link);
+    const paths = getProtectedReadPaths({ configDir: link, extraConfigDirs: [extra] });
+    expect(paths).not.toContain(join(extra, 'profiles'));
+    expect(paths).not.toContain(active);
+    expect(paths).toContain(join(extra, 'config.json'));
+    expect(isProtectedReadPath(join(active, 'workspaces/ws/sessions/s1/plans/p.md'), paths)).toBe(false);
   });
 });

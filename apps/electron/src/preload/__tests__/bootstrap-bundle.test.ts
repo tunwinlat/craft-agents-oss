@@ -40,6 +40,15 @@ describe('bootstrap preload bundle', () => {
     expect(findDisallowedRequires(output)).toEqual([])
   })
 
+  it('exposes the typed remote operations and no arbitrary-URL cross-server call (#124)', async () => {
+    const output = await bundle(ENTRY, 'browser')
+    expect(output).not.toContain('invokeOnServer')
+    expect(output).not.toContain('server:invokeOnServer')
+    expect(output).toContain('server:createRemoteWorkspace')
+    expect(output).toContain('server:importResourceToWorkspace')
+    expect(output).toContain('server:copyServerToken')
+  })
+
   it('does not pull in the Node-only transport pieces', async () => {
     const output = await bundle(ENTRY, 'browser')
     // Left in main: the WebSocket clients, the router, the loopback listener, the OAuth runners

@@ -11,7 +11,7 @@
  * returned in its literal and its real (symlink-resolved) form.
  */
 import { readdirSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { resolvePhysical, resolvePhysicalPath, type PathCache } from './physical-path.ts';
 
 /** Top-level config-dir entries agents may read: workspaces (sessions, skills, sources), docs, UI config. */
@@ -32,11 +32,28 @@ export const CONFIG_DIR_KNOWN_PROTECTED_ENTRIES: readonly string[] = Object.free
 export interface ProtectedReadPathsInput {
   /** Craft's config dir (CRAFT_CONFIG_DIR). */
   configDir: string;
+  /**
+   * Further config dirs protected by the same rules, e.g. the default `~/.craft-agent` while
+   * `CRAFT_CONFIG_DIR` points elsewhere: it can still hold another instance's tokens.
+   */
+  extraConfigDirs?: readonly string[];
   /** The Native Codex profile (CODEX_HOME), when Codex is set up; may live outside the config dir. */
   codexHome?: string;
   /** systemd `$CREDENTIALS_DIRECTORY` of the server, when set. */
   credentialsDir?: string;
+  /**
+   * Registered workspace roots. Only those outside the config dir matter: the messaging gateway's
+   * legacy storage (`<root>/messaging`) can still hold the WhatsApp linked-device keys there.
+   */
+  workspaceRoots?: readonly string[];
 }
+
+/**
+ * WhatsApp linked-device (Baileys) auth state, relative to a workspace's messaging dir. It sits
+ * under the otherwise readable `workspaces/` entry, so it is listed on its own. The worker reads
+ * it with plain fs calls, which these checks never touch.
+ */
+export const MESSAGING_PROTECTED_SUBPATH: readonly string[] = Object.freeze(['messaging', 'whatsapp-auth']);
 
 /**
  * `path` as the kernel resolves it: segment by segment on disk, so `..` goes to the real parent
@@ -61,8 +78,35 @@ export function getProtectedReadPaths(input: ProtectedReadPathsInput): string[] 
     out.add(resolveThroughExistingAncestor(literal));
   };
 
-  const configDir = input.configDir;
-  if (configDir && isAbsolute(configDir)) {
+  // An entry of an extra config dir can contain the active config dir (`CRAFT_CONFIG_DIR` set to
+  // `<default>/profiles/work`: `profiles` holds it). Protecting that entry whole would lock the
+  // instance out of its own sessions, plans and sandbox folders. Such an entry is replaced by its
+  // children, minus the one on the way to the active dir (which has its own rules), so sibling
+  // instances stay protected and every ancestor of the active dir stays unprotected.
+  const caseInsensitive = process.platform === 'darwin' || process.platform === 'win32';
+  const activeForms =
+    input.configDir && isAbsolute(input.configDir)
+      ? [resolve(input.configDir), resolveThroughExistingAncestor(resolve(input.configDir))]
+      : [];
+  const formsOf = (path: string) => [resolve(path), resolveThroughExistingAncestor(resolve(path))];
+  const holdsActive = (path: string) =>
+    formsOf(path).some(form => activeForms.some(active => isWithin(active, form, caseInsensitive)));
+  const isActive = (path: string) =>
+    formsOf(path).some(form => activeForms.some(active => isWithin(form, active, caseInsensitive) && isWithin(active, form, caseInsensitive)));
+  const addUnlessHoldingActive = (path: string) => {
+    if (!holdsActive(path)) return add(path);
+    if (isActive(path)) return; // the active dir itself: its own rules apply
+    try {
+      for (const name of readdirSync(path)) addUnlessHoldingActive(join(path, name));
+    } catch {
+      // Unreadable: nothing to add below it.
+    }
+  };
+
+  const configDirs = [input.configDir, ...(input.extraConfigDirs ?? [])];
+  for (const [index, configDir] of configDirs.entries()) {
+    if (!configDir || !isAbsolute(configDir)) continue;
+    const addEntry = index === 0 ? add : addUnlessHoldingActive;
     const readable = new Set(CONFIG_DIR_READABLE_ENTRIES);
     const names = new Set(CONFIG_DIR_KNOWN_PROTECTED_ENTRIES);
     try {
@@ -71,12 +115,51 @@ export function getProtectedReadPaths(input: ProtectedReadPathsInput): string[] 
       // Missing or unreadable: the known names still apply.
     }
     for (const name of names) {
-      if (!readable.has(name)) add(join(configDir, name));
+      if (!readable.has(name)) addEntry(join(configDir, name));
     }
+    // WhatsApp auth state: one per workspace dir under the config dir (enumerated like the top
+    // level, so a workspace created later is covered at the next call).
+    try {
+      for (const id of readdirSync(join(configDir, 'workspaces'))) {
+        add(join(configDir, 'workspaces', id, ...MESSAGING_PROTECTED_SUBPATH));
+      }
+    } catch {
+      // No workspaces dir yet.
+    }
+  }
+  // The legacy `<root>/messaging` of workspaces registered outside the config dir.
+  for (const root of input.workspaceRoots ?? []) {
+    if (root && isAbsolute(root)) add(join(root, ...MESSAGING_PROTECTED_SUBPATH));
   }
   add(input.codexHome);
   add(input.credentialsDir);
   return [...out].sort();
+}
+
+/**
+ * Files whose siblings named `<name>.*`, `<name>~*`, `<name>-*` and `<name>_*` are protected too, even when they do not exist: dated
+ * backups (`config.json.bak-<date>`) and migration copies (`credentials.enc.legacy-*`, `.corrupt-*`,
+ * `.tmp`). The listing above covers the ones on disk; this covers one created between a check and
+ * the read that follows it. Applied to every protected entry with one of these names.
+ */
+export const PROTECTED_NAME_PREFIX_STEMS: readonly string[] = Object.freeze(['config.json', 'credentials.enc']);
+
+/** What may follow a stem: `.` (dated backups, `.tmp`), `~` (editor backups), `-` and `_` (`-old`, `_bak`). */
+const NAME_PREFIX_SEPARATORS = '.~-_';
+
+/** Whether `path` is, or lies under, `<dir of a stem>/<stem><separator><anything>` for a protected stem entry. */
+function isWithinProtectedNamePrefix(path: string, protectedPaths: readonly string[], caseInsensitive: boolean): boolean {
+  const fold = (v: string) => (caseInsensitive ? v.toLowerCase() : v);
+  for (const entry of protectedPaths) {
+    const stem = PROTECTED_NAME_PREFIX_STEMS.find(name => fold(basename(entry)) === fold(name));
+    if (!stem) continue;
+    const rel = relative(fold(dirname(entry)), fold(path));
+    if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) continue;
+    const first = rel.split(sep)[0]!;
+    const next = first.charAt(stem.length);
+    if (first.startsWith(fold(stem)) && next && NAME_PREFIX_SEPARATORS.includes(next)) return true;
+  }
+  return false;
 }
 
 function isWithin(path: string, root: string, caseInsensitive: boolean): boolean {
@@ -106,5 +189,7 @@ export function isProtectedReadPath(
   // not the agent's shell, so it cannot be judged: treated as protected.
   const physical = resolvePhysical(path, { cwd, cache: options.cache });
   if (physical.opaque) return true;
-  return protectedPaths.some(root => isWithin(literal, root, caseInsensitive) || isWithin(physical.path, root, caseInsensitive));
+  return protectedPaths.some(root => isWithin(literal, root, caseInsensitive) || isWithin(physical.path, root, caseInsensitive))
+    || isWithinProtectedNamePrefix(literal, protectedPaths, caseInsensitive)
+    || isWithinProtectedNamePrefix(physical.path, protectedPaths, caseInsensitive);
 }
