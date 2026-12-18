@@ -56,7 +56,7 @@ test('image generation: OpenAI-compatible JSON with b64 or URL results, model de
   const out = await generateImage(ep, { id: 'z-image-turbo', role: 'image', defaults: { size: '1024x1024' } }, { prompt: 'a fox', options: { size: '512x512' } });
   expect(out).toEqual({ bytes: PNG, mimeType: 'image/png' });
   expect(calls[0]).toMatchObject({ url: 'https://api.example.test/v1/images/generations', method: 'POST', auth: 'Bearer k' });
-  expect(calls[0]!.json).toEqual({ n: 1, response_format: 'b64_json', size: '512x512', model: 'z-image-turbo', prompt: 'a fox' });
+  expect(calls[0]!.json).toEqual({ n: 1, size: '512x512', model: 'z-image-turbo', prompt: 'a fox' });
 
   const viaUrl = fakeEndpoint('openai', [
     c => c.url.endsWith('/images/generations') ? json({ data: [{ url: 'https://cdn.example.test/x.png' }] }) : undefined,

@@ -579,6 +579,8 @@ export class NativeCodexAgent extends BaseAgent {
   private clientStartAbort?: AbortController;
   /** Env profile, cwd, and private TMPDIR of the running app-server. */
   private clientProfile?: EnvProfile;
+  /** Whether media models were set up when the app-server started (Codex's built-in image_generation is off then). */
+  private clientMediaOn?: boolean;
   private clientCwd?: string;
   private clientPrivateFolders: readonly string[] = [];
   private clientTmpDir?: string;
@@ -709,7 +711,9 @@ export class NativeCodexAgent extends BaseAgent {
     if (this.client && !this.client.isClosed) {
       // Changes to the env, project cwd or Private deny list require a fresh app-server.
       // Restart between turns and resume the same thread.
-      if ((this.clientProfile === profile && this.clientCwd === cwd && this.matchesPrivateFolders(privateFolders)) || this.turnInFlight()) return this.client;
+      // Media models added or removed in Settings change whether Codex's built-in image_generation is
+      // on, and that is fixed when the app-server starts (#42): restart between turns, the thread resumes.
+      if ((this.clientProfile === profile && this.clientCwd === cwd && this.matchesPrivateFolders(privateFolders) && this.clientMediaOn === hasMediaModels()) || this.turnInFlight()) return this.client;
       this.debug(`Restarting the Codex app-server (${profile} env, cwd ${cwd})`);
       this.closeClient();
     }
@@ -722,13 +726,14 @@ export class NativeCodexAgent extends BaseAgent {
     const generation = this.clientGeneration;
     const startAbort = new AbortController();
     this.clientStartAbort = startAbort;
+    const mediaOn = hasMediaModels();
     const starting = (async () => {
       // With Craft media models set up, images come from the user's chosen provider (generate_image /
       // edit_image), not Codex's built-in image generation, which Craft neither shows nor saves.
       // A team worker session also runs with the built-in sub-agents off (a worker never delegates)
       const sessionHost = nativeCodexSessionHost(host, {
         worker: this.isWorkerSession(),
-        extraDisabled: hasMediaModels() ? ['image_generation'] : [],
+        extraDisabled: mediaOn ? ['image_generation'] : [],
       });
       // Private TMPDIR (short path: unix sockets are limited to ~108 chars). It is a writable root in
       // Ask/Guarded, so /tmp itself never has to be.
@@ -766,6 +771,7 @@ export class NativeCodexAgent extends BaseAgent {
       });
       this.client = client;
       this.clientProfile = profile;
+      this.clientMediaOn = mediaOn;
       this.clientCwd = cwd;
       this.clientPrivateFolders = privateFolders;
       this.clientTmpDir = tmpDir;
@@ -1290,7 +1296,7 @@ export class NativeCodexAgent extends BaseAgent {
     for (let attempt = 0; ; attempt++) {
       const folders = await this.privateFolders();
       const live = this.permissionManager.getPermissionMode();
-      if (this.client === client && !client.isClosed && this.clientProfile === envProfileFor(live) && this.clientCwd === this.runCwd() && this.matchesPrivateFolders(folders)) break;
+      if (this.client === client && !client.isClosed && this.clientProfile === envProfileFor(live) && this.clientCwd === this.runCwd() && this.clientMediaOn === hasMediaModels() && this.matchesPrivateFolders(folders)) break;
       if (attempt >= MAX_RUNTIME_RESTARTS) {
         if (!this.matchesPrivateFolders(folders)) {
           throw new Error('Private file access changed while Codex started. Send the message again.');
