@@ -84,7 +84,7 @@ The ChatGPT credential lives in the Codex profile (`auth.json`, file storage), n
   - systemd's `$CREDENTIALS_DIRECTORY`.
   - Every top-level entry of the config dir except `workspaces`, `docs`, `permissions`, `themes` and `tool-icons`. Well-known secret names are listed even before they exist.
 
-  Each path appears in literal and real form for Craft's own checks. In the sandbox profiles, an entry that is itself a symlink is replaced by its target (`sandboxDenyPaths`): bubblewrap can't mount on a symlink and would otherwise abort every command. The list is rebuilt at every thread start/resume/fork, so a new secret file in the config dir is covered from the next app-server start.
+  Each path appears in literal and real form for Craft's own checks. In the sandbox profiles, an entry that is itself a symlink is replaced by its target (`sandboxDenyPaths`): bubblewrap can't mount on a symlink and would otherwise abort every command. Before each turn or manual compaction, Muskeg Hub compares the current profiles with the loaded ones. If they differ, it restarts the app-server and resumes the same thread with the new profiles. A turn already running keeps its original profile until it finishes.
 
   Deny-read covers the original locations only. A copy or hard link of a secret made while the session was in Execute (unsandboxed) is not a protected path, and stays readable after switching down to Ask, Guarded or Explore.
 
@@ -131,5 +131,5 @@ The ChatGPT credential lives in the Codex profile (`auth.json`, file storage), n
   - Execute (unsandboxed, by design).
   - Anything an approved Ask/Guarded command reaches through a more-privileged process that isn't covered above: a daemon listening on TCP, an X11 server through its abstract socket (see X11 above), other Unix sockets outside `/run/user/<uid>` (an ssh-agent under `/tmp`, group-owned daemon sockets such as libvirt's), or `ssh localhost` with a key that needs no agent. In Ask these need the user's approval; in Guarded, the risk check's.
   - Craft's own tools (Read, MCP tools), which run in Craft's server process, not in the sandbox. Their path checks are separate (#17 follow-up).
-  - Files created in the config dir under a new name after an app-server started (covered from the next start).
+  - Files created in the config dir under a new name during an active turn (covered before the next turn or manual compaction).
   - Other credentials on disk (`~/.ssh`, `~/.codex`, cloud CLIs), which are out of scope here.

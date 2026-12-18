@@ -202,3 +202,45 @@ describe('an active config dir nested inside an extra (default) config dir', () 
     expect(isProtectedReadPath(join(active, 'workspaces/ws/sessions/s1/plans/p.md'), paths)).toBe(false);
   });
 });
+
+describe('protected Windows reads', () => {
+  const cwd = String.raw`C:\Users\Example Account`;
+  const secret = String.raw`C:\Users\Example Account\.craft-agent\config.json`;
+  const short = String.raw`C:\Users\EXAMPL~1\CRAFTA~1\CONFIG~1.JSO`;
+  const doc = String.raw`C:\Users\Example Account\.craft-agent\docs\readme.md`;
+  const shortDoc = String.raw`C:\Users\EXAMPL~1\CRAFTA~1\docs\readme.md`;
+  const paths = [secret];
+  const options = {
+    platform: 'win32' as const,
+    cwd,
+    resolvePhysical: (path: string) => ({ path, opaque: false }),
+  };
+
+  it.each([
+    String.raw`c:\users\EXAMPLE ACCOUNT\.Craft-Agent\CONFIG.JSON`,
+    String.raw`C:/Users/Example Account\.craft-agent/CONFIG.JSON`,
+    String.raw`C:\Users\Example Account\.craft-agent\CONFIG.JSON~`,
+    String.raw`\\?\C:\Users\Example Account\.craft-agent\config.json`,
+    String.raw`\\.\C:\Users\Example Account\.craft-agent\config.json`,
+    String.raw`\\localhost\C$\Users\Example Account\.craft-agent\config.json`,
+    String.raw`\\host\share\config.json`,
+    secret + '.',
+    secret + ' ',
+    secret + '::$DATA',
+    secret + ':alternate',
+  ])('refuses %s', spelling => {
+    expect(isProtectedReadPath(spelling, paths, options)).toBe(true);
+  });
+
+  it('compares expanded short names and fails closed when expansion is unavailable', () => {
+    const resolvePhysical = (path: string) => ({ path: path === short ? secret : doc, opaque: false });
+    expect(isProtectedReadPath(short, paths, { ...options, resolvePhysical })).toBe(true);
+    expect(isProtectedReadPath(short, paths, options)).toBe(true);
+    expect(isProtectedReadPath(shortDoc, paths, { ...options, resolvePhysical })).toBe(false);
+  });
+
+  it('allows ordinary drive paths and the same basename outside the protected root', () => {
+    expect(isProtectedReadPath(doc, paths, options)).toBe(false);
+    expect(isProtectedReadPath(String.raw`C:\Users\Example Account\project\config.json`, paths, options)).toBe(false);
+  });
+});
