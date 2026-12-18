@@ -12,6 +12,8 @@ export {
   getProfilePath,
   loadTeam,
   loadTeams,
+  loadTeamsCached,
+  invalidateTeamsCache,
   hasTeams,
   teamExists,
   saveTeam,
