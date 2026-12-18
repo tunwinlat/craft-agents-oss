@@ -3744,7 +3744,7 @@ export class SessionManager implements ISessionManager {
           if (probed && (!best || probed.updatedAt >= best.updatedAt)) best = probed
         }
       }
-      if (best) value = mergeProviderUsage(cached?.value, best)
+      if (best) value = best // a complete snapshot: what it no longer lists is gone
       if (spawn && !(best && Date.now() - best.updatedAt < CODEX_USAGE_TTL_MS)) {
         const host = getNativeCodexHost()
         if (host) {

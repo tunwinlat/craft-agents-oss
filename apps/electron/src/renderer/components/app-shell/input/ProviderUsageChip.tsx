@@ -4,7 +4,7 @@ import { Gauge } from 'lucide-react'
 import type { ProviderUsage, ProviderUsageWindow } from '@craft-agent/shared/agent/provider-usage'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
-import { formatClock, formatResetsIn, usageWindowLabelKey, visibleUsage } from './provider-usage-format'
+import { formatClock, formatResetsIn, usageWindowLabelKey, usagePushConcerns, visibleUsage } from './provider-usage-format'
 
 /** Re-render this often so "resets in" and expired windows stay right (no server call). */
 const CLOCK_TICK_MS = 60_000
@@ -26,9 +26,11 @@ function barTone(percent: number): string {
 /**
  * Load the session provider's plan usage. The server pushes a change event when the provider
  * reports new usage, so there is no polling: fetch on mount, when a turn ends, on a push event,
- * and (with `allowSpawn`) when the popover opens.
+ * and (with `allowSpawn`) when the popover opens. Push events missed while disconnected are not
+ * replayed, so a reconnect refetches too; a connection switch starts over (the old provider's
+ * windows must not linger).
  */
-export function useProviderUsage(sessionId: string | undefined, isProcessing: boolean) {
+export function useProviderUsage(sessionId: string | undefined, isProcessing: boolean, connectionSlug?: string) {
   const [usage, setUsage] = React.useState<ProviderUsage | null>(null)
   const [loading, setLoading] = React.useState(false)
   const refresh = React.useCallback(async (allowSpawn = false) => {
@@ -46,16 +48,22 @@ export function useProviderUsage(sessionId: string | undefined, isProcessing: bo
   React.useEffect(() => {
     setUsage(null)
     void refresh()
-  }, [refresh])
+  }, [refresh, connectionSlug])
 
   React.useEffect(() => {
     if (typeof window.electronAPI?.onProviderUsageChanged !== 'function') return
     let timer: ReturnType<typeof setTimeout> | undefined
-    const off = window.electronAPI.onProviderUsageChanged(() => {
+    const off = window.electronAPI.onProviderUsageChanged((eventSlug) => {
+      if (!usagePushConcerns(eventSlug, connectionSlug)) return
       clearTimeout(timer)
       timer = setTimeout(() => { void refresh() }, PUSH_DEBOUNCE_MS)
     })
     return () => { clearTimeout(timer); off?.() }
+  }, [refresh, connectionSlug])
+
+  React.useEffect(() => {
+    if (typeof window.electronAPI?.onReconnected !== 'function') return
+    return window.electronAPI.onReconnected(() => { void refresh() })
   }, [refresh])
 
   // A finished turn is when usage moves (the server answers from its cache; no provider call).
@@ -80,6 +88,8 @@ function useClock(): number {
 interface ProviderUsageChipProps {
   sessionId?: string
   isProcessing?: boolean
+  /** The session's LLM connection slug (undefined: the default connection). */
+  connectionSlug?: string
   /** Icon + percent only (narrow composer). */
   compact?: boolean
 }
@@ -89,9 +99,9 @@ interface ProviderUsageChipProps {
  * permission mode. Shows the most-used window; tap for every window, its reset time and when the
  * data was last updated.
  */
-export function ProviderUsageChip({ sessionId, isProcessing = false, compact = false }: ProviderUsageChipProps) {
+export function ProviderUsageChip({ sessionId, isProcessing = false, connectionSlug, compact = false }: ProviderUsageChipProps) {
   const { t, i18n } = useTranslation()
-  const { usage: reported, loading, refresh } = useProviderUsage(sessionId, isProcessing)
+  const { usage: reported, loading, refresh } = useProviderUsage(sessionId, isProcessing, connectionSlug)
   const [open, setOpen] = React.useState(false)
   const now = useClock()
   const usage = visibleUsage(reported, now)

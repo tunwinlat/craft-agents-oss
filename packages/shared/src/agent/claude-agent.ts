@@ -652,13 +652,14 @@ export class ClaudeAgent extends BaseAgent {
   private observeRateLimitEvent(message: unknown): void {
     if ((message as { type?: string } | undefined)?.type !== 'rate_limit_event') return;
     const usage = claudeRateLimitEventToUsage((message as { rate_limit_info?: unknown }).rate_limit_info);
-    if (usage) this.setProviderUsage(mergeProviderUsage(this.lastProviderUsage, usage));
+    if (usage) this.setProviderUsage(mergeProviderUsage(this.lastProviderUsage, usage), usage);
   }
 
-  private setProviderUsage(usage: ProviderUsage): void {
-    const changed = !sameProviderUsage(this.lastProviderUsage, usage);
-    this.lastProviderUsage = usage;
-    if (changed) this.onProviderUsageChanged?.(usage);
+  /** Keep `merged` as this agent's snapshot; the host gets what was reported (it merges per connection). */
+  private setProviderUsage(merged: ProviderUsage, reported: ProviderUsage = merged): void {
+    const changed = !sameProviderUsage(this.lastProviderUsage, merged);
+    this.lastProviderUsage = merged;
+    if (changed) this.onProviderUsageChanged?.(reported);
   }
 
   /** Whether a live query is there to ask for plan usage (and it has not been found unavailable). */

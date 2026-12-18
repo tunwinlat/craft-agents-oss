@@ -1,4 +1,4 @@
-import type { ProviderUsage, ProviderUsageWindow } from '@craft-agent/shared/agent/provider-usage'
+import { expireProviderUsage, type ProviderUsage, type ProviderUsageWindow } from '@craft-agent/shared/agent/provider-usage'
 
 /** i18n key (and interpolation values) for a window's label; resolve with `t()` in the component. */
 export function usageWindowLabelKey(window: Pick<ProviderUsageWindow, 'id' | 'windowMins'>): { key: string; values?: { value: number } } {
@@ -19,10 +19,18 @@ export function usageWindowLabelKey(window: Pick<ProviderUsageWindow, 'id' | 'wi
  */
 export function visibleUsage(usage: ProviderUsage | null, now: number): ProviderUsage | null {
   if (!usage) return null
-  const windows = usage.windows.filter(w => w.resetsAt === undefined || w.resetsAt > now)
-  if (windows.length === usage.windows.length) return usage
-  if (windows.length === 0) return { ...usage, windows: [], limited: false }
-  return { ...usage, windows, limited: windows.some(w => w.limited) }
+  const current = expireProviderUsage(usage, now)
+  if (current) return current
+  // Nothing current left: Codex keeps an empty chip so the popover can load it, Claude hides.
+  return usage.provider === 'codex' ? { provider: 'codex', providerName: usage.providerName, windows: [], updatedAt: usage.updatedAt } : null
+}
+
+/**
+ * Whether a `providerUsageChanged` push (carrying the connection slug) concerns this chip. A chip
+ * that does not know its connection (a session on the default one) refetches on any event.
+ */
+export function usagePushConcerns(eventSlug: unknown, chipConnection: string | undefined): boolean {
+  return !chipConnection || typeof eventSlug !== 'string' || eventSlug === chipConnection
 }
 
 /** "in 3 hours" / "in 2 days" in the user's language, from the time left until a reset. */

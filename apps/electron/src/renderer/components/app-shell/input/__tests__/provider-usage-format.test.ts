@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import type { ProviderUsage } from '@craft-agent/shared/agent/provider-usage'
-import { formatClock, formatResetsIn, usageWindowLabelKey, visibleUsage } from '../provider-usage-format'
+import { formatClock, formatResetsIn, usagePushConcerns, usageWindowLabelKey, visibleUsage } from '../provider-usage-format'
 
 const HOUR = 3_600_000
 const NOW = 1_800_000_000_000
@@ -37,7 +37,9 @@ describe('visibleUsage (defensive expiry in the chip)', () => {
   it('returns the same object when nothing expired, and handles null / all expired', () => {
     expect(visibleUsage(usage, NOW - 2 * HOUR)).toBe(usage)
     expect(visibleUsage(null, NOW)).toBeNull()
-    expect(visibleUsage(usage, NOW + 2 * HOUR)).toMatchObject({ windows: [], limited: false })
+    expect(visibleUsage(usage, NOW + 2 * HOUR)).toBeNull() // Claude: nothing current left
+    const codex: ProviderUsage = { ...usage, provider: 'codex', providerName: 'Codex' }
+    expect(visibleUsage(codex, NOW + 2 * HOUR)).toMatchObject({ provider: 'codex', windows: [] }) // keeps the chip reachable
   })
 })
 
@@ -50,5 +52,14 @@ describe('time formatting', () => {
   })
   it('formats the clock time', () => {
     expect(formatClock(new Date(2026, 11, 18, 9, 5).getTime(), 'en-GB')).toBe('09:05')
+  })
+})
+
+describe('usagePushConcerns', () => {
+  it('ignores pushes for another connection, refetches for the same one or when the chip does not know its own', () => {
+    expect(usagePushConcerns('conn-a', 'conn-a')).toBe(true)
+    expect(usagePushConcerns('conn-b', 'conn-a')).toBe(false)
+    expect(usagePushConcerns('conn-b', undefined)).toBe(true)
+    expect(usagePushConcerns(undefined, 'conn-a')).toBe(true)
   })
 })

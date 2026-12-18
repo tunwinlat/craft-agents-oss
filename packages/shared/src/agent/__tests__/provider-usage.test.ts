@@ -76,7 +76,7 @@ test('overage windows and status are surfaced', () => {
   expect(usage?.limited).toBe(false);
   // An event with only overage state is a partial snapshot (no windows); events with nothing usable give none.
   expect(claudeRateLimitEventToUsage({ status: 'allowed', overageStatus: 'allowed' }, 1)).toEqual({
-    provider: 'anthropic', providerName: 'Claude', windows: [], limited: false, overage: { status: 'allowed' }, updatedAt: 1,
+    provider: 'anthropic', providerName: 'Claude', windows: [], limited: false, overage: { status: 'allowed' }, partial: true, updatedAt: 1,
   });
   expect(claudeRateLimitEventToUsage({ status: 'allowed' })).toBeNull();
   expect(claudeRateLimitEventToUsage({ status: 'allowed', rateLimitType: 'five_hour', utilization: 0.1, overageStatus: 'allowed' })?.overage)
@@ -94,9 +94,11 @@ test('a single-window event without unifiedWindows merges into the previous snap
   }, now)!;
   const event = claudeRateLimitEventToUsage({ status: 'allowed', rateLimitType: 'five_hour', utilization: 0.35, resetsAt: (now + HOUR) / 1000 }, now + 1000)!;
   expect(event.windows.map(w => w.id)).toEqual(['five_hour']); // the event alone is partial
+  expect(event.partial).toBe(true);
   const merged = mergeProviderUsage(first, event);
   expect(merged.windows.map(w => [w.id, w.usedPercent])).toEqual([['five_hour', 35], ['seven_day', 11]]);
   expect(merged.updatedAt).toBe(now + 1000);
+  expect(merged.partial).toBeUndefined();
   // Another single-window event for the week keeps the 5-hour window instead of flipping the chip.
   const week = claudeRateLimitEventToUsage({ status: 'allowed', rateLimitType: 'seven_day', utilization: 0.12, resetsAt: (now + 24 * HOUR) / 1000 }, now + 2000)!;
   expect(mergeProviderUsage(merged, week).windows.map(w => [w.id, w.usedPercent])).toEqual([['five_hour', 35], ['seven_day', 12]]);
@@ -111,8 +113,9 @@ test('merging: an allowed event clears an earlier limit on the same window; othe
   const allowed = claudeRateLimitEventToUsage({ status: 'allowed', rateLimitType: 'five_hour', utilization: 0.05, resetsAt: (now + 5 * HOUR) / 1000 }, now + 1)!;
   expect(mergeProviderUsage(limited, allowed).limited).toBe(false);
   const codex = codexRateLimitsToUsage({ primary: { usedPercent: 3, windowDurationMins: 300 } }, now)!;
-  expect(mergeProviderUsage(limited, codex)).toBe(codex);
-  expect(mergeProviderUsage(null, allowed)).toBe(allowed);
+  expect(mergeProviderUsage(limited, codex)).toEqual(codex);
+  expect(mergeProviderUsage(null, allowed)).toEqual({ ...allowed, partial: undefined });
+  expect('partial' in mergeProviderUsage(null, allowed)).toBe(false);
 });
 
 test('a snapshot whose window has already reset is no longer limited', () => {
@@ -142,4 +145,68 @@ test('sameProviderUsage ignores the snapshot time only', () => {
   expect(sameProviderUsage(a, { ...a, windows: [{ ...a.windows[0]!, usedPercent: 4 }] })).toBe(false);
   expect(sameProviderUsage(null, null)).toBe(true);
   expect(sameProviderUsage(a, null)).toBe(false);
+});
+
+test('a complete snapshot replaces the previous one: a window it no longer lists is gone', () => {
+  const now = Date.now();
+  const before = codexRateLimitsToUsage({
+    primary: { usedPercent: 10, windowDurationMins: 300, resetsAt: (now + HOUR) / 1000 },
+    secondary: { usedPercent: 90, windowDurationMins: 10080 }, // no reset time: would stay forever if merged
+  }, now)!;
+  const after = codexRateLimitsToUsage({ primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: (now + HOUR) / 1000 } }, now + 1000)!;
+  expect(mergeProviderUsage(before, after).windows.map(w => w.id)).toEqual(['primary']);
+
+  // Claude: an event with unifiedWindows lists every window; seven_day missing means it is gone.
+  const claude = (unifiedWindows: Record<string, unknown>, t: number) => claudeRateLimitEventToUsage({ status: 'allowed', rateLimitType: 'five_hour', unifiedWindows }, t)!;
+  const full = claude({ five_hour: { utilization: 0.1, resetsAt: (now + HOUR) / 1000 }, seven_day: { utilization: 0.9, resetsAt: (now + 24 * HOUR) / 1000 } }, now);
+  expect(full.partial).toBeUndefined();
+  const next = claude({ five_hour: { utilization: 0.2, resetsAt: (now + HOUR) / 1000 } }, now + 1000);
+  expect(mergeProviderUsage(full, next).windows.map(w => w.id)).toEqual(['five_hour']);
+});
+
+test('overage state survives the last window resetting, until its own reset', () => {
+  const now = 1_000_000_000_000;
+  const usage: ProviderUsage = {
+    provider: 'anthropic', providerName: 'Claude', updatedAt: now - HOUR, limited: true,
+    windows: [{ id: 'five_hour', usedPercent: 100, limited: true, resetsAt: now - 1 }],
+    overage: { status: 'allowed', inUse: true, resetsAt: now + 24 * HOUR },
+  };
+  const kept = expireProviderUsage(usage, now)!;
+  expect(kept.windows).toEqual([]);
+  expect(kept.overage).toEqual(usage.overage);
+  expect(kept.limited).toBe(false);
+  expect(expireProviderUsage(usage, now + 25 * HOUR)).toBeNull();
+  expect(expireProviderUsage({ ...usage, overage: { status: 'allowed', inUse: true } }, now + 25 * HOUR)?.overage?.inUse).toBe(true);
+});
+
+test('a limit that no window explains holds until the next snapshot, but not forever', () => {
+  const now = 1_000_000_000_000;
+  const credits = codexRateLimitsToUsage({
+    primary: { usedPercent: 40, windowDurationMins: 300, resetsAt: (now + HOUR) / 1000 }, rateLimitReachedType: 'workspace_credits_depleted',
+  }, now)!;
+  expect(credits.limited).toBe(true);
+  expect(credits.accountLimited).toBe(true);
+  expect(credits.windows[0]?.limited).toBeUndefined();
+  // The window resets: the account-level limit stays (the window reset says nothing about credits).
+  const reset = expireProviderUsage({ ...credits, windows: [credits.windows[0]!, { id: 'secondary', usedPercent: 5, resetsAt: now - 1 }] }, now)!;
+  expect(reset.windows.map(w => w.id)).toEqual(['primary']);
+  expect(reset.limited).toBe(true);
+  // With nothing newer after the max age, it is dropped.
+  const old = expireProviderUsage({ ...credits, windows: [{ ...credits.windows[0]!, resetsAt: now + 10 * HOUR }] }, now + 2 * HOUR)!;
+  expect(old.limited).toBe(false);
+  expect(old.accountLimited).toBeUndefined();
+  // A window tied to the limit is not account-level.
+  expect(codexRateLimitsToUsage({ primary: { usedPercent: 100, windowDurationMins: 300 }, rateLimitReachedType: 'primary' })?.accountLimited).toBeUndefined();
+});
+
+test('a limited window without a reset time expires by age', () => {
+  const now = 1_000_000_000_000;
+  const usage: ProviderUsage = {
+    provider: 'codex', providerName: 'Codex', updatedAt: now, limited: true,
+    windows: [{ id: 'primary', usedPercent: 100, limited: true }, { id: 'secondary', usedPercent: 20 }],
+  };
+  expect(expireProviderUsage(usage, now + 10 * 60_000)).toBe(usage);
+  const aged = expireProviderUsage(usage, now + 2 * HOUR)!;
+  expect(aged.windows.map(w => w.id)).toEqual(['secondary']);
+  expect(aged.limited).toBe(false);
 });

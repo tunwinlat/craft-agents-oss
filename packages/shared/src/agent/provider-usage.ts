@@ -44,13 +44,29 @@ export interface ProviderUsage {
   windows: ProviderUsageWindow[];
   /** The provider reports the limit as reached. */
   limited?: boolean;
+  /**
+   * `limited` comes from a limit that no window explains (for example Codex credits depleted, or a
+   * rejected Claude event without a window). It holds until the next snapshot, but at most
+   * {@link LIMIT_MAX_AGE_MS}, because nothing says when it ends.
+   */
+  accountLimited?: boolean;
   overage?: ProviderUsageOverage;
+  /**
+   * Mapper output only: this snapshot describes just some windows (a Claude `rate_limit_event`
+   * without `unifiedWindows`) and must be merged into the previous one with
+   * {@link mergeProviderUsage}. Every other snapshot is complete and replaces the previous one.
+   * Never set on a merged result.
+   */
+  partial?: boolean;
   /** Epoch milliseconds when the provider last reported this snapshot (never re-stamped by a cache). */
   updatedAt: number;
 }
 
 /** How long a Codex snapshot counts as recent: pushes keep it current, a read is only a fallback. */
 export const CODEX_USAGE_TTL_MS = 5 * 60_000;
+
+/** A limit with no known end (no reset time, or not tied to a window) is dropped after this long. */
+export const LIMIT_MAX_AGE_MS = 60 * 60_000;
 
 /** Largest percent we keep: the fraction → percent conversion can legitimately pass 100. */
 const MAX_PERCENT = 1000;
@@ -86,6 +102,8 @@ export function codexRateLimitsToUsage(raw: unknown, now = Date.now()): Provider
     ...(typeof limits.planType === 'string' && { plan: limits.planType }),
     windows,
     limited: !!reached,
+    // A reached limit that is not one of the windows (credits, workspace cap, …) has no reset time here.
+    ...(reached && !windows.some(w => w.limited) && { accountLimited: true }),
     updatedAt: now,
   };
 }
@@ -162,46 +180,59 @@ export function claudeRateLimitEventToUsage(raw: unknown, now = Date.now()): Pro
     : undefined;
   if (windows.length === 0 && !overage) return null;
   const rejected = info.status === 'rejected' || Object.values(unified).some(w => w?.status === 'rejected');
+  const windowLimited = windows.some(w => w.limited);
   return {
     provider: 'anthropic',
     providerName: 'Claude',
     windows,
-    limited: rejected || windows.some(w => w.limited),
+    limited: rejected || windowLimited,
+    ...(rejected && !windowLimited && { accountLimited: true }),
     ...(overage && { overage }),
+    // Without `unifiedWindows` the event only describes one window.
+    ...(!info.unifiedWindows || typeof info.unifiedWindows !== 'object' ? { partial: true } : {}),
     updatedAt: now,
   };
 }
 
 /**
- * Drop windows whose reset time has passed: their utilization belongs to the previous period and
- * the provider has not reported a new one. `limited` is recomputed from the windows that remain
- * (it only changes when a window was dropped). Returns null when nothing is left to show.
+ * Drop what no longer describes the current period: windows whose reset time has passed, a
+ * limited window that has no reset time once it is older than {@link LIMIT_MAX_AGE_MS}, and an
+ * account-level limit past that age. `limited` is recomputed (it only changes when something was
+ * dropped). Overage state stays while its own reset time is in the future. Returns null when
+ * nothing is left to show.
  */
 export function expireProviderUsage(usage: ProviderUsage | null | undefined, now = Date.now()): ProviderUsage | null {
   if (!usage) return null;
-  const windows = usage.windows.filter(w => w.resetsAt === undefined || w.resetsAt > now);
+  const aged = now - usage.updatedAt >= LIMIT_MAX_AGE_MS;
+  const windows = usage.windows.filter(w =>
+    w.resetsAt === undefined ? !(w.limited && aged) : w.resetsAt > now);
   const overageExpired = usage.overage?.resetsAt !== undefined && usage.overage.resetsAt <= now;
-  if (windows.length === usage.windows.length && !overageExpired) return usage;
-  const { overage: _overage, ...rest } = usage;
+  const accountLimitExpired = !!usage.accountLimited && aged;
+  if (windows.length === usage.windows.length && !overageExpired && !accountLimitExpired) return usage;
+  const { overage: _overage, accountLimited: _accountLimited, ...rest } = usage;
   const overage = overageExpired ? undefined : usage.overage;
-  if (windows.length === 0) return null;
+  if (windows.length === 0 && !overage) return null;
+  const accountLimited = usage.accountLimited && !accountLimitExpired;
   return {
     ...rest,
     windows,
+    ...(accountLimited && { accountLimited: true }),
     ...(overage && { overage }),
-    ...(windows.length < usage.windows.length && { limited: windows.some(w => w.limited) }),
+    limited: windows.some(w => w.limited) || !!accountLimited,
   };
 }
 
 /**
- * Merge a newer, possibly partial snapshot into the previous one: windows are matched by id (the
- * newer one wins, the rest are kept) and expired windows of the previous snapshot are dropped.
- * `limited` comes from the merged windows, so an 'allowed' event for the 5-hour window clears a
- * stale limit on it. A different provider replaces the old snapshot.
+ * Combine a newer snapshot with the previous one. A complete snapshot (Codex, Claude usage or an
+ * event with `unifiedWindows`) replaces the previous one: a window it no longer lists is gone. A
+ * `partial` one (a single-window `rate_limit_event`) is merged by window id (the newer wins, the
+ * rest are kept, expired ones dropped), and its `limited` comes from the merged windows, so an
+ * 'allowed' event clears a stale limit on its window. A different provider replaces the old one.
  */
 export function mergeProviderUsage(prev: ProviderUsage | null | undefined, next: ProviderUsage): ProviderUsage {
-  const base = prev && prev.provider === next.provider ? expireProviderUsage(prev, next.updatedAt) : null;
-  if (!base) return next;
+  const { partial, ...complete } = next;
+  const base = partial && prev && prev.provider === next.provider ? expireProviderUsage(prev, next.updatedAt) : null;
+  if (!base) return complete;
   const byId = new Map(base.windows.map(w => [w.id, w]));
   for (const w of next.windows) byId.set(w.id, w);
   const order = new Map<string, number>(CLAUDE_WINDOWS.map((id, i) => [id, i]));
@@ -209,12 +240,14 @@ export function mergeProviderUsage(prev: ProviderUsage | null | undefined, next:
     (order.get(a.id) ?? 100) - (order.get(b.id) ?? 100) || a.id.localeCompare(b.id));
   const overage = next.overage ?? base.overage;
   const plan = next.plan ?? base.plan;
+  const accountLimited = next.accountLimited === true;
   return {
     provider: next.provider,
     providerName: next.providerName,
     ...(plan && { plan }),
     windows,
-    limited: windows.some(w => w.limited) || next.limited === true,
+    limited: windows.some(w => w.limited) || accountLimited,
+    ...(accountLimited && { accountLimited: true }),
     ...(overage && { overage }),
     updatedAt: next.updatedAt,
   };
@@ -224,7 +257,7 @@ export function mergeProviderUsage(prev: ProviderUsage | null | undefined, next:
 export function sameProviderUsage(a: ProviderUsage | null | undefined, b: ProviderUsage | null | undefined): boolean {
   if (!a || !b) return a === b;
   const canonical = (u: ProviderUsage) => JSON.stringify([
-    u.provider, u.providerName, u.plan ?? null, u.limited === true,
+    u.provider, u.providerName, u.plan ?? null, u.limited === true, u.accountLimited === true,
     u.overage ? [u.overage.status ?? null, u.overage.inUse === true, u.overage.resetsAt ?? null] : null,
     u.windows.map(w => [w.id, w.windowMins ?? null, w.usedPercent, w.resetsAt ?? null, w.limited === true]),
   ]);

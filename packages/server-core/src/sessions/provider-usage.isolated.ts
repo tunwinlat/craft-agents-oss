@@ -186,11 +186,14 @@ describe('SessionManager provider usage push (#36)', () => {
     const fiveHourReset = Date.now() + HOUR
     note('conn', usage({ windows: [{ id: 'five_hour', usedPercent: 28, resetsAt: fiveHourReset }] }))
     note('conn', usage({ windows: [{ id: 'five_hour', usedPercent: 28, resetsAt: fiveHourReset }], updatedAt: Date.now() + 5 })) // unchanged: no event
-    note('conn', usage({ windows: [{ id: 'seven_day', usedPercent: 11, resetsAt: Date.now() + 24 * HOUR }] }))
+    note('conn', usage({ partial: true, windows: [{ id: 'seven_day', usedPercent: 11, resetsAt: Date.now() + 24 * HOUR }] })) // a single-window event merges
     const pushes = events.filter(e => e.channel === RPC_CHANNELS.sessions.PROVIDER_USAGE_CHANGED)
     expect(pushes).toHaveLength(2)
     expect(pushes[0]!.args).toEqual(['conn'])
     const served = await sm.getProviderUsage('s0')
     expect(served?.windows.map(w => w.id)).toEqual(['five_hour', 'seven_day'])
+    // A complete snapshot replaces it: the week window it no longer lists is gone.
+    note('conn', usage({ windows: [{ id: 'five_hour', usedPercent: 50, resetsAt: Date.now() + HOUR }] }))
+    expect((await sm.getProviderUsage('s0'))?.windows.map(w => w.id)).toEqual(['five_hour'])
   })
 })
