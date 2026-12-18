@@ -1,5 +1,5 @@
 /**
- * Pure derivation of the Mapped view: orchestrator → teams → members, from session metas.
+ * Pure derivation of the Mapped view: orchestrator → teams → members → workers, from session metas.
  * No React, no window: unit-tested in __tests__/mapped-tree.test.ts.
  * (docs/design/project-orchestration.md §8)
  *
@@ -14,10 +14,15 @@
  * - The 24h rule is a view filter (`filterInactiveTeams`), applied per assignment node; nothing is
  *   deleted or written. The same step numbers the visible assignments of a team (`n/N`).
  * - One display order (`compareTeamNodes`) serves the strip and the Map.
+ * - Workers (team workers, docs/design/team-workers.md §12.2) hang under the member node whose
+ *   session started them (`delegation.kind === 'worker'`, parent = the member session), so with
+ *   several assignment nodes each worker sits under the right assignment's member. Keyed by worker
+ *   id; `visibleWorkers` applies the collapse rules; cost comes from an injected `rollupCost`.
  */
 import { MAPPED_VIEW_TEAM_IDLE_HIDE_MS } from '@craft-agent/shared/projects/types'
 import { isProjectScoped } from '@craft-agent/shared/projects/visibility'
 import type { AgentTeam, SessionDelegation } from '@craft-agent/shared/teams/types'
+import type { CostMeta, CostRollup } from '@craft-agent/shared/teams/cost'
 import type { SessionMeta } from '@/atoms/sessions'
 import { lastActivityOf } from '@/utils/project-space'
 import { buildDelegationRows, humanizeSlug, type DelegatedSession } from '../teams/chat/team-chat-helpers'
@@ -50,7 +55,7 @@ export interface MappedNode {
    * Use `MappedTeamNode.teamSlug`, not `key`, to look the team up.
    */
   key: string
-  kind: 'team' | 'member'
+  kind: 'team' | 'member' | 'worker'
   name: string
   role?: string
   icon?: string
@@ -78,6 +83,41 @@ export interface MappedNode {
   recent: MappedTask[]
   /** Tasks beyond `recent` */
   moreTasks: number
+  /** Subtree cost (this node's sessions and everything they delegated); set when the input carries a `rollupCost` */
+  cost?: MappedCost
+}
+
+export interface MappedCost {
+  /** Known spend: a lower bound while `incomplete` */
+  costUsd: number
+  /** Of which workers' */
+  workersCostUsd: number
+  /** Some session in the subtree has no known price: show "n/a" / "at least", never $0 */
+  incomplete: boolean
+  /** No session reported a price at all (and some tokens ran): the number is not known, only "n/a" */
+  unknown: boolean
+}
+
+export interface MappedWorkerNode extends MappedNode {
+  kind: 'worker'
+  workerId: string
+  /** Model of the newest task, as resolved at its start */
+  model?: string
+}
+
+/** Counts for the summary chip on a member card ("2 working · 5 idle") */
+export interface WorkerSummary {
+  working: number
+  idle: number
+  /** failed or needs review */
+  attention: number
+  total: number
+}
+
+export interface MappedMemberNode extends MappedNode {
+  kind: 'member'
+  workers: MappedWorkerNode[]
+  workerSummary: WorkerSummary
 }
 
 export interface MappedTeamNode extends MappedNode {
@@ -91,7 +131,7 @@ export interface MappedTeamNode extends MappedNode {
    * and only while the team has two or more visible nodes. Never set by `buildMappedTree`.
    */
   assignment?: { index: number; total: number }
-  members: MappedNode[]
+  members: MappedMemberNode[]
   /** Any session of the team (lead or member) is running */
   running: boolean
   /** A failure, a review request or a blocked prompt is waiting on the user: exempt from the 24h rule */
@@ -121,6 +161,13 @@ export interface BuildMappedTreeInput {
   teams: readonly AgentTeam[]
   /** Sessions blocked on a permission prompt (a hidden member session is otherwise invisible) */
   hasPendingPrompt?: (sessionId: string) => boolean
+  /**
+   * `rollupCost` from shared/teams/cost. Injected so this module stays pure and testable; without it
+   * no node carries a cost.
+   */
+  rollup?: (metas: readonly CostMeta[], rootSessionId: string) => CostRollup
+  /** Worker display names by `${teamSlug}/${memberId}/${workerId}`; the id is humanized without one */
+  workerNames?: ReadonlyMap<string, string>
 }
 
 /** Collapses whitespace/newlines and cuts to `max` chars with an ellipsis. */
@@ -158,7 +205,7 @@ interface Bucket {
 
 function nodeFromSessions(
   key: string,
-  kind: 'team' | 'member',
+  kind: 'team' | 'member' | 'worker',
   name: string,
   extra: { role?: string; icon?: string },
   sessions: DelegatedSession[],
@@ -222,6 +269,70 @@ function waitsOnUser(state: MappedNodeState): boolean {
   return state === 'failed' || state === 'needs-review' || state === 'needs-input'
 }
 
+export type CostDisplay =
+  | { kind: 'known'; total: string; workers?: string }
+  /** Some session had no price: the total is a lower bound */
+  | { kind: 'at-least'; total: string; workers?: string }
+  /** Nothing priced: "n/a", never $0 */
+  | { kind: 'unknown' }
+
+export function formatUsd(n: number): string {
+  if (n > 0 && n < 0.01) return '<$0.01'
+  return '$' + n.toFixed(n >= 100 ? 0 : 2)
+}
+
+/** What a card shows for its cost. Unknown price is "n/a" and an incomplete total says so; never a plain $0 for either. */
+export function costDisplay(cost: MappedCost | undefined): CostDisplay | undefined {
+  if (!cost) return undefined
+  if (cost.unknown) return { kind: 'unknown' }
+  const workers = cost.workersCostUsd > 0 ? formatUsd(cost.workersCostUsd) : undefined
+  return { kind: cost.incomplete ? 'at-least' : 'known', total: formatUsd(cost.costUsd), ...(workers ? { workers } : {}) }
+}
+
+/** Counts for the member card's chip. A worker that waits on the user counts as attention, not idle. */
+export function summarizeWorkers(workers: readonly MappedNode[]): WorkerSummary {
+  let working = 0, idle = 0, attention = 0
+  for (const w of workers) {
+    if (w.state === 'working' || w.state === 'needs-input') working++
+    else if (w.state === 'failed' || w.state === 'needs-review') attention++
+    else idle++
+  }
+  return { working, idle, attention, total: workers.length }
+}
+
+/** More running workers than this under one member render as the first N plus a "+n more" node. */
+export const MAX_RUNNING_WORKER_NODES = 6
+
+export interface VisibleWorkers {
+  /** Worker nodes to draw, in display order */
+  nodes: MappedWorkerNode[]
+  /** Running workers beyond `MAX_RUNNING_WORKER_NODES`, behind one "+n more" node */
+  moreRunning: number
+}
+
+/**
+ * Collapse rules for a member's workers (design §12.2):
+ * - running workers (working or blocked on a prompt) draw nodes, first 6 by recent activity;
+ * - failed and needs-review workers stay pinned, whatever their age;
+ * - idle and stopped workers draw nodes only with `showIdle` (the member's expand chevron), and then
+ *   only while active in the last 24h (the 24h rule), so a long-quiet worker stays in the chip only.
+ */
+export function visibleWorkers(
+  member: Pick<MappedMemberNode, 'workers'>,
+  opts: { showIdle: boolean; now: number; idleMs?: number },
+): VisibleWorkers {
+  const idleMs = opts.idleMs ?? MAPPED_VIEW_TEAM_IDLE_HIDE_MS
+  const rank = (w: MappedNode) => STATE_RANK[w.state]
+  const sorted = [...member.workers].sort((a, b) => (rank(b) - rank(a)) || (b.lastActiveAt - a.lastActiveAt) || a.key.localeCompare(b.key))
+  const running = sorted.filter(w => w.state === 'working' || w.state === 'needs-input')
+  const pinned = sorted.filter(w => w.state === 'failed' || w.state === 'needs-review')
+  const idle = opts.showIdle ? sorted.filter(w => (w.state === 'idle' || w.state === 'stopped') && opts.now - w.lastActiveAt <= idleMs) : []
+  return {
+    nodes: [...running.slice(0, MAX_RUNNING_WORKER_NODES), ...pinned, ...idle],
+    moreRunning: Math.max(0, running.length - MAX_RUNNING_WORKER_NODES),
+  }
+}
+
 export function buildMappedTree(input: BuildMappedTreeInput): MappedTree {
   const { orchestrator, teams, hasPendingPrompt } = input
   // Private sessions never take part, even when Private is unlocked (S9); same for hidden/archived
@@ -238,7 +349,18 @@ export function buildMappedTree(input: BuildMappedTreeInput): MappedTree {
     if (!b) { b = { lead: [], members: new Map() }; buckets.set(slug, b) }
     return b
   }
+  // Worker task sessions by the session that started them (a member's session)
+  const workersByParent = new Map<string, DelegatedSession[]>()
+  const delegated: DelegatedSession[] = []
   for (const { session } of buildDelegationRows(orchestrator.id, pool)) {
+    delegated.push(session)
+    if (session.delegation.kind === 'worker') {
+      const parent = session.parentSessionId ?? ''
+      const list = workersByParent.get(parent)
+      if (list) list.push(session)
+      else workersByParent.set(parent, [session])
+      continue
+    }
     const slug = session.team?.teamSlug ?? ''
     const bucket = bucketOf(slug)
     if (session.delegation.kind === 'member') {
@@ -249,6 +371,47 @@ export function buildMappedTree(input: BuildMappedTreeInput): MappedTree {
     } else {
       bucket.lead.push(session)
     }
+  }
+
+  const costMetas = delegated as unknown as readonly CostMeta[]
+  /** Sum of the rollups of the sessions of `set` whose parent isn't in `set` (no session counted twice) */
+  const costOf = (set: readonly DelegatedSession[]): MappedCost | undefined => {
+    if (!input.rollup) return undefined
+    const ids = new Set(set.map(s => s.id))
+    let costUsd = 0, workersCostUsd = 0, incomplete = false, tokens = 0
+    for (const s of set) {
+      if (s.parentSessionId && ids.has(s.parentSessionId)) continue
+      const r = input.rollup(costMetas, s.id)
+      costUsd += r.costUsd
+      workersCostUsd += r.workersCostUsd
+      tokens += r.tokens
+      if (r.incomplete) incomplete = true
+    }
+    return { costUsd, workersCostUsd, incomplete, unknown: incomplete && costUsd === 0 && tokens > 0 }
+  }
+  const workerSessionsOf = (sessions: readonly DelegatedSession[]): DelegatedSession[] =>
+    sessions.flatMap(s => workersByParent.get(s.id) ?? [])
+
+  const buildWorkers = (slug: string, profileId: string, workerSessions: DelegatedSession[]): MappedWorkerNode[] => {
+    const byWorker = new Map<string, DelegatedSession[]>()
+    for (const s of workerSessions) {
+      const id = s.delegation.worker?.workerId ?? s.id
+      const list = byWorker.get(id)
+      if (list) list.push(s)
+      else byWorker.set(id, [s])
+    }
+    return [...byWorker.entries()].map(([workerId, list]) => {
+      const node = nodeFromSessions(workerId, 'worker', input.workerNames?.get(`${slug}/${profileId}/${workerId}`) ?? humanizeSlug(workerId), {}, list, hasPendingPrompt)
+      const newest = [...list].sort(newestFirst)[0]
+      const cost = costOf(list)
+      return {
+        ...node,
+        kind: 'worker' as const,
+        workerId,
+        ...(newest?.delegation.worker?.model ? { model: newest.delegation.worker.model } : {}),
+        ...(cost ? { cost } : {}),
+      }
+    }).sort((a, b) => (b.lastActiveAt - a.lastActiveAt) || a.key.localeCompare(b.key))
   }
 
   const teamNodes: MappedTeamNode[] = []
@@ -276,10 +439,20 @@ export function buildMappedTree(input: BuildMappedTreeInput): MappedTree {
       lead: DelegatedSession | undefined,
       members: Map<string, DelegatedSession[]>,
     ): MappedTeamNode => {
-      const memberNodes = [...members.entries()].map(([profileId, list]) => {
+      const memberNodes: MappedMemberNode[] = [...members.entries()].map(([profileId, list]) => {
         const profile = team?.profiles.find(p => p.id === profileId)
-        return nodeFromSessions(profileId, 'member', profile?.name ?? humanizeSlug(profileId),
+        const base = nodeFromSessions(profileId, 'member', profile?.name ?? humanizeSlug(profileId),
           { role: profile?.role, icon: profile?.icon }, list, hasPendingPrompt)
+        const workerSessions = workerSessionsOf(list)
+        const workers = buildWorkers(slug, profileId, workerSessions)
+        const cost = costOf([...list, ...workerSessions])
+        return {
+          ...base,
+          kind: 'member' as const,
+          ...(cost ? { cost } : {}),
+          workers,
+          workerSummary: summarizeWorkers(workers),
+        }
       }).sort((a, b) => (b.lastActiveAt - a.lastActiveAt) || a.key.localeCompare(b.key))
 
       const memberSessions = [...members.values()].flat()
@@ -291,7 +464,9 @@ export function buildMappedTree(input: BuildMappedTreeInput): MappedTree {
         if (STATE_RANK[m.state] > STATE_RANK[state] && (m.state === 'working' || m.state === 'needs-input')) state = m.state
         else if (waitsOnUser(m.state) && STATE_RANK[state] < STATE_RANK[m.state] && state !== 'working' && state !== 'needs-input') state = m.state
       }
-      const running = allSessions.some(s => s.isProcessing === true || s.delegation.status === 'running')
+      const workerSessions = workerSessionsOf(allSessions)
+      const running = [...allSessions, ...workerSessions].some(s => s.isProcessing === true || s.delegation.status === 'running')
+      const teamCost = costOf([...allSessions, ...workerSessions])
       return {
         ...node,
         kind: 'team',
@@ -301,9 +476,10 @@ export function buildMappedTree(input: BuildMappedTreeInput): MappedTree {
         ...(lead?.delegation.status === 'delivered' && state === 'idle' ? { outcome: 'delivered' as const } : {}),
         startedAt: allSessions.reduce((m, s) => Math.min(m, s.delegation.startedAt), Number.POSITIVE_INFINITY),
         lastActiveAt: allSessions.reduce((m, s) => Math.max(m, lastActivityOf(s)), 0),
+        ...(teamCost ? { cost: teamCost } : {}),
         members: memberNodes,
         running,
-        attention: waitsOnUser(node.state) || memberNodes.some(m => waitsOnUser(m.state)),
+        attention: waitsOnUser(node.state) || memberNodes.some(m => waitsOnUser(m.state) || m.workers.some(w => waitsOnUser(w.state))),
         unassigned: slug === '',
       }
     }
@@ -462,7 +638,10 @@ export function snapshotStates(teams: readonly MappedTeamNode[]): Map<string, St
       ...(t.outcome ? { outcome: t.outcome } : {}),
       ...(t.assignment ? { assignment: t.assignment } : {}),
     })
-    for (const m of t.members) out.set(`member:${t.key}:${m.key}`, { name: m.name, state: m.state })
+    for (const m of t.members) {
+      out.set(`member:${t.key}:${m.key}`, { name: m.name, state: m.state })
+      for (const w of m.workers) out.set(`worker:${t.key}:${m.key}:${w.key}`, { name: w.name, state: w.state })
+    }
   }
   return out
 }

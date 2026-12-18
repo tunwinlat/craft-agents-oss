@@ -1,9 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
-import { mkdtempSync, mkdirSync, rmSync } from 'fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { addProfile, hasTeams, saveTeam } from '../index.ts';
 import { preloadedTeamTools } from '../../agent/session-scoped-tools.ts';
+import { setSessionRoleResolver } from '../../agent/session-role.ts';
 
 let root: string;
 
@@ -59,5 +60,37 @@ describe('preloadedTeamTools', () => {
     makeTeam('finance', 'Finance', 'Budgets, forecasts and reporting');
     expect(preloadedTeamTools(root, { hidden: true })).toEqual([]);
     expect(preloadedTeamTools(root, { triggeredBy: { automationId: 'a' } })).toEqual([]);
+  });
+
+  // Team workers: a delegated member of a team with workers on gets the worker tools up front; a worker
+  // session (no team binding, so it would read as a chief) gets nothing.
+  describe('with team workers', () => {
+    afterEach(() => setSessionRoleResolver(null));
+
+    function workersOn(slug: string) {
+      // The block is read by loadTeam (workers: enabled: true), whatever else the team has
+      const path = join(root, 'teams', slug, 'TEAM.md');
+      writeFileSync(path, readFileSync(path, 'utf8').replace(/^---\n/, '---\nworkers:\n  enabled: true\n'));
+    }
+
+    it('gives a delegated member list_workers and delegate_to_worker, but not a lead, a user-driven member chat or a team with workers off', () => {
+      makeTeam('finance', 'Finance', 'Budgets');
+      const member = { id: 'member-session', team: { teamSlug: 'finance', profileId: 'specialist' } };
+      setSessionRoleResolver(id => (id === 'member-session' ? 'delegated' : 'user'));
+      // workers off: nothing
+      expect(preloadedTeamTools(root, member)).toEqual([]);
+      workersOn('finance');
+      expect(preloadedTeamTools(root, member)).toEqual(['list_workers', 'delegate_to_worker', 'check_delegations']);
+      expect(preloadedTeamTools(root, { id: 'lead-session', team: { teamSlug: 'finance', profileId: 'lead' } })).toEqual(['delegate_to_member', 'check_delegations']);
+      // a user-driven chat is not a delegated member
+      expect(preloadedTeamTools(root, { id: 'chat', team: { teamSlug: 'finance', profileId: 'specialist' } })).toEqual([]);
+    });
+
+    it('a worker session gets nothing, though it has no team binding and the workspace has teams', () => {
+      makeTeam('finance', 'Finance', 'Budgets');
+      setSessionRoleResolver(id => (id === 'worker-session' ? 'worker' : 'user'));
+      expect(preloadedTeamTools(root, { id: 'worker-session' })).toEqual([]);
+      expect(preloadedTeamTools(root, { id: 'other-session' })).toEqual(['assign_team', 'check_delegations']);
+    });
   });
 });

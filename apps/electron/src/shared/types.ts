@@ -30,8 +30,8 @@ export { PERMISSION_MODE_CONFIG } from '@craft-agent/shared/agent/modes';
 // Thinking level types
 import type { ThinkingLevel } from '@craft-agent/shared/agent/thinking-levels';
 import type { MediaRoleChoices } from '@craft-agent/shared/media/types';
-import type { AgentTeam, AgentTeamUpdate, TeamProfileUpdate, TeamSetupInfo } from '@craft-agent/shared/teams/types';
-export type { AgentTeam, AgentTeamUpdate, TeamProfile, TeamProfileUpdate, TeamSetupInfo, SessionDelegation, SessionTeamBinding } from '@craft-agent/shared/teams/types';
+import type { AgentTeam, AgentTeamUpdate, TeamProfileUpdate, TeamSetupInfo, TeamWorkersInfo, TeamWorkerUserUpdate } from '@craft-agent/shared/teams/types';
+export type { AgentTeam, AgentTeamUpdate, TeamProfile, TeamProfileUpdate, TeamSetupInfo, SessionDelegation, SessionTeamBinding, TeamWorkersInfo, TeamWorkerUserUpdate, TeamWorker, WorkerStats, WorkerTierCheck, MemberWorkersInfo, TeamWorkersConfig } from '@craft-agent/shared/teams/types';
 export type { ThinkingLevel };
 export { THINKING_LEVELS, DEFAULT_THINKING_LEVEL } from '@craft-agent/shared/agent/thinking-levels';
 
@@ -590,6 +590,14 @@ export interface ElectronAPI {
   saveTeamProfile(workspaceId: string, teamSlug: string, profileId: string, update: TeamProfileUpdate): Promise<{ success: boolean; error?: string }>
   /** The lead can't be deleted (make another profile the lead first). */
   deleteTeamProfile(workspaceId: string, teamSlug: string, profileId: string): Promise<{ success: boolean; error?: string }>
+  /** Team workers (settings): every member's workers with stats, running counts and the tier check. */
+  listTeamWorkers(workspaceId: string, teamSlug: string): Promise<TeamWorkersInfo>
+  /** User edit of a worker file (also archive and restore through `status`); `revision` from the listing. */
+  saveTeamWorker(workspaceId: string, teamSlug: string, memberId: string, workerId: string, update: TeamWorkerUserUpdate, revision: string): Promise<{ success: boolean; error?: string; revision?: string }>
+  /** Permanent delete; stops the worker's running tasks. */
+  deleteTeamWorker(workspaceId: string, teamSlug: string, memberId: string, workerId: string): Promise<{ success: boolean; error?: string }>
+  /** Archive (or, with opts.delete, permanently delete) the listed workers. */
+  pruneTeamWorkers(workspaceId: string, teamSlug: string, items: Array<{ memberId: string; workerId: string }>, opts: { delete: boolean }): Promise<{ success: boolean; archived: number; deleted: number; error?: string }>
   onTeamsChanged(callback: (workspaceId: string, teams: AgentTeam[]) => void): () => void
   getSkills(workspaceId: string, workingDirectory?: string): Promise<LoadedSkill[]>
   getSkillFiles?(workspaceId: string, skillSlug: string): Promise<SkillFile[]>

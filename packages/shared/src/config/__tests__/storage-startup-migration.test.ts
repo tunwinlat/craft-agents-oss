@@ -328,6 +328,79 @@ describe('startup migration (integration)', () => {
     expect(connection.defaultModel).toBe(modelIds[0])
   })
 
+  describe('tierList marker (Best/Balanced/Fast dropdown list)', () => {
+    const migrateWith = (models: string[], extra: Record<string, unknown> = {}) => {
+      const { configDir, workspaceRoot, configPath } = setupWorkspaceConfigDir()
+      writeRootConfig(configPath, workspaceRoot, [
+        {
+          slug: 'pi-api-key',
+          name: 'Backend (Anthropic)',
+          providerType: 'pi',
+          authType: 'api_key',
+          piAuthProvider: 'anthropic',
+          modelSelectionMode: 'userDefined3Tier',
+          tierList: true,
+          createdAt: Date.now(),
+          models,
+          defaultModel: models[0],
+          ...extra,
+        },
+      ])
+      runMigration(configDir)
+      return readPiApiKeyConnection(configPath)
+    }
+
+    it('keeps the marker when the list is untouched', () => {
+      const c = migrateWith(['pi/claude-opus-4-6', 'pi/claude-sonnet-4-6', 'pi/claude-haiku-4-5'])
+      expect(c.models).toEqual(['pi/claude-opus-4-6', 'pi/claude-sonnet-4-6', 'pi/claude-haiku-4-5'])
+      expect(c.tierList).toBe(true)
+    })
+
+    it('keeps the marker when ids are only renamed in place (pi/ prefix added)', () => {
+      const c = migrateWith(['claude-opus-4-6', 'claude-sonnet-4-6', 'claude-haiku-4-5'])
+      expect(c.models).toEqual(['pi/claude-opus-4-6', 'pi/claude-sonnet-4-6', 'pi/claude-haiku-4-5'])
+      expect(c.tierList).toBe(true)
+    })
+
+    it('drops the marker when an invalid entry is filtered out (positions shift)', () => {
+      const c = migrateWith(['pi/claude-opus-4-6', 'pi/not-real', 'pi/claude-haiku-4-5'])
+      expect(c.models).toEqual(['pi/claude-opus-4-6', 'pi/claude-haiku-4-5'])
+      expect(c.tierList).toBeUndefined()
+    })
+
+    it('drops the marker when an emptied list falls back to the provider defaults', () => {
+      const c = migrateWith(['pi/not-real-1', 'pi/not-real-2', 'pi/not-real-3'])
+      expect(getModelIds(c)).toContain(PI_ANTHROPIC_OPUS_DEFAULT)
+      expect(c.tierList).toBeUndefined()
+    })
+
+    it('drops the marker when a missing list is backfilled with the provider defaults', () => {
+      const { configDir, workspaceRoot, configPath } = setupWorkspaceConfigDir()
+      writeRootConfig(configPath, workspaceRoot, [
+        {
+          slug: 'pi-api-key',
+          name: 'Backend (Anthropic)',
+          providerType: 'pi',
+          authType: 'api_key',
+          piAuthProvider: 'anthropic',
+          modelSelectionMode: 'userDefined3Tier',
+          tierList: true,
+          createdAt: Date.now(),
+        },
+      ])
+      runMigration(configDir)
+      const c = readPiApiKeyConnection(configPath)
+      expect(getModelIds(c).length).toBeGreaterThan(0)
+      expect(c.tierList).toBeUndefined()
+    })
+
+    it('drops the marker when the mode is reset to auto-synced and the models are replaced by the defaults', () => {
+      const c = migrateWith(['pi/claude-opus-4-6', 'pi/claude-sonnet-4-6', 'pi/claude-haiku-4-5'], { modelSelectionMode: 'automaticallySyncedFromProvider' })
+      expect(c.modelSelectionMode).toBe('automaticallySyncedFromProvider')
+      expect(c.tierList).toBeUndefined()
+    })
+  })
+
   it('normalizes legacy unprefixed userDefined3Tier model IDs instead of resetting', () => {
     const { configDir, workspaceRoot, configPath } = setupWorkspaceConfigDir()
 

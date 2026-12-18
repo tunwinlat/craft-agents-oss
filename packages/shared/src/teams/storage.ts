@@ -9,10 +9,11 @@
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync } from 'fs';
 import { join, resolve, sep } from 'path';
-import matter from 'gray-matter';
+import { parseFrontmatter } from '../utils/frontmatter.ts';
 import { stringify as stringifyYaml } from 'yaml';
 import { atomicWriteFileSync } from '../utils/files.ts';
 import { THINKING_LEVEL_IDS, isValidThinkingLevel, type ThinkingLevel } from '../agent/thinking-levels.ts';
+import { archiveMemberWorkers, parseWorkersConfig, serializeWorkersConfig } from './workers-storage.ts';
 import type { AgentTeam, AgentTeamUpdate, TeamProfile, TeamProfileUpdate } from './types.ts';
 
 export const TEAMS_DIR_NAME = 'teams';
@@ -93,13 +94,13 @@ export function getProfilePath(workspaceRoot: string, slug: string, profileId: s
 // Parsing helpers
 // ============================================================
 
-interface ParsedFile {
+export interface ParsedFile {
   data: Record<string, unknown>;
   body: string;
   error?: string;
 }
 
-function readMarkdownFile(filePath: string): ParsedFile {
+export function readMarkdownFile(filePath: string): ParsedFile {
   let raw: string;
   try {
     raw = readFileSync(filePath, 'utf-8');
@@ -107,16 +108,15 @@ function readMarkdownFile(filePath: string): ParsedFile {
     return { data: {}, body: '', error: `cannot read file: ${(error as Error).message}` };
   }
   try {
-    // Pass options so gray-matter does not cache (its cache returns shared mutable objects).
-    const parsed = matter(raw, {});
-    const data = parsed.data && typeof parsed.data === 'object' ? (parsed.data as Record<string, unknown>) : {};
-    return { data: { ...data }, body: parsed.content.trim() };
+    // YAML only: a `---js` block is refused here, never evaluated.
+    const parsed = parseFrontmatter(raw);
+    return { data: parsed.data, body: parsed.content.trim() };
   } catch (error) {
     return { data: {}, body: raw.trim(), error: `invalid frontmatter: ${(error as Error).message}` };
   }
 }
 
-function asString(value: unknown): string | undefined {
+export function asString(value: unknown): string | undefined {
   if (value === undefined || value === null) return undefined;
   if (value instanceof Date) return value.toISOString().slice(0, 10);
   if (typeof value === 'string') {
@@ -127,7 +127,7 @@ function asString(value: unknown): string | undefined {
   return undefined;
 }
 
-function asStringList(value: unknown): string[] {
+export function asStringList(value: unknown): string[] {
   const list = typeof value === 'string' ? value.split(',') : Array.isArray(value) ? value : [];
   return Array.from(new Set(
     list
@@ -137,7 +137,7 @@ function asStringList(value: unknown): string[] {
 }
 
 /** Serialize frontmatter + body. Undefined/empty values are dropped; arrays become YAML lists. */
-function serializeMarkdown(data: Record<string, unknown>, body: string): string {
+export function serializeMarkdown(data: Record<string, unknown>, body: string): string {
   const clean: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(data)) {
     if (value === undefined || value === null) continue;
@@ -254,6 +254,11 @@ export function loadTeam(workspaceRoot: string, slug: string): AgentTeam | null 
     profiles,
     path: teamDir,
   };
+  if (data.workers !== undefined && data.workers !== null) {
+    const parsedWorkers = parseWorkersConfig(data.workers);
+    team.workers = parsedWorkers.config;
+    issues.push(...parsedWorkers.issues);
+  }
   if (issues.length > 0) team.issues = issues;
   return team;
 }
@@ -325,6 +330,7 @@ export function saveTeam(workspaceRoot: string, slug: string, update: AgentTeamU
     if (update[key] !== undefined) data[key] = update[key];
   }
   if (update.charter !== undefined) charter = update.charter;
+  if (update.workers !== undefined) data.workers = serializeWorkersConfig(update.workers);
   if (!asString(data.name)) data.name = slug;
 
   // Canonical key order first, then any unknown keys.
@@ -432,7 +438,10 @@ export function saveProfile(workspaceRoot: string, slug: string, profileId: stri
   atomicWriteFileSync(filePath, serializeMarkdown(orderedProfileData(data), body));
 }
 
-/** Delete a profile. The lead can't be deleted (make another profile the lead first). */
+/**
+ * Delete a profile. The lead can't be deleted (make another profile the lead first).
+ * The member's workers are archived first (never deleted): `by: user, note: owner removed`.
+ */
 export function deleteProfile(workspaceRoot: string, slug: string, profileId: string): void {
   assertSlug(slug);
   const filePath = getProfilePath(workspaceRoot, slug, profileId);
@@ -440,6 +449,14 @@ export function deleteProfile(workspaceRoot: string, slug: string, profileId: st
   const team = loadTeam(workspaceRoot, slug);
   if (team?.lead === profileId) {
     throw new TeamStorageError(`"${profileId}" is the team lead; make another profile the lead before deleting it`);
+  }
+  // Archive before unlinking, so a crash in between leaves archived workers of a live member
+  // (harmless) rather than active workers of a missing one. Never blocks the delete: worker files are
+  // advisory data and an unsafe (symlinked) folder is simply skipped, as it is for every other read.
+  try {
+    archiveMemberWorkers(workspaceRoot, slug, profileId, 'owner removed');
+  } catch {
+    // keep going
   }
   unlinkSync(filePath);
 }

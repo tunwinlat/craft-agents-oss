@@ -150,6 +150,7 @@ export function apiSetupMethodToConnectionSetup(
     models?: string[]
     piAuthProvider?: string
     modelSelectionMode?: 'automaticallySyncedFromProvider' | 'userDefined3Tier'
+    tierList?: true
     customEndpoint?: CustomEndpointConfig
     iamCredentials?: { accessKeyId: string; secretAccessKey: string; sessionToken?: string }
     awsRegion?: string
@@ -193,6 +194,7 @@ export function apiSetupMethodToConnectionSetup(
         models: options.models,
         piAuthProvider: options.piAuthProvider,
         modelSelectionMode: options.modelSelectionMode,
+        tierList: options.tierList,
         customEndpoint: options.customEndpoint,
         iamCredentials: options.iamCredentials,
         awsRegion: options.awsRegion,
@@ -258,6 +260,7 @@ export function useOnboarding({
       models?: string[]
       piAuthProvider?: string
       modelSelectionMode?: 'automaticallySyncedFromProvider' | 'userDefined3Tier'
+      tierList?: true
       customEndpoint?: CustomEndpointConfig
       iamCredentials?: { accessKeyId: string; secretAccessKey: string; sessionToken?: string }
       awsRegion?: string
@@ -284,6 +287,7 @@ export function useOnboarding({
         models: options?.models,
         piAuthProvider: options?.piAuthProvider,
         modelSelectionMode: options?.modelSelectionMode,
+        tierList: options?.tierList,
         customEndpoint: options?.customEndpoint,
         iamCredentials: options?.iamCredentials,
         awsRegion: options?.awsRegion,
@@ -403,6 +407,7 @@ export function useOnboarding({
           models: data.models,
           piAuthProvider: data.piAuthProvider,
           modelSelectionMode: data.modelSelectionMode,
+          tierList: data.tierList,
           iamCredentials: data.iamCredentials,
           awsRegion: data.awsRegion,
           bedrockAuthMethod: data.bedrockAuthMethod,
@@ -423,6 +428,7 @@ export function useOnboarding({
           models: data.models,
           piAuthProvider: data.piAuthProvider,
           modelSelectionMode: data.modelSelectionMode,
+          tierList: data.tierList,
           customEndpoint: data.customEndpoint,
         })
         if (saved) {
@@ -489,6 +495,7 @@ export function useOnboarding({
         models: data.models,
         piAuthProvider: data.piAuthProvider,
         modelSelectionMode: data.modelSelectionMode,
+        tierList: data.tierList,
         customEndpoint: data.customEndpoint,
       })
 

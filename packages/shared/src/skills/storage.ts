@@ -14,7 +14,7 @@ import {
 } from 'fs';
 import { homedir } from 'os';
 import { join } from 'path';
-import matter from 'gray-matter';
+import { parseFrontmatter } from '../utils/frontmatter.ts';
 import type { LoadedSkill, SkillMetadata, SkillSource } from './types.ts';
 import { getWorkspaceSkillsPath } from '../workspaces/storage.ts';
 import {
@@ -67,7 +67,7 @@ function normalizeRequiredSources(value: unknown): string[] | undefined {
  */
 function parseSkillFile(content: string): { metadata: SkillMetadata; body: string } | null {
   try {
-    const parsed = matter(content);
+    const parsed = parseFrontmatter(content);
 
     // Validate required fields
     if (!parsed.data.name || !parsed.data.description) {

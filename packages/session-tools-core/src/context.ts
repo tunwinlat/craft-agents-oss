@@ -185,7 +185,7 @@ export type TeamDelegationReport = {
   teamName: string;
   profileName: string;
   role: string;
-  kind: 'member' | 'team' | 'handover';
+  kind: 'member' | 'team' | 'handover' | 'worker';
   /** The session is executing a turn right now. */
   working: boolean;
   startedAt: number;
@@ -206,6 +206,79 @@ export interface TeamsCapability {
   checkDelegations(): Promise<TeamDelegationReport[]>;
   /** Another session's conversation, as text. */
   readSession(req: { sessionId: string; limit?: number; maxCharsPerMessage?: number }): Promise<string>;
+}
+
+/** One worker, as list_workers shows it to its owner. */
+export interface WorkerView {
+  id: string;
+  name: string;
+  scope: string;
+  status: 'active' | 'archived';
+  /** The mode the worker file asks for (a ceiling). */
+  permissionMode: string;
+  /** What a task would run in right now: the clamp of the request by the team cap and the member's live mode. */
+  effectiveMode: string;
+  sources: string[];
+  returns: 'data' | 'diff' | 'pass_fail';
+  /** Content hash; send it back to update_worker. */
+  revision: string;
+  useCount: number;
+  lastUsedAt?: number;
+  /** Tasks of this worker running now. */
+  running: number;
+  lastChange?: string;
+  /** Only with `workerId`. */
+  instructions?: string;
+  changes?: Array<{ at: string; by: 'owner' | 'user'; note: string }>;
+}
+
+export interface WorkersListResult {
+  caps: { maxPerMember: number; used: number; maxConcurrentPerMember: number; runningForMember: number; maxConcurrentPerTeam: number; runningForTeam: number };
+  /** Highest mode a worker of this team may run in, and the member's live mode. */
+  maxPermissionMode: string;
+  memberMode: string;
+  /** The model a task would run on now, or why none can (the tier rule). */
+  workerModel: { ok: true; connection: string; model: string; tier?: string } | { ok: false; message: string };
+  workers: WorkerView[];
+}
+
+export interface WorkerChangeInput {
+  name?: string;
+  scope?: string;
+  instructions?: string;
+  permissionMode?: string;
+  sources?: string[];
+  returns?: 'data' | 'diff' | 'pass_fail';
+}
+
+export interface WorkerTaskStarted {
+  sessionId: string;
+  workerId: string;
+  workerName: string;
+  connection: string;
+  model: string;
+  /** The mode the task runs in (after clamping). */
+  effectiveMode: string;
+  /** What was narrowed or lowered, in words. */
+  notes: string[];
+}
+
+/**
+ * Team worker tools, provided by the session manager (`buildWorkersFns`). The caller is always the
+ * session itself: there is no member argument. Every method throws an Error whose message is the
+ * actionable refusal shown to the model.
+ */
+export interface WorkersCapability {
+  list(req: { workerId?: string; includeArchived?: boolean }): Promise<WorkersListResult>;
+  create(req: {
+    name: string; scope: string; instructions: string;
+    permissionMode?: string; sources?: string[]; returns?: 'data' | 'diff' | 'pass_fail';
+    distinctFrom?: Array<{ workerId: string; reason: string }>;
+  }): Promise<{ id: string; revision: string; name: string; notes: string[] }>;
+  update(req: { workerId: string; revision: string; patch: WorkerChangeInput; reason: string }): Promise<{ id: string; revision: string; notes: string[] }>;
+  delegate(req: { workerId: string; task: string; title?: string; expect?: 'data' | 'diff' | 'pass_fail'; permissionMode?: string }): Promise<WorkerTaskStarted>;
+  archive(req: { workerId: string; reason: string }): Promise<{ id: string; stoppedTasks: number }>;
+  review(req: { sessionId: string; verdict: 'accepted' | 'reworked' | 'discarded'; note?: string }): Promise<{ recorded: true }>;
 }
 
 export interface MediaToolRequest {
@@ -292,6 +365,8 @@ export interface SessionToolContext {
   media?: MediaCapability;
   /** Agent Teams tools; absent where the host has no session manager. */
   teams?: TeamsCapability;
+  /** Team worker tools (list/create/update/delegate/archive/review); absent where the host has no session manager. */
+  workers?: WorkersCapability;
 
   /**
    * Load a source config from the workspace.

@@ -102,6 +102,8 @@ import { parseError, type AgentError } from './errors.ts';
 import { privateToolDenial } from './core/private-tool-access.ts';
 // Centralized PreToolUse pipeline
 import { runPreToolUseChecks, type PreToolUseCheckResult, type PreToolUseInput } from './core/pre-tool-use.ts';
+import { resolveSessionRole } from './session-role.ts';
+import { workerToolDenial } from './core/worker-tool-call.ts';
 import type { PermissionRemember } from './core/permission-remember.ts';
 import { applyGuardedModeCheck, needsGuardedModeCheck } from './core/guarded-mode.ts';
 import { getRtkPath } from './core/rtk-detector.ts';
@@ -690,7 +692,7 @@ export class PiAgent extends BaseAgent {
       profile: this._agentProfile,
       hasEnabledSources: this.sourceManager.getIntendedSlugs().size > 0,
       hasProject: !!this.config.session?.projectId,
-    });
+    }, { worker: resolveSessionRole(this._sessionId) === 'worker' });
 
     // Patch call_llm description with provider-specific model hint
     if (this.config.miniModel) {
@@ -1401,6 +1403,7 @@ export class PiAgent extends BaseAgent {
       permissionManager: this.permissionManager,
       prerequisiteManager: this.prerequisiteManager,
       rtkContext,
+      sessionRole: resolveSessionRole(sessionId),
       onDebug: (msg: string) => this.debug(`PreToolUse(sessionId=${sessionId}): ${msg}`),
     });
 
@@ -1745,6 +1748,9 @@ export class PiAgent extends BaseAgent {
     call?: SessionToolCallOptions,
   ): Promise<{ content: string; isError: boolean }> {
     try {
+      // R7: a team worker session reaches only the worker allowlist, whatever the model calls
+      const workerDenial = resolveSessionRole(this._sessionId) === 'worker' ? workerToolDenial(`mcp__session__${toolName}`) : null;
+      if (workerDenial) return { content: workerDenial, isError: true };
       // call_llm uses the shared pre-execution pipeline from BaseAgent
       if (toolName === 'call_llm') {
         try {

@@ -34,6 +34,9 @@ import { TeamAvatar, TeamPill, teamPopoverWidth } from './TeamAvatar'
 import { ProfileEditor } from './ProfileEditor'
 import { TeamEditDialog } from './TeamEditDialog'
 import { ConfirmDialog } from './ConfirmDialog'
+import { WorkersSection } from './WorkersSection'
+import { useTeamWorkers } from './useTeamWorkers'
+import { memberWorkerCount } from './workers-view'
 
 export interface TeamDetailProps {
   workspaceId: string
@@ -57,6 +60,9 @@ export function TeamDetail({ workspaceId, team, onBack }: TeamDetailProps) {
   const makingLead = makeLeadId ? team.profiles.find(p => p.id === makeLeadId) : undefined
   const deletingProfile = deleteProfileId ? team.profiles.find(p => p.id === deleteProfileId) : undefined
   const addMemberConfig = getEditConfig('add-team-member', team.path)
+  // Reloads when the team changes on disk (teams:changed replaces `team`)
+  const workers = useTeamWorkers(workspaceId, team.slug, team)
+  const deletingWorkerCount = deletingProfile ? memberWorkerCount(workers.info?.members, deletingProfile.id) : 0
 
   const fail = (err: unknown) =>
     toast.error(t('teams.saveFailed', 'Could not save'), {
@@ -197,6 +203,8 @@ export function TeamDetail({ workspaceId, team, onBack }: TeamDetailProps) {
         </div>
       </SettingsSection>
 
+      <WorkersSection workspaceId={workspaceId} team={team} workers={workers} />
+
       <SettingsSection title={t('teams.dangerZone', 'Delete team')} variant="danger">
         <SettingsCard>
           <div className="flex flex-wrap items-center gap-3 px-3.5 py-3">
@@ -239,7 +247,9 @@ export function TeamDetail({ workspaceId, team, onBack }: TeamDetailProps) {
         open={!!deletingProfile}
         onOpenChange={(open) => { if (!open) setDeleteProfileId(null) }}
         title={t('teams.deleteMemberTitle', 'Delete {{name}}?', { name: deletingProfile?.name ?? '' })}
-        description={t('teams.deleteMemberDescription', 'The profile file is removed from the team. This can\'t be undone.')}
+        description={deletingWorkerCount > 0
+          ? t('teams.deleteMemberWithWorkersDescription', { count: deletingWorkerCount, defaultValue: "The profile file is removed from the team, and its {{count}} workers are archived. The profile can't be restored." })
+          : t('teams.deleteMemberDescription', 'The profile file is removed from the team. This can\'t be undone.')}
         confirmLabel={t('teams.delete', 'Delete')}
         onConfirm={() => deletingProfile ? deleteProfile(deletingProfile.id) : undefined}
       />

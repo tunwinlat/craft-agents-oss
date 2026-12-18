@@ -25,7 +25,7 @@ import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import { useAtomValue } from 'jotai'
 import {
-  AlertTriangle, CheckCircle2, ChevronDown, Circle, CircleSlash, Columns3, Flag, Hand, History, Maximize, Network, Rows3, ZoomIn, ZoomOut,
+  AlertTriangle, Bot, CheckCircle2, ChevronDown, Circle, CircleSlash, Columns3, Flag, Hand, History, Maximize, Network, Rows3, ZoomIn, ZoomOut,
 } from 'lucide-react'
 import { Spinner } from '@craft-agent/ui'
 import type { ProjectConfig } from '@craft-agent/shared/projects/types'
@@ -37,13 +37,15 @@ import { navigate, routes } from '@/lib/navigate'
 import * as storage from '@/lib/local-storage'
 import { cn } from '@/lib/utils'
 import { formatAge } from '../teams/chat/team-chat-helpers'
+import { rollupCost } from '@craft-agent/shared/teams/cost'
 import {
-  buildMappedTree, displayTier, filterInactiveTeams, isBranchActive, snapshotStates, stateChanges, type StateChange,
-  type MappedNodeState, type MappedTask, type MappedTeamNode, type MappedTree,
+  buildMappedTree, costDisplay, displayTier, filterInactiveTeams, isBranchActive, snapshotStates, stateChanges, visibleWorkers, type StateChange,
+  type CostDisplay, type MappedCost, type MappedNodeState, type MappedTask, type MappedTeamNode, type MappedTree,
+  type VisibleWorkers, type WorkerSummary,
 } from './mapped-tree'
 import {
-  layoutTree, mappedLayoutInput, mappedMemberId, mappedTeamId, MAPPED_HISTORY_HEADER, MAPPED_HISTORY_MORE,
-  MAPPED_HISTORY_PAD, MAPPED_HISTORY_ROW, MAPPED_ORCHESTRATOR_ID,
+  layoutTree, mappedLayoutInput, mappedMemberId, mappedTeamId, mappedWorkerId, mappedWorkerMoreId, hasExtraRow,
+  MAPPED_HISTORY_HEADER, MAPPED_HISTORY_MORE, MAPPED_HISTORY_PAD, MAPPED_HISTORY_ROW, MAPPED_ORCHESTRATOR_ID,
   type PositionedNode,
 } from './mapped-layout'
 import { mappedTreeItems, treeKeyNav } from './tree-keynav'
@@ -197,6 +199,11 @@ export interface MappedTreeViewProps {
   initialExpanded?: readonly string[]
   /** Starting zoom: 'fit' or a scale (default 1); fixtures and tests */
   initialZoom?: 'fit' | number
+  /** Member node ids (`member:<team>:<key>`) whose idle workers start drawn; the container persists this per project */
+  shownWorkers?: readonly string[]
+  onShownWorkersChange?: (ids: string[]) => void
+  /** The "+n more" node: open the member's worker list (team settings) */
+  onOpenWorkerList?: () => void
 }
 
 type Zoom = 'fit' | number
@@ -211,7 +218,29 @@ export function MappedTreeView(props: MappedTreeViewProps) {
   )
   const hiddenKeys = React.useMemo(() => new Set(hiddenTeams.map(h => h.key)), [hiddenTeams])
 
-  const items = React.useMemo(() => mappedTreeItems(shownTeams), [shownTeams])
+  // Which members also draw their idle workers (the chevron on the member card), kept per project
+  const [workersShown, setWorkersShown] = React.useState<ReadonlySet<string>>(() => new Set(props.shownWorkers ?? []))
+  const toggleWorkersShown = React.useCallback((id: string) => {
+    setWorkersShown(prev => {
+      const next = new Set(prev)
+      if (!next.delete(id)) next.add(id)
+      props.onShownWorkersChange?.([...next])
+      return next
+    })
+  }, [props.onShownWorkersChange]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Worker nodes drawn under each member (collapse rules), by member layout id
+  const drawn = React.useMemo(() => {
+    const out = new Map<string, VisibleWorkers>()
+    for (const team of shownTeams) {
+      for (const m of team.members) {
+        const id = mappedMemberId(team.key, m.key)
+        out.set(id, visibleWorkers(m, { showIdle: workersShown.has(id), now }))
+      }
+    }
+    return out
+  }, [shownTeams, workersShown, now])
+
+  const items = React.useMemo(() => mappedTreeItems(shownTeams, MAPPED_ORCHESTRATOR_ID, drawn), [shownTeams, drawn])
   const [focusKey, setFocusKey] = React.useState(MAPPED_ORCHESTRATOR_ID)
   const refs = React.useRef(new Map<string, HTMLElement>())
   const activeKey = items.some(i => i.key === focusKey) ? focusKey : MAPPED_ORCHESTRATOR_ID
@@ -227,8 +256,8 @@ export function MappedTreeView(props: MappedTreeViewProps) {
   }, [])
 
   const layout = React.useMemo(
-    () => layoutTree(mappedLayoutInput(shownTeams, expanded), { orientation, siblingGap: SIBLING_GAP, levelGap: LEVEL_GAP, padding: CANVAS_PADDING }),
-    [shownTeams, expanded, orientation],
+    () => layoutTree(mappedLayoutInput(shownTeams, expanded, drawn), { orientation, siblingGap: SIBLING_GAP, levelGap: LEVEL_GAP, padding: CANVAS_PADDING }),
+    [shownTeams, expanded, orientation, drawn],
   )
   const positions = React.useMemo(() => new Map(layout.nodes.map(n => [n.id, n])), [layout])
 
@@ -237,19 +266,27 @@ export function MappedTreeView(props: MappedTreeViewProps) {
     const out = new Set<string>()
     for (const team of shownTeams) {
       if (isBranchActive(team)) out.add(mappedTeamId(team.key))
-      for (const m of team.members) if (isBranchActive(m)) out.add(mappedMemberId(team.key, m.key))
+      for (const m of team.members) {
+        if (isBranchActive(m)) out.add(mappedMemberId(team.key, m.key))
+        for (const w of drawn.get(mappedMemberId(team.key, m.key))?.nodes ?? []) if (isBranchActive(w)) out.add(mappedWorkerId(team.key, m.key, w.key))
+      }
     }
     return out
-  }, [shownTeams])
+  }, [shownTeams, drawn])
   const dimmedEdges = React.useMemo(() => {
     const out = new Set<string>()
     for (const team of shownTeams) {
       if (!hiddenKeys.has(team.key)) continue
       out.add(mappedTeamId(team.key))
-      for (const m of team.members) out.add(mappedMemberId(team.key, m.key))
+      for (const m of team.members) {
+        const id = mappedMemberId(team.key, m.key)
+        out.add(id)
+        for (const w of drawn.get(id)?.nodes ?? []) out.add(mappedWorkerId(team.key, m.key, w.key))
+        if ((drawn.get(id)?.moreRunning ?? 0) > 0) out.add(mappedWorkerMoreId(team.key, m.key))
+      }
     }
     return out
-  }, [shownTeams, hiddenKeys])
+  }, [shownTeams, hiddenKeys, drawn])
   const reducedMotion = usePrefersReducedMotion()
 
   // Zoom: fit-to-view tracks the pane; the buttons pick a fixed level
@@ -276,7 +313,10 @@ export function MappedTreeView(props: MappedTreeViewProps) {
     const out = new Map<string, string | undefined>([[MAPPED_ORCHESTRATOR_ID, tree.orchestrator.sessionId]])
     for (const team of shownTeams) {
       out.set(mappedTeamId(team.key), team.latestSessionId)
-      for (const m of team.members) out.set(mappedMemberId(team.key, m.key), m.latestSessionId)
+      for (const m of team.members) {
+        out.set(mappedMemberId(team.key, m.key), m.latestSessionId)
+        for (const w of m.workers) out.set(mappedWorkerId(team.key, m.key, w.key), w.latestSessionId)
+      }
     }
     return out
   }, [shownTeams, tree.orchestrator.sessionId])
@@ -285,7 +325,16 @@ export function MappedTreeView(props: MappedTreeViewProps) {
   const onKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
     // Only the treeitem itself reacts; its buttons keep native Enter/Space behaviour
     if (!(event.target instanceof HTMLElement) || event.target.getAttribute('role') !== 'treeitem') return
-    const result = treeKeyNav(items, event.target.dataset.key, event.key)
+    const focusedKey = event.target.dataset.key
+    // A member with workers: Right shows its idle workers, Left hides them (before the usual child/parent moves)
+    const memberWithWorkers = focusedKey?.startsWith('member:') ? shownTeams.flatMap(tm => tm.members.map(m => ({ id: mappedMemberId(tm.key, m.key), m }))).find(x => x.id === focusedKey)?.m : undefined
+    if (focusedKey && memberWithWorkers && memberWithWorkers.workers.length > 0) {
+      const idleHidden = memberWithWorkers.workerSummary.idle > 0
+      if (event.key === 'ArrowRight' && !workersShown.has(focusedKey) && idleHidden) { event.preventDefault(); toggleWorkersShown(focusedKey); return }
+      if (event.key === 'ArrowLeft' && workersShown.has(focusedKey)) { event.preventDefault(); toggleWorkersShown(focusedKey); return }
+    }
+    if (focusedKey?.startsWith('workermore:') && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); props.onOpenWorkerList?.(); return }
+    const result = treeKeyNav(items, focusedKey, event.key)
     if (result.type === 'none') return
     event.preventDefault()
     if (result.type === 'focus') {
@@ -315,6 +364,8 @@ export function MappedTreeView(props: MappedTreeViewProps) {
     onFocusKey: setFocusKey,
     onOpenSession,
     onToggleExpanded: toggleExpanded,
+    onToggleWorkers: toggleWorkersShown,
+    onOpenWorkerList: props.onOpenWorkerList,
   }
   const place = (id: string): PositionedNode => positions.get(id)!
 
@@ -421,6 +472,8 @@ export function MappedTreeView(props: MappedTreeViewProps) {
                         dimmed={hiddenKeys.has(team.key)}
                         activeKey={activeKey}
                         expanded={expanded}
+                        workersShown={workersShown}
+                        drawn={drawn}
                         place={place}
                       />
                     ))}
@@ -461,6 +514,9 @@ interface CardCommon {
   onFocusKey: (key: string) => void
   onOpenSession: (id: string) => void
   onToggleExpanded: (id: string) => void
+  /** Toggle drawing a member's idle workers */
+  onToggleWorkers: (memberId: string) => void
+  onOpenWorkerList?: () => void
 }
 
 function TeamBranch(props: CardCommon & {
@@ -468,6 +524,8 @@ function TeamBranch(props: CardCommon & {
   dimmed: boolean
   activeKey: string
   expanded: ReadonlySet<string>
+  workersShown: ReadonlySet<string>
+  drawn: ReadonlyMap<string, VisibleWorkers>
   place: (id: string) => PositionedNode
 }) {
   const { team, expanded, place } = props
@@ -479,9 +537,12 @@ function TeamBranch(props: CardCommon & {
   const teamLabel = team.assignment
     ? t('mappedView.assignmentOf', { name: t('mappedView.teamLabel', { name }), ...team.assignment })
     : t('mappedView.teamLabel', { name })
-  const common = { now: props.now, register: props.register, onFocusKey: props.onFocusKey, onOpenSession: props.onOpenSession, onToggleExpanded: props.onToggleExpanded }
+  const common = {
+    now: props.now, register: props.register, onFocusKey: props.onFocusKey, onOpenSession: props.onOpenSession,
+    onToggleExpanded: props.onToggleExpanded, onToggleWorkers: props.onToggleWorkers, onOpenWorkerList: props.onOpenWorkerList,
+  }
   const finished = displayTier(team) === 2
-  const sessionLine = (n: typeof team, quiet = false) => cardLine(n, props.now, t, quiet)
+  const sessionLine = (n: Parameters<typeof cardLine>[0], quiet = false) => cardLine(n, props.now, t, quiet)
   return (
     <li role="none">
       <NodeCard
@@ -496,7 +557,8 @@ function TeamBranch(props: CardCommon & {
         recent={team.recent}
         moreTasks={team.moreTasks}
         assignment={team.assignment}
-        accessibleName={nodeAccessibleName(teamLabel, team, props.now, t)}
+        accessibleName={nodeAccessibleName(teamLabel, team, props.now, t, team.cost)}
+        cost={team.cost}
         treeKey={key}
         level={2}
         ownsId={team.members.length > 0 ? groupId : undefined}
@@ -510,6 +572,11 @@ function TeamBranch(props: CardCommon & {
         <ul id={groupId} role="group" className="m-0 list-none p-0">
           {team.members.map(member => {
             const mkey = mappedMemberId(team.key, member.key)
+            const d = props.drawn.get(mkey)
+            const hasWorkers = member.workers.length > 0
+            const workersGroupId = `mapped-workers-${(team.key || 'direct').replace(/[^a-zA-Z0-9_-]/g, '-')}-${member.key.replace(/[^a-zA-Z0-9_-]/g, '-')}`
+            const drawnCount = (d?.nodes.length ?? 0) + ((d?.moreRunning ?? 0) > 0 ? 1 : 0)
+            const showAll = props.workersShown.has(mkey)
             return (
               <li role="none" key={member.key}>
                 <NodeCard
@@ -519,17 +586,66 @@ function TeamBranch(props: CardCommon & {
                   role={member.role}
                   icon={member.icon ? <span aria-hidden="true" className="shrink-0 text-label">{member.icon}</span> : undefined}
                   state={member.state}
-                  line={sessionLine(member as typeof team)}
+                  line={sessionLine(member)}
                   recent={member.recent}
                   moreTasks={member.moreTasks}
-                  accessibleName={nodeAccessibleName(t('mappedView.memberOf', { name: member.name, team: name }), member, props.now, t)}
+                  accessibleName={nodeAccessibleName(t('mappedView.memberOf', { name: member.name, team: name }), member, props.now, t, member.cost, hasWorkers ? member.workerSummary : undefined)}
+                  cost={member.cost}
+                  workerChip={hasWorkers ? { summary: member.workerSummary, showAll, canShowMore: member.workerSummary.idle > 0 || showAll } : undefined}
                   treeKey={mkey}
                   level={3}
+                  ownsId={drawnCount > 0 ? workersGroupId : undefined}
+                  ownsExpanded={hasWorkers ? showAll : undefined}
                   focused={props.activeKey === mkey}
                   open={expanded.has(mkey)}
                   dimmed={props.dimmed}
                   sessionId={member.latestSessionId}
                 />
+                {drawnCount > 0 && d && (
+                  <ul id={workersGroupId} role="group" className="m-0 list-none p-0">
+                    {d.nodes.map(worker => {
+                      const wkey = mappedWorkerId(team.key, member.key, worker.key)
+                      return (
+                        <li role="none" key={worker.key}>
+                          <NodeCard
+                            {...common}
+                            pos={place(wkey)}
+                            name={worker.name}
+                            role={worker.model}
+                            icon={<Bot aria-hidden="true" className="size-4 shrink-0 text-tertiary" />}
+                            state={worker.state}
+                            line={sessionLine(worker)}
+                            recent={worker.recent}
+                            moreTasks={worker.moreTasks}
+                            accessibleName={nodeAccessibleName(t('mappedView.workerOf', { name: worker.name, member: member.name }), worker, props.now, t, worker.cost)}
+                            cost={worker.cost}
+                            treeKey={wkey}
+                            level={4}
+                            focused={props.activeKey === wkey}
+                            open={expanded.has(wkey)}
+                            dimmed={props.dimmed}
+                            sessionId={worker.latestSessionId}
+                          />
+                        </li>
+                      )
+                    })}
+                    {d.moreRunning > 0 && (
+                      <li role="none">
+                        <MoreWorkersNode
+                          pos={place(mappedWorkerMoreId(team.key, member.key))}
+                          treeKey={mappedWorkerMoreId(team.key, member.key)}
+                          count={d.moreRunning}
+                          member={member.name}
+                          register={props.register}
+                          onFocusKey={props.onFocusKey}
+                          focused={props.activeKey === mappedWorkerMoreId(team.key, member.key)}
+                          onOpen={props.onOpenWorkerList}
+                          dimmed={props.dimmed}
+                        />
+                      </li>
+                    )}
+                  </ul>
+                )}
               </li>
             )
           })}
@@ -553,12 +669,45 @@ function timeText(node: { lastActiveAt: number }, now: number, t: TFn): string {
   return age ? t('teams.activity.ago', '{{age}} ago', { age }) : t('teams.activity.justNow', 'just now')
 }
 
-function nodeAccessibleName(label: string, node: { state: MappedNodeState; outcome?: 'delivered'; currentTask?: string; currentTaskFull?: string; lastActiveAt: number }, now: number, t: TFn): string {
+function nodeAccessibleName(
+  label: string,
+  node: { state: MappedNodeState; outcome?: 'delivered'; currentTask?: string; currentTaskFull?: string; lastActiveAt: number },
+  now: number,
+  t: TFn,
+  cost?: MappedCost,
+  workers?: WorkerSummary,
+): string {
   const state = t(stateKeyOf(node))
   const time = timeText(node, now, t)
-  return node.currentTask
+  const base = node.currentTask
     ? t('mappedView.nodeLabelTask', { label, state, task: node.currentTaskFull ?? node.currentTask, time })
     : t('mappedView.nodeLabel', { label, state, time })
+  // The workers chip and the cost are part of the card's accessible name, so they need no separate tab stop
+  const extra = [workers ? workersSummaryText(workers, t) : '', costSpoken(costDisplay(cost), t)].filter(Boolean)
+  return extra.length ? `${base}, ${extra.join(', ')}` : base
+}
+
+/** "Workers: 2 working, 5 idle" (counts that are zero are left out; attention first) */
+export function workersSummaryText(summary: WorkerSummary, t: TFn): string {
+  const parts = [
+    summary.working > 0 ? t('mappedView.workersWorking', { count: summary.working }) : '',
+    summary.attention > 0 ? t('mappedView.workersAttention', { count: summary.attention }) : '',
+    summary.idle > 0 ? t('mappedView.workersIdle', { count: summary.idle }) : '',
+  ].filter(Boolean)
+  return t('mappedView.workersLabel', { summary: parts.join(' · ') || t('mappedView.workersNone') })
+}
+
+/** Visible cost text: "$1.20", "at least $1.20" or "n/a". */
+function costText(display: CostDisplay, t: TFn): string {
+  if (display.kind === 'unknown') return t('mappedView.costUnknown')
+  return display.kind === 'at-least' ? t('mappedView.costAtLeast', { amount: display.total }) : display.total
+}
+
+/** The same with the workers' share spelled out, for the title and the accessible name. */
+function costSpoken(display: CostDisplay | undefined, t: TFn): string {
+  if (!display) return ''
+  const total = display.kind === 'unknown' ? t('mappedView.costUnknownSpoken') : t('mappedView.costSpoken', { cost: costText(display, t) })
+  return display.kind !== 'unknown' && display.workers ? `${total}, ${t('mappedView.costOfWorkers', { amount: display.workers })}` : total
 }
 
 interface CardLine { text: string; full?: string; failed?: boolean; quiet?: boolean }
@@ -586,6 +735,10 @@ function NodeCard(props: CardCommon & {
   accessibleName: string
   /** Set on a team node that is one of several visible assignments of its team */
   assignment?: { index: number; total: number }
+  /** Subtree cost, shown on the extra line */
+  cost?: MappedCost
+  /** Members with workers: the summary chip and its idle-workers toggle */
+  workerChip?: { summary: WorkerSummary; showAll: boolean; canShowMore: boolean }
   treeKey: string
   level: number
   ownsId?: string
@@ -603,6 +756,8 @@ function NodeCard(props: CardCommon & {
   const panelId = `mapped-history-${props.treeKey.replace(/[^a-zA-Z0-9_-]/g, '-')}`
   const hasHistory = props.recent.length > 0
   const open = props.open && hasHistory
+  const display = costDisplay(props.cost)
+  const hasExtra = hasExtraRow({ cost: props.cost, workers: props.workerChip ? [props.workerChip] : [] })
 
   return (
     <div
@@ -675,6 +830,48 @@ function NodeCard(props: CardCommon & {
         )}
       </div>
 
+      {hasExtra && (
+        <div className="mt-0.5 flex h-5 shrink-0 items-center gap-2" data-testid="mapped-extra-row">
+          {props.workerChip && (
+            <span className="inline-flex min-w-0 flex-1 items-center gap-1 text-label-sm text-secondary">
+              <Bot aria-hidden="true" className="size-3 shrink-0" />
+              <span className="min-w-0 truncate" title={workersSummaryText(props.workerChip.summary, t)}>
+                {[
+                  props.workerChip.summary.working > 0 ? t('mappedView.workersWorking', { count: props.workerChip.summary.working }) : '',
+                  props.workerChip.summary.attention > 0 ? t('mappedView.workersAttention', { count: props.workerChip.summary.attention }) : '',
+                  props.workerChip.summary.idle > 0 ? t('mappedView.workersIdle', { count: props.workerChip.summary.idle }) : '',
+                ].filter(Boolean).join(' · ') || t('mappedView.workersNone')}
+              </span>
+              {props.workerChip.canShowMore && (
+                <button
+                  type="button"
+                  tabIndex={props.focused ? 0 : -1}
+                  aria-pressed={props.workerChip.showAll}
+                  aria-label={props.workerChip.showAll ? t('mappedView.hideIdleWorkers') : t('mappedView.showIdleWorkers')}
+                  title={props.workerChip.showAll ? t('mappedView.hideIdleWorkers') : t('mappedView.showIdleWorkers')}
+                  className="inline-flex size-6 shrink-0 items-center justify-center rounded text-tertiary hover:bg-fill-hover hover:text-foreground focus-visible:outline focus-visible:outline-2"
+                  onClick={(e) => { e.stopPropagation(); props.onToggleWorkers(props.treeKey) }}
+                >
+                  <ChevronDown aria-hidden="true" className={cn('size-3 transition-transform motion-reduce:transition-none', props.workerChip.showAll && 'rotate-180')} />
+                </button>
+              )}
+            </span>
+          )}
+          {display && (
+            <span
+              className={cn('shrink-0 text-label-sm tabular-nums', display.kind === 'unknown' ? 'text-tertiary' : 'text-secondary', !props.workerChip && 'ml-auto')}
+              title={costSpoken(display, t)}
+              data-cost={display.kind}
+            >
+              {costText(display, t)}
+              {!props.workerChip && display.kind !== 'unknown' && display.workers && (
+                <span className="text-tertiary">{` · ${t('mappedView.costOfWorkers', { amount: display.workers })}`}</span>
+              )}
+            </span>
+          )}
+        </div>
+      )}
+
       {open && (
         <div id={panelId} className="shrink-0" style={{ marginTop: MAPPED_HISTORY_PAD }}>
           <div className="flex items-center border-t border-subtle text-label-sm text-tertiary" style={{ height: MAPPED_HISTORY_HEADER }}>{t('mappedView.recentTasks')}</div>
@@ -688,6 +885,42 @@ function NodeCard(props: CardCommon & {
           )}
         </div>
       )}
+    </div>
+  )
+}
+
+/** "+n more" behind a member's first six running workers; opens the member's worker list in team settings. */
+function MoreWorkersNode(props: {
+  pos: PositionedNode
+  treeKey: string
+  count: number
+  member: string
+  register: (key: string) => (el: HTMLElement | null) => void
+  onFocusKey: (key: string) => void
+  focused: boolean
+  onOpen?: () => void
+  dimmed?: boolean
+}) {
+  const { t } = useTranslation()
+  const label = t('mappedView.workersMoreLabel', { count: props.count, member: props.member })
+  return (
+    <div
+      ref={props.register(props.treeKey)}
+      role="treeitem"
+      data-key={props.treeKey}
+      aria-level={4}
+      aria-label={label}
+      tabIndex={props.focused ? 0 : -1}
+      onFocus={() => props.onFocusKey(props.treeKey)}
+      onClick={() => props.onOpen?.()}
+      style={{ position: 'absolute', left: props.pos.x, top: props.pos.y, width: props.pos.width, height: props.pos.height }}
+      className={cn(
+        'box-border flex cursor-pointer items-center justify-center rounded-lg border border-dashed border-subtle bg-background px-2.5 text-label-sm text-secondary',
+        'hover:bg-fill-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2',
+        props.dimmed && 'opacity-60',
+      )}
+    >
+      {t('mappedView.workersMore', { count: props.count })}
     </div>
   )
 }
@@ -740,7 +973,7 @@ export function MappedView({ project, orchestratorSessionId, onOpenOrchestrator,
   const orchestratorTitle = orchestratorSessionName(project.name)
   const tree = React.useMemo(
     () => (orchestrator
-      ? buildMappedTree({ orchestrator: { ...orchestrator, name: orchestratorTitle }, sessions: metaMap.values(), teams, hasPendingPrompt })
+      ? buildMappedTree({ orchestrator: { ...orchestrator, name: orchestratorTitle }, sessions: metaMap.values(), teams, hasPendingPrompt, rollup: rollupCost })
       : null),
     [orchestrator, orchestratorTitle, metaMap, teams, hasPendingPrompt],
   )
@@ -775,6 +1008,10 @@ export function MappedView({ project, orchestratorSessionId, onOpenOrchestrator,
     setAlert(changes.filter(c => c.state === 'failed').map(text).join('. '))
   }, [tree, split, t])
 
+  // Members whose idle workers are drawn: remembered per project, like the orientation
+  const [shownWorkers] = React.useState<string[]>(() => storage.get<string[]>(storage.KEYS.mappedViewWorkersShown, [], project.id))
+  const onShownWorkersChange = React.useCallback((ids: string[]) => storage.set(storage.KEYS.mappedViewWorkersShown, ids, project.id), [project.id])
+
   const open = (sessionId: string) => {
     if (sessionId === orchestratorSessionId) onOpenOrchestrator()
     else navigate(routes.view.projectSpace(project.slug, sessionId))
@@ -795,6 +1032,9 @@ export function MappedView({ project, orchestratorSessionId, onOpenOrchestrator,
           now={now}
           onOpenSession={open}
           onEscape={onEscape}
+          shownWorkers={shownWorkers}
+          onShownWorkersChange={onShownWorkersChange}
+          onOpenWorkerList={() => navigate(routes.view.settings('teams'))}
           announcement={announcement}
           alert={alert}
         />

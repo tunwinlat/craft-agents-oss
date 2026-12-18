@@ -1,6 +1,7 @@
 export * from './async.ts';
 export * from './debug.ts';
 export * from './files.ts';
+export * from './frontmatter.ts';
 export * from './redaction.ts';
 export * from './slug.ts';
 export * from './open-url.ts';

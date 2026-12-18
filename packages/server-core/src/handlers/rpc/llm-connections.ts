@@ -184,6 +184,11 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
       if (setup.modelSelectionMode !== undefined) {
         updates.modelSelectionMode = setup.modelSelectionMode
       }
+      // Marker of the Best/Balanced/Fast dropdown list. Only an explicit `true` from that flow counts;
+      // saving other models without it clears an older marker (updateLlmConnection).
+      if (setup.tierList === true && setup.modelSelectionMode === 'userDefined3Tier' && setup.models?.length === 3) {
+        updates.tierList = true
+      }
 
       const customEndpoint = hasConfiguredBaseUrl ? setup.customEndpoint : undefined
       const isCustomEndpointCompat = !!customEndpoint

@@ -186,6 +186,14 @@ export interface LlmConnection {
   modelSelectionMode?: ModelSelectionMode;
 
   /**
+   * Set only by the Best/Balanced/Fast dropdown setup: `models` is exactly [Best, Balanced, Fast], in
+   * that order. `modelSelectionMode: 'userDefined3Tier'` alone does not mean this (free-form lists and
+   * inferModelSelectionMode also set it), so worker model tiers read the list by index only when this
+   * marker is true. Dropped whenever the model list is saved without it.
+   */
+  tierList?: true;
+
+  /**
    * Pi auth provider name (e.g., 'anthropic', 'openai', 'github-copilot').
    * Determines which provider credential Pi SDK uses for LLM calls.
    * Only relevant for 'pi' providerType connections.

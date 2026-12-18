@@ -1745,6 +1745,7 @@ function migrateCodexCopilotToPi(config: StoredConfig): boolean {
       delete connAny.codexPath;
       connection.defaultModel = undefined; // reset — backfill picks Pi default
       connection.models = undefined;
+      dropTierList(connection);
       changed = true;
     } else if (providerStr === 'openai' && (connection.authType === 'api_key' || connection.authType === 'api_key_with_endpoint')) {
       connection.providerType = 'pi';
@@ -1753,6 +1754,7 @@ function migrateCodexCopilotToPi(config: StoredConfig): boolean {
       delete connAny.codexPath;
       connection.defaultModel = undefined;
       connection.models = undefined;
+      dropTierList(connection);
       changed = true;
     } else if (providerStr === 'openai_compat') {
       connection.providerType = 'pi';
@@ -1761,6 +1763,7 @@ function migrateCodexCopilotToPi(config: StoredConfig): boolean {
       delete connAny.codexPath;
       connection.defaultModel = undefined;
       connection.models = undefined;
+      dropTierList(connection);
       changed = true;
     } else if (providerStr === 'copilot') {
       connection.providerType = 'pi';
@@ -1769,6 +1772,7 @@ function migrateCodexCopilotToPi(config: StoredConfig): boolean {
       delete connAny.codexPath;
       connection.defaultModel = undefined;
       connection.models = undefined;
+      dropTierList(connection);
       changed = true;
     }
   }
@@ -1840,6 +1844,15 @@ export function inferModelSelectionMode(
 }
 
 /**
+ * The `tierList` marker (see LlmConnection.tierList) belongs to one exact [Best, Balanced, Fast] list.
+ * Any migration or backfill that assigns, filters or reorders `models` must drop it; only a pure
+ * in-place rename (same entries, same positions) may keep it.
+ */
+function dropTierList(connection: LlmConnection): void {
+  delete connection.tierList;
+}
+
+/**
  * Keep Native Codex model entries valid (codex/ IDs only) without changing authentication.
  * The live list comes from the signed-in runtime (model refresh); codex/auto is the fallback.
  */
@@ -1853,6 +1866,7 @@ function normalizeNativeCodexModels(connection: LlmConnection): boolean {
     || nextDefault !== connection.defaultModel || connection.modelSelectionMode !== undefined;
   if (!changed) return false;
   connection.models = nextModels;
+  dropTierList(connection);
   connection.defaultModel = ids.includes(nextDefault) ? nextDefault : ids[0]!;
   delete connection.modelSelectionMode;
   return true;
@@ -1902,6 +1916,7 @@ function backfillAllConnectionModels(config: StoredConfig): boolean {
           to: mode,
           currentModelCount: normalizeModelIds(connection.models).length,
         });
+        if (connection.modelSelectionMode !== undefined) dropTierList(connection); // the mode changed: the list is no longer the dropdown's
         connection.modelSelectionMode = mode;
         changed = true;
       }
@@ -1910,6 +1925,7 @@ function backfillAllConnectionModels(config: StoredConfig): boolean {
         const currentIds = normalizeModelIds(connection.models);
         if (providerDefaultModelIds.length > 0 && !modelSetEquals(currentIds, providerDefaultModelIds)) {
           connection.models = defaultModels;
+          dropTierList(connection);
           changed = true;
         }
       } else {
@@ -1937,6 +1953,7 @@ function backfillAllConnectionModels(config: StoredConfig): boolean {
               afterFirst5: filtered.slice(0, 5),
             });
             connection.models = filtered;
+            if (filtered.length !== currentIds.length) dropTierList(connection); // entries removed: positions shifted
             changed = true;
           }
 
@@ -1947,6 +1964,7 @@ function backfillAllConnectionModels(config: StoredConfig): boolean {
               defaultCount: providerDefaultModelIds.length,
             });
             connection.models = defaultModels;
+            dropTierList(connection);
             changed = true;
           }
         }
@@ -1955,6 +1973,7 @@ function backfillAllConnectionModels(config: StoredConfig): boolean {
 
     if (defaultModels.length > 0 && (!connection.models || (Array.isArray(connection.models) && connection.models.length === 0))) {
       connection.models = defaultModels;
+      dropTierList(connection);
       changed = true;
     }
 
@@ -2108,6 +2127,7 @@ function migrateLegacyOpusToDefaultOpus(config: StoredConfig): boolean {
       const nextModels: Array<ModelDefinition | string> = [];
       const seen = new Set<string>();
       let connectionModelsChanged = false;
+      let positionsChanged = false;
 
       for (const entry of connection.models) {
         const currentId = typeof entry === 'string' ? entry : entry.id;
@@ -2115,6 +2135,7 @@ function migrateLegacyOpusToDefaultOpus(config: StoredConfig): boolean {
 
         if (seen.has(nextId)) {
           connectionModelsChanged = true;
+          positionsChanged = true; // a duplicate was removed
           continue;
         }
         seen.add(nextId);
@@ -2130,10 +2151,12 @@ function migrateLegacyOpusToDefaultOpus(config: StoredConfig): boolean {
       if (connection.defaultModel && !seen.has(connection.defaultModel)) {
         nextModels.unshift(modelEntryForDefault(connection, connection.defaultModel));
         connectionModelsChanged = true;
+        positionsChanged = true; // an entry was added at the front
       }
 
       if (connectionModelsChanged) {
         connection.models = nextModels;
+        if (positionsChanged) dropTierList(connection);
         changed = true;
       }
     }
@@ -2244,7 +2267,10 @@ function migrateSonnet45ToSonnet46(config: StoredConfig): boolean {
         connection.models = connection.models.filter(m =>
           (typeof m === 'string' ? m : m.id) !== SONNET_45_ID
         );
-        if (connection.models.length !== before) changed = true;
+        if (connection.models.length !== before) {
+          dropTierList(connection); // an entry was removed: positions shifted
+          changed = true;
+        }
       } else {
         // New model doesn't exist — rename the old entry in place
         for (let i = 0; i < connection.models.length; i++) {
@@ -2483,9 +2509,11 @@ export function migrateLegacyLlmConnectionsConfig(): void {
       const normalizedModels = normalizeModelList(connection.models);
       if (normalizedModels.length === 0) {
         connection.models = [...compatDefaults];
+        dropTierList(connection);
         changed = true;
       } else if (normalizedModels.length !== (connection.models?.length ?? 0)) {
         connection.models = [...normalizedModels];
+        dropTierList(connection);
         changed = true;
       }
       // Backfill any new default models that are missing from existing connections
@@ -2499,6 +2527,7 @@ export function migrateLegacyLlmConnectionsConfig(): void {
       }
       if (changed) {
         connection.models = currentModels;
+        dropTierList(connection);
       }
       const currentDefault = connection.defaultModel?.trim();
       if (!currentDefault) {
@@ -2506,6 +2535,7 @@ export function migrateLegacyLlmConnectionsConfig(): void {
         changed = true;
       } else if (!normalizeModelList(connection.models).includes(currentDefault)) {
         connection.models = [currentDefault, ...normalizeModelList(connection.models).filter(m => m !== currentDefault)];
+        dropTierList(connection);
         changed = true;
       }
     }
@@ -2948,6 +2978,11 @@ export function updateLlmConnection(slug: string, updates: Partial<Omit<LlmConne
     models: updates.models !== undefined ? updates.models : existing.models,
     defaultModel: updates.defaultModel !== undefined ? updates.defaultModel : existing.defaultModel,
     modelSelectionMode: updates.modelSelectionMode !== undefined ? updates.modelSelectionMode : existing.modelSelectionMode,
+    // The Best/Balanced/Fast marker belongs to one exact model list: a save that changes the models or
+    // the mode drops it unless the same save asserts it again (only the dropdown setup does).
+    tierList: updates.models !== undefined || updates.modelSelectionMode !== undefined
+      ? (updates.tierList === true ? true : undefined)
+      : existing.tierList,
     // Pi auth provider
     piAuthProvider: updates.piAuthProvider !== undefined ? updates.piAuthProvider : existing.piAuthProvider,
     // Custom endpoint protocol (Anthropic/OpenAI compatible)

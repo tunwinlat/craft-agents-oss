@@ -111,6 +111,8 @@ export interface SessionTokenUsage {
   totalTokens: number;
   contextTokens: number;
   costUsd: number;
+  /** Some turn reported tokens without a price: costUsd is a lower bound (see addTurnUsage). */
+  costUnknown?: true;
   cacheReadTokens?: number;
   cacheCreationTokens?: number;
   /** Model's context window size in tokens (from SDK modelUsage) */
