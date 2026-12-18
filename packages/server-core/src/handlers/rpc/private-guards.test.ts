@@ -89,7 +89,8 @@ function harness(getMetadata = async () => ({ width: 8, height: 8 })) {
       { sessionId: 'pub', workspaceId: 'ws', workspaceName: 'W', title: 'Public', status: 'processing', createdAt: 1 },
     ],
   }
-  const log = { info() {}, warn() {}, error() {}, debug() {} }
+  const debugLogs: unknown[][] = []
+  const log = { info() {}, warn() {}, error() {}, debug: (...args: unknown[]) => { debugLogs.push(args) } }
   const imageCalls: string[] = []
   const imageProcessor = {
     getMetadata,
@@ -119,7 +120,7 @@ function harness(getMetadata = async () => ({ width: 8, height: 8 })) {
     const err = await promise.then(() => null, (e: unknown) => e as Error & { code?: string })
     expect(err?.code).not.toBe('PRIVATE_LOCKED')
   }
-  return { call, calls, imageCalls, store, locked, notLocked, advance: (ms: number) => { now += ms }, sessions }
+  return { call, calls, imageCalls, debugLogs, store, locked, notLocked, advance: (ms: number) => { now += ms }, sessions }
 }
 
 const UNLOCKED = 'conn-unlocked'
@@ -326,6 +327,33 @@ describe('other session reads', () => {
     advance(PRIVATE_UNLOCK_TTL_MS)
     await locked(call(UNLOCKED, RPC_CHANNELS.file.READ_PREVIEW_DATA_URL, pic, 64))
     expect(imageCalls).toHaveLength(1)
+  })
+
+  it('file read debug log names only the base name, size and timing, and a refused read logs nothing (#104)', async () => {
+    const { call, locked, debugLogs, sessions } = unlockedHarness()
+    const folderPath = sessions.get('priv')!.sessionFolderPath as string
+    const pic = join(folderPath, 'pic.png')
+    writeFileSync(pic, 'png-bytes')
+
+    await locked(call(LOCKED, RPC_CHANNELS.file.READ_DATA_URL, pic))
+    await locked(call(LOCKED, RPC_CHANNELS.file.READ_PREVIEW_DATA_URL, pic, 64))
+    expect(debugLogs.filter(l => l[0] === '[file-read]')).toEqual([])
+
+    const dataUrl = await call(UNLOCKED, RPC_CHANNELS.file.READ_DATA_URL, pic) as string
+    await call(UNLOCKED, RPC_CHANNELS.file.READ_PREVIEW_DATA_URL, pic, 64)
+    const reads = debugLogs.filter(l => l[0] === '[file-read]').map(l => l[1] as Record<string, unknown>)
+    expect(reads.map(r => r.rpc)).toEqual(['readDataUrl', 'readPreviewDataUrl:64'])
+    expect(reads[0]!.bytes).toBe(dataUrl.length)
+    for (const r of reads) {
+      expect(r.file).toBe('pic.png')
+      expect(typeof r.ms).toBe('number')
+      expect(typeof r.checkMs).toBe('number')
+    }
+    // Neither the folder (session id, workspace layout) nor any content reaches the log
+    const logged = JSON.stringify(debugLogs)
+    expect(logged).not.toContain(folderPath)
+    expect(logged).not.toContain('png-bytes')
+    expect(logged).not.toContain(Buffer.from('png-bytes').toString('base64'))
   })
 
   it('fs:search never lists files of a locked private session', async () => {
