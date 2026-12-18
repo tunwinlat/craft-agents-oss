@@ -14,13 +14,6 @@ import { useAppShellContext } from '@/context/AppShellContext'
 import { sessionMetaMapAtom } from '@/atoms/sessions'
 import { isOrchestratorMissing } from '@/utils/project-space'
 
-type SetProjectModeWithReplace = (
-  workspaceId: string,
-  slug: string,
-  mode: ProjectMode,
-  opts?: { replaceMissingOrchestrator?: boolean },
-) => Promise<unknown>
-
 export interface UseProjectModeResult {
   busy: boolean
   /** Resolves true when the server accepted the change; errors are shown as a toast. */
@@ -76,10 +69,9 @@ export function useProjectMode(): UseProjectModeResult {
     [guarded],
   )
 
-  // The preload type lists the replace option once the server side lands; call through a narrow cast.
   const setModeReplacing = useCallback(
     (ws: string, slug: string) =>
-      (window.electronAPI.setProjectMode as SetProjectModeWithReplace)(ws, slug, 'orchestration', { replaceMissingOrchestrator: true }),
+      window.electronAPI.setProjectMode(ws, slug, 'orchestration', { replaceMissingOrchestrator: true }),
     [],
   )
 
