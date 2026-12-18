@@ -128,6 +128,8 @@ import { initCrafty, type CraftyController } from './crafty'
 import { BrowserPaneManager } from './browser-pane-manager'
 import { RemoteBrowserAuthorization } from './remote-browser-authorization'
 import { initRendererTransport, type RendererTransportManager } from './renderer-transport'
+import { endpointKey, electronFingerprint } from './remote-tls/cert-trust'
+import { installRemoteTls } from './remote-tls/electron'
 import { OAuthFlowStore } from '@craft-agent/shared/auth'
 import { registerThumbnailScheme, registerThumbnailHandler } from './thumbnail-protocol'
 import log, { isDebugMode, mainLog, getLogFilePath, getMessagingGatewayLogFilePath, messagingGatewayLog, autoUpdateLog } from './logger'
@@ -291,10 +293,13 @@ void applyConfiguredProxySettings()
 import { mergeSystemCertificates } from './system-ca'
 mergeSystemCertificates(undefined, mainLog)
 
-// Accept self-signed / untrusted certificates when connecting to a user-configured remote server.
-// Only bypasses cert validation for the exact CRAFT_SERVER_URL origin — all other connections
-// use standard certificate verification. Without this, wss:// to self-signed servers fails with
-// ERR_CERT_AUTHORITY_INVALID because Chromium's WebSocket rejects untrusted certs.
+// Remote server TLS: system proxy, and certificate pinning for a self-signed or private-CA server
+// (see remote-tls/). The thin client's WebSocket runs in this process through Node `ws`.
+const remoteTls = installRemoteTls()
+
+// Requests that Chromium itself makes to the configured CRAFT_SERVER_URL (not the WebSocket) get
+// the same rule: an untrusted certificate is accepted only if its SHA-256 fingerprint is the one
+// the user pinned for that host and port. Verification is never switched off for any origin.
 //
 // Electron's certificate-error always reports URLs with https:// scheme, so we normalize
 // wss:// → https:// (and ws:// → http://) to ensure origins compare correctly.
@@ -313,9 +318,10 @@ if (process.env.CRAFT_SERVER_URL) {
     // Invalid URL — will fail later during connection, no need to handle here
   }
   if (serverOrigin) {
-    app.on('certificate-error', (event, _webContents, url, _error, _certificate, callback) => {
+    app.on('certificate-error', (event, _webContents, url, _error, certificate, callback) => {
       try {
-        if (normalizeOriginForCert(url) === serverOrigin) {
+        if (normalizeOriginForCert(url) === serverOrigin &&
+            remoteTls.trust.isPinned(endpointKey(url), electronFingerprint(certificate.fingerprint))) {
           event.preventDefault()
           callback(true)
           return
