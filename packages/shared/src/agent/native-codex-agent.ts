@@ -1219,11 +1219,14 @@ export class NativeCodexAgent extends BaseAgent {
       if (active.stopped) return;
       const cwd = this.runCwd();
       const mode = this.permissionManager.getPermissionMode();
+      const samePrivateFolders = this.matchesPrivateFolders(folders);
       const sameClient = this.client === client && !client.isClosed
-        && this.clientProfile === envProfileFor(mode) && this.clientCwd === cwd && this.matchesPrivateFolders(folders);
+        && this.clientProfile === envProfileFor(mode) && this.clientCwd === cwd && samePrivateFolders;
       const sameProfiles = sameClient && this.loadedPermissionProfiles === JSON.stringify(this.permissionProfiles(cwd));
       if (sameProfiles) return { client, threadId };
       if (attempt >= MAX_RUNTIME_RESTARTS) {
+        if (!samePrivateFolders) throw new Error('Private file access changed while Codex started. Send the message again.');
+        if (!sameClient) throw new Error('The permission mode kept changing while Codex started. Send the message again.');
         throw new Error('Codex permissions changed while the turn was starting. Send the message again.');
       }
       if (sameClient) this.closeClient();
