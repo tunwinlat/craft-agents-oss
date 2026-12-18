@@ -75,6 +75,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/release/verify/fetch-assets.sh linux "$RUNNER_TEMP/dl"
 
+      # libfuse2 on purpose (#90): from_tag is the PREVIOUS release, and until a release built with
+      # the static type-2 runtime is the previous one its AppImage has the legacy runtime, which dlopens
+      # libfuse.so.2. The new-runtime check (no libfuse2) is in linux-sandbox.yml. Drop libfuse2 here
+      # once from_tag is always a static-runtime release.
       - name: Install libfuse2 and Xvfb
         run: |
           set -euo pipefail
