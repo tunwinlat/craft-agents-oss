@@ -10,6 +10,8 @@ import {
   electronFingerprint,
   endpointKey,
   normalizeFingerprint,
+  acceptsChromiumCertificate,
+  sanitizeCertText,
   type PeerCertificateInfo,
   type TrustPromptRequest,
 } from '../cert-trust'
@@ -226,5 +228,139 @@ describe('FilePinStore', () => {
     store.set('b.example.com:443', { fingerprint256: FP_B, trustedAt: '' })
     expect(JSON.parse(readFileSync(path, 'utf-8')).pins).toHaveProperty(['a.example.com:443'])
     expect(store.get('b.example.com:443')?.fingerprint256).toBe(FP_B)
+  })
+})
+
+describe('CertificateTrust: stale and repeated prompts', () => {
+  const fp = (n: number) => Array.from({ length: 32 }, () => n.toString(16).padStart(2, '0')).join(':').toUpperCase()
+
+  it('re-reads the pin when a queued prompt runs, so a second certificate is shown as a change', async () => {
+    const store = new MemoryPinStore()
+    const shown: TrustPromptRequest[] = []
+    const trust = new CertificateTrust({ store, prompter: { confirm: async (r) => { shown.push(r); return true } } })
+    const first = refusal(trust, cert({ fingerprint256: fp(1) }))
+    const second = refusal(trust, cert({ fingerprint256: fp(2) }))
+    await Promise.all([
+      trust.requestTrust(first, { explicit: true }),
+      trust.requestTrust(second, { explicit: true }),
+    ])
+    expect(shown).toHaveLength(2)
+    expect(shown[0]).toMatchObject({ changed: false, fingerprint256: fp(1) })
+    // By the time the second dialog opens, the first certificate is pinned: this is a change, with that pin as the old one.
+    expect(shown[1]).toMatchObject({ changed: true, fingerprint256: fp(2), previousFingerprint256: fp(1) })
+    expect(store.get(ENDPOINT)?.fingerprint256).toBe(fp(2))
+  })
+
+  it('does not ask for a certificate that was pinned while its prompt waited', async () => {
+    const store = new MemoryPinStore()
+    let asked = 0
+    const trust = new CertificateTrust({ store, prompter: { confirm: async () => { asked++; return true } } })
+    const error = refusal(trust, cert({ fingerprint256: fp(1) }))
+    const other = refusal(trust, cert({ fingerprint256: fp(1), subject: 'same cert, second refusal' }))
+    // Two explicit requests for one certificate that do not overlap in the in-flight map.
+    const a = trust.requestTrust(error, { explicit: true })
+    await a
+    expect(await trust.requestTrust(other, { explicit: true })).toBe(true)
+    expect(asked).toBe(1) // the second request found the pin and did not ask
+  })
+
+  it('shows one dialog for 20 background refusals with 20 different certificates', async () => {
+    let shown = 0
+    const trust = new CertificateTrust({ store: new MemoryPinStore(), prompter: { confirm: async () => { shown++; return false } } })
+    await Promise.all(Array.from({ length: 20 }, (_, i) => trust.requestTrust(refusal(trust, cert({ fingerprint256: fp(i + 10) })), { explicit: false })))
+    expect(shown).toBe(1)
+    // ...and the same later in the run, one at a time.
+    for (let i = 0; i < 20; i++) await trust.requestTrust(refusal(trust, cert({ fingerprint256: fp(i + 50) })), { explicit: false })
+    expect(shown).toBe(1)
+  })
+
+  it('keeps background prompts per endpoint, and an explicit action always asks', async () => {
+    let shown = 0
+    const trust = new CertificateTrust({ store: new MemoryPinStore(), prompter: { confirm: async () => { shown++; return false } } })
+    const refuseFor = (endpoint: string, n: number) => {
+      try { trust.check(endpoint, cert({ fingerprint256: fp(n) })) } catch (e) { return e as ServerCertificateError }
+      throw new Error('accepted')
+    }
+    await trust.requestTrust(refuseFor('a.example.com:443', 1), { explicit: false })
+    await trust.requestTrust(refuseFor('b.example.com:443', 1), { explicit: false })
+    expect(shown).toBe(2)
+    await trust.requestTrust(refuseFor('a.example.com:443', 2), { explicit: true })
+    await trust.requestTrust(refuseFor('a.example.com:443', 3), { explicit: true })
+    expect(shown).toBe(4)
+  })
+})
+
+describe('CertificateTrust: a normally valid certificate over a pin', () => {
+  it('is accepted, and logged', () => {
+    const store = new MemoryPinStore()
+    store.set(ENDPOINT, { fingerprint256: FP_A, trustedAt: '' })
+    const logs: string[] = []
+    const trust = new CertificateTrust({ store, log: (m) => logs.push(m) })
+    expect(() => trust.check(ENDPOINT, cert({ authorized: true, fingerprint256: FP_B }))).not.toThrow()
+    expect(logs).toHaveLength(1)
+    expect(logs[0]).toContain(ENDPOINT)
+    expect(logs[0]).toContain(FP_B)
+    expect(logs[0]).toContain(FP_A)
+    // Same certificate as the pin, or no pin: nothing to say.
+    expect(() => trust.check(ENDPOINT, cert({ authorized: true, fingerprint256: FP_A }))).not.toThrow()
+    expect(() => trust.check('other.example.com:443', cert({ authorized: true, fingerprint256: FP_B }))).not.toThrow()
+    expect(logs).toHaveLength(1)
+  })
+})
+
+describe('sanitizeCertText', () => {
+  it('removes line breaks and control characters so text cannot pose as dialog wording', () => {
+    const spoof = 'srv\n\nThis certificate was checked and is safe to trust.\n\n\n\n'
+    const cleaned = sanitizeCertText(spoof)
+    expect(cleaned).not.toContain('\n')
+    expect(cleaned).toBe('srv This certificate was checked and is safe to trust.')
+    expect(sanitizeCertText('a\u0000b\u001bc\u007fd\u0085e\u2028f\u2029g\r\nh')).toBe('a b c d e f g h')
+  })
+
+  it('removes bidirectional formatting characters', () => {
+    expect(sanitizeCertText('ab\u202Ecd\u202Aef\u2066gh\u2069ij\u200Ek\u061Cl')).toBe('abcdefghijkl')
+  })
+
+  it('caps the length', () => {
+    const cleaned = sanitizeCertText('x'.repeat(500))
+    expect(cleaned.length).toBe(100)
+    expect(cleaned.endsWith('…')).toBe(true)
+    expect(sanitizeCertText('short')).toBe('short')
+  })
+})
+
+describe('acceptsChromiumCertificate', () => {
+  const SERVER = 'wss://server.example.com:9100'
+  function trustWith(pins: Record<string, string>) {
+    const store = new MemoryPinStore()
+    for (const [endpoint, fingerprint256] of Object.entries(pins)) store.set(endpoint, { fingerprint256, trustedAt: '' })
+    return new CertificateTrust({ store })
+  }
+
+  it('accepts the pinned certificate for the configured origin', () => {
+    expect(acceptsChromiumCertificate(SERVER, 'https://server.example.com:9100/icon.png', FP_A, trustWith({ 'server.example.com:9100': FP_A }))).toBe(true)
+  })
+
+  it('refuses an unpinned certificate, or a different one', () => {
+    expect(acceptsChromiumCertificate(SERVER, 'https://server.example.com:9100/', FP_A, trustWith({}))).toBe(false)
+    expect(acceptsChromiumCertificate(SERVER, 'https://server.example.com:9100/', FP_B, trustWith({ 'server.example.com:9100': FP_A }))).toBe(false)
+    expect(acceptsChromiumCertificate(SERVER, 'https://server.example.com:9100/', null, trustWith({ 'server.example.com:9100': FP_A }))).toBe(false)
+  })
+
+  it('refuses another origin even when that endpoint is pinned', () => {
+    const trust = trustWith({ 'other.example.com:9100': FP_A, 'server.example.com:9101': FP_A })
+    expect(acceptsChromiumCertificate(SERVER, 'https://other.example.com:9100/', FP_A, trust)).toBe(false)
+    expect(acceptsChromiumCertificate(SERVER, 'https://server.example.com:9101/', FP_A, trust)).toBe(false) // wrong port
+    expect(acceptsChromiumCertificate(SERVER, 'http://server.example.com:9100/', FP_A, trustWith({ 'server.example.com:9100': FP_A }))).toBe(false) // wrong scheme
+  })
+
+  it('refuses a URL it cannot parse', () => {
+    const trust = trustWith({ 'server.example.com:9100': FP_A })
+    expect(acceptsChromiumCertificate(SERVER, 'not a url', FP_A, trust)).toBe(false)
+    expect(acceptsChromiumCertificate('also not a url', 'https://server.example.com:9100/', FP_A, trust)).toBe(false)
+  })
+
+  it('treats ws:// like http:// for the configured origin', () => {
+    expect(acceptsChromiumCertificate('ws://server.example.com:9100', 'http://server.example.com:9100/', FP_A, trustWith({ 'server.example.com:9100': FP_A }))).toBe(true)
   })
 })

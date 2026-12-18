@@ -57,6 +57,12 @@ beforeAll(() => {
   writeFileSync(join(certDir, 'leaf.ext'), `${SAN}\nbasicConstraints=CA:FALSE\n`)
   openssl('x509', '-req', '-in', 'leaf.csr', '-CA', 'ca.crt', '-CAkey', 'ca.key', '-CAcreateserial',
     '-out', 'leaf.crt', '-days', '2', '-extfile', 'leaf.ext')
+  // A certificate the CA signed that is valid only for the name `localhost`: not for 127.0.0.1 or any IP.
+  openssl('req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes',
+    '-keyout', 'nameOnly.key', '-out', 'nameOnly.csr', '-subj', '/CN=nameOnly')
+  writeFileSync(join(certDir, 'nameOnly.ext'), 'subjectAltName=DNS:localhost\nbasicConstraints=CA:FALSE\n')
+  openssl('x509', '-req', '-in', 'nameOnly.csr', '-CA', 'ca.crt', '-CAkey', 'ca.key', '-CAcreateserial',
+    '-out', 'nameOnly.crt', '-days', '2', '-extfile', 'nameOnly.ext')
   // Two unrelated self-signed certificates.
   selfSigned('selfA')
   selfSigned('selfB')
@@ -72,8 +78,10 @@ afterAll(() => {
 })
 
 interface Scenario {
-  serverCert: 'leaf' | 'selfA' | 'selfB'
-  host?: '127.0.0.1' | 'server.test'
+  serverCert: 'leaf' | 'selfA' | 'selfB' | 'nameOnly'
+  host?: '127.0.0.1' | 'server.test' | '10.255.255.1'
+  proxyHost?: string
+  proxyMode?: 'tunnel' | 'deny' | 'fake101'
   trustCa?: boolean
   pin?: 'leaf' | 'selfA' | 'selfB' | null
   proxy?: 'none' | 'connect' | 'dead-first'
@@ -94,7 +102,7 @@ interface Result {
 
 function run(scenario: Scenario): Promise<Result> {
   return new Promise((resolve, reject) => {
-    const full = { host: '127.0.0.1', trustCa: false, pin: null, proxy: 'none', prompt: 'none', attempts: 1, ...scenario, certDir }
+    const full = { host: '127.0.0.1', proxyHost: '127.0.0.1', proxyMode: 'tunnel', trustCa: false, pin: null, proxy: 'none', prompt: 'none', attempts: 1, ...scenario, certDir }
     // Scrub the environment: inherited proxy or CA variables would change the result.
     const child = spawnSync('node', [harness, JSON.stringify(full)], {
       env: { PATH: process.env.PATH ?? '', HOME: work },
@@ -167,6 +175,26 @@ describe('remote socket: certificate verification is never disabled', () => {
   })
 })
 
+describe('remote socket: the certificate must be valid for the server we asked for', () => {
+  t('refuses a chain-valid certificate that is not valid for the host name used', async () => {
+    // Trusted CA, but the certificate only names `localhost` and the URL is 127.0.0.1.
+    const r = await run({ serverCert: 'nameOnly', trustCa: true, host: '127.0.0.1' })
+    expect(r.attempts[0].opened).toBe(false)
+    expect(r.attempts[0].error).toContain('is not trusted')
+    expect(r.tokenReceived).toBe(false)
+  })
+
+  t('checks an IP target through a proxy against that IP, not against the proxy name', async () => {
+    // The certificate is chain-valid and valid for `localhost`, which is also what the proxy is
+    // called. The target is an IP the certificate does not cover, so it must be refused.
+    const r = await run({ serverCert: 'nameOnly', trustCa: true, host: '10.255.255.1', proxy: 'connect', proxyHost: 'localhost' })
+    expect(r.proxyConnects).toHaveLength(1)
+    expect(r.attempts[0].opened).toBe(false)
+    expect(r.attempts[0].error).toContain('is not trusted')
+    expect(r.tokenReceived).toBe(false)
+  })
+})
+
 describe('remote socket: trust on first use', () => {
   t('asks once, pins the confirmed fingerprint and connects on the next attempt', async () => {
     const r = await run({ serverCert: 'selfA', prompt: 'trust', attempts: 2 })
@@ -216,6 +244,22 @@ describe('remote socket: proxy', () => {
     const r = await run({ serverCert: 'selfA', pin: 'selfA', host: 'server.test', proxy: 'dead-first' })
     expect(r.attempts[0].opened).toBe(true)
     expect(r.proxyConnects).toHaveLength(1)
+  })
+
+  t('refuses when the proxy denies the tunnel', async () => {
+    const r = await run({ serverCert: 'selfA', pin: 'selfA', host: 'server.test', proxy: 'connect', proxyMode: 'deny' })
+    expect(r.attempts[0].opened).toBe(false)
+    expect(r.proxyConnects).toHaveLength(1)
+    expect(r.serverConnections).toBe(0)
+    expect(r.tokenReceived).toBe(false)
+  })
+
+  t('refuses a proxy that answers the tunnel request with a made-up 101 upgrade', async () => {
+    const r = await run({ serverCert: 'selfA', pin: 'selfA', host: 'server.test', proxy: 'connect', proxyMode: 'fake101' })
+    expect(r.attempts[0].opened).toBe(false)
+    expect(r.attempts[0].error).toContain('not TLS-protected')
+    expect(r.serverConnections).toBe(0)
+    expect(r.tokenReceived).toBe(false)
   })
 
   t('does not use the proxy for a loopback address', async () => {

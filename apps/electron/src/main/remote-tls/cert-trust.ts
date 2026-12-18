@@ -15,6 +15,10 @@
  * reached by the thin client (`CRAFT_SERVER_URL`), by saved remote workspaces and by the
  * "test connection" step when a workspace is added.
  *
+ * The pin file is plain JSON (`remote-server-pins.json` in the config directory). To make the app
+ * forget a server, delete its entry. A certificate the user declined in a background reconnect is
+ * asked about again after a restart (or at once if they add the workspace or test the connection).
+ *
  * This module has no Electron dependency. The dialog and the proxy lookup are injected.
  */
 
@@ -40,6 +44,22 @@ export function electronFingerprint(value: unknown): string | null {
   if (typeof value !== 'string' || !value.startsWith('sha256/')) return null
   const bytes = Buffer.from(value.slice('sha256/'.length), 'base64')
   return bytes.length === 32 ? normalizeFingerprint(bytes.toString('hex')) : null
+}
+
+/**
+ * Certificate fields are chosen by whoever runs the server and are shown in a dialog the user bases
+ * a trust decision on, so they must not be able to add lines or reorder text to look like part of
+ * the dialog. Removes control characters, line and paragraph separators and bidirectional
+ * formatting characters (turning line breaks into spaces), collapses whitespace and caps the length.
+ */
+export const MAX_CERT_TEXT_LENGTH = 100
+export function sanitizeCertText(value: string, max = MAX_CERT_TEXT_LENGTH): string {
+  const cleaned = value
+    .replace(/[\u0000-\u001F\u007F-\u009F\u2028\u2029]+/g, ' ')
+    .replace(/[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return cleaned.length > max ? `${cleaned.slice(0, max - 1)}…` : cleaned
 }
 
 /** `host:port` for a ws/wss/http/https URL, lower-cased, with the scheme's default port filled in. */
@@ -221,8 +241,8 @@ export class CertificateTrust {
   /** Last refusal per endpoint, so a caller that only sees a failed connection can find out why. */
   private readonly rejections = new Map<string, ServerCertificateError>()
   private readonly inFlight = new Map<string, Promise<boolean>>()
-  /** `endpoint|fingerprint` the user declined; background reconnects don't ask again. */
-  private readonly declined = new Set<string>()
+  /** Endpoints a background reconnect has already asked about in this run. */
+  private readonly backgroundAsked = new Set<string>()
   private readonly trustedListeners = new Set<(endpoint: string) => void>()
   private queue: Promise<unknown> = Promise.resolve()
 
@@ -240,6 +260,13 @@ export class CertificateTrust {
   check(endpoint: string, cert: PeerCertificateInfo): void {
     if (cert.authorized) {
       this.rejections.delete(endpoint)
+      // A certificate that verifies normally wins over a pin (a server may move to a real
+      // certificate), but a pinned server that does so is worth a line in the log.
+      const pin = this.store.get(endpoint)
+      const seen = normalizeFingerprint(cert.fingerprint256)
+      if (pin && seen && pin.fingerprint256 !== seen) {
+        this.log(`${endpoint} presents a normally valid certificate (${seen}) that differs from the pinned one (${pin.fingerprint256}); accepting it`)
+      }
       return
     }
     const fingerprint = normalizeFingerprint(cert.fingerprint256)
@@ -278,26 +305,36 @@ export class CertificateTrust {
 
   /**
    * Ask the user to trust the certificate behind a refusal. Prompts are shown one at a time, and
-   * concurrent requests for the same certificate share one dialog. `explicit` is a user action
-   * (adding a workspace, testing a connection): it asks even if the user declined this same
-   * certificate earlier. Background reconnects pass false and do not nag.
+   * concurrent requests for the same certificate share one dialog.
+   *
+   * `explicit` is a user action (adding a workspace, testing a connection): it always asks. A
+   * background request (a client reconnecting) asks at most once per endpoint per app run,
+   * whatever certificate it was refused for, so a server that presents a new certificate on every
+   * attempt cannot raise a dialog on every reconnect. After a background decline the endpoint stays
+   * refused until the app restarts or the user acts explicitly.
    */
   requestTrust(error: ServerCertificateError, options: { explicit: boolean }): Promise<boolean> {
     const { fingerprint256: fingerprint, endpoint } = error
     if (!this.prompter || !fingerprint) return Promise.resolve(false)
     const key = `${endpoint}|${fingerprint}`
-    if (!options.explicit && this.declined.has(key)) return Promise.resolve(false)
     const existing = this.inFlight.get(key)
     if (existing) return existing
+    if (!options.explicit) {
+      if (this.backgroundAsked.has(endpoint)) return Promise.resolve(false)
+      this.backgroundAsked.add(endpoint)
+    }
 
     const run = this.queue.then(async () => {
+      // What other prompts did while this one waited: the pin may have changed since the refusal.
+      const pin = this.store.get(endpoint)
+      if (pin?.fingerprint256 === fingerprint) return true
       let trusted = false
       try {
         trusted = await this.prompter!.confirm({
           endpoint,
-          changed: error.code === 'CERT_CHANGED',
+          changed: pin !== undefined,
           fingerprint256: fingerprint,
-          previousFingerprint256: error.pinnedFingerprint256,
+          previousFingerprint256: pin?.fingerprint256,
           authorizationError: error.cert.authorizationError,
           subject: error.cert.subject,
           issuer: error.cert.issuer,
@@ -313,18 +350,45 @@ export class CertificateTrust {
           trustedAt: this.now().toISOString(),
           ...(error.cert.subject ? { subject: error.cert.subject } : {}),
         })
-        this.declined.delete(key)
         this.rejections.delete(endpoint)
         for (const listener of this.trustedListeners) {
           try { listener(endpoint) } catch { /* a listener must not break the others */ }
         }
-      } else {
-        this.declined.add(key)
       }
       return trusted
     }).finally(() => { this.inFlight.delete(key) })
     this.queue = run.catch(() => {})
     this.inFlight.set(key, run)
     return run
+  }
+}
+
+// ─── Requests Chromium itself makes to the configured server ───────────────
+
+function normalizeOriginForCert(urlStr: string): string {
+  const u = new URL(urlStr)
+  // Electron's certificate-error always reports https://, so compare wss:// and ws:// as that too.
+  if (u.protocol === 'wss:') u.protocol = 'https:'
+  else if (u.protocol === 'ws:') u.protocol = 'http:'
+  return u.origin
+}
+
+/**
+ * Decision for Electron's `certificate-error` event: accept the certificate only if the request is
+ * to the exact origin (scheme, host and port) of the configured server and the certificate is the
+ * one the user pinned for that host and port. Everything else, including an unparsable URL, is
+ * refused.
+ */
+export function acceptsChromiumCertificate(
+  configuredServerUrl: string,
+  requestUrl: string,
+  certificateFingerprint: string | null,
+  trust: Pick<CertificateTrust, 'isPinned'>,
+): boolean {
+  try {
+    if (normalizeOriginForCert(requestUrl) !== normalizeOriginForCert(configuredServerUrl)) return false
+    return trust.isPinned(endpointKey(requestUrl), certificateFingerprint)
+  } catch {
+    return false
   }
 }

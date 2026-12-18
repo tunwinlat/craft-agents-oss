@@ -4,7 +4,7 @@
  * what Enter and Escape do.
  */
 
-import type { TrustPromptRequest } from './cert-trust'
+import { sanitizeCertText, type TrustPromptRequest } from './cert-trust'
 
 export type Translate = (key: string, options?: Record<string, unknown>) => string
 
@@ -24,15 +24,18 @@ export interface TrustDialogOptions {
 
 export function buildTrustDialog(request: TrustPromptRequest, t: Translate): TrustDialogOptions {
   const unknown = t('remoteTls.unknown')
+  // Everything here can come from the server's certificate, so none of it may add lines or
+  // reorder text to pass as part of the dialog's own wording.
+  const field = (value: string | undefined) => (value ? sanitizeCertText(value) : '') || unknown
   const values = {
-    endpoint: request.endpoint,
-    fingerprint: request.fingerprint256,
-    previous: request.previousFingerprint256 ?? unknown,
-    reason: request.authorizationError ?? unknown,
-    subject: request.subject ?? unknown,
-    issuer: request.issuer ?? unknown,
-    validFrom: request.validFrom ?? unknown,
-    validTo: request.validTo ?? unknown,
+    endpoint: field(request.endpoint),
+    fingerprint: field(request.fingerprint256),
+    previous: field(request.previousFingerprint256),
+    reason: field(request.authorizationError),
+    subject: field(request.subject),
+    issuer: field(request.issuer),
+    validFrom: field(request.validFrom),
+    validTo: field(request.validTo),
   }
   const kind = request.changed ? 'changed' : 'untrusted'
   return {

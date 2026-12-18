@@ -14,10 +14,11 @@
  */
 
 import type * as http from 'node:http'
-import type { TLSSocket } from 'node:tls'
+import { checkServerIdentity, type PeerCertificate, type TLSSocket } from 'node:tls'
 import { WebSocket as NodeWebSocket } from 'ws'
 import {
   endpointKey,
+  sanitizeCertText,
   type CertificateTrust,
   type PeerCertificateInfo,
   ServerCertificateError,
@@ -43,17 +44,18 @@ function describePeer(socket: TLSSocket): PeerCertificateInfo {
     if (!entry || typeof entry !== 'object') return undefined
     const record = entry as Record<string, unknown>
     const text = record.CN ?? record.O
-    return typeof text === 'string' ? text : undefined
+    return typeof text === 'string' ? sanitizeCertText(text) : undefined
   }
+  const clean = (value: unknown): string | undefined => typeof value === 'string' ? sanitizeCertText(value) : undefined
   const error = socket.authorizationError
   return {
     authorized: socket.authorized === true,
-    authorizationError: error ? (typeof error === 'string' ? error : (error as Error).message) : undefined,
+    authorizationError: error ? sanitizeCertText(typeof error === 'string' ? error : (error as Error).message) : undefined,
     fingerprint256: cert && typeof cert.fingerprint256 === 'string' ? cert.fingerprint256 : undefined,
     subject: name(cert?.subject),
     issuer: name(cert?.issuer),
-    validFrom: cert?.valid_from,
-    validTo: cert?.valid_to,
+    validFrom: clean(cert?.valid_from),
+    validTo: clean(cert?.valid_to),
   }
 }
 
@@ -73,6 +75,13 @@ export function createRemoteWebSocket(url: string, deps: RemoteWebSocketDeps): W
   if (secure) {
     // Node still verifies; see the file comment. Anything that is not accepted below is refused.
     options.rejectUnauthorized = false
+    // Check the certificate against the server we mean to reach. Without this, the proxy agents
+    // pass no `host` or `servername` for an IP target, and Node would check the certificate against
+    // the *proxy's* host name: a certificate valid for the proxy would count as valid for the server.
+    const targetHost = parsed.hostname.replace(/^\[|\]$/g, '')
+    // ws types this callback differently from Node's (boolean vs Error | undefined); Node's contract applies.
+    options.checkServerIdentity = ((_host: string, cert: PeerCertificate) =>
+      checkServerIdentity(targetHost, cert)) as unknown as import('ws').ClientOptions['checkServerIdentity']
     if (deps.ca) options.ca = deps.ca
     options.finishRequest = (req, websocket) => {
       let checked = false

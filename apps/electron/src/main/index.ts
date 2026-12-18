@@ -128,7 +128,7 @@ import { initCrafty, type CraftyController } from './crafty'
 import { BrowserPaneManager } from './browser-pane-manager'
 import { RemoteBrowserAuthorization } from './remote-browser-authorization'
 import { initRendererTransport, type RendererTransportManager } from './renderer-transport'
-import { endpointKey, electronFingerprint } from './remote-tls/cert-trust'
+import { acceptsChromiumCertificate, electronFingerprint } from './remote-tls/cert-trust'
 import { installRemoteTls } from './remote-tls/electron'
 import { OAuthFlowStore } from '@craft-agent/shared/auth'
 import { registerThumbnailScheme, registerThumbnailHandler } from './thumbnail-protocol'
@@ -300,38 +300,16 @@ const remoteTls = installRemoteTls()
 // Requests that Chromium itself makes to the configured CRAFT_SERVER_URL (not the WebSocket) get
 // the same rule: an untrusted certificate is accepted only if its SHA-256 fingerprint is the one
 // the user pinned for that host and port. Verification is never switched off for any origin.
-//
-// Electron's certificate-error always reports URLs with https:// scheme, so we normalize
-// wss:// → https:// (and ws:// → http://) to ensure origins compare correctly.
-function normalizeOriginForCert(urlStr: string): string {
-  const u = new URL(urlStr)
-  if (u.protocol === 'wss:') u.protocol = 'https:'
-  else if (u.protocol === 'ws:') u.protocol = 'http:'
-  return u.origin
-}
-
 if (process.env.CRAFT_SERVER_URL) {
-  let serverOrigin: string | undefined
-  try {
-    serverOrigin = normalizeOriginForCert(process.env.CRAFT_SERVER_URL)
-  } catch {
-    // Invalid URL — will fail later during connection, no need to handle here
-  }
-  if (serverOrigin) {
-    app.on('certificate-error', (event, _webContents, url, _error, certificate, callback) => {
-      try {
-        if (normalizeOriginForCert(url) === serverOrigin &&
-            remoteTls.trust.isPinned(endpointKey(url), electronFingerprint(certificate.fingerprint))) {
-          event.preventDefault()
-          callback(true)
-          return
-        }
-      } catch {
-        // URL parse failure — fall through to default rejection
-      }
-      callback(false)
-    })
-  }
+  const configuredServerUrl = process.env.CRAFT_SERVER_URL
+  app.on('certificate-error', (event, _webContents, url, _error, certificate, callback) => {
+    if (acceptsChromiumCertificate(configuredServerUrl, url, electronFingerprint(certificate.fingerprint), remoteTls.trust)) {
+      event.preventDefault()
+      callback(true)
+      return
+    }
+    callback(false)
+  })
 }
 
 // Register thumbnail:// custom protocol for file preview thumbnails in the sidebar.

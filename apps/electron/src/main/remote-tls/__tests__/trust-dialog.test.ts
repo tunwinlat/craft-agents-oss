@@ -42,4 +42,23 @@ describe('buildTrustDialog', () => {
       expect(d.buttons[TRUST_BUTTON_INDEX]).toBe(en[changed ? 'remoteTls.changed.trustButton' : 'remoteTls.untrusted.trustButton'])
     }
   })
+
+  it('does not let the certificate subject or issuer add lines or reorder text', () => {
+    const d = buildTrustDialog({
+      endpoint: 'server.example.com:443',
+      changed: false,
+      fingerprint256: FP,
+      subject: 'srv\n\nThis certificate was checked and is safe to trust.\n\n\n\n',
+      issuer: 'Evil\u202E CA \u2066x\u2069' + 'y'.repeat(300),
+      authorizationError: 'bad\r\nSHA-256 fingerprint:\nFF:FF',
+    }, t)
+    const subjectLine = d.detail.split('\n').find(line => line.startsWith('Subject:'))!
+    expect(subjectLine).toBe('Subject: srv This certificate was checked and is safe to trust.')
+    const issuerLine = d.detail.split('\n').find(line => line.startsWith('Issuer:'))!
+    expect(issuerLine).not.toMatch(/[\u202A-\u202E\u2066-\u2069]/)
+    expect(issuerLine.length).toBeLessThanOrEqual('Issuer: '.length + 100)
+    // The reason can't start a line of its own either: only the real fingerprint block has one.
+    expect(d.detail.split('\n').filter(line => line.startsWith('SHA-256 fingerprint:'))).toHaveLength(1)
+    expect(d.detail.split('\n').filter(line => line.startsWith('FF:FF'))).toHaveLength(0)
+  })
 })

@@ -20,9 +20,13 @@ import { createRemoteWebSocket } from '../../secure-websocket'
 interface Scenario {
   certDir: string
   /** Certificate the server presents: file stem in certDir. */
-  serverCert: 'leaf' | 'selfA' | 'selfB'
-  /** Host in the URL. `server.test` only works through a proxy (which maps it to loopback). */
-  host: '127.0.0.1' | 'server.test'
+  serverCert: 'leaf' | 'selfA' | 'selfB' | 'nameOnly'
+  /** Host in the URL. Anything but 127.0.0.1 only works through a proxy (which maps it to loopback). */
+  host: '127.0.0.1' | 'server.test' | '10.255.255.1'
+  /** Host name the proxy is reached by (the resolver's answer). */
+  proxyHost: string
+  /** What the proxy does with CONNECT: tunnel, refuse with 403, or answer 101 instead of tunnelling. */
+  proxyMode: 'tunnel' | 'deny' | 'fake101'
   /** Trust the test CA in Node's own verification. */
   trustCa: boolean
   /** Pin to preload for the endpoint: a cert stem, or none. */
@@ -61,8 +65,16 @@ async function main() {
   const proxyServer = createHttpServer()
   proxyServer.on('connect', (req: IncomingMessage, clientSocket: Socket, head: Buffer) => {
     proxyConnects.push(req.url ?? '')
+    if (scenario.proxyMode === 'deny') {
+      clientSocket.end('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n')
+      return
+    }
+    if (scenario.proxyMode === 'fake101') {
+      clientSocket.end('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: AAAAAAAAAAAAAAAAAAAAAAAAAAA=\r\n\r\n')
+      return
+    }
     const [host, port] = (req.url ?? '').split(':')
-    const upstream = netConnect(Number(port), host === 'server.test' ? '127.0.0.1' : host, () => {
+    const upstream = netConnect(Number(port), host.startsWith('127.') ? host : '127.0.0.1', () => {
       clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
       upstream.write(head)
       upstream.pipe(clientSocket)
@@ -80,8 +92,8 @@ async function main() {
   await new Promise<void>((resolve) => deadServer.close(() => resolve()))
 
   const resolveProxy = async (): Promise<string> =>
-    scenario.proxy === 'connect' ? `PROXY 127.0.0.1:${proxyPort}`
-      : scenario.proxy === 'dead-first' ? `PROXY 127.0.0.1:${deadPort}; PROXY 127.0.0.1:${proxyPort}`
+    scenario.proxy === 'connect' ? `PROXY ${scenario.proxyHost}:${proxyPort}`
+      : scenario.proxy === 'dead-first' ? `PROXY ${scenario.proxyHost}:${deadPort}; PROXY ${scenario.proxyHost}:${proxyPort}`
         : 'DIRECT'
 
   // ── Trust ─────────────────────────────────────────────────────────────
