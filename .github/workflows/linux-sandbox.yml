@@ -72,14 +72,27 @@ jobs:
       - name: Build Linux AppImage
         run: bash apps/electron/scripts/build-linux.sh x64
 
-      - name: Install libfuse2, Xvfb and xwininfo
+      # #90: the AppImage is built with the static type-2 runtime, which needs fusermount3 but no
+      # libfuse.so.2. Install fuse3 (not libfuse2) and prove libfuse.so.2 is absent, so a regression
+      # to the legacy runtime fails here instead of passing on a runner that happens to have libfuse2.
+      - name: Install fuse3, Xvfb and xwininfo (no libfuse2)
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          # Ubuntu 24.04 renamed libfuse2 to libfuse2t64.
-          if apt-cache show libfuse2t64 >/dev/null 2>&1; then fuse=libfuse2t64; else fuse=libfuse2; fi
-          sudo apt-get install -y -qq --no-install-recommends "$fuse" xvfb x11-utils
+          sudo apt-get install -y -qq --no-install-recommends fuse3 xvfb x11-utils
+          # Remove libfuse2 if the runner image ships it (ignore "not installed").
+          sudo apt-get purge -y -qq libfuse2 libfuse2t64 2>/dev/null || true
+          command -v fusermount3
           ls -l /dev/fuse
+
+      - name: Check libfuse.so.2 is not resolvable
+        run: |
+          set -euo pipefail
+          if ldconfig -p | grep -F 'libfuse.so.2'; then
+            echo "::error::libfuse.so.2 is installed; this check must run without libfuse2 (#90)"
+            exit 1
+          fi
+          echo "libfuse.so.2 not resolvable"
 
       - name: Sandbox check
         env:

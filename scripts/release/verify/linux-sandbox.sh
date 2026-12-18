@@ -3,7 +3,9 @@
 #
 # Usage: linux-sandbox.sh <Muskeg-Hub-x86_64.AppImage> <evidence-dir>
 #
-# Needs: libfuse2, Xvfb, x11-utils (xwininfo), sudo (sysctl, apparmor_parser). It uses scratch HOMEs.
+# Needs: fuse3 (fusermount3), Xvfb, x11-utils (xwininfo), sudo (sysctl, apparmor_parser). It uses scratch HOMEs.
+# It must NOT have libfuse2 (libfuse.so.2): the AppImage is built with the static type-2 runtime (#90) and
+# the launch is meant to prove it starts without it. The CI workflow checks that before running this.
 # Writes <evidence-dir>/summary.md (also appended to the job summary) and one log per launch.
 #
 # Environment:

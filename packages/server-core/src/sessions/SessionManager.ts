@@ -146,11 +146,11 @@ import {
   describeResolutionFailure, effectiveProfileId, envelopeUntrusted, formatTranscript, neutralizeReportText, isDelegationStalled, leadOf, MAX_DELEGATION_DEPTH, MAX_HANDOVER_CHAIN, MAX_REPORT_ROUNDS, PRIVATE_DELEGATION_NAME, privateDelegationReportHeader, readDelegationReportHeader, resolveProfile, resolveTeam, safeTitle, summarize, TEAM_REPORT_TRUST_LINE, type SkillRef,
 } from './teams-runtime'
 import { checkProjectMove, planProjectMove, type ProjectChange, type ProjectMoveNode } from './project-move'
-import { ProjectOrchestration, toOrchestrationSession, runningDelegationsInProject, isBackgroundProjectChild, orchestrationProjectIds, ORCHESTRATOR_NAME_FIXED_ERROR, type OrchestratorRequester } from './orchestration'
+import { ProjectOrchestration, toOrchestrationSession, runningDelegationsInProject, isBackgroundProjectChild, orchestrationProjectIds, ORCHESTRATOR_NAME_FIXED_ERROR, ORCHESTRATOR_BRANCH_ERROR, type OrchestratorRequester } from './orchestration'
 import { listSessionsForCaller, sessionInfoExtras, type QueryProject } from './session-query'
 import { createProjectFromTool, CREATE_PROJECT_RATE, SlidingWindowLimiter } from './create-project'
 import { canInspectSession } from './session-access'
-import { loadProjectById, loadWorkspaceProjects } from '@craft-agent/shared/projects'
+import { loadProjectById, loadWorkspaceProjects, type LoadedProject } from '@craft-agent/shared/projects'
 import { currentProtectedReadPaths } from '@craft-agent/shared/agent/core/current-protected-paths'
 import { resolveConfigDir } from '@craft-agent/shared/config/paths'
 import { homedir as osHomedir } from 'node:os'
@@ -1487,6 +1487,7 @@ export class SessionManager implements ISessionManager {
     },
     createSession: (workspaceId, options) => this.createSession(workspaceId, options),
     setOrchestratorName: (sessionId, name) => this.applyOrchestratorName(sessionId, name),
+    orchestratorRoleChanged: (sessionId) => this.emitBranchingCapability(sessionId),
     skippedOrchestratorName: (sessionId, keptName, fixedName) =>
       sessionLog.info(`[orchestrator] Session ${sessionId} keeps its name "${keptName}" (fixed name would be "${fixedName}"): not a name the app gave`),
   })
@@ -2181,6 +2182,50 @@ export class SessionManager implements ISessionManager {
         sessionLog.warn(`[orchestrator] Could not queue /compact for session ${managed.id}:`, err)
       })
     })
+  }
+
+  /**
+   * Project lookup for "is this session its project's orchestrator", with each workspace's projects read
+   * once (a session list asks for hundreds of sessions; `loadOrchestratorProject` alone would re-read
+   * every project's config for each). Same rules as `isProjectOrchestrator`.
+   */
+  private orchestratorLookup(): (managed: ManagedSession) => boolean {
+    const byWorkspace = new Map<string, LoadedProject[] | null>()
+    return (managed) => {
+      if (!managed.projectId) return false
+      const root = managed.workspace.rootPath
+      if (!byWorkspace.has(root)) {
+        try { byWorkspace.set(root, loadWorkspaceProjects(root)) } catch { byWorkspace.set(root, null) }
+      }
+      const projects = byWorkspace.get(root)
+      return !!projects && !!loadOrchestratorProject(root, managed, (_root, id) => projects.find(p => p.config.id === id) ?? null)
+    }
+  }
+
+  /** Whether the UI may offer Branch: the backend can fork, and the session is not its project's orchestrator. */
+  private sessionSupportsBranching(managed: ManagedSession, isOrchestrator?: (managed: ManagedSession) => boolean): boolean {
+    return resolveSupportsBranching(managed) && !(isOrchestrator ?? this.orchestratorLookup())(managed)
+  }
+
+  /** A session as the renderer sees it; `supportsBranching` is false for a project orchestrator. */
+  private toSession(managed: ManagedSession, overrides?: Partial<Session>, isOrchestrator?: (managed: ManagedSession) => boolean): Session {
+    return managedToSession(managed, { supportsBranching: this.sessionSupportsBranching(managed, isOrchestrator), ...overrides })
+  }
+
+  /**
+   * Tell clients a session's branching capability may have changed because its project role did (the
+   * project entered or left orchestration mode, or the chat moved out of its project). `connection_changed`
+   * is the event the renderer already applies `supportsBranching` from.
+   */
+  private emitBranchingCapability(sessionId: string): void {
+    const managed = this.sessions.get(sessionId)
+    if (!managed) return
+    this.sendEvent({
+      type: 'connection_changed',
+      sessionId,
+      connectionSlug: managed.llmConnection ?? '',
+      supportsBranching: this.sessionSupportsBranching(managed),
+    }, managed.workspace.id)
   }
 
   /** The loaded project when `managed` is its project's orchestrator (re-checked each call), else null. */
@@ -3575,8 +3620,9 @@ export class SessionManager implements ISessionManager {
       sessions = sessions.filter(m => m.workspace.id === workspaceId)
     }
 
+    const isOrchestrator = this.orchestratorLookup()
     return sessions
-      .map(m => managedToSession(m))
+      .map(m => this.toSession(m, undefined, isOrchestrator))
       .sort((a, b) => (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0))
   }
 
@@ -3697,7 +3743,7 @@ export class SessionManager implements ISessionManager {
     // Lazy-load messages from disk if not yet loaded
     await this.ensureMessagesLoaded(m)
 
-    return managedToSession(m, { messages: m.messages })
+    return this.toSession(m, { messages: m.messages })
   }
 
   /**
@@ -3973,6 +4019,16 @@ export class SessionManager implements ISessionManager {
           branchFromSessionId: options.branchFromSessionId,
         })
         throw new Error(`Invalid branch request: source session ${options.branchFromSessionId} not found`)
+      }
+
+      // The project's main chat owns its STATE.md, delegations and team map: a branch would be a second
+      // orchestrator. Refused before anything is copied (the UI hides Branch through supportsBranching).
+      if (loadOrchestratorProject(workspaceRootPath, sourceManaged ?? sourceSession)) {
+        sessionLog.warn('Branch validation failed: source session is a project orchestrator', {
+          workspaceId,
+          branchFromSessionId: options.branchFromSessionId,
+        })
+        throw new Error(ORCHESTRATOR_BRANCH_ERROR)
       }
 
       const sourceBackendContext = resolveBackendContext({
@@ -4370,7 +4426,7 @@ export class SessionManager implements ISessionManager {
       this.notifySessionCreated(workspaceId, storedSession.id)
     }
 
-    return managedToSession(managed, isBranch ? { messages: managed.messages } : undefined)
+    return this.toSession(managed, isBranch ? { messages: managed.messages } : undefined)
   }
 
   /**
@@ -4652,7 +4708,7 @@ export class SessionManager implements ISessionManager {
           type: 'connection_changed',
           sessionId: managed.id,
           connectionSlug: connection.slug,
-          supportsBranching: resolveSupportsBranching(managed),
+          supportsBranching: this.sessionSupportsBranching(managed),
         }, managed.workspace.id)
       }
 
@@ -6102,7 +6158,7 @@ export class SessionManager implements ISessionManager {
         type: 'connection_changed',
         sessionId,
         connectionSlug,
-        supportsBranching: resolveSupportsBranching(managed),
+        supportsBranching: this.sessionSupportsBranching(managed),
       }, managed.workspace.id)
     })
   }
@@ -6169,7 +6225,7 @@ export class SessionManager implements ISessionManager {
         type: 'connection_changed',
         sessionId,
         connectionSlug,
-        supportsBranching: resolveSupportsBranching(managed),
+        supportsBranching: this.sessionSupportsBranching(managed),
       }, managed.workspace.id)
       if (modelChanged) {
         this.sendEvent({ type: 'session_model_changed', sessionId, model: resolvedModel }, managed.workspace.id)
@@ -9364,6 +9420,8 @@ export class SessionManager implements ISessionManager {
       this.setMetadataWriteGuard(managed)
       touched.push(managed)
       this.sendEvent({ type: 'project_id_changed', sessionId: managed.id, projectId: managed.projectId ?? null }, workspace.id)
+      // Leaving the project (or entering one) can change whether this chat is an orchestrator
+      this.emitBranchingCapability(managed.id)
     }
 
     const watcher = this.configWatchers.get(workspace.rootPath)
@@ -9504,7 +9562,7 @@ export class SessionManager implements ISessionManager {
         type: 'connection_changed',
         sessionId,
         connectionSlug: managed.llmConnection!,
-        supportsBranching: resolveSupportsBranching(managed),
+        supportsBranching: this.sessionSupportsBranching(managed),
       }, managed.workspace.id)
     }
     const watcher = this.configWatchers.get(managed.workspace.rootPath)
@@ -9596,7 +9654,7 @@ export class SessionManager implements ISessionManager {
         type: 'connection_changed',
         sessionId,
         connectionSlug: managed.llmConnection!,
-        supportsBranching: resolveSupportsBranching(managed),
+        supportsBranching: this.sessionSupportsBranching(managed),
       }, managed.workspace.id)
     }
     const watcher = this.configWatchers.get(managed.workspace.rootPath)
@@ -9728,7 +9786,7 @@ export class SessionManager implements ISessionManager {
       managed.teamContextFingerprint = undefined
       this.persistSession(managed)
       this.sendEvent({ type: 'session_metadata_changed', sessionId, changes: { team: undefined } }, managed.workspace.id)
-      return managedToSession(managed)
+      return this.toSession(managed)
     }
     const team = loadTeams(managed.workspace.rootPath).find(t => t.slug === teamSlug)
     if (!team) throw new Error(`Team "${teamSlug}" not found`)
@@ -9743,7 +9801,7 @@ export class SessionManager implements ISessionManager {
       thinkingLevel: managed.thinkingLevel, enabledSourceSlugs: managed.enabledSourceSlugs,
     } }, managed.workspace.id)
     sessionLog.info(`Session ${sessionId}: talking to ${lead.name} (${team.name})`)
-    return managedToSession(managed)
+    return this.toSession(managed)
   }
 
   /** A profile's connection, model, thinking level and sources on a session that hasn't started. */
@@ -11124,7 +11182,7 @@ export class SessionManager implements ISessionManager {
   /** A session's metadata without loading its messages (cheap, unlike getSession). */
   getSessionSnapshot(sessionId: string): Session | null {
     const managed = this.sessions.get(sessionId)
-    return managed ? managedToSession(managed) : null
+    return managed ? this.toSession(managed) : null
   }
 
   /** Agents have session identity, independent of the PIN state of any UI connection. */

@@ -533,7 +533,8 @@ export function handleConnectionChanged(
     state: {
       session: {
         ...session,
-        llmConnection: event.connectionSlug,
+        // An empty slug means "connection unchanged" (a role-change refresh of a session on the workspace default)
+        ...(event.connectionSlug && { llmConnection: event.connectionSlug }),
         ...(event.supportsBranching !== undefined && { supportsBranching: event.supportsBranching }),
       },
       streaming,

@@ -1,3 +1,4 @@
+import { useAtomValue } from "jotai"
 import * as React from "react"
 import { useTranslation } from "react-i18next"
 import { useEffect, useState, useMemo, useCallback } from "react"
@@ -65,7 +66,8 @@ import { useAppShellContext } from "@/context/AppShellContext"
 import { navigate, routes } from "@/lib/navigate"
 import { CHAT_LAYOUT } from "@/config/layout"
 import { collectFileChangesFromActivities, getFirstFileChangeIdForActivity } from "@/lib/file-changes"
-import { resolveBranchNewPanelOption } from "./branching"
+import { resolveBranchNewPanelOption, canBranchSession } from "./branching"
+import { projectsAtom } from "@/atoms/projects"
 import { MemoizedMessageBubble } from "./chat-display/MessageBubble"
 import { ProcessingIndicator } from "./chat-display/ProcessingIndicator"
 import { ScrollOnMount } from "./chat-display/ScrollOnMount"
@@ -396,6 +398,9 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
 
   // Navigation for session branching
   const { navigate } = useNavigation()
+  // Branch is withheld for an orchestration project's orchestrator (see canBranchSession)
+  const projects = useAtomValue(projectsAtom)
+  const projectConfigs = React.useMemo(() => projects.map(p => p.config), [projects])
 
   // Get isDark from useTheme hook for overlay theme
   // This accounts for scenic themes (like Haze) that force dark mode
@@ -1633,7 +1638,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                         compactMode={compactMode}
                         sendMessageKey={sendMessageKey}
                         openAnnotationRequest={openAnnotationRequest}
-                        onBranch={session?.supportsBranching ? async (messageId: string, options?: { newPanel?: boolean }) => {
+                        onBranch={canBranchSession(session, projectConfigs) ? async (messageId: string, options?: { newPanel?: boolean }) => {
                           if (!session) return
                           try {
                             const child = await appShellContext.onCreateSession(
