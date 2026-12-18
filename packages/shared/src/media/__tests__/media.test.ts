@@ -65,6 +65,28 @@ test('image generation: OpenAI-compatible JSON with b64 or URL results, model de
   expect((await generateImage(viaUrl.ep, { id: 'm', role: 'image' }, { prompt: 'p' })).mimeType).toBe('image/png');
 });
 
+test('image generation sends response_format only for dall-e-* or when model defaults ask for it (#42 M7)', async () => {
+  const body = async (model: { id: string; role: 'image'; defaults?: Record<string, unknown> }, options?: Record<string, unknown>) => {
+    const { ep, calls } = fakeEndpoint('openai', [
+      c => c.url.endsWith('/images/generations') ? json({ data: [{ b64_json: Buffer.from(PNG).toString('base64') }] }) : undefined,
+    ]);
+    await generateImage(ep, model, { prompt: 'a fox', ...(options && { options }) });
+    return calls[0]!.json as Record<string, unknown>;
+  };
+  // GPT image models always return base64 and may reject the parameter
+  for (const id of ['gpt-image-1', 'gpt-image-2', 'z-image-turbo']) {
+    expect('response_format' in await body({ id, role: 'image' })).toBe(false);
+  }
+  // dall-e models need it to get base64 instead of a URL
+  for (const id of ['dall-e-3', 'dall-e-2', 'DALL-E-3']) {
+    expect((await body({ id, role: 'image' })).response_format).toBe('b64_json');
+  }
+  // model defaults (or the call's options) decide for any model, and win over the dall-e default
+  expect((await body({ id: 'gpt-image-1', role: 'image', defaults: { response_format: 'b64_json' } })).response_format).toBe('b64_json');
+  expect((await body({ id: 'dall-e-3', role: 'image', defaults: { response_format: 'url' } })).response_format).toBe('url');
+  expect((await body({ id: 'dall-e-3', role: 'image' }, { response_format: 'url' })).response_format).toBe('url');
+});
+
 test('image edit: Venice JSON with base64 (binary reply) and OpenAI multipart', async () => {
   const venice = fakeEndpoint('venice', [c => c.url.endsWith('/image/edit') ? bin(PNG, 'image/png') : undefined]);
   await editImage(venice.ep, { id: 'qwen-edit', role: 'image-edit' }, { prompt: 'daytime' }, { bytes: PNG, mimeType: 'image/png' });
