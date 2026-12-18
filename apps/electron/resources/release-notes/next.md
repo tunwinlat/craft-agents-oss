@@ -34,6 +34,9 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 - **Rename puts the cursor in the name field** — Choosing **Rename** in a Page's ⋯ menu now focuses the name field.
 - **Agents can no longer inspect private or other-workspace sessions** — `get_session_info` now answers "not found" for a private session (unless asked from a private session) and for a session in another workspace, as `read_session` already did.
 - **Project names can't reach other workspaces** — A project name or id that contains path parts (`../`) is now treated as "not found" instead of being resolved against another workspace's folder.
+- **Design mode can't be told to send by a Page** — A Page's own script can no longer trigger **Send to agent**: the send shortcut (⌘↵ / Ctrl+Enter) works from the app, not from inside the Page frame. The chat that design feedback opens now starts in Ask (or Guarded, when the decision model is on) instead of your workspace default, so it never starts in Execute. Static Pages in design mode also block plugins, nested frames and form posts.
+- **Deleting a published Page asks first when its public copy can't be removed** — If unpublishing fails (network or service error, or an unrecognised host), the Page and its management key are kept and you're asked "The public copy may stay online. Delete anyway?", with Cancel as the default, so you can retry Unpublish later.
+- **Page group commands are validated** — A malformed Page group request now gets a clear error instead of a server exception.
 
 ## Breaking Changes
 
