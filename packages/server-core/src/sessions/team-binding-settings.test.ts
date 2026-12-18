@@ -62,15 +62,15 @@ describe('team binding restores the session settings (#39)', () => {
 
   afterEach(() => rmSync(tmpRoot, { recursive: true, force: true }))
 
-  const mine = { llmConnection: 'conn-mine', model: 'my-model', thinkingLevel: 'medium', enabledSourceSlugs: ['mine'] }
-  const settings = () => ({
+  const mine: Record<string, unknown> = { llmConnection: 'conn-mine', model: 'my-model', thinkingLevel: 'medium', enabledSourceSlugs: ['mine'] }
+  const settings = (): Record<string, unknown> => ({
     llmConnection: managed.llmConnection, model: managed.model, thinkingLevel: managed.thinkingLevel, enabledSourceSlugs: managed.enabledSourceSlugs,
   })
 
   it('applies the lead\'s settings, remembering the session\'s own', async () => {
     await sm.setSessionTeam('chat', 'team-a')
     expect(settings()).toEqual({ llmConnection: 'conn-a', model: 'model-a', thinkingLevel: 'high', enabledSourceSlugs: ['src-a'] })
-    expect(managed.preTeamSettings).toEqual(mine)
+    expect(managed.preTeamSettings as unknown).toEqual(mine)
   })
 
   it('clearing the team restores connection, model, thinking level and sources', async () => {
@@ -88,7 +88,7 @@ describe('team binding restores the session settings (#39)', () => {
     await sm.setSessionTeam('chat', 'team-a')
     await sm.setSessionTeam('chat', 'team-b')
     expect(settings()).toEqual({ llmConnection: 'conn-b', model: 'model-b', thinkingLevel: 'low', enabledSourceSlugs: ['src-b'] })
-    expect(managed.preTeamSettings).toEqual(mine)
+    expect(managed.preTeamSettings as unknown).toEqual(mine)
   })
 
   it('switching to a team whose lead sets nothing leaves the session\'s own settings, not team A\'s', async () => {
