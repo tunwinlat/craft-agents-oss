@@ -62,7 +62,7 @@ import {
   type SessionMeta,
   type BackgroundTask,
 } from '@/atoms/sessions'
-import { createSessionHydrationController } from '@/lib/session-hydration'
+import { createSessionStoreEventGate } from '@/lib/session-hydration'
 import { isPrivateLockedError, isPrivateUnlockedFor, privateUnlockedWorkspacesAtom, withoutWorkspaces } from '@/atoms/private-sessions'
 import { fileDataUrlLoader, rethrowReportingPrivateLock, setPrivateLockedFileHandler } from '@/lib/file-loaders'
 import { sourcesAtom } from '@/atoms/sources'
@@ -1058,28 +1058,20 @@ export default function App() {
       }
     }
 
-    // Loads sessions the window hears about before it has them (see lib/session-hydration.ts)
-    const hydration = createSessionHydrationController<Session, SessionEvent>({
+    // Routes every session event: an event for a session this window does not have yet is held until
+    // the session is fetched (see lib/session-hydration.ts), never processed against a blank session
+    const sessionEventGate = createSessionStoreEventGate<Session, SessionEvent>({
       fetchSession: (id) => window.electronAPI.getSessionMessages(id),
-      applySession: (createdSession) => {
-        if (store.get(sessionMetaMapAtom).has(createdSession.id)) {
-          replaceLoadedSession(createdSession)
-        } else {
-          addSession(createdSession)
-        }
-        syncSessionOptionsFromSession(createdSession)
-      },
-      recover: async (id, error) => {
-        // A private session created while Private is locked for this connection: its messages are
-        // refused, so it comes from the (redacted) session list instead (#14)
-        const privateLocked = isPrivateLockedError(error)
-        if (error && !privateLocked) console.error(`Failed to load session ${id} from a session event:`, error)
-        await refreshSessionListMetadataFromServer({
-          removeMissing: false,
-          reason: privateLocked ? 'private-session-created' : 'session-created-recovery',
-        })
-      },
-      replay: (heldEvent) => handleSessionEvent(heldEvent),
+      isKnown: (id) => !!store.get(sessionAtomFamily(id)) || store.get(sessionMetaMapAtom).has(id),
+      hasMeta: (id) => store.get(sessionMetaMapAtom).has(id),
+      replaceLoadedSession,
+      addSession,
+      syncSessionOptions: syncSessionOptionsFromSession,
+      refreshPendingPermissions: () => { void refreshPendingPermissions('session-hydrated') },
+      refreshSessionList: (reason) => refreshSessionListMetadataFromServer({ removeMissing: false, reason }).then(() => undefined),
+      isPrivateLockedError,
+      logError: (message, error) => console.error(message, error),
+      processEvent: (heldEvent) => handleSessionEvent(heldEvent),
     })
 
     const handleSessionEvent = (event: SessionEvent): void => {
@@ -1114,11 +1106,10 @@ export default function App() {
         }
       }
 
-      // Session lifecycle events are handled explicitly (not by the agent event processor).
-      if (event.type === 'session_created') {
-        void hydration.hydrate(sessionId)
-        return
-      }
+      // Session lifecycle events and events for sessions this window does not have yet are handled by
+      // the gate (not by the agent event processor): `session_created` and the first event for an
+      // unknown id fetch the session, and a blank placeholder row is never built from an event (#54).
+      if (sessionEventGate.route(event) === 'handled') return
 
       if (event.type === 'session_deleted') {
         removeSession(sessionId)
@@ -1131,14 +1122,6 @@ export default function App() {
       // session/message processing, which would re-render the session for every progress tick).
       if (event.type === 'task_activity') {
         handleBackgroundTaskEvent(store, sessionId, event, agentEvent)
-        return
-      }
-
-      // A session this window has not loaded yet (its `session_created` fetch is still running, or was
-      // lost): never build a blank session from the event, which would show as a top-level "New chat"
-      // row (#54). Fetch it first (shared with `session_created`), then apply state-only events on top.
-      if (!store.get(sessionAtomFamily(sessionId)) && !store.get(sessionMetaMapAtom).has(sessionId)) {
-        hydration.deferUnknown(sessionId, event)
         return
       }
 
@@ -1267,6 +1250,7 @@ export default function App() {
     applyPermissionModeState,
     reconcilePermissionModeState,
     notePendingPermissionsChange,
+    refreshPendingPermissions,
   ])
 
   // Transport reconnect recovery — refresh session metadata plus active/processing

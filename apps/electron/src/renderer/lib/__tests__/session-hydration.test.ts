@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import {
-  createSessionHydrationController,
+  HYDRATION_MAX_HELD_EVENTS,
+  createSessionStoreEventGate,
   isReplayableWhenUnknown,
 } from '../session-hydration'
 
@@ -10,39 +11,12 @@ interface FakeSession {
   parentSessionId?: string
   team?: string
   delegation?: string
+  isProcessing?: boolean
+  errors?: number
 }
 type FakeEvent = { type: string; sessionId: string; changes?: Partial<FakeSession> }
 
-/** A tiny stand-in for the renderer store: the list a user would see. */
-function setup(fetchSession: (id: string) => Promise<FakeSession | null>) {
-  const list = new Map<string, FakeSession>()
-  const recovered: Array<{ id: string; error: unknown }> = []
-  const fetches: string[] = []
-  const controller = createSessionHydrationController<FakeSession, FakeEvent>({
-    fetchSession: (id) => {
-      fetches.push(id)
-      return fetchSession(id)
-    },
-    applySession: (session) => { list.set(session.id, { ...session }) },
-    recover: (id, error) => { recovered.push({ id, error }) },
-    replay: (event) => {
-      // The App handler: known session, so apply the event on top of it
-      const row = list.get(event.sessionId)
-      if (row) list.set(event.sessionId, { ...row, ...event.changes })
-    },
-  })
-  // What App.tsx does for every session event
-  const deliver = (event: FakeEvent) => {
-    if (!list.has(event.sessionId)) {
-      controller.deferUnknown(event.sessionId, event)
-      return
-    }
-    list.set(event.sessionId, { ...list.get(event.sessionId)!, ...event.changes })
-  }
-  return { list, recovered, fetches, controller, deliver }
-}
-
-const server: FakeSession = {
+const memberOnServer: FakeSession = {
   id: 'member-1',
   name: 'Security review',
   parentSessionId: 'lead-1',
@@ -50,110 +24,316 @@ const server: FakeSession = {
   delegation: 'member',
 }
 
-describe('session hydration (#54)', () => {
-  it('metadata arriving before the session_created fetch resolves never makes a blank row', async () => {
+const tick = () => new Promise((r) => setTimeout(r, 0))
+
+/**
+ * A stand-in for the renderer store and the App.tsx event handler. Like the real event processor,
+ * `handle` builds a blank row (no name, no parent) for an id it does not have, which is the bug the
+ * gate must keep from happening.
+ */
+function setup(
+  fetchSession: (id: string) => Promise<FakeSession | null>,
+  timing: { fetchTimeoutMs?: number; failureCooldownMs?: number } = {},
+) {
+  const rows = new Map<string, FakeSession>()
+  const calls = {
+    fetches: [] as string[],
+    replaced: [] as string[],
+    added: [] as string[],
+    synced: [] as string[],
+    permissionRefreshes: 0,
+    listRefreshes: [] as string[],
+    errors: [] as string[],
+    processed: [] as string[],
+  }
+  const blankRowsSeen: string[] = []
+  let clock = 1_000
+  let privateLocked = (_error: unknown) => false
+
+  const handle = (event: FakeEvent) => {
+    calls.processed.push(event.type)
+    if (event.type === 'session_deleted') { rows.delete(event.sessionId); return }
+    let row = rows.get(event.sessionId)
+    if (!row) {
+      row = { id: event.sessionId } // createEmptySession(): unnamed, top-level
+      blankRowsSeen.push(event.sessionId)
+    }
+    if (event.type === 'error') row = { ...row, errors: (row.errors ?? 0) + 1, isProcessing: false }
+    else if (event.type === 'complete') row = { ...row, isProcessing: false }
+    rows.set(event.sessionId, { ...row, ...event.changes })
+  }
+
+  const gate = createSessionStoreEventGate<FakeSession, FakeEvent>({
+    fetchSession: (id) => { calls.fetches.push(id); return fetchSession(id) },
+    isKnown: (id) => rows.has(id),
+    hasMeta: (id) => rows.has(id),
+    replaceLoadedSession: (s) => { calls.replaced.push(s.id); rows.set(s.id, { ...s }) },
+    addSession: (s) => { calls.added.push(s.id); rows.set(s.id, { ...s }) },
+    syncSessionOptions: (s) => { calls.synced.push(s.id) },
+    refreshPendingPermissions: () => { calls.permissionRefreshes++ },
+    refreshSessionList: (reason) => { calls.listRefreshes.push(reason) },
+    isPrivateLockedError: (e) => privateLocked(e),
+    logError: (message) => { calls.errors.push(message) },
+    processEvent: handle,
+  }, { ...timing, now: () => clock })
+
+  /** What App.tsx does with every session event */
+  const deliver = (event: FakeEvent) => {
+    if (gate.route(event) === 'handled') return
+    handle(event)
+  }
+  return {
+    rows, calls, gate, deliver, blankRowsSeen,
+    advance: (ms: number) => { clock += ms },
+    setPrivateLocked: (fn: (error: unknown) => boolean) => { privateLocked = fn },
+  }
+}
+
+describe('session event gate (#54)', () => {
+  it('metadata arriving before the session_created fetch resolves never builds a blank row', async () => {
     let resolveFetch!: (s: FakeSession) => void
     const ctx = setup(() => new Promise((r) => { resolveFetch = r }))
 
-    void ctx.controller.hydrate('member-1') // session_created
+    ctx.deliver({ type: 'session_created', sessionId: 'member-1' })
     ctx.deliver({ type: 'session_metadata_changed', sessionId: 'member-1', changes: { team: 'software', delegation: 'member' } })
 
-    // While the fetch is pending: no row at all, and no second fetch
-    expect(ctx.list.size).toBe(0)
-    expect(ctx.fetches).toEqual(['member-1'])
+    expect(ctx.rows.size).toBe(0)
+    expect(ctx.calls.fetches).toEqual(['member-1']) // one shared fetch
 
-    resolveFetch(server)
-    await Promise.resolve(); await Promise.resolve(); await Promise.resolve()
-    await new Promise((r) => setTimeout(r, 0))
+    resolveFetch(memberOnServer)
+    await tick()
 
-    expect(ctx.list.get('member-1')).toEqual(server)
-    expect(ctx.recovered).toHaveLength(0)
+    expect(ctx.rows.get('member-1')).toEqual(memberOnServer)
+    expect(ctx.blankRowsSeen).toEqual([])
+    expect(ctx.calls.added).toEqual(['member-1'])
+    expect(ctx.calls.synced).toEqual(['member-1'])
   })
 
   it('metadata with no session_created in flight fetches the session instead of building a placeholder', async () => {
-    const ctx = setup(async () => server)
+    const ctx = setup(async () => memberOnServer)
     ctx.deliver({ type: 'session_metadata_changed', sessionId: 'member-1', changes: { team: 'software', delegation: 'member' } })
-    expect(ctx.list.size).toBe(0)
-    await new Promise((r) => setTimeout(r, 0))
-    expect(ctx.fetches).toEqual(['member-1'])
-    expect(ctx.list.get('member-1')).toMatchObject({ name: 'Security review', parentSessionId: 'lead-1', team: 'software' })
+    expect(ctx.rows.size).toBe(0)
+    await tick()
+    expect(ctx.calls.fetches).toEqual(['member-1'])
+    expect(ctx.rows.get('member-1')).toMatchObject({ name: 'Security review', parentSessionId: 'lead-1', team: 'software' })
+    expect(ctx.blankRowsSeen).toEqual([])
   })
 
-  it('a rejected fetch hands over to list recovery and still creates no blank row', async () => {
+  it('a rejected fetch refreshes the list, builds no blank row and does not replay held events', async () => {
     const ctx = setup(async () => { throw new Error('socket closed') })
-    void ctx.controller.hydrate('member-1')
+    ctx.deliver({ type: 'session_created', sessionId: 'member-1' })
     ctx.deliver({ type: 'session_metadata_changed', sessionId: 'member-1', changes: { team: 'software', delegation: 'member' } })
-    await new Promise((r) => setTimeout(r, 0))
+    await tick()
 
-    expect(ctx.list.size).toBe(0)
-    expect(ctx.recovered).toHaveLength(1)
-    expect(ctx.recovered[0]!.id).toBe('member-1')
-    expect((ctx.recovered[0]!.error as Error).message).toBe('socket closed')
-    expect(ctx.controller.isHydrating('member-1')).toBe(false)
-  })
+    expect(ctx.rows.size).toBe(0)
+    expect(ctx.blankRowsSeen).toEqual([])
+    expect(ctx.calls.processed).toEqual([]) // nothing replayed after the failure
+    expect(ctx.calls.listRefreshes).toEqual(['session-created-recovery'])
+    expect(ctx.calls.errors).toHaveLength(1)
+    expect(ctx.gate.isHydrating('member-1')).toBe(false)
 
-  it('after a rejected fetch, the recovered list entry is correct and later events apply to it', async () => {
-    let fail = true
-    const ctx = setup(async () => { if (fail) throw new Error('boom'); return server })
-    ctx.deliver({ type: 'session_metadata_changed', sessionId: 'member-1', changes: { team: 'software' } })
-    await new Promise((r) => setTimeout(r, 0))
-    expect(ctx.list.size).toBe(0)
-    // The refresh recover() triggers puts the real row in the list:
-    ctx.list.set('member-1', { ...server })
+    // The refresh puts the real row in the list; later events then apply to it
+    ctx.rows.set('member-1', { ...memberOnServer })
     ctx.deliver({ type: 'name_changed', sessionId: 'member-1', changes: { name: 'Renamed' } })
-    expect(ctx.list.get('member-1')).toMatchObject({ name: 'Renamed', parentSessionId: 'lead-1', team: 'software' })
-    fail = false
+    expect(ctx.rows.get('member-1')).toMatchObject({ name: 'Renamed', parentSessionId: 'lead-1', team: 'software' })
   })
 
-  it('an empty fetch (session gone) triggers recovery with no error and no row', async () => {
+  it('a private-locked rejection refreshes the list as a private session, without logging an error', async () => {
+    const ctx = setup(async () => { throw Object.assign(new Error('locked'), { code: 'PRIVATE_LOCKED' }) })
+    ctx.setPrivateLocked((e) => (e as { code?: string }).code === 'PRIVATE_LOCKED')
+    ctx.deliver({ type: 'session_created', sessionId: 'private-1' })
+    await tick()
+    expect(ctx.calls.listRefreshes).toEqual(['private-session-created'])
+    expect(ctx.calls.errors).toEqual([])
+    expect(ctx.rows.size).toBe(0)
+  })
+
+  it('an empty fetch (session gone) refreshes the list and builds no row', async () => {
     const ctx = setup(async () => null)
     ctx.deliver({ type: 'complete', sessionId: 'gone-1' })
-    await new Promise((r) => setTimeout(r, 0))
-    expect(ctx.list.size).toBe(0)
-    expect(ctx.recovered).toEqual([{ id: 'gone-1', error: null }])
+    await tick()
+    expect(ctx.rows.size).toBe(0)
+    expect(ctx.calls.listRefreshes).toEqual(['session-created-recovery'])
+    expect(ctx.calls.errors).toEqual([]) // not an error: the server just has no such session
   })
 
-  it('dedupes concurrent events for one id into one fetch, and replays state events in order', async () => {
+  it('replaces a metadata-only row and adds an unknown one', async () => {
+    const ctx = setup(async () => memberOnServer)
+    ctx.rows.set('other', { id: 'other' })
+    ctx.deliver({ type: 'session_created', sessionId: 'member-1' })
+    await tick()
+    expect(ctx.calls.added).toEqual(['member-1'])
+
+    ctx.deliver({ type: 'session_created', sessionId: 'member-1' }) // row exists now: replace
+    await tick()
+    expect(ctx.calls.replaced).toEqual(['member-1'])
+  })
+
+  it('dedupes concurrent events for one id into one fetch and replays state events in order', async () => {
     let resolveFetch!: (s: FakeSession) => void
     const ctx = setup(() => new Promise((r) => { resolveFetch = r }))
     ctx.deliver({ type: 'name_changed', sessionId: 'member-1', changes: { name: 'First' } })
     ctx.deliver({ type: 'name_changed', sessionId: 'member-1', changes: { name: 'Second' } })
     ctx.deliver({ type: 'text_delta', sessionId: 'member-1' }) // dropped: the fetched copy is current
-    expect(ctx.fetches).toEqual(['member-1'])
+    expect(ctx.calls.fetches).toEqual(['member-1'])
 
-    resolveFetch({ ...server, name: 'Stale' })
-    await new Promise((r) => setTimeout(r, 0))
-    expect(ctx.list.get('member-1')!.name).toBe('Second')
+    resolveFetch({ ...memberOnServer, name: 'Stale' })
+    await tick()
+    expect(ctx.rows.get('member-1')!.name).toBe('Second')
+    expect(ctx.calls.processed).toEqual(['name_changed', 'name_changed'])
   })
 
-  it('does not replay streaming or completion events on top of a fetched session', async () => {
-    const replayed: string[] = []
-    const controller = createSessionHydrationController<FakeSession, FakeEvent>({
-      fetchSession: async () => server,
-      applySession: () => {},
-      recover: () => {},
-      replay: (e) => { replayed.push(e.type) },
+  it('does not hold streaming events, and passes through task_activity / project_id_changed for unknown ids', async () => {
+    const ctx = setup(async () => memberOnServer)
+    ctx.deliver({ type: 'text_delta', sessionId: 'member-1' })
+    await tick()
+    expect(ctx.calls.processed).toEqual([])
+
+    expect(ctx.gate.route({ type: 'task_activity', sessionId: 'x' })).toBe('process')
+    expect(ctx.gate.route({ type: 'project_id_changed', sessionId: 'x' })).toBe('process')
+    expect(ctx.gate.route({ type: 'session_metadata_changed', sessionId: 'unknown' })).toBe('handled')
+  })
+
+  it('processes events for a known session directly, without a fetch', () => {
+    const ctx = setup(async () => memberOnServer)
+    ctx.rows.set('member-1', { ...memberOnServer })
+    ctx.deliver({ type: 'name_changed', sessionId: 'member-1', changes: { name: 'New' } })
+    expect(ctx.calls.fetches).toEqual([])
+    expect(ctx.rows.get('member-1')!.name).toBe('New')
+  })
+
+  describe('prompts and turn ends while the session is being fetched', () => {
+    it('replays permission, credential and auth requests after the load, and re-pulls pending permissions', async () => {
+      let resolveFetch!: (s: FakeSession) => void
+      const ctx = setup(() => new Promise((r) => { resolveFetch = r }))
+      ctx.deliver({ type: 'session_created', sessionId: 'member-1' })
+      ctx.deliver({ type: 'permission_request', sessionId: 'member-1' })
+      ctx.deliver({ type: 'credential_request', sessionId: 'member-1' })
+      ctx.deliver({ type: 'auth_request', sessionId: 'member-1' })
+      expect(ctx.calls.processed).toEqual([])
+
+      resolveFetch({ ...memberOnServer, isProcessing: true })
+      await tick()
+      expect(ctx.calls.processed).toEqual(['permission_request', 'credential_request', 'auth_request'])
+      expect(ctx.calls.permissionRefreshes).toBe(1)
     })
-    controller.deferUnknown('member-1', { type: 'text_delta', sessionId: 'member-1' })
-    controller.deferUnknown('member-1', { type: 'complete', sessionId: 'member-1' })
-    controller.deferUnknown('member-1', { type: 'labels_changed', sessionId: 'member-1' })
-    await new Promise((r) => setTimeout(r, 0))
-    expect(replayed).toEqual(['labels_changed'])
+
+    it('a mid-turn member: a held complete is replayed when the fetched copy is still processing', async () => {
+      let resolveFetch!: (s: FakeSession) => void
+      const ctx = setup(() => new Promise((r) => { resolveFetch = r }))
+      ctx.deliver({ type: 'complete', sessionId: 'member-1' })
+      resolveFetch({ ...memberOnServer, isProcessing: true }) // fetched before the turn ended
+      await tick()
+      expect(ctx.calls.processed).toEqual(['complete'])
+      expect(ctx.rows.get('member-1')!.isProcessing).toBe(false) // not left spinning
+    })
+
+    it('a held error is not replayed when the fetched copy already finished (no second error)', async () => {
+      let resolveFetch!: (s: FakeSession) => void
+      const ctx = setup(() => new Promise((r) => { resolveFetch = r }))
+      ctx.deliver({ type: 'error', sessionId: 'member-1' })
+      resolveFetch({ ...memberOnServer, isProcessing: false, errors: 1 }) // already includes the error
+      await tick()
+      expect(ctx.calls.processed).toEqual([])
+      expect(ctx.rows.get('member-1')!.errors).toBe(1)
+    })
+
+    it('a held error is replayed when the fetched copy predates it', async () => {
+      let resolveFetch!: (s: FakeSession) => void
+      const ctx = setup(() => new Promise((r) => { resolveFetch = r }))
+      ctx.deliver({ type: 'error', sessionId: 'member-1' })
+      resolveFetch({ ...memberOnServer, isProcessing: true })
+      await tick()
+      expect(ctx.rows.get('member-1')).toMatchObject({ errors: 1, isProcessing: false })
+    })
   })
 
-  it('classifies which events are state-only', () => {
-    for (const t of ['session_metadata_changed', 'name_changed', 'labels_changed', 'session_status_changed', 'session_flagged', 'session_unflagged', 'title_generated']) {
+  describe('session_deleted', () => {
+    it('a fetch that resolves after the delete does not bring the session back, and nothing replays', async () => {
+      let resolveFetch!: (s: FakeSession) => void
+      const ctx = setup(() => new Promise((r) => { resolveFetch = r }))
+      ctx.deliver({ type: 'session_created', sessionId: 'member-1' })
+      ctx.deliver({ type: 'name_changed', sessionId: 'member-1', changes: { name: 'X' } })
+      ctx.deliver({ type: 'session_deleted', sessionId: 'member-1' })
+
+      resolveFetch(memberOnServer)
+      await tick()
+      expect(ctx.rows.size).toBe(0)
+      expect(ctx.calls.added).toEqual([])
+      expect(ctx.calls.processed).toEqual(['session_deleted']) // only the delete itself
+    })
+
+    it('late events for a deleted id neither fetch nor build a row', async () => {
+      const ctx = setup(async () => memberOnServer)
+      ctx.deliver({ type: 'session_deleted', sessionId: 'member-1' })
+      ctx.deliver({ type: 'complete', sessionId: 'member-1' })
+      ctx.deliver({ type: 'session_metadata_changed', sessionId: 'member-1' })
+      await tick()
+      expect(ctx.calls.fetches).toEqual([])
+      expect(ctx.rows.size).toBe(0)
+      expect(ctx.blankRowsSeen).toEqual([])
+    })
+  })
+
+  describe('bounds', () => {
+    it('cools down an id whose fetch failed, so repeated events do not refetch; session_created retries', async () => {
+      const ctx = setup(async () => { throw new Error('boom') }, { failureCooldownMs: 10_000 })
+      ctx.deliver({ type: 'complete', sessionId: 'a' })
+      await tick()
+      for (let i = 0; i < 20; i++) ctx.deliver({ type: 'name_changed', sessionId: 'a' })
+      await tick()
+      expect(ctx.calls.fetches).toEqual(['a'])
+      expect(ctx.calls.listRefreshes).toHaveLength(1)
+
+      ctx.advance(10_001)
+      ctx.deliver({ type: 'name_changed', sessionId: 'a' })
+      await tick()
+      expect(ctx.calls.fetches).toEqual(['a', 'a'])
+
+      ctx.deliver({ type: 'session_created', sessionId: 'a' }) // explicit create always retries
+      await tick()
+      expect(ctx.calls.fetches).toEqual(['a', 'a', 'a'])
+    })
+
+    it('a null fetch also cools down', async () => {
+      const ctx = setup(async () => null, { failureCooldownMs: 10_000 })
+      ctx.deliver({ type: 'complete', sessionId: 'a' })
+      await tick()
+      ctx.deliver({ type: 'complete', sessionId: 'a' })
+      await tick()
+      expect(ctx.calls.fetches).toEqual(['a'])
+    })
+
+    it('abandons a fetch that never resolves: recovers, clears held events, builds no row', async () => {
+      const ctx = setup(() => new Promise<FakeSession | null>(() => {}), { fetchTimeoutMs: 20 })
+      ctx.deliver({ type: 'name_changed', sessionId: 'a', changes: { name: 'X' } })
+      await new Promise((r) => setTimeout(r, 60))
+      expect(ctx.gate.isHydrating('a')).toBe(false)
+      expect(ctx.calls.listRefreshes).toEqual(['session-created-recovery'])
+      expect(ctx.calls.processed).toEqual([])
+      expect(ctx.rows.size).toBe(0)
+      expect(ctx.calls.errors).toHaveLength(1)
+    })
+
+    it('caps the events held per id, keeping the newest', async () => {
+      let resolveFetch!: (s: FakeSession) => void
+      const ctx = setup(() => new Promise((r) => { resolveFetch = r }))
+      const total = HYDRATION_MAX_HELD_EVENTS + 25
+      for (let i = 0; i < total; i++) ctx.deliver({ type: 'name_changed', sessionId: 'a', changes: { name: `n${i}` } })
+      resolveFetch({ id: 'a' })
+      await tick()
+      expect(ctx.calls.processed).toHaveLength(HYDRATION_MAX_HELD_EVENTS)
+      expect(ctx.rows.get('a')!.name).toBe(`n${total - 1}`)
+    })
+  })
+
+  it('classifies which events are held for replay', () => {
+    for (const t of ['session_metadata_changed', 'name_changed', 'labels_changed', 'session_status_changed', 'session_flagged',
+      'session_unflagged', 'title_generated', 'permission_request', 'credential_request', 'auth_request', 'complete', 'error']) {
       expect(isReplayableWhenUnknown(t)).toBe(true)
     }
-    for (const t of ['complete', 'error', 'text_delta', 'text_complete', 'interrupted', 'async_operation']) {
+    for (const t of ['text_delta', 'text_complete', 'async_operation', 'tool_start']) {
       expect(isReplayableWhenUnknown(t)).toBe(false)
     }
-  })
-
-  it('allows a new fetch after the previous one settled', async () => {
-    const ctx = setup(async () => server)
-    await ctx.controller.hydrate('member-1')
-    await ctx.controller.hydrate('member-1')
-    expect(ctx.fetches).toHaveLength(2)
   })
 })
