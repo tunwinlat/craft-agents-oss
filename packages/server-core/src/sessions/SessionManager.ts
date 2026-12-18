@@ -76,6 +76,9 @@ import {
   type SessionStatus,
   type SessionHeader,
   pickSessionFields,
+  isDelegationFailed,
+  isDelegationFailureDismissed,
+  type FailedStatusDismissal,
 } from '@craft-agent/shared/sessions'
 import { serializeHeaderCredential, loadWorkspaceSources, loadAllSources, getSourcesBySlugs, isSourceUsable, type LoadedSource, type McpServerConfig, getSourcesNeedingAuth, getSourceCredentialManager, TokenRefreshManager } from '@craft-agent/shared/sources'
 import { buildTaskSessionContext, isTaskPrivate, listPrivateTaskSlugs, listTaskSlugs, loadTaskSpec, parseTaskSpec, setTaskPrivate, taskDir, taskSubtasks, taskYamlPath, uniqueTaskSlug, type TaskSpec } from '@craft-agent/shared/tasks'
@@ -906,6 +909,10 @@ export interface ManagedSession {
   lastMessageRole?: 'user' | 'assistant' | 'plan' | 'tool' | 'error'
   // ID of the last final (non-intermediate) assistant message - pre-computed for unread detection
   lastFinalMessageId?: string
+  // ID of the latest error message in the session (keys failedDismissal; derived from the header, kept current at each error)
+  lastErrorMessageId?: string
+  // The user dismissed the session's failed status (persisted, keyed to the failure it covered)
+  failedDismissal?: FailedStatusDismissal
   // Turn baseline: last final assistant message ID at turn start (runtime-only, not persisted)
   turnStartFinalMessageId?: string
   // External session metadata updates seen while processing (applied after turn stop)
@@ -1301,6 +1308,7 @@ function managedToSession(m: ManagedSession, overrides?: Partial<Session>): Sess
     tokenUsage: m.tokenUsage,
     messageCount: m.messageCount,
     lastFinalMessageId: m.lastFinalMessageId,
+    lastErrorMessageId: m.lastErrorMessageId,
     // Runtime-only fields
     workspaceId: m.workspace.id,
     workspaceName: m.workspace.name,
@@ -6043,6 +6051,78 @@ export class SessionManager implements ISessionManager {
     }
   }
 
+  /**
+   * Record that an error message was just added to the session: it is now the latest error and the
+   * session's last message. Keeps what a failed-status dismissal is keyed to current in memory
+   * (the header gets the same value from the messages on save).
+   */
+  private noteErrorMessage(managed: ManagedSession, message: Message): void {
+    managed.lastMessageRole = 'error'
+    managed.lastErrorMessageId = message.id
+  }
+
+  /**
+   * Dismiss the session's "failed" status: an error as the last message and/or a failed delegation.
+   * Records `failedDismissal` keyed to the failure being dismissed (see sessions/failed-dismissal.ts),
+   * persists it with the session header and pushes `session_metadata_changed` to every client.
+   *
+   * `clientErrorMessageId` is the id of the error message the caller is showing. Some error events
+   * are only displayed (never persisted, e.g. a failed queued-message replay), so the server cannot
+   * derive their id; the caller's id is used when given, else the persisted last message decides.
+   *
+   * Returns `{ dismissed: false }` and changes nothing when there is nothing failing to dismiss
+   * (unknown session, no error, delegation not failed, or already dismissed).
+   */
+  async dismissFailedStatus(sessionId: string, clientErrorMessageId?: string): Promise<{ dismissed: boolean }> {
+    const managed = this.sessions.get(sessionId)
+    if (!managed) return { dismissed: false }
+    await this.ensureMessagesLoaded(managed)
+
+    const prev = managed.failedDismissal
+
+    // The error being dismissed: the id the caller shows, else the persisted last message when it is an error
+    let serverErrorId: string | undefined
+    if (managed.messagesLoaded && managed.messages.length > 0) {
+      const last = managed.messages.findLast(m => m.role !== 'status')
+      serverErrorId = last?.role === 'error' ? last.id : undefined
+    } else if (managed.lastMessageRole === 'error') {
+      serverErrorId = managed.lastErrorMessageId
+    }
+    const callerErrorId = typeof clientErrorMessageId === 'string' && clientErrorMessageId.length > 0 && clientErrorMessageId.length <= 200
+      ? clientErrorMessageId
+      : undefined
+    const errorId = callerErrorId ?? serverErrorId
+    const errorFailing = errorId !== undefined && prev?.errorMessageId !== errorId
+
+    const delegationFailing = isDelegationFailed({ delegation: managed.delegation, failedDismissal: prev })
+
+    if (!errorFailing && !delegationFailing) return { dismissed: false }
+
+    // Keep what an earlier dismissal covered for the kind of failure that is not being dismissed now
+    const errorMessageId = errorFailing ? errorId : prev?.errorMessageId
+    const delegationFailedAt = delegationFailing ? managed.delegation?.updatedAt : prev?.delegationFailedAt
+    const failedDismissal: FailedStatusDismissal = { dismissedAt: Date.now() }
+    if (errorMessageId !== undefined) failedDismissal.errorMessageId = errorMessageId
+    if (delegationFailedAt !== undefined) failedDismissal.delegationFailedAt = delegationFailedAt
+    managed.failedDismissal = failedDismissal
+    const changes: { failedDismissal: FailedStatusDismissal; lastErrorMessageId?: string } = { failedDismissal }
+    // A session that failed before lastErrorMessageId existed: derive it now so every client can match the key
+    if (errorFailing && !callerErrorId && serverErrorId && managed.lastErrorMessageId !== serverErrorId) {
+      managed.lastErrorMessageId = serverErrorId
+      changes.lastErrorMessageId = serverErrorId
+    }
+
+    // Persist in-memory state directly to avoid race with pending queue writes
+    this.persistSession(managed)
+    await this.flushSession(managed.id)
+    this.sendEvent({ type: 'session_metadata_changed', sessionId, changes }, managed.workspace.id)
+    // Workaround: Bun's fs.watch({ recursive: true }) on Linux doesn't track
+    // directories created after the watcher started.
+    // https://github.com/oven-sh/bun/issues/15939
+    this.configWatchers.get(managed.workspace.rootPath)?.notifyFileChange(`sessions/${sessionId}/session.jsonl`)
+    return { dismissed: true }
+  }
+
   async unflagSession(sessionId: string): Promise<void> {
     const managed = this.sessions.get(sessionId)
     if (managed) {
@@ -8206,9 +8286,11 @@ export class SessionManager implements ISessionManager {
                 errorCanRetry: false,
               }
               managed.messages.push(errorMessage)
+              this.noteErrorMessage(managed, errorMessage)
               this.sendEvent({
                 type: 'typed_error',
                 sessionId,
+                messageId: errorMessage.id,
                 error: {
                   code: isImageError ? 'image_too_large' as const : 'invalid_request' as const,
                   title: errorMessage.errorTitle!,
@@ -8495,11 +8577,13 @@ export class SessionManager implements ISessionManager {
           errorCode: failureErrorCode,
         }
         managed.messages.push(failedMessage)
+        this.noteErrorMessage(managed, failedMessage)
         this.sendEvent({
           type: 'error',
           sessionId,
           error: 'Authentication failed. Please check your credentials.',
           timestamp: failedMessage.timestamp,
+          messageId: failedMessage.id,
         }, workspaceId)
         this.onProcessingStopped(sessionId, 'error')
       }
@@ -10211,6 +10295,8 @@ export class SessionManager implements ISessionManager {
         working: child.isProcessing,
         startedAt: delegation.startedAt,
         updatedAt: delegation.updatedAt,
+        // A dismissed failure is still reported as failed, only marked
+        ...(isDelegationFailureDismissed({ delegation, failedDismissal: child.failedDismissal }) ? { dismissed: true } : {}),
         // The child's own words (its reply or failure reason): enveloped like a report
         ...(delegation.summary ? { summary: envelopeUntrusted({
           from: `${profile?.name ?? child.team?.profileId ?? 'Team member'} (${profile?.role ?? ''}, ${team?.name ?? child.team?.teamSlug ?? ''})`,
@@ -11831,7 +11917,8 @@ export class SessionManager implements ISessionManager {
           timestamp: this.monotonic()
         }
         managed.messages.push(errorMessage)
-        this.sendEvent({ type: 'error', sessionId, error: event.message, timestamp: errorMessage.timestamp }, workspaceId)
+        this.noteErrorMessage(managed, errorMessage)
+        this.sendEvent({ type: 'error', sessionId, error: event.message, timestamp: errorMessage.timestamp, messageId: errorMessage.id }, workspaceId)
         break
       }
 
@@ -11880,10 +11967,12 @@ export class SessionManager implements ISessionManager {
           errorCanRetry: event.error.canRetry,
         }
         managed.messages.push(typedErrorMessage)
+        this.noteErrorMessage(managed, typedErrorMessage)
         // Send typed_error event with full structure for renderer to handle
         this.sendEvent({
           type: 'typed_error',
           sessionId,
+          messageId: typedErrorMessage.id,
           error: {
             code: event.error.code,
             title: event.error.title,
