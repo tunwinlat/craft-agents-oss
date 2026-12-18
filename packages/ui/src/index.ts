@@ -71,7 +71,9 @@ export {
 export {
   Markdown,
   MemoizedMarkdown,
+  markdownPropsEqual,
   CodeBlock,
+  clearHighlightCache,
   InlineCode,
   CollapsibleMarkdownProvider,
   useCollapsibleMarkdown,
