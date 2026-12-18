@@ -9,6 +9,8 @@
 #
 # Meant for a disposable CI runner (or a throwaway VM): it uses $HOME as the test profile and may
 # relax the AppArmor user-namespace restriction (sudo sysctl). Needs: libfuse2, Xvfb, Node >= 22.
+# libfuse2 is for the OLD AppImage: it is the previous release's, and until that release is built with the
+# static type-2 runtime (#90) its legacy runtime dlopens libfuse.so.2.
 #
 # Environment:
 #   FROM_VERSION  installed version, e.g. 1.0.1

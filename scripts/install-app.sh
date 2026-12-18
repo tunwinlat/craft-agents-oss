@@ -415,9 +415,11 @@ WRAPPER_EOF
     echo ""
 
     # FUSE check
-    if ! command -v fusermount >/dev/null 2>&1; then
+    # The AppImage uses the static type-2 runtime (#90): it needs a fusermount3 or fusermount
+    # binary and /dev/fuse, but not libfuse2.
+    if ! command -v fusermount3 >/dev/null 2>&1 && ! command -v fusermount >/dev/null 2>&1; then
         warn "FUSE required but not detected."
-        printf "%b\n" "  Install: ${BOLD}sudo apt install fuse libfuse2${NC} (Debian/Ubuntu)"
-        printf "%b\n" "           ${BOLD}sudo dnf install fuse fuse-libs${NC} (Fedora)"
+        printf "%b\n" "  Install: ${BOLD}sudo apt install fuse3${NC} (Debian/Ubuntu)"
+        printf "%b\n" "           ${BOLD}sudo dnf install fuse3${NC} (Fedora)"
     fi
 fi
