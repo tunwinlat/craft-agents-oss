@@ -12,14 +12,52 @@ export type NativeCodexSignOutResult = { ok: true } | { ok: false; error: string
  */
 export async function signOutOfNativeCodex(
   api: { logoutCodex(): Promise<{ success: boolean; error?: string }> },
+  /** Shown when the server gives no error text. Callers pass the translated string. */
+  fallbackError = 'Sign-out failed',
 ): Promise<NativeCodexSignOutResult> {
   try {
     const result = await api.logoutCodex()
     if (result?.success) return { ok: true }
-    return { ok: false, error: result?.error?.trim() || 'Sign-out failed' }
+    return { ok: false, error: result?.error?.trim() || fallbackError }
   } catch (error) {
-    return { ok: false, error: error instanceof Error && error.message ? error.message : 'Sign-out failed' }
+    return { ok: false, error: error instanceof Error && error.message ? error.message : fallbackError }
   }
+}
+
+export type NativeCodexSignInResult = { ok: true } | { ok: false; error: string }
+
+export interface NativeCodexSignInApi {
+  startCodexOAuth(): Promise<{ success: boolean; error?: string; connectionSlug?: string }>
+  testLlmConnection(slug: string): Promise<{ success: boolean; error?: string }>
+}
+
+/**
+ * Run the ChatGPT device sign-in and check the new connection is usable. The server creates the
+ * connection itself, so nothing is saved here.
+ *
+ * `onConnectionSaved` fires as soon as sign-in succeeded (the connection now exists, whether or
+ * not the readiness check passes) so the caller can refresh its connection list at once instead
+ * of waiting for a config-watcher push. Both it and the returned result are skipped once
+ * `isCurrent()` is false (the user cancelled or closed the dialog): that outcome is stale. A
+ * stale result is reported as `null`.
+ */
+export async function runNativeCodexSignIn(
+  api: NativeCodexSignInApi,
+  options: {
+    isCurrent: () => boolean
+    onConnectionSaved?: () => void
+    /** Translated fallbacks for when the server gives no error text. */
+    messages: { signInFailed: string; notReady: string }
+  },
+): Promise<NativeCodexSignInResult | null> {
+  const { isCurrent, onConnectionSaved, messages } = options
+  const result = await api.startCodexOAuth()
+  if (!isCurrent()) return null
+  if (!result.success) return { ok: false, error: result.error || messages.signInFailed }
+  onConnectionSaved?.()
+  const test = await api.testLlmConnection(result.connectionSlug ?? 'chatgpt-codex-native')
+  if (!isCurrent()) return null
+  return test.success ? { ok: true } : { ok: false, error: test.error || messages.notReady }
 }
 
 /**
