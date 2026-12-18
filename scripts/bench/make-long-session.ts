@@ -1,0 +1,450 @@
+#!/usr/bin/env bun
+/**
+ * Generate a throwaway config dir holding one workspace with long, realistic chat sessions in the
+ * app's real on-disk format, for measuring how a client and the headless server cope as a session
+ * grows. Placeholder content only (generated text and code, example.com, /path/to/...); no LLM calls.
+ *
+ * On-disk format reproduced (see packages/shared/src/sessions/jsonl.ts and storage.ts):
+ *   <out>/config.json                                   global config listing the workspace
+ *   <out>/workspaces/<slug>/config.json                 workspace config
+ *   <out>/workspaces/<slug>/sessions/<id>/session.jsonl line 1 = header, lines 2+ = one StoredMessage each
+ *   .../attachments/<uuid>_pasted-image-N.png          pasted images; the message also embeds
+ *                                                       `thumbnailBase64` (small) and, when the app
+ *                                                       resized the image, `resizedBase64` (large)
+ *   .../data/media/image-<ts>-<slug>.png                generated images; the tool result and the final
+ *                                                       assistant message refer to the file by path
+ *                                                       (an ```image-preview block), never inline
+ *   .../long_responses/<ts>_<tool>.txt                  full text of tool results that the agent saw
+ *                                                       only as a summary (messages keep the stub)
+ *
+ * Usage:
+ *   bun scripts/bench/make-long-session.ts --out /path/to/fixture [options]
+ *
+ * Options:
+ *   --out DIR            config dir to create (required; wiped first if it holds a fixture marker)
+ *   --sizes LIST         comma list of turn counts, one session each; suffix `s` = stress profile
+ *                        (default "400"; e.g. "100,400,800,400s")
+ *   --tools-per-turn N   mean tool calls per turn (default 6)
+ *   --image-every N      a user turn with a pasted image every N turns (default 25)
+ *   --media-every N      a generated image every N turns (default 40)
+ *   --bulk N             N extra copies of a `--bulk-size`-turn realistic session (default size 400),
+ *                        for multi-session memory tests
+ *   --seed N             PRNG seed (default 1)
+ *   --slug NAME          workspace slug (default "bench")
+ *
+ * Profiles:
+ *   realistic  tool results capped near the agent-facing limit (~48 KB; real sessions peak near 37 KB);
+ *              the ~2% of calls that produce more keep a short stub inline and the full text in
+ *              long_responses/, exactly as the app does today.
+ *   stress     the same, but ~5% of tool results carry 50-200 KB inline (200 KB is where the server
+ *              truncates what it stores). A what-if for backends or older sessions that don't
+ *              offload, and for the "big tool output" worst case.
+ */
+
+import { mkdirSync, writeFileSync, existsSync, rmSync, cpSync, readdirSync, statSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { deflateSync } from 'node:zlib'
+import { randomBytes } from 'node:crypto'
+
+// ---------------------------------------------------------------------------------------------
+// CLI
+// ---------------------------------------------------------------------------------------------
+
+function parseArgs(argv: string[]): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!
+    if (!a.startsWith('--')) throw new Error(`Unexpected argument: ${a}`)
+    const key = a.slice(2)
+    const next = argv[i + 1]
+    if (next === undefined || next.startsWith('--')) out[key] = 'true'
+    else { out[key] = next; i++ }
+  }
+  return out
+}
+
+const args = parseArgs(process.argv.slice(2))
+if (!args.out || args.out === 'true') {
+  console.error('Usage: bun scripts/bench/make-long-session.ts --out /path/to/fixture [--sizes 100,400,800,400s] [--bulk N]')
+  process.exit(2)
+}
+const OUT = resolve(args.out)
+const SLUG = args.slug ?? 'bench'
+const TOOLS_PER_TURN = Number(args['tools-per-turn'] ?? 6)
+const IMAGE_EVERY = Number(args['image-every'] ?? 25)
+const MEDIA_EVERY = Number(args['media-every'] ?? 40)
+const SEED = Number(args.seed ?? 1)
+const BULK = Number(args.bulk ?? 0)
+const BULK_SIZE = Number(args['bulk-size'] ?? 400)
+const SIZES = (args.sizes ?? '400').split(',').map(s => s.trim()).filter(Boolean).map(s => ({
+  turns: parseInt(s, 10),
+  stress: s.endsWith('s'),
+}))
+
+// The shared package resolves its config dir at import time, so set it before importing.
+process.env.CRAFT_CONFIG_DIR = OUT
+const MARKER = join(OUT, '.bench-fixture')
+if (existsSync(OUT)) {
+  if (!existsSync(MARKER) && readdirSync(OUT).length > 0) {
+    console.error(`${OUT} exists, is not empty and is not a previous fixture; refusing to overwrite it.`)
+    process.exit(2)
+  }
+  rmSync(OUT, { recursive: true, force: true })
+}
+mkdirSync(OUT, { recursive: true })
+writeFileSync(MARKER, 'generated by scripts/bench/make-long-session.ts\n')
+
+const { writeSessionJsonl } = await import('../../packages/shared/src/sessions/jsonl.ts')
+type StoredSession = import('../../packages/shared/src/sessions/types.ts').StoredSession
+type StoredMessage = import('../../packages/core/src/types/message.ts').StoredMessage
+
+// ---------------------------------------------------------------------------------------------
+// Deterministic randomness and text
+// ---------------------------------------------------------------------------------------------
+
+function mulberry32(seed: number) {
+  let a = seed >>> 0
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0
+    let t = a
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+let rand = mulberry32(SEED)
+const ri = (lo: number, hi: number) => lo + Math.floor(rand() * (hi - lo + 1))
+const pick = <T>(xs: readonly T[]): T => xs[Math.floor(rand() * xs.length)]!
+const hex = (n: number) => Array.from({ length: n }, () => '0123456789abcdef'[Math.floor(rand() * 16)]).join('')
+const uuid = () => `${hex(8)}-${hex(4)}-4${hex(3)}-a${hex(3)}-${hex(12)}`
+const b64id = (n: number) => Array.from({ length: n }, () => 'abcdefghijklmnopqrstuvwxyz0123456789'[Math.floor(rand() * 36)]).join('')
+
+const WORDS = ('lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore et dolore magna aliqua ' +
+  'session handler cache index buffer stream payload socket render queue schema token request response worker module resolver ' +
+  'config registry pipeline snapshot metric listener adapter bridge channel cursor fixture manifest namespace observer provider').split(' ')
+const IDENTS = ['sessionStore', 'loadHistory', 'parseFrame', 'flushQueue', 'renderRow', 'mergeDelta', 'resolvePath', 'buildIndex',
+  'readChunk', 'applyPatch', 'scheduleTick', 'normalizeEvent', 'openChannel', 'trimCache', 'encodePayload', 'selectRows']
+const FILES = ['src/server/session.ts', 'src/client/list.tsx', 'src/lib/cache.ts', 'src/rpc/handlers.ts', 'src/store/atoms.ts',
+  'src/util/format.ts', 'tests/session.test.ts', 'docs/design.md', 'scripts/build.sh', 'package.json']
+
+const sentence = () => {
+  const n = ri(6, 16)
+  const s = Array.from({ length: n }, () => pick(WORDS)).join(' ')
+  return s[0]!.toUpperCase() + s.slice(1) + '.'
+}
+const paragraph = (sentences = ri(2, 5)) => Array.from({ length: sentences }, sentence).join(' ')
+
+function codeBlock(lang: string, lines: number): string {
+  const body: string[] = []
+  if (lang === 'python') {
+    body.push(`def ${pick(IDENTS).replace(/[A-Z]/g, c => '_' + c.toLowerCase())}(items, limit=${ri(10, 500)}):`)
+    for (let i = 0; i < lines; i++) body.push(`    ${pick(IDENTS).replace(/[A-Z]/g, c => '_' + c.toLowerCase())} = [x for x in items if x.${pick(WORDS)} > ${ri(0, 99)}]`)
+    body.push('    return items[:limit]')
+  } else if (lang === 'bash') {
+    for (let i = 0; i < lines; i++) body.push(`${pick(['curl -s', 'grep -rn', 'ls -la', 'cat', 'jq .'])} https://example.com/${pick(WORDS)}/${ri(1, 99)} | head -n ${ri(5, 50)}`)
+  } else {
+    body.push(`export async function ${pick(IDENTS)}(input: ${pick(['Row', 'Frame', 'Event'])}[], limit = ${ri(10, 500)}): Promise<void> {`)
+    for (let i = 0; i < lines; i++) body.push(`  const ${pick(IDENTS)}${i} = input.filter(r => r.${pick(WORDS)} > ${ri(0, 99)}).map(r => ({ ...r, id: \`\${r.id}-${hex(4)}\` }))`)
+    body.push('  await Promise.resolve()', '}')
+  }
+  return '```' + lang + '\n' + body.join('\n') + '\n```'
+}
+
+function markdownTable(): string {
+  const rows = ri(3, 8)
+  const out = ['| Name | Count | Notes |', '| --- | ---: | --- |']
+  for (let i = 0; i < rows; i++) out.push(`| ${pick(IDENTS)} | ${ri(1, 9999)} | ${sentence().slice(0, 40)} |`)
+  return out.join('\n')
+}
+
+/** Assistant prose with headings, bullets, code blocks and the occasional table. */
+function assistantMarkdown(approxChars: number): string {
+  const parts: string[] = []
+  let size = 0
+  while (size < approxChars) {
+    const r = rand()
+    let p: string
+    if (r < 0.35) p = paragraph()
+    else if (r < 0.5) p = `## ${sentence().slice(0, 50).replace(/\.$/, '')}`
+    else if (r < 0.65) p = Array.from({ length: ri(2, 5) }, () => `- **${pick(IDENTS)}**: ${sentence()}`).join('\n')
+    else if (r < 0.9) p = codeBlock(pick(['typescript', 'typescript', 'python', 'bash']), ri(3, 14))
+    else p = markdownTable()
+    parts.push(p)
+    size += p.length
+  }
+  return parts.join('\n\n')
+}
+
+// ---------------------------------------------------------------------------------------------
+// Images (valid PNGs; noise so they stay roughly the requested size, like screenshots/photos)
+// ---------------------------------------------------------------------------------------------
+
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256)
+  for (let n = 0; n < 256; n++) {
+    let c = n
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+    t[n] = c >>> 0
+  }
+  return t
+})()
+function crc32(buf: Buffer): number {
+  let c = 0xffffffff
+  for (const b of buf) c = CRC_TABLE[(c ^ b) & 0xff]! ^ (c >>> 8)
+  return (c ^ 0xffffffff) >>> 0
+}
+function chunk(type: string, data: Buffer): Buffer {
+  const len = Buffer.alloc(4); len.writeUInt32BE(data.length)
+  const td = Buffer.concat([Buffer.from(type, 'ascii'), data])
+  const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(td))
+  return Buffer.concat([len, td, crc])
+}
+/** An RGB PNG of about `targetBytes`: a gradient with a random-noise band, so it doesn't compress away. */
+function makePng(targetBytes: number): Buffer {
+  const px = Math.max(256, Math.floor(targetBytes / 3))
+  const w = Math.max(16, Math.floor(Math.sqrt(px * 1.5)))
+  const h = Math.max(16, Math.floor(px / w))
+  const raw = Buffer.alloc((w * 3 + 1) * h)
+  const noise = randomBytes(raw.length)
+  for (let y = 0; y < h; y++) {
+    const row = y * (w * 3 + 1)
+    raw[row] = 0
+    for (let x = 0; x < w * 3; x++) raw[row + 1 + x] = noise[row + 1 + x]!
+  }
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw, { level: 6 })), chunk('IEND', Buffer.alloc(0)),
+  ])
+}
+
+// Pools generated once: content is reused across sessions, files are written per session.
+const POOL = {
+  pasted: Array.from({ length: 6 }, () => makePng(ri(120_000, 330_000))),
+  thumbs: Array.from({ length: 6 }, () => makePng(ri(14_000, 20_000))),
+  generated: Array.from({ length: 4 }, () => makePng(ri(700_000, 1_300_000))),
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tool-call generators
+// ---------------------------------------------------------------------------------------------
+
+/** Heavy-tailed size roughly matching a real long session (p50 ~0.4 KB, p90 ~4.5 KB, p99 ~25 KB). */
+function naturalResultSize(): number {
+  const u = rand()
+  const z = Math.sqrt(-2 * Math.log(Math.max(u, 1e-9))) * Math.cos(2 * Math.PI * rand())
+  return Math.min(Math.round(Math.exp(Math.log(400) + 1.85 * z)), 2_000_000)
+}
+
+/** SessionManager's MAX_PERSISTED_RESULT_CHARS: the server truncates any stored tool result above this. */
+const STORED_RESULT_CAP = 200_000
+const AGENT_VISIBLE_CAP = 48_000 // ~TOKEN_LIMIT (12k tokens) x 4 chars; larger results become a stub + file
+const TOOLS = ['Bash', 'Bash', 'Bash', 'Read', 'Read', 'Edit', 'Write', 'Grep', 'mcp__session__browser_tool', 'WebSearch'] as const
+const DISPLAY: Record<string, { displayName: string; category: string }> = {
+  Bash: { displayName: 'Terminal', category: 'native' },
+  Read: { displayName: 'Read', category: 'native' },
+  Edit: { displayName: 'Edit', category: 'native' },
+  Write: { displayName: 'Write', category: 'native' },
+  Grep: { displayName: 'Grep', category: 'native' },
+  WebSearch: { displayName: 'Web Search', category: 'native' },
+  mcp__session__browser_tool: { displayName: 'Browser', category: 'mcp' },
+}
+
+function resultBody(tool: string, size: number): string {
+  const out: string[] = []
+  let n = 0
+  let i = 1
+  while (n < size) {
+    let line: string
+    if (tool === 'Read') line = `${i}\t${'  '.repeat(ri(0, 4))}${pick(['const', 'let', 'return', 'if (', 'await', '//', 'import'])} ${pick(IDENTS)}(${pick(WORDS)}, ${ri(0, 999)})`
+    else if (tool === 'Edit') line = `${pick([' ', '+', '-'])} ${'  '.repeat(ri(0, 3))}${pick(IDENTS)} = ${pick(WORDS)}_${ri(0, 99)};`
+    else if (tool === 'Grep') line = `${pick(FILES)}:${ri(1, 900)}:  ${pick(IDENTS)}(${pick(WORDS)})`
+    else if (tool === 'WebSearch') line = `- https://example.com/${pick(WORDS)}/${ri(1, 999)}: ${sentence()}`
+    else if (tool === 'mcp__session__browser_tool') line = `- ${pick(['link', 'button', 'textbox', 'heading'])} "${pick(WORDS)} ${pick(WORDS)}" [ref=e${ri(1, 400)}]`
+    else line = `2026-12-01T${String(ri(0, 23)).padStart(2, '0')}:${String(ri(0, 59)).padStart(2, '0')}:${String(ri(0, 59)).padStart(2, '0')}Z ${pick(['INFO', 'DEBUG', 'WARN', 'ok', 'PASS'])} ${pick(IDENTS)}: ${sentence()}`
+    out.push(line)
+    n += line.length + 1
+    i++
+  }
+  return out.join('\n')
+}
+
+function toolInputFor(tool: string): Record<string, unknown> {
+  switch (tool) {
+    case 'Bash': return { command: `cd /path/to/project && ${pick(['bun test', 'git status', 'grep -rn TODO src', 'ls -la', 'bun run typecheck'])}`, description: sentence().slice(0, 60) }
+    case 'Read': return { file_path: `/path/to/project/${pick(FILES)}` }
+    case 'Edit': return { file_path: `/path/to/project/${pick(FILES)}`, old_string: codeBlock('typescript', ri(1, 4)).split('\n').slice(1, -1).join('\n'), new_string: codeBlock('typescript', ri(2, 6)).split('\n').slice(1, -1).join('\n') }
+    case 'Write': return { file_path: `/path/to/project/${pick(FILES)}`, content: Array.from({ length: ri(10, 160) }, (_, i) => `  const ${pick(IDENTS)}${i} = ${ri(0, 99999)}`).join('\n') }
+    case 'Grep': return { pattern: pick(IDENTS), path: '/path/to/project/src' }
+    case 'WebSearch': return { query: `${pick(WORDS)} ${pick(WORDS)} ${pick(WORDS)}` }
+    default: return { action: 'snapshot', url: `https://example.com/${pick(WORDS)}` }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Session builder
+// ---------------------------------------------------------------------------------------------
+
+const SESSIONS_DIR = join(OUT, 'workspaces', SLUG, 'sessions')
+const WORKSPACE_ROOT = join(OUT, 'workspaces', SLUG)
+
+interface Built { id: string; turns: number; stress: boolean }
+const built: Built[] = []
+
+function buildSession(id: string, turns: number, stress: boolean): void {
+  rand = mulberry32(SEED + turns * 31 + (stress ? 7 : 0))
+  const dir = join(SESSIONS_DIR, id)
+  for (const sub of ['attachments', 'long_responses', 'data/media', 'plans', 'downloads']) mkdirSync(join(dir, sub), { recursive: true })
+
+  const messages: StoredMessage[] = []
+  let ts = Date.UTC(2026, 11, 1, 9, 0, 0)
+  const mid = () => `msg-${ts}-${b64id(6)}`
+  let lastFinal: string | undefined
+  let imgSeq = 0
+
+  for (let t = 0; t < turns; t++) {
+    ts += ri(20_000, 600_000)
+    const turnId = uuid()
+
+    // ---- user message (optionally with pasted image + a text attachment)
+    const user: StoredMessage = { id: mid(), type: 'user', content: paragraph(ri(1, 3)), timestamp: ts }
+    if (IMAGE_EVERY > 0 && t % IMAGE_EVERY === IMAGE_EVERY - 1) {
+      imgSeq++
+      const aid = uuid()
+      const bytes = pick(POOL.pasted)
+      const resized = rand() < 0.3
+      const stored = `${aid}_pasted-image-1.png`
+      writeFileSync(join(dir, 'attachments', stored), bytes)
+      writeFileSync(join(dir, 'attachments', `${aid}_thumb.png`), pick(POOL.thumbs))
+      user.attachments = [{
+        id: aid, type: 'image', name: 'pasted-image-1.png', mimeType: 'image/png', size: bytes.length,
+        ...(resized ? { originalSize: Math.floor(bytes.length / 2), wasResized: true, resizedBase64: bytes.toString('base64') } : { wasResized: false }),
+        storedPath: join(dir, 'attachments', stored),
+        thumbnailPath: join(dir, 'attachments', `${aid}_thumb.png`),
+        thumbnailBase64: pick(POOL.thumbs).toString('base64'),
+      }]
+    }
+    messages.push(user)
+
+    // ---- tool calls with interleaved intermediate assistant text
+    const nTools = Math.max(0, Math.round(TOOLS_PER_TURN * (0.25 + rand() * 1.5)))
+    for (let k = 0; k < nTools; k++) {
+      ts += ri(500, 20_000)
+      if (rand() < 0.5) messages.push({ id: mid(), type: 'assistant', content: assistantMarkdown(ri(80, 500)), timestamp: ts, isIntermediate: true, turnId })
+      const tool = pick(TOOLS)
+      let size = naturalResultSize()
+      let result: string
+      if (stress && rand() < 0.05) size = ri(50_000, STORED_RESULT_CAP)
+      const body = resultBody(tool, size)
+      if (!stress && body.length > AGENT_VISIBLE_CAP) {
+        const file = `${new Date(ts).toISOString().replace(/[:.]/g, '-').slice(0, 23)}_${tool}.txt`
+        writeFileSync(join(dir, 'long_responses', file), body)
+        result = `[Large result (${(body.length / 1024).toFixed(1)} KB) saved to: ${join(dir, 'long_responses', file)}]\n\nSummary: ${paragraph(3)}\n\nFirst lines:\n${body.slice(0, 600)}`
+      } else {
+        result = body.length > STORED_RESULT_CAP
+          ? body.slice(0, STORED_RESULT_CAP) + `\n\n[Truncated for storage: ${body.length.toLocaleString()} chars total]`
+          : body
+      }
+      const toolUseId = tool.startsWith('mcp__') ? `exec-${uuid()}` : `toolu_${b64id(24)}`
+      messages.push({
+        id: mid(), type: 'tool', content: `Running ${tool}...`, timestamp: ts, toolName: tool, toolUseId,
+        toolInput: toolInputFor(tool), toolStatus: 'completed', turnId, toolResult: result,
+        isError: rand() < 0.03, toolDisplayMeta: DISPLAY[tool],
+        toolDuration: ri(50, 30_000),
+      } as StoredMessage)
+    }
+
+    // ---- generated image: a tool result that names the file, then an image-preview block in the reply
+    let generatedBlock = ''
+    if (MEDIA_EVERY > 0 && t % MEDIA_EVERY === MEDIA_EVERY - 1) {
+      ts += ri(2_000, 30_000)
+      const file = `image-20261201-${String(ri(0, 235959)).padStart(6, '0')}-${pick(WORDS)}-${pick(WORDS)}-${imgSeq++}.png`
+      const abs = join(dir, 'data', 'media', file)
+      writeFileSync(abs, pick(POOL.generated))
+      generatedBlock = '\n\n```image-preview\n' + JSON.stringify({ src: abs, title: sentence().slice(0, 40) }, null, 2) + '\n```'
+      messages.push({
+        id: mid(), type: 'tool', content: 'Running mcp__session__generate_image...', timestamp: ts,
+        toolName: 'mcp__session__generate_image', toolUseId: `exec-${uuid()}`,
+        toolInput: { prompt: sentence() }, toolStatus: 'completed', turnId, isError: false,
+        toolResult: `Generated an image with example-model on example-provider.\nSaved to: ${abs}\n\nShow it to the user by including this block in your reply:\n\n\`\`\`image-preview\n{\n  "src": "${abs}",\n  "title": "Generated image"\n}\n\`\`\``,
+      } as StoredMessage)
+    }
+
+    // ---- final assistant message
+    ts += ri(1_000, 15_000)
+    const final: StoredMessage = { id: mid(), type: 'assistant', content: assistantMarkdown(ri(300, 3000)) + generatedBlock, timestamp: ts, isIntermediate: false, turnId }
+    messages.push(final)
+    lastFinal = final.id
+  }
+
+  const session = {
+    id, workspaceRootPath: WORKSPACE_ROOT, name: `Bench ${turns} turns${stress ? ' (stress)' : ''}`,
+    createdAt: Date.UTC(2026, 11, 1, 9, 0, 0), lastUsedAt: ts, lastMessageAt: ts,
+    sessionStatus: 'todo', labels: [], permissionMode: 'allow-all', model: 'example-model',
+    sdkSessionId: undefined, lastFinalMessageId: lastFinal,
+    messages, tokenUsage: { inputTokens: turns * 3000, outputTokens: turns * 900, totalTokens: turns * 3900, contextTokens: 120_000, costUsd: turns * 0.05 },
+  } as unknown as StoredSession
+  writeSessionJsonl(join(dir, 'session.jsonl'), session)
+  built.push({ id, turns, stress })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Run
+// ---------------------------------------------------------------------------------------------
+
+mkdirSync(WORKSPACE_ROOT, { recursive: true })
+writeFileSync(join(WORKSPACE_ROOT, 'config.json'), JSON.stringify({
+  id: 'ws_bench0001', name: 'Bench', slug: SLUG,
+  defaults: { permissionMode: 'allow-all', cyclablePermissionModes: ['safe', 'allow-all'], enabledSourceSlugs: [] },
+  createdAt: Date.UTC(2026, 11, 1), updatedAt: Date.UTC(2026, 11, 1),
+}, null, 2))
+writeFileSync(join(OUT, 'config.json'), JSON.stringify({
+  workspaces: [{ id: 'bench-ws-0001', name: 'Bench', slug: SLUG, rootPath: WORKSPACE_ROOT, createdAt: Date.UTC(2026, 11, 1) }],
+  activeWorkspaceId: 'bench-ws-0001', activeSessionId: null, llmConnections: [],
+}, null, 2))
+
+for (const s of SIZES) buildSession(`261201-bench-${String(s.turns).padStart(4, '0')}${s.stress ? '-stress' : ''}`, s.turns, s.stress)
+
+if (BULK > 0) {
+  // Copies of one realistic session under different ids. The header id is rewritten by re-reading
+  // nothing: we just regenerate the header via writeSessionJsonl from a fresh build (same seed => same
+  // content), then copy asset files, which is much cheaper than rebuilding them.
+  const first = built.find(b => !b.stress && b.turns === BULK_SIZE)
+  const baseId = first?.id ?? `261201-bench-${String(BULK_SIZE).padStart(4, '0')}`
+  if (!first) buildSession(baseId, BULK_SIZE, false)
+  for (let i = 1; i <= BULK; i++) {
+    const id = `261201-bulk-${String(i).padStart(2, '0')}`
+    cpSync(join(SESSIONS_DIR, baseId), join(SESSIONS_DIR, id), { recursive: true })
+    // Rewrite header id + path tokens: read the portable jsonl, swap the id in line 1 only.
+    const f = join(SESSIONS_DIR, id, 'session.jsonl')
+    const text = (await Bun.file(f).text())
+    const nl = text.indexOf('\n')
+    const header = JSON.parse(text.slice(0, nl)) as Record<string, unknown>
+    header.id = id
+    header.name = `Bench bulk ${i}`
+    await Bun.write(f, JSON.stringify(header) + text.slice(nl))
+    built.push({ id, turns: BULK_SIZE, stress: false })
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Report
+// ---------------------------------------------------------------------------------------------
+
+function dirSize(p: string): number {
+  let n = 0
+  for (const e of readdirSync(p, { withFileTypes: true })) {
+    const full = join(p, e.name)
+    n += e.isDirectory() ? dirSize(full) : statSync(full).size
+  }
+  return n
+}
+const mb = (n: number) => (n / 1048576).toFixed(2) + ' MB'
+console.log(`Fixture written to ${OUT} (workspace "${SLUG}")`)
+console.log('session id'.padEnd(28) + 'turns'.padStart(6) + 'jsonl'.padStart(12) + 'attachments'.padStart(14) + 'media'.padStart(12) + 'long_resp'.padStart(12))
+for (const b of built) {
+  const d = join(SESSIONS_DIR, b.id)
+  console.log(b.id.padEnd(28) + String(b.turns).padStart(6) + mb(statSync(join(d, 'session.jsonl')).size).padStart(12) +
+    mb(dirSize(join(d, 'attachments'))).padStart(14) + mb(dirSize(join(d, 'data', 'media'))).padStart(12) + mb(dirSize(join(d, 'long_responses'))).padStart(12))
+}
