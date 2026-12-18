@@ -18,7 +18,7 @@ import { randomUUID } from 'node:crypto'
 import { CLIENT_OPEN_EXTERNAL } from '@craft-agent/server-core/transport'
 import { loadStoredConfig, saveConfig, MediaApiSchema } from '@craft-agent/shared/config'
 import { discoverMediaModels, mediaApiFor, mediaPathOverrideError, MEDIA_ROLES, type MediaApiConfig, type MediaModelDefinition } from '@craft-agent/shared/media'
-import { NATIVE_CODEX_CONNECTION_SLUG, prepareNativeCodexConnection } from '../../webui/native-codex-default'
+import { NATIVE_CODEX_CONNECTION_SLUG, prepareNativeCodexConnection } from '../../domain/native-codex-connection'
 import {
   cancelNativeCodexSignIn, getCachedNativeCodexAccountStatus, getNativeCodexAccountStatus, signInNativeCodex, signOutNativeCodex,
   type NativeCodexAccountStatus,
@@ -73,7 +73,6 @@ export const HANDLED_CHANNELS = [
   RPC_CHANNELS.copilot.START_OAUTH,
   RPC_CHANNELS.codex.START_OAUTH,
   RPC_CHANNELS.codex.CANCEL_OAUTH,
-  RPC_CHANNELS.codex.GET_AUTH_STATUS,
   RPC_CHANNELS.codex.LOGOUT,
   RPC_CHANNELS.copilot.CANCEL_OAUTH,
   RPC_CHANNELS.copilot.GET_AUTH_STATUS,
@@ -1010,7 +1009,7 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
       const current = loadStoredConfig()
       if (!current) return { success: false, error: 'Muskeg Hub configuration is unavailable.' }
       saveConfig(prepareNativeCodexConnection(current, {
-        connected: true, normalSessionBackendReady: true, makeDefault: !(current.llmConnections?.length), now: Date.now(),
+        makeDefault: !(current.llmConnections?.length), now: Date.now(),
       }))
       refreshModelsInBackground(NATIVE_CODEX_CONNECTION_SLUG, 'Codex sign-in')
       return { success: true, connectionSlug: NATIVE_CODEX_CONNECTION_SLUG }
@@ -1024,8 +1023,6 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
     await cancelNativeCodexSignIn()
     return { success: true }
   })
-
-  server.handle(RPC_CHANNELS.codex.GET_AUTH_STATUS, async () => getNativeCodexAccountStatus())
 
   server.handle(RPC_CHANNELS.codex.LOGOUT, async (): Promise<{ success: boolean; error?: string }> => {
     try {
