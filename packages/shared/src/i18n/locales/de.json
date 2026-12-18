@@ -1081,7 +1081,7 @@
   "pages.design.noteLabel": "Allgemeine Anmerkung",
   "pages.design.notePlaceholder": "Noch etwas? (optional)",
   "pages.design.send": "An Agenten senden",
-  "pages.design.sendHint": "Öffnet einen neuen Chat mit deinen Kommentaren",
+  "pages.design.sendHint": "Öffnet einen neuen Chat mit deinen Kommentaren. Das Tastenkürzel funktioniert in der App, nicht innerhalb der Seite.",
   "pages.design.sessionName": "Design: {{name}}",
   "pages.design.targetChanged": "Ziel geändert",
   "pages.design.targetChangedHint": "Die Seite hat sich geändert und dieses Ziel wurde nicht gefunden. Der Kommentar wird trotzdem mit den erfassten Angaben gesendet.",

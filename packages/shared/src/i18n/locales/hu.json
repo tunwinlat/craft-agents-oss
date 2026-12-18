@@ -1081,7 +1081,7 @@
   "pages.design.noteLabel": "Általános megjegyzés",
   "pages.design.notePlaceholder": "Még valami? (nem kötelező)",
   "pages.design.send": "Küldés az ágensnek",
-  "pages.design.sendHint": "Új csevegést nyit a megjegyzéseiddel",
+  "pages.design.sendHint": "Új csevegést nyit a megjegyzéseiddel. A billentyűparancs az alkalmazásban működik, az oldalon belül nem.",
   "pages.design.sessionName": "Dizájn: {{name}}",
   "pages.design.targetChanged": "A célpont megváltozott",
   "pages.design.targetChangedHint": "Az oldal megváltozott, és ez a célpont nem található. A megjegyzés így is elmegy a rögzített adatokkal.",

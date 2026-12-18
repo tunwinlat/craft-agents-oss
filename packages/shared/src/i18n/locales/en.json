@@ -1081,7 +1081,7 @@
   "pages.design.noteLabel": "Overall note",
   "pages.design.notePlaceholder": "Anything else? (optional)",
   "pages.design.send": "Send to agent",
-  "pages.design.sendHint": "Opens a new chat with your comments",
+  "pages.design.sendHint": "Opens a new chat with your comments. The shortcut works from the app, not inside the page.",
   "pages.design.sessionName": "Design: {{name}}",
   "pages.design.targetChanged": "Target changed",
   "pages.design.targetChangedHint": "The page changed and this target was not found. The comment is still sent with what was captured.",

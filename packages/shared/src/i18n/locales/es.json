@@ -1081,7 +1081,7 @@
   "pages.design.noteLabel": "Nota general",
   "pages.design.notePlaceholder": "¿Algo más? (opcional)",
   "pages.design.send": "Enviar al agente",
-  "pages.design.sendHint": "Abre un chat nuevo con tus comentarios",
+  "pages.design.sendHint": "Abre un chat nuevo con tus comentarios. El atajo funciona desde la app, no dentro de la página.",
   "pages.design.sessionName": "Diseño: {{name}}",
   "pages.design.targetChanged": "El destino cambió",
   "pages.design.targetChangedHint": "La página cambió y no se encontró este destino. El comentario se envía igualmente con lo que se capturó.",

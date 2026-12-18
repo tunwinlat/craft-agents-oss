@@ -1105,7 +1105,7 @@
   "pages.design.noteLabel": "Uwaga ogólna",
   "pages.design.notePlaceholder": "Coś jeszcze? (opcjonalnie)",
   "pages.design.send": "Wyślij do agenta",
-  "pages.design.sendHint": "Otwiera nowy czat z Twoimi komentarzami",
+  "pages.design.sendHint": "Otwiera nowy czat z Twoimi komentarzami. Skrót działa w aplikacji, a nie wewnątrz strony.",
   "pages.design.sessionName": "Projekt: {{name}}",
   "pages.design.targetChanged": "Cel się zmienił",
   "pages.design.targetChangedHint": "Strona się zmieniła i nie znaleziono tego celu. Komentarz i tak zostanie wysłany z zapisanymi danymi.",

@@ -1081,7 +1081,7 @@
   "pages.design.noteLabel": "整体备注",
   "pages.design.notePlaceholder": "还有其他要求吗？（可选）",
   "pages.design.send": "发送给智能体",
-  "pages.design.sendHint": "将携带你的评论打开一个新对话",
+  "pages.design.sendHint": "将携带你的评论打开一个新对话。快捷键在应用中有效，在页面内无效。",
   "pages.design.sessionName": "设计：{{name}}",
   "pages.design.targetChanged": "目标已变更",
   "pages.design.targetChangedHint": "页面已更改，未找到此目标。评论仍会连同已记录的信息一起发送。",
