@@ -4,12 +4,12 @@ import { isAbsolute, join, resolve, dirname, parse as parsePath } from 'path'
 import { homedir } from 'os'
 import { validatePathFormat } from '../../utils/path-validation'
 import { randomUUID } from 'crypto'
-import { RPC_CHANNELS, isPrivateSession, type FileAttachment, type DirectoryListingResult, type SendMessageOptions } from '@craft-agent/shared/protocol'
+import { RPC_CHANNELS, isPrivateSession, type FileAttachment, type ImagePreviewResult, type DirectoryListingResult, type SendMessageOptions } from '@craft-agent/shared/protocol'
 import type { StoredAttachment } from '@craft-agent/core/types'
 import { readFileAttachment, validateImageForClaudeAPI, IMAGE_LIMITS } from '@craft-agent/shared/utils'
 import { getSessionAttachmentsPath, validateSessionId } from '@craft-agent/shared/sessions'
 import { getWorkspaceByNameOrId } from '@craft-agent/shared/config'
-import { resizeImageForAPI, inspectImageBuffer, isHeicMime, isHeicBuffer, decodeHeicToJpeg, thumbnailCache } from '@craft-agent/server-core/services'
+import { resizeImageForAPI, inspectImageBuffer, isHeicMime, isHeicBuffer, decodeHeicToJpeg, thumbnailCache, buildImagePreview, clampImagePreviewSize } from '@craft-agent/server-core/services'
 import { sanitizeFilename, validateFilePath, assertNotAppSecret, getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
 import { MarkItDown } from 'markitdown-js'
 import type { RpcServer } from '@craft-agent/server-core/transport'
@@ -31,6 +31,7 @@ export const HANDLED_CHANNELS = [
   RPC_CHANNELS.file.READ,
   RPC_CHANNELS.file.READ_DATA_URL,
   RPC_CHANNELS.file.READ_PREVIEW_DATA_URL,
+  RPC_CHANNELS.file.READ_IMAGE_PREVIEW,
   RPC_CHANNELS.file.READ_BINARY,
   RPC_CHANNELS.file.OPEN_DIALOG,
   RPC_CHANNELS.file.READ_ATTACHMENT,
@@ -124,6 +125,27 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
       const message = error instanceof Error ? error.message : 'Unknown error'
       deps.platform.logger.error('readFilePreviewDataUrl error:', message)
       throw new Error(`Failed to read file preview: ${message}`)
+    }
+  })
+
+  // Read an image as a bounded inline preview (default 720 px, clamped to 64-1280) for transcript
+  // images. Unlike readPreviewDataUrl it keeps JPEG photos as JPEG and reports the source dimensions
+  // so the renderer can reserve the aspect ratio; the encoding rule is in services/image-preview.ts.
+  server.handle(RPC_CHANNELS.file.READ_IMAGE_PREVIEW, async (ctx, path: string, maxSize?: number): Promise<ImagePreviewResult> => {
+    try {
+      const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
+      const safePath = await validateFilePath(path, getWorkspaceAllowedDirs(workspaceId))
+      await guardPath(ctx, safePath)
+      const size = clampImagePreviewSize(maxSize)
+      // Guarded above; the cache only skips re-decoding an unchanged file. It holds the result as JSON.
+      const json = await thumbnailCache.get(safePath, `inline:${size}`, async () =>
+        JSON.stringify(await buildImagePreview(safePath, size, deps.platform.imageProcessor)))
+      return JSON.parse(json) as ImagePreviewResult
+    } catch (error) {
+      if (isPrivateLockedError(error)) throw error
+      const message = error instanceof Error ? error.message : 'Unknown error'
+      deps.platform.logger.error('readImagePreview error:', message)
+      throw new Error(`Failed to read image preview: ${message}`)
     }
   })
 
