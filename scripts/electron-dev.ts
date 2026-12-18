@@ -284,13 +284,13 @@ async function runEsbuild(
   entryPoint: string,
   outfile: string,
   defines: Record<string, string> = {},
-  options: { packagesExternal?: boolean; alias?: Record<string, string> } = {}
+  options: { packagesExternal?: boolean; alias?: Record<string, string>; platform?: "node" | "browser" } = {}
 ): Promise<{ success: boolean; error?: string }> {
   try {
     await esbuild.build({
       entryPoints: [join(ROOT_DIR, entryPoint)],
       bundle: true,
-      platform: "node",
+      platform: options.platform ?? "node",
       format: "cjs",
       outfile: join(ROOT_DIR, outfile),
       external: MAIN_BUNDLE_EXTERNALS,
@@ -424,7 +424,10 @@ async function main(): Promise<void> {
     ),
     runEsbuild(
       "apps/electron/src/preload/browser-toolbar.ts",
-      "apps/electron/dist/browser-toolbar-preload.cjs"
+      "apps/electron/dist/browser-toolbar-preload.cjs",
+      {},
+      // Sandboxed view (#116): no Node built-ins
+      { platform: "browser" }
     ),
   ]);
 
@@ -550,7 +553,8 @@ async function main(): Promise<void> {
   const toolbarPreloadContext = await esbuild.context({
     entryPoints: [join(ROOT_DIR, "apps/electron/src/preload/browser-toolbar.ts")],
     bundle: true,
-    platform: "node",
+    // Sandboxed view (#116): no Node built-ins
+    platform: "browser",
     format: "cjs",
     outfile: join(ROOT_DIR, "apps/electron/dist/browser-toolbar-preload.cjs"),
     external: ["electron"],

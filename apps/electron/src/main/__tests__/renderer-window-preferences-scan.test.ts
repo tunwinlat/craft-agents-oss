@@ -62,3 +62,46 @@ describe('windows that load bootstrap-preload.cjs', () => {
     expect(helper).not.toContain('sandbox: false')
   })
 })
+
+describe('every view in src/main is sandboxed (#116)', () => {
+  const files = sourceFiles(MAIN).map(path => ({ path, text: readFileSync(path, 'utf8') }))
+
+  it('no source file in main sets `sandbox: false`', () => {
+    const hits = files.flatMap(({ path, text }) =>
+      codeLines(text)
+        .filter(({ line }) => /\bsandbox\s*:\s*false\b/.test(line))
+        .map(({ n }) => `${relative(MAIN, path)}:${n}`))
+    expect(hits).toEqual([])
+  })
+
+  /** The `webPreferences: { ... }` object literal that contains `needle`, found by brace matching. */
+  function webPreferencesAround(text: string, needle: string): string | null {
+    const at = text.indexOf(needle)
+    if (at < 0) return null
+    const start = text.lastIndexOf('webPreferences: {', at)
+    if (start < 0) return null
+    let depth = 0
+    for (let i = text.indexOf('{', start); i < text.length; i++) {
+      if (text[i] === '{') depth++
+      else if (text[i] === '}' && --depth === 0) return text.slice(start, i + 1)
+    }
+    return null
+  }
+
+  it('the browser-pane toolbar view loads its preload sandboxed, isolated and without Node', () => {
+    const manager = files.find(({ path }) => relative(MAIN, path) === 'browser-pane-manager.ts')!
+    const prefs = webPreferencesAround(manager.text, "browser-toolbar-preload.cjs")
+    expect(prefs).not.toBeNull()
+    expect(prefs).toMatch(/\bsandbox:\s*true\b/)
+    expect(prefs).toMatch(/\bcontextIsolation:\s*true\b/)
+    expect(prefs).toMatch(/\bnodeIntegration:\s*false\b/)
+  })
+
+  it('every `new BrowserView` / `new BrowserWindow` in browser-pane-manager.ts sets sandbox: true', () => {
+    const manager = files.find(({ path }) => relative(MAIN, path) === 'browser-pane-manager.ts')!
+    const constructions = manager.text.match(/new Browser(?:View|Window)\(\{/g) ?? []
+    const sandboxed = manager.text.match(/\bsandbox:\s*true\b/g) ?? []
+    expect(constructions.length).toBeGreaterThanOrEqual(4)
+    expect(sandboxed.length).toBeGreaterThanOrEqual(constructions.length)
+  })
+})
