@@ -38,8 +38,9 @@ export interface NativeCodexSignInApi {
  * `onConnectionSaved` fires as soon as sign-in succeeded (the connection now exists, whether or
  * not the readiness check passes) so the caller can refresh its connection list at once instead
  * of waiting for a config-watcher push. Both it and the returned result are skipped once
- * `isCurrent()` is false (the user cancelled or closed the dialog): that outcome is stale. A
- * stale result is reported as `null`.
+ * `isCurrent()` is false (the user cancelled or closed the dialog): that outcome is stale, and so
+ * is a rejection that arrives after it. A stale outcome is reported as `null`. A rejection of the
+ * current attempt is rethrown.
  */
 export async function runNativeCodexSignIn(
   api: NativeCodexSignInApi,
@@ -51,13 +52,20 @@ export async function runNativeCodexSignIn(
   },
 ): Promise<NativeCodexSignInResult | null> {
   const { isCurrent, onConnectionSaved, messages } = options
-  const result = await api.startCodexOAuth()
-  if (!isCurrent()) return null
-  if (!result.success) return { ok: false, error: result.error || messages.signInFailed }
-  onConnectionSaved?.()
-  const test = await api.testLlmConnection(result.connectionSlug ?? 'chatgpt-codex-native')
-  if (!isCurrent()) return null
-  return test.success ? { ok: true } : { ok: false, error: test.error || messages.notReady }
+  try {
+    const result = await api.startCodexOAuth()
+    if (!isCurrent()) return null
+    if (!result.success) return { ok: false, error: result.error || messages.signInFailed }
+    onConnectionSaved?.()
+    const test = await api.testLlmConnection(result.connectionSlug ?? 'chatgpt-codex-native')
+    if (!isCurrent()) return null
+    return test.success ? { ok: true } : { ok: false, error: test.error || messages.notReady }
+  } catch (error) {
+    // A cancelled attempt can still reject (e.g. the transport drops while the server tears the
+    // flow down). The user already left that flow, so it must not surface as an error.
+    if (!isCurrent()) return null
+    throw error
+  }
 }
 
 /**

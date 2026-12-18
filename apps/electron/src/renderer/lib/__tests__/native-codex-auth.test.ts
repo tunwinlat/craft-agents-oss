@@ -98,6 +98,23 @@ describe('runNativeCodexSignIn', () => {
     expect(await t.run()).toBeNull()
   })
 
+  it('does not surface a rejection that arrives after the user cancelled', async () => {
+    let current = true
+    const t = setup({
+      startCodexOAuth: async () => { current = false; throw new Error('Not connected') },
+    }, () => current)
+    expect(await t.run()).toBeNull()
+    expect(t.saved).toHaveLength(0)
+  })
+
+  it('does not surface a readiness-check rejection after cancel either', async () => {
+    let current = true
+    const t = setup({
+      testLlmConnection: async () => { current = false; throw new Error('Not connected') },
+    }, () => current)
+    expect(await t.run()).toBeNull()
+  })
+
   it('lets a rejected RPC reach the caller (the hook shows it as an error)', async () => {
     const t = setup({ startCodexOAuth: async () => { throw new Error('Not connected') } })
     await expect(t.run()).rejects.toThrow('Not connected')
