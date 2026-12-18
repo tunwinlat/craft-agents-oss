@@ -160,6 +160,89 @@ describe('delegation state across a restart (#23)', () => {
     })
   })
 
+  describe('worker task', () => {
+    const result = (text: string) => `Done.\n\n\`\`\`worker-result\n${text}\n\`\`\``
+
+    /** A worker task (kind 'worker', no team binding) whose final reply is on disk. */
+    function workerTask(sm: SessionManager, parent: Managed, final: string, over: Partial<SessionDelegation> = {}): Managed {
+      const w = session(sm, 'worker-task', {
+        parent,
+        delegation: {
+          kind: 'worker', depth: 3, status: 'running', rounds: 0,
+          worker: { teamSlug: 'field-research', memberId: 'ecologist', workerId: 'tidier', connection: 'c', model: 'm', modeCeiling: 'ask', sourceCeiling: [] },
+          ...over,
+        },
+      })
+      w.messages.push({ id: 'a1', role: 'assistant', content: final, timestamp: 1 } as never)
+      setPermissionMode('worker-task', 'ask') // at its ceiling (R15 would otherwise fail the task at finish)
+      ;(sm as any).persistSession(w)
+      return w
+    }
+
+    it('a report interrupted by a crash is re-sent once, formatted as a worker result, and never twice', async () => {
+      const before = manager()
+      const chief = session(before, 'chief')
+      const lead = session(before, 'lead', { parent: chief, team: ['field-research', 'pi'], delegation: { kind: 'team', depth: 1 } })
+      const member = session(before, 'member', { parent: lead, team: ['field-research', 'ecologist'], delegation: { depth: 2 } })
+      const w = workerTask(before, member, result('{"outcome":"pass","note":"tidied 3 files"}'))
+      // Crash after the outcome is on disk, before the report reached the member
+      ;(before as any).deliverReport = async (child: Managed) => { await (before as any).flushSession(child.id) }
+      ;(before as any).finishDelegation(w, 'delivered', result('{"outcome":"pass","note":"tidied 3 files"}'))
+      await settle()
+      await flushAll(before)
+
+      const after = await restart()
+      expect(get(after, 'worker-task').delegation).toMatchObject({ kind: 'worker', status: 'delivered', reportPending: true, worker: { workerId: 'tidier', result: { outcome: 'pass' } } })
+      await (after as any).resendPendingReports()
+      await settle()
+      const sent = reportsTo('member')
+      expect(sent).toHaveLength(1)
+      expect(sent[0]!.message).toContain('tidier (worker, Field Research) finished')
+      expect(sent[0]!.message).toContain('Worker result: PASS')
+      expect(sent[0]!.message).toContain('tidied 3 files')
+      expect(get(after, 'worker-task').delegation!.reportPending).toBeUndefined()
+
+      // A second re-send finds nothing pending: exactly once
+      await (after as any).resendPendingReports()
+      await settle()
+      expect(reportsTo('member')).toHaveLength(1)
+    })
+
+    it('a recovered report without a valid block is flagged UNSTRUCTURED, not passed through as a result', async () => {
+      const before = manager()
+      const chief = session(before, 'chief')
+      const lead = session(before, 'lead', { parent: chief, team: ['field-research', 'pi'], delegation: { kind: 'team', depth: 1 } })
+      const member = session(before, 'member', { parent: lead, team: ['field-research', 'ecologist'], delegation: { depth: 2 } })
+      const w = workerTask(before, member, 'All good, trust me.')
+      ;(before as any).deliverReport = async (child: Managed) => { await (before as any).flushSession(child.id) }
+      ;(before as any).finishDelegation(w, 'delivered', 'All good, trust me.')
+      await flushAll(before)
+
+      const after = await restart()
+      await (after as any).resendPendingReports()
+      await settle()
+      expect(reportsTo('member')[0]!.message).toContain('UNSTRUCTURED')
+    })
+
+    it("a worker task still running at the crash is failed by the watchdog (its slot is free) and reported once", async () => {
+      const before = manager()
+      const chief = session(before, 'chief')
+      const lead = session(before, 'lead', { parent: chief, team: ['field-research', 'pi'], delegation: { kind: 'team', depth: 1 } })
+      const member = session(before, 'member', { parent: lead, team: ['field-research', 'ecologist'], delegation: { depth: 2 } })
+      workerTask(before, member, '', { updatedAt: Date.now() - 10 * 60_000 })
+      await flushAll(before)
+
+      const after = await restart()
+      expect((after as any).workers.countRunningWorkerTasks('ws-test', 'field-research', 'ecologist')).toBe(1)
+      ;(after as any).checkStalledDelegations()
+      await settle()
+      expect((after as any).workers.countRunningWorkerTasks('ws-test', 'field-research', 'ecologist')).toBe(0)
+      expect(get(after, 'worker-task').delegation!.status).toBe('failed')
+      expect(reportsTo('member')).toHaveLength(1)
+      expect(reportsTo('member')[0]!.message).toContain('FAILED')
+    })
+  })
+
   describe('user stop', () => {
     it('holds across a restart: a late report is recorded without a turn until a message is sent; then reports wake it again', async () => {
       const before = manager()

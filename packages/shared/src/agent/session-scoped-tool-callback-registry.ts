@@ -15,6 +15,7 @@ import type { SpawnSessionFn } from './spawn-session-tool.ts';
 import type { BrowserPaneFns } from './browser-tools.ts';
 import type { AuthRequest } from '@craft-agent/session-tools-core';
 import { debug } from '../utils/debug.ts';
+import { resolveSessionRole } from './session-role.ts';
 
 /**
  * Callbacks that can be registered per-session
@@ -70,6 +71,8 @@ export interface SessionScopedToolCallbacks {
   /** Send a message to another session (inter-session messaging). Resolves with delivery status. */
   /** Agent Teams tools (list/assign/delegate/handover/check/read), provided by the session manager. */
   teamsFns?: import('@craft-agent/session-tools-core').TeamsCapability;
+  /** Team worker tools (list/create/update/delegate/archive/review_worker_task), provided by the session manager. */
+  workersFns?: import('@craft-agent/session-tools-core').WorkersCapability;
   sendAgentMessageFn?: (sessionId: string, message: string, attachments?: Array<{ path: string; name?: string }>) => Promise<import('@craft-agent/session-tools-core').SendAgentMessageResult>;
   /**
    * Activate a source in the running session (source_test auto-enable flow).
@@ -171,5 +174,21 @@ export function unregisterSessionScopedToolCallbacks(sessionId: string): void {
  * Get callbacks for a session
  */
 export function getSessionScopedToolCallbacks(sessionId: string): SessionScopedToolCallbacks | undefined {
-  return sessionScopedToolCallbackRegistry.get(sessionId);
+  const callbacks = sessionScopedToolCallbackRegistry.get(sessionId);
+  if (!callbacks) return callbacks;
+  // Team workers (R7): the one choke point every backend reads callbacks through. A worker session
+  // resolves only the callbacks of its allowed tools; everything else (spawn, browser, pages, teams,
+  // messaging, tasks, projects, plans, auth...) is simply absent, whichever backend asks.
+  return resolveSessionRole(sessionId) === 'worker' ? pickWorkerCallbacks(callbacks) : callbacks;
+}
+
+/** Callbacks a worker session may use: call_llm (queryFn), decide, read-only MCP source tools, tool progress. */
+export const WORKER_CALLBACK_KEYS = ['queryFn', 'decide', 'mcpSources', 'onToolProgress'] as const;
+
+function pickWorkerCallbacks(callbacks: SessionScopedToolCallbacks): SessionScopedToolCallbacks {
+  const out: SessionScopedToolCallbacks = {};
+  for (const key of WORKER_CALLBACK_KEYS) {
+    if (callbacks[key] !== undefined) (out as Record<string, unknown>)[key] = callbacks[key];
+  }
+  return out;
 }

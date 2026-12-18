@@ -118,6 +118,8 @@ export interface Session {
     totalTokens: number
     contextTokens: number
     costUsd: number
+    /** Some turn reported tokens without a price: costUsd is a lower bound. */
+    costUnknown?: true
     cacheReadTokens?: number
     cacheCreationTokens?: number
     /** Model's context window size in tokens (from SDK modelUsage) */
@@ -732,6 +734,8 @@ export interface LlmConnectionSetup {
   models?: string[] | null
   piAuthProvider?: string
   modelSelectionMode?: 'automaticallySyncedFromProvider' | 'userDefined3Tier'
+  /** Best/Balanced/Fast dropdown setup only: `models` is [Best, Balanced, Fast] (see LlmConnection.tierList). */
+  tierList?: true
   /** When true, reject setup if the connection doesn't already exist (reauth guard). */
   updateOnly?: boolean
   /** Custom endpoint protocol for arbitrary OpenAI/Anthropic-compatible APIs */

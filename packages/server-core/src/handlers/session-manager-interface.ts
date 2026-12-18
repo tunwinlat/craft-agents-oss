@@ -197,6 +197,10 @@ export interface ISessionManager {
   cancelProcessing(sessionId: string, silent?: boolean): Promise<void>
   /** Agent Teams: a team was deleted; stop its sessions still working and what they delegated. Returns how many it stopped. */
   stopTeamSessions(workspaceId: string, teamSlug: string): number
+  /** Team workers: running worker tasks of a team, optionally of one member or one worker. */
+  countRunningWorkerTasks(workspaceId: string, teamSlug: string, memberId?: string, workerId?: string): number
+  /** Team workers: stop the running worker tasks of a member (or of one worker). Returns how many it stopped. */
+  stopWorkerTasks(workspaceId: string, teamSlug: string, memberId: string, workerId: string | undefined, reason: string): number
   /** What a background task of the session has written so far, digested; null when there is nothing to read. */
   getBackgroundTaskOutput(sessionId: string, taskId: string, kind?: 'agent' | 'shell' | 'workflow'): Promise<BackgroundTaskOutput | null>
   /** Stop one background task (shell, agent or workflow) of the session through its live agent. */

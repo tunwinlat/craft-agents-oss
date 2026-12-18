@@ -57,7 +57,7 @@ import { NATIVE_CODEX_MODEL_PREFIX, NATIVE_CODEX_THREAD_CONFIG, readNativeCodexU
 import { enforceCraftRules } from './backend/codex/setup.ts';
 import { codexRateLimitsToUsage, type ProviderUsage } from './provider-usage.ts';
 import { hasMediaModels } from '../media/service.ts';
-import { getNativeCodexHost } from './backend/codex/session-runtime.ts';
+import { getNativeCodexHost, nativeCodexSessionHost } from './backend/codex/session-runtime.ts';
 import { getSessionToolProxyDefs, SESSION_TOOL_NAMES } from './backend/pi/session-tool-defs.ts';
 import { AbortReason, type BackendConfig, type ChatOptions, type PendingSteer, type RedirectMetadata, type SdkMcpServerConfig } from './backend/types.ts';
 import { BaseAgent } from './base-agent.ts';
@@ -69,6 +69,8 @@ import { registeredWorkspaceRoots } from './core/current-protected-paths.ts';
 import type { PermissionRemember } from './core/permission-remember.ts';
 import { privateToolDenial } from './core/private-tool-access.ts';
 import { runPreToolUseChecks, type FileOperation, type PreToolUseInput } from './core/pre-tool-use.ts';
+import { resolveSessionRole } from './session-role.ts';
+import { workerToolDenial } from './core/worker-tool-call.ts';
 import { getRtkPath } from './core/rtk-detector.ts';
 import type { RtkContext } from './core/rtk-rewrite.ts';
 import { LLM_QUERY_TIMEOUT_MS, type LLMQueryRequest, type LLMQueryResult } from './llm-tool.ts';
@@ -84,7 +86,7 @@ import { attachSessionSelfManagementBindings } from './session-self-management-b
 import type { ThinkingLevel } from './thinking-levels.ts';
 
 export {
-  isNativeCodexRuntimeConfigured, setNativeCodexHost, getNativeCodexHost, type NativeCodexHost,
+  isNativeCodexRuntimeConfigured, setNativeCodexHost, getNativeCodexHost, nativeCodexSupportsWorkerSessions, type NativeCodexHost,
 } from './backend/codex/session-runtime.ts';
 
 // Craft stores an opaque SDK ID in a shared field; a bare UUID has no provider provenance.
@@ -238,6 +240,12 @@ export interface CodexPolicyRoots {
   desktopSecrets?: readonly string[];
   /** Ask/Guarded only: the X11 socket dir (Explore has no network, so connect() fails anyway). */
   x11Sockets?: readonly string[];
+  /**
+   * Paths that stay read-only even inside a writable root (a `read` entry, more specific than the
+   * grant above it). Used for the workspace `teams/` folder in delegated sessions (R11), so a command
+   * can't rewrite worker files or TEAM.md even when the working directory contains the workspace.
+   */
+  readOnlyPaths?: readonly string[];
 }
 
 /** The X11 server's socket dir. bubblewrap accepts the entry whether or not the dir exists. */
@@ -288,11 +296,23 @@ export function serviceSocketDenyPaths(
 export function codexPermissionProfiles(roots: CodexPolicyRoots): Record<string, Json> {
   const writable = (paths: Array<string | undefined>) => paths.filter((p): p is string => !!p && isAbsolute(p));
   const exploreWrites = writable([roots.plans, roots.data, roots.tmp]);
-  const workspaceWrites = writable([roots.cwd, roots.plans, roots.data, roots.tmp]);
   const common = [...roots.protectedPaths ?? [], ...roots.serviceSockets ?? [], ...roots.desktopSecrets ?? []];
+  const readOnly = writable([...roots.readOnlyPaths ?? []]);
+  // A working directory inside a read-only path (a delegated session started in `<workspace>/teams/…`)
+  // is not granted write: the cwd grant would be the more specific entry and beat the read entry.
+  // Literal and real paths are both checked, so a symlinked cwd can't slip through.
+  const insideReadOnly = (path: string | undefined): boolean => {
+    if (!path || !isAbsolute(path)) return false;
+    const forms = [path];
+    try { forms.push(realpathSync(path)); } catch { /* not created yet: the literal form only */ }
+    return forms.some(form => readOnly.some(base => form === base || form.startsWith(base.endsWith(sep) ? base : `${base}${sep}`)));
+  };
+  const workspaceWrites = writable([insideReadOnly(roots.cwd) ? undefined : roots.cwd, roots.plans, roots.data, roots.tmp]);
   const filesystem = (writes: string[], deny: readonly string[]) => ({
     ':root': 'read',
     ...Object.fromEntries(writes.map(path => [path, 'write'])),
+    // Re-closed after the grants: a read entry is more specific than the writable root above it
+    ...Object.fromEntries(readOnly.filter(path => path !== ':root').map(path => [path, 'read'])),
     // Deny last: a protected path that is also a writable root stays denied.
     ...Object.fromEntries(sandboxDenyPaths(deny, { keepClearOf: writes }).map(path => [path, 'deny'])),
   });
@@ -703,9 +723,11 @@ export class NativeCodexAgent extends BaseAgent {
     const starting = (async () => {
       // With Craft media models set up, images come from the user's chosen provider (generate_image /
       // edit_image), not Codex's built-in image generation, which Craft neither shows nor saves.
-      const sessionHost = hasMediaModels()
-        ? { ...host, disabledFeatures: [...host.disabledFeatures, 'image_generation'] }
-        : host;
+      // A team worker session also runs with the built-in sub-agents off (a worker never delegates)
+      const sessionHost = nativeCodexSessionHost(host, {
+        worker: this.isWorkerSession(),
+        extraDisabled: hasMediaModels() ? ['image_generation'] : [],
+      });
       // Private TMPDIR (short path: unix sockets are limited to ~108 chars). It is a writable root in
       // Ask/Guarded, so /tmp itself never has to be.
       // Profile rules are exactly Craft's at every start: foreign or symlinked rules are quarantined
@@ -937,6 +959,11 @@ export class NativeCodexAgent extends BaseAgent {
     }
   }
 
+  /** A team worker task session (docs/design/team-workers.md): sub-agents off, no delegation line in the prompt. */
+  private isWorkerSession(): boolean {
+    return resolveSessionRole(this._sessionId) === 'worker';
+  }
+
   /** `resumed`: the thread already has history from before the bridge was renamed (resume/fork). */
   private buildDeveloperInstructions(resumed = false): string {
     const systemPrompt = getSystemPrompt(
@@ -959,7 +986,9 @@ export class NativeCodexAgent extends BaseAgent {
       ...(resumed ? [LEGACY_BRIDGE_NOTE] : []),
       'The tool list updates when the user enables or disables sources during the conversation.',
       'Muskeg Hub tools accept optional `_displayName` (2-4 words) and `_intent` (one sentence) fields for the UI; include them.',
-      'To delegate or parallelize work, use your built-in sub-agents: they run inside this Muskeg Hub session and the user sees their work nested in it.',
+      // A team worker is a leaf: its sub-agents are off, so the prompt must not point at them
+      ...(this.isWorkerSession() ? ['You are a team worker: do the task yourself with your own tools. You cannot delegate or start other agents.']
+        : ['To delegate or parallelize work, use your built-in sub-agents: they run inside this Muskeg Hub session and the user sees their work nested in it.']),
       'Use session__spawn_session only when the user explicitly asks for a separate Muskeg Hub session.',
       'For images and videos use the Muskeg Hub media tools (session__generate_image, session__edit_image, session__generate_video, session__list_media_models): they use the user\'s chosen provider and show results in the chat.',
       '</codex_runtime>',
@@ -972,7 +1001,7 @@ export class NativeCodexAgent extends BaseAgent {
       profile: this._agentProfile,
       hasEnabledSources: this.sourceManager.getIntendedSlugs().size > 0,
       hasProject: !!this.config.session?.projectId,
-    });
+    }, { worker: this.isWorkerSession() });
     if (this.config.miniModel) {
       const callLlm = sessionDefs.find(d => d.name === 'mcp__session__call_llm');
       if (callLlm) callLlm.description += `\n\nDefault fast model for this session: ${this.config.miniModel}.`;
@@ -1003,6 +1032,8 @@ export class NativeCodexAgent extends BaseAgent {
       serviceSockets: serviceSocketDenyPaths(),
       desktopSecrets: desktopCredentialDenyPaths(),
       x11Sockets: [X11_SOCKET_DIR],
+      // Delegated lines (lead, member, worker) can't write the team files from the sandbox (R11)
+      readOnlyPaths: resolveSessionRole(this._sessionId) === 'user' ? [] : [join(root, 'teams')],
     });
   }
 
@@ -1899,6 +1930,7 @@ export class NativeCodexAgent extends BaseAgent {
       permissionManager: this.permissionManager,
       prerequisiteManager: this.prerequisiteManager,
       rtkContext,
+      sessionRole: resolveSessionRole(sessionId),
       ...(options.fileOperation && { fileOperation: options.fileOperation }),
       onDebug: msg => this.debug(`CodexPreToolUse(${sessionId}): ${msg}`),
     });
@@ -2034,6 +2066,9 @@ export class NativeCodexAgent extends BaseAgent {
 
   private async executeSessionTool(toolName: string, args: Record<string, unknown>, call?: SessionToolCallOptions): Promise<{ content: string; isError: boolean }> {
     try {
+      // R7: a team worker session reaches only the worker allowlist, whatever the model calls
+      const workerDenial = resolveSessionRole(this._sessionId) === 'worker' ? workerToolDenial(`mcp__session__${toolName}`) : null;
+      if (workerDenial) return { content: workerDenial, isError: true };
       if (toolName === 'call_llm') {
         const result = await this.preExecuteCallLlm(args);
         return { content: result.text || '(Model returned empty response)', isError: false };

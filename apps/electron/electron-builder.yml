@@ -112,6 +112,16 @@ publish:
   owner: tunwinlat
   repo: muskeg-hub
 
+# AppImage packaging toolset (#90). The default, "0.0.0", is electron-builder 26's deprecated legacy
+# runtime, which dlopens libfuse.so.2 and so fails to start on hosts that ship only FUSE 3 (Ubuntu 24.04+,
+# Debian 13, Fedora, Arch, Kali). "1.0.3" is the static type-2 runtime (appimage-tools-runtime-20251108):
+# it needs neither libfuse2 nor libfuse3 at build or run time, mounts through fusermount3 or fusermount,
+# and is the default from electron-builder 27. It compresses with zstd. The AppRun script is the same
+# for both toolsets in app-builder-lib 26.x, so the sandbox handling in src/main/linux-sandbox.ts does
+# not depend on this setting. Re-check the AppRun if app-builder-lib is upgraded.
+toolsets:
+  appimage: "1.0.3"
+
 # Disable ASAR to avoid decompression overhead and click delays
 asar: false
 
@@ -277,7 +287,8 @@ linux:
   executableName: muskeg-hub
   synopsis: Desktop client for AI agents and the sessions they run
   # No --no-sandbox in the AppImage's desktop entry (#89). electron-builder adds it by default, which
-  # would turn Chromium's sandbox off for everyone. The AppRun it generates still adds the flag by itself
+  # would turn Chromium's sandbox off for everyone (with the static toolset below it no longer does, but
+  # keep the list explicit). The AppRun it generates still adds the flag by itself
   # on a host where `unshare -Ur true` fails; src/main/linux-sandbox.ts then asks the user (README, Linux).
   executableArgs: []
   desktop:

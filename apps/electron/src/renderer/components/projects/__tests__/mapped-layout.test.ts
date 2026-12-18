@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import {
-  layoutTree, mappedLayoutInput, mappedMemberId, mappedNodeHeight, mappedTeamId, MAPPED_NODE_COLLAPSED_HEIGHT,
-  MAPPED_NODE_WIDTH, MAPPED_ORCHESTRATOR_ID,
+  layoutTree, mappedLayoutInput, mappedMemberId, mappedNodeHeight, mappedTeamId, mappedWorkerId, mappedWorkerMoreId,
+  MAPPED_EXTRA_ROW, MAPPED_MORE_NODE_HEIGHT, MAPPED_NODE_COLLAPSED_HEIGHT, MAPPED_NODE_WIDTH, MAPPED_ORCHESTRATOR_ID,
   type LayoutInputNode, type LayoutOptions, type PositionedNode, type TreeLayout,
 } from '../mapped-layout'
 
@@ -348,6 +348,52 @@ describe('mappedLayoutInput', () => {
       const l = layoutTree(mappedLayoutInput(teams, expanded), { orientation, siblingGap: 20, levelGap: 64, padding: 16 })
       expect(l.nodes).toHaveLength(1 + 3 + 3)
       for (let i = 0; i < l.nodes.length; i++) for (let j = i + 1; j < l.nodes.length; j++) expect(overlaps(l.nodes[i]!, l.nodes[j]!)).toBe(false)
+    }
+  })
+})
+
+describe('worker nodes in the layout', () => {
+  const card = (key: string, extra: Record<string, unknown> = {}) => ({ key, recent: [] as unknown[], moreTasks: 0, ...extra })
+  const teams = [{ ...card('backend'), members: [{ ...card('dev', { workers: [{}] }), }, card('qa')] }]
+
+  it('workers are children of their member, level 4, with a "+n more" leaf after them', () => {
+    const drawn = new Map([[mappedMemberId('backend', 'dev'), { nodes: [card('fmt'), card('lint')], moreRunning: 3 }]])
+    const input = mappedLayoutInput(teams, new Set(), drawn)
+    const dev = input.children![0]!.children![0]!
+    expect(dev.children!.map(c => c.id)).toEqual([mappedWorkerId('backend', 'dev', 'fmt'), mappedWorkerId('backend', 'dev', 'lint'), mappedWorkerMoreId('backend', 'dev')])
+    expect(dev.children![2]!.height).toBe(MAPPED_MORE_NODE_HEIGHT)
+    expect(input.children![0]!.children![1]!.children).toBeUndefined()
+    const l = layoutTree(input, opts('horizontal'))
+    const byId = new Map(l.nodes.map(n => [n.id, n]))
+    expect(byId.get(mappedWorkerId('backend', 'dev', 'fmt'))!.depth).toBe(3)
+    expect(byId.get(mappedWorkerMoreId('backend', 'dev'))!.parentId).toBe('member:backend:dev')
+  })
+
+  it('a card with a cost or a workers chip gets one extra row; others keep the collapsed height', () => {
+    const withCost = [{ ...card('backend', { cost: {} }), members: [card('dev', { cost: {} }), card('qa')] }]
+    const input = mappedLayoutInput(withCost, new Set())
+    expect(input.children![0]!.height).toBe(MAPPED_NODE_COLLAPSED_HEIGHT + MAPPED_EXTRA_ROW)
+    expect(input.children![0]!.children![0]!.height).toBe(MAPPED_NODE_COLLAPSED_HEIGHT + MAPPED_EXTRA_ROW)
+    expect(input.children![0]!.children![1]!.height).toBe(MAPPED_NODE_COLLAPSED_HEIGHT)
+    // a member with workers but no cost data still has the chip row
+    const chipOnly = mappedLayoutInput(teams, new Set())
+    expect(chipOnly.children![0]!.children![0]!.height).toBe(MAPPED_NODE_COLLAPSED_HEIGHT + MAPPED_EXTRA_ROW)
+    expect(mappedNodeHeight(2, 0, true, 1)).toBe(mappedNodeHeight(2, 0, true) + MAPPED_EXTRA_ROW)
+  })
+
+  it('no worker overlaps a sibling subtree, in both orientations', () => {
+    const wide = [{ ...card('backend'), members: [card('dev'), card('qa'), card('ops')] }]
+    const drawn = new Map([
+      [mappedMemberId('backend', 'dev'), { nodes: [card('a'), card('b'), card('c')], moreRunning: 0 }],
+      [mappedMemberId('backend', 'qa'), { nodes: [card('d')], moreRunning: 2 }],
+    ])
+    for (const orientation of ['horizontal', 'vertical'] as const) {
+      const l = layoutTree(mappedLayoutInput(wide, new Set(), drawn), opts(orientation))
+      for (let i = 0; i < l.nodes.length; i++) for (let j = i + 1; j < l.nodes.length; j++) {
+        const a = l.nodes[i]!, b = l.nodes[j]!
+        const overlap = a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+        expect(overlap).toBe(false)
+      }
     }
   })
 })

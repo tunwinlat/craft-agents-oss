@@ -2,6 +2,7 @@ export { CodexAppServerClient, CodexRpcError } from './app-server-client.ts';
 export { startCodexDeviceLogin, type CodexDeviceLogin, type CodexLoginOutcome } from './device-login.ts';
 export {
   getNativeCodexHost, isNativeCodexRuntimeConfigured, NATIVE_CODEX_SESSION_DISABLED_FEATURES, NATIVE_CODEX_SESSION_ENABLED_FEATURES,
+  NATIVE_CODEX_WORKER_DISABLED_FEATURES, nativeCodexSessionHost, nativeCodexSupportsWorkerSessions,
   setNativeCodexHost, type NativeCodexHost,
 } from './session-runtime.ts';
 export {

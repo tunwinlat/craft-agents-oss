@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
-import { saveTeam } from '@craft-agent/shared/teams'
+import { addProfile, saveTeam } from '@craft-agent/shared/teams'
 import type { HandlerFn, RpcServer } from '../../transport/types'
 import type { HandlerDeps } from '../handler-deps'
 import { registerTeamsHandlers } from './teams'
@@ -12,11 +12,14 @@ import { registerTeamsHandlers } from './teams'
 describe('teams:deleteTeam', () => {
   let root: string
   let stopCalls: Array<[string, string]>
+  let workerStops: unknown[][]
+  let deleteProfile: HandlerFn
   let deleteTeam: HandlerFn
 
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), 'rpc-teams-'))
     stopCalls = []
+    workerStops = []
     const handlers = new Map<string, HandlerFn>()
     const server = {
       handle(channel: string, handler: HandlerFn) { handlers.set(channel, handler) },
@@ -27,11 +30,15 @@ describe('teams:deleteTeam', () => {
     } as unknown as RpcServer
     const deps = {
       platform: { logger: { info() {}, warn() {}, error() {}, debug() {} } },
-      sessionManager: { stopTeamSessions: (workspaceId: string, teamSlug: string) => { stopCalls.push([workspaceId, teamSlug]); return 1 } },
+      sessionManager: {
+        stopTeamSessions: (workspaceId: string, teamSlug: string) => { stopCalls.push([workspaceId, teamSlug]); return 1 },
+        stopWorkerTasks: (...args: unknown[]) => { workerStops.push(args); return 1 },
+      },
     } as unknown as HandlerDeps
     // Hermetic: a workspace lookup of our own, never the config
     registerTeamsHandlers(server, deps, id => (id === 'ws-1' ? { id: 'ws-1', rootPath: root } : null))
     deleteTeam = handlers.get(RPC_CHANNELS.teams.DELETE_TEAM)!
+    deleteProfile = handlers.get(RPC_CHANNELS.teams.DELETE_PROFILE)!
   })
 
   afterEach(() => rmSync(root, { recursive: true, force: true }))
@@ -51,5 +58,23 @@ describe('teams:deleteTeam', () => {
     expect((await deleteTeam(ctx, 'ws-1', 'no-such-team') as { success: boolean }).success).toBe(false)
     expect((await deleteTeam(ctx, 'ws-unknown', 'field-research') as { success: boolean }).success).toBe(false)
     expect(stopCalls).toEqual([])
+  })
+
+  it('stops the worker tasks of every member of a deleted team', async () => {
+    saveTeam(root, 'field-research', { name: 'Field Research' })
+    addProfile(root, 'field-research', { id: 'analyst', name: 'Analyst', role: 'analysis' })
+    await deleteTeam(ctx, 'ws-1', 'field-research')
+    expect(workerStops).toContainEqual(['ws-1', 'field-research', 'analyst', undefined, 'its team was deleted'])
+  })
+
+  it('stops a removed member\'s worker tasks, and nothing when the removal fails', async () => {
+    saveTeam(root, 'field-research', { name: 'Field Research' })
+    addProfile(root, 'field-research', { id: 'chief-analyst', name: 'Chief', role: 'lead' })
+    addProfile(root, 'field-research', { id: 'analyst', name: 'Analyst', role: 'analysis' })
+    saveTeam(root, 'field-research', { lead: 'chief-analyst' })
+    expect((await deleteProfile(ctx, 'ws-1', 'field-research', 'no-such-member') as { success: boolean }).success).toBe(false)
+    expect(workerStops).toEqual([])
+    expect((await deleteProfile(ctx, 'ws-1', 'field-research', 'analyst') as { success: boolean }).success).toBe(true)
+    expect(workerStops).toEqual([['ws-1', 'field-research', 'analyst', undefined, 'its owner was removed']])
   })
 })

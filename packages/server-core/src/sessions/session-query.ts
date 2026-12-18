@@ -22,7 +22,7 @@ export interface QuerySession {
   taskSlug?: string
   isPrivate?: boolean
   team?: { teamSlug: string; profileId: string }
-  delegation?: { kind: 'member' | 'team' | 'handover'; status: 'running' | 'delivered' | 'failed' | 'stopped'; updatedAt: number }
+  delegation?: { kind: 'member' | 'team' | 'handover' | 'worker'; status: 'running' | 'delivered' | 'failed' | 'stopped'; updatedAt: number }
 }
 
 export interface QueryCaller {

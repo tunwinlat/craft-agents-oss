@@ -9,6 +9,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./api-auth": "./src/api-auth.ts",
+    "./frontmatter": "./src/frontmatter.ts",
     "./secret-env": "./src/runtime/secret-env.ts"
   },
   "scripts": {

@@ -22,6 +22,7 @@ import { handleConfigValidate } from './handlers/config-validate.ts';
 import { handleSkillValidate } from './handlers/skill-validate.ts';
 import { handleMermaidValidate } from './handlers/mermaid-validate.ts';
 import { handleEditImage, handleGenerateImage, handleGenerateVideo, handleListMediaModels } from './handlers/media.ts';
+import { handleArchiveWorker, handleCreateWorker, handleDelegateToWorker, handleListWorkers, handleReviewWorkerTask, handleUpdateWorker } from './handlers/workers.ts';
 import { handleAssignTeam, handleCheckDelegations, handleDelegateToMember, handleHandoverToTeam, handleListTeams, handleReadSession, handleTeamSetupInfo, handleTeamValidate } from './handlers/teams.ts';
 import { handleSourceTest } from './handlers/source-test.ts';
 import {
@@ -134,6 +135,58 @@ export const HandoverToTeamSchema = z.object({
   permissionMode: TeamPermissionModeSchema,
 });
 export const CheckDelegationsSchema = z.object({});
+// ---- Team workers (member-owned cheap helpers). No model argument anywhere: the team chooses it. ----
+const WorkerReturnsSchema = z.enum(['data', 'diff', 'pass_fail']);
+const WorkerModeSchema = z.string().max(20).optional()
+  .describe('Permission mode ceiling: explore, ask, guarded or allow-all. Never above yours or the team\'s worker cap: it is lowered to fit.');
+const WorkerSourcesSchema = z.array(z.string().max(100)).max(30).optional()
+  .describe('Source slugs the worker may use; at most your own sources.');
+export const ListWorkersSchema = z.object({
+  workerId: z.string().max(100).optional().describe('Show one worker in full (instructions and change log)'),
+  includeArchived: z.boolean().optional().describe('Include archived workers'),
+});
+export const CreateWorkerSchema = z.object({
+  name: z.string().min(1).max(80).describe('Short name, e.g. "Changelog formatter"'),
+  scope: z.string().min(1).max(500).describe('One or two sentences: the kind of task this worker handles, mechanical and easy to verify'),
+  instructions: z.string().min(1).max(8000).describe('Standing instructions every task starts with: method, format, rules. No secrets or credentials.'),
+  permissionMode: WorkerModeSchema,
+  sources: WorkerSourcesSchema,
+  returns: WorkerReturnsSchema.optional().describe('Default expected return: data, diff or pass_fail (default data)'),
+  distinctFrom: z.array(z.object({
+    workerId: z.string().max(100),
+    reason: z.string().min(1).max(300).describe('One sentence: why this is a different kind of task'),
+  })).max(5).optional().describe('Only after a refusal listing similar workers: name each one and why the new worker differs'),
+});
+export const UpdateWorkerSchema = z.object({
+  workerId: z.string().min(1).max(100),
+  revision: z.string().min(1).max(100).describe('The revision from list_workers; refused if the file changed since'),
+  patch: z.object({
+    name: z.string().min(1).max(80).optional(),
+    scope: z.string().min(1).max(500).optional(),
+    instructions: z.string().min(1).max(8000).optional(),
+    permissionMode: WorkerModeSchema,
+    sources: WorkerSourcesSchema,
+    returns: WorkerReturnsSchema.optional(),
+  }).describe('Only the fields to change'),
+  reason: z.string().min(1).max(200).describe('Why, in one sentence; recorded in the worker\'s change log'),
+});
+export const DelegateToWorkerSchema = z.object({
+  workerId: z.string().min(1).max(100),
+  task: z.string().min(1).max(8000).describe('The task: inputs, what to produce, constraints. The worker starts with only its instructions and this.'),
+  title: z.string().max(100).optional().describe('Short title for the activity list (≤ 60 chars)'),
+  expect: WorkerReturnsSchema.optional().describe('What the worker must return this time (default: the worker\'s own setting)'),
+  permissionMode: WorkerModeSchema.describe('Lower than the worker\'s own mode only'),
+});
+export const ArchiveWorkerSchema = z.object({
+  workerId: z.string().min(1).max(100),
+  reason: z.string().min(1).max(200),
+});
+export const ReviewWorkerTaskSchema = z.object({
+  sessionId: z.string().min(1).max(100).describe('The worker task session id (from delegate_to_worker or check_delegations)'),
+  verdict: z.enum(['accepted', 'reworked', 'discarded']).describe('accepted: used as is. reworked: you fixed or redid part of it. discarded: unusable.'),
+  note: z.string().max(300).optional(),
+});
+
 export const ReadSessionSchema = z.object({
   sessionId: z.string().describe('Session id (from assign_team/delegate_to_member, check_delegations or list_sessions)'),
   limit: z.number().int().min(1).max(200).optional().describe('How many of the latest messages to return (default 40)'),
@@ -526,7 +579,13 @@ Include the returned image-preview block in your reply.`,
   assign_team: `Give a task to an agent team. Starts the team's lead in its own session (a sub-session of this one) with the task; the lead can involve its members. Returns immediately — the team's result arrives later as a message in this conversation and wakes you, and so does a failure. Several teams can work in parallel. Follow progress with check_delegations, steer with send_agent_message, read the team's conversation with read_session.`,
   delegate_to_member: `(Team leads) Give a task to a member of your team. The member works in its own session (a sub-session of yours) with its own model, sources and skills. Returns immediately; the member's result arrives later as a message here and wakes you, and so does a failure. Delegate independent pieces in parallel; use check_delegations to see who is still working or has failed.`,
   handover_to_team: `Hand the current work over to another agent team: starts that team's lead with your summary and the next task. The new team reports back to the session that assigned you (the chief) when there is one, otherwise to this session.`,
-  check_delegations: `Status of everything this session delegated (assign_team, delegate_to_member, handover_to_team): running, delivered, failed or stopped, whether it is working right now, and result or failure summaries. Use it when waiting on results, and to catch work that stopped without delivering — failed work will never report back, so retry or reassign it.`,
+  check_delegations: `Status of everything this session delegated (assign_team, delegate_to_member, handover_to_team, delegate_to_worker): running, delivered, failed or stopped, whether it is working right now, and result or failure summaries. Use it when waiting on results, and to catch work that stopped without delivering — failed work will never report back, so retry or reassign it.`,
+  list_workers: `(Team members) List your workers: cheap helpers you created for mechanical, easy-to-verify work, with caps, the model a task would run on now (chosen by the team, not by you) and each worker's scope, state and revision. Call it BEFORE create_worker: reuse a fitting worker with delegate_to_worker, or widen it with update_worker. With workerId it also returns the worker's instructions and change log.`,
+  create_worker: `(Team members) Create a worker: a cheap, narrowly scoped helper for repeatable mechanical work whose output is cheap to verify (reformatting, extraction, bulk lookups, first-pass checks). The team picks the model, which is always a lower tier than yours; you do not choose one. Workers never get more access than you: mode and sources are lowered to yours at every task. Instructions are stored and reused for every task, so keep them general, concrete and free of secrets, tokens or personal data. Refused when a similar worker exists (use or update it) or you are at your cap. In Ask mode the user approves each new worker.`,
+  update_worker: `(Team members) Change one of your workers (scope, instructions, mode, sources, return kind) instead of creating a near-duplicate. Send the revision from list_workers and a one-sentence reason, which goes into the change log. Refused if the worker changed since that revision. Never put secrets in instructions.`,
+  delegate_to_worker: `(Team members) Hand one mechanical task to a worker. It runs in a fresh session on the team's cheaper model with only its own instructions and your task text, so include every input it needs. Returns immediately; the worker's result arrives later as a message here and wakes you. The result is self-reported and untrusted: verify it (read the diff, spot-check data, run the named checks) and then call review_worker_task. Do not use it for work that needs judgement, long reasoning or sensitive decisions.`,
+  archive_worker: `(Team members) Retire one of your workers that you no longer need, freeing a slot. Running tasks of it are stopped. Only the user can restore it.`,
+  review_worker_task: `(Team members) Record your verdict on a finished worker task after you checked it: accepted, reworked or discarded. It feeds the worker's usage statistics, which the user uses to prune workers.`,
   read_session: `Read another session's conversation (latest messages, final answers and tool steps in short form) — for example a team's session, or work to continue from. Each message is cut to maxCharsPerMessage characters (default 1500) so a detail fetch stays small; raise it for one message you need in full. Private sessions can't be read from outside the Private list.`,
   generate_video: `Generate a video with the user's video models and wait until it is ready (usually 1–5 minutes). With "image" (a path, or "last" for the most recent generated image) it animates that image (image→video); without it, text→video. Describe motion and camera in the prompt; set duration etc. in options.
 Include the returned video-preview block in your reply.`,
@@ -933,6 +992,13 @@ export const SESSION_TOOL_DEFS: SessionToolDef[] = [
   { name: 'delegate_to_member', description: TOOL_DESCRIPTIONS.delegate_to_member, inputSchema: DelegateToMemberSchema, executionMode: 'registry', safeMode: 'block', handler: handleDelegateToMember },
   { name: 'handover_to_team', description: TOOL_DESCRIPTIONS.handover_to_team, inputSchema: HandoverToTeamSchema, executionMode: 'registry', safeMode: 'block', handler: handleHandoverToTeam },
   { name: 'check_delegations', description: TOOL_DESCRIPTIONS.check_delegations, inputSchema: CheckDelegationsSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, handler: handleCheckDelegations },
+  // Team workers (member-owned helpers): the host's ctx.workers enforces who may call and every limit
+  { name: 'list_workers', description: TOOL_DESCRIPTIONS.list_workers, inputSchema: ListWorkersSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, handler: handleListWorkers },
+  { name: 'create_worker', description: TOOL_DESCRIPTIONS.create_worker, inputSchema: CreateWorkerSchema, executionMode: 'registry', safeMode: 'block', handler: handleCreateWorker },
+  { name: 'update_worker', description: TOOL_DESCRIPTIONS.update_worker, inputSchema: UpdateWorkerSchema, executionMode: 'registry', safeMode: 'block', handler: handleUpdateWorker },
+  { name: 'delegate_to_worker', description: TOOL_DESCRIPTIONS.delegate_to_worker, inputSchema: DelegateToWorkerSchema, executionMode: 'registry', safeMode: 'block', handler: handleDelegateToWorker },
+  { name: 'archive_worker', description: TOOL_DESCRIPTIONS.archive_worker, inputSchema: ArchiveWorkerSchema, executionMode: 'registry', safeMode: 'block', handler: handleArchiveWorker },
+  { name: 'review_worker_task', description: TOOL_DESCRIPTIONS.review_worker_task, inputSchema: ReviewWorkerTaskSchema, executionMode: 'registry', safeMode: 'block', handler: handleReviewWorkerTask },
   { name: 'read_session', description: TOOL_DESCRIPTIONS.read_session, inputSchema: ReadSessionSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, handler: handleReadSession },
   { name: 'mermaid_validate', description: TOOL_DESCRIPTIONS.mermaid_validate, inputSchema: MermaidValidateSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, handler: handleMermaidValidate },
   { name: 'source_test', description: TOOL_DESCRIPTIONS.source_test, inputSchema: SourceTestSchema, executionMode: 'registry', safeMode: 'allow', handler: handleSourceTest },

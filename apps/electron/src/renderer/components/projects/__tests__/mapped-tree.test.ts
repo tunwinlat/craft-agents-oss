@@ -1,11 +1,12 @@
-import { expect, test } from 'bun:test'
+import { describe, expect, test } from 'bun:test'
 import { MAPPED_VIEW_TEAM_IDLE_HIDE_MS } from '@craft-agent/shared/projects/types'
 import type { AgentTeam, SessionDelegation } from '@craft-agent/shared/teams/types'
 import type { SessionMeta } from '@/atoms/sessions'
 import { buildStripModel } from '../orchestrator-console'
+import { rollupCost } from '@craft-agent/shared/teams/cost'
 import {
-  ASSIGNMENT_KEY_SEPARATOR, buildMappedTree, compareTeamNodes, filterInactiveTeams, isBranchActive, oneLine, snapshotStates, stateChanges,
-  type MappedTeamNode,
+  ASSIGNMENT_KEY_SEPARATOR, buildMappedTree, compareTeamNodes, costDisplay, filterInactiveTeams, isBranchActive, MAX_RUNNING_WORKER_NODES, oneLine,
+  snapshotStates, stateChanges, summarizeWorkers, visibleWorkers, type MappedMemberNode, type MappedTeamNode,
 } from '../mapped-tree'
 
 const H = 60 * 60 * 1000
@@ -494,4 +495,231 @@ test('a member finishing under a delivered lead: the node goes Working → Deliv
     { key: 'member:backend#l:dev', name: 'Dev', state: 'idle' },
   ])
   expect(stateChanges(after, snap(sessions(false)))).toEqual([])
+})
+
+// ── Team workers (docs/design/team-workers.md §12.2, §13) ──────────────────────
+
+const worker = (id: string, parent: string, workerId: string, status: SessionDelegation['status'], at: number, extra: Partial<SessionMeta> = {}, model = 'haiku-5-5') =>
+  mk(id, {
+    parentSessionId: parent,
+    lastMessageAt: at,
+    ...extra,
+    // `extra.delegation` overrides the status text only: the worker identity always stays
+    delegation: {
+      ...del('worker', status, at, { worker: { teamSlug: 'backend', memberId: 'dev', workerId, connection: 'main', model, modeCeiling: 'ask', sourceCeiling: [] } }),
+      ...(extra.delegation ?? {}),
+      worker: { teamSlug: 'backend', memberId: 'dev', workerId, connection: 'main', model, modeCeiling: 'ask', sourceCeiling: [] },
+    },
+  })
+
+// The real shared rollup: MappedView passes it, so the tests exercise it too
+const rollup = rollupCost
+const usage = (costUsd: number, extra: { costUnknown?: true; totalTokens?: number } = {}) => ({ tokenUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 100, contextTokens: 0, costUsd, ...extra } })
+const buildWith = (sessions: SessionMeta[], withRollup = true) =>
+  buildMappedTree({ orchestrator: ORCH, sessions: [ORCH, ...sessions], teams: TEAMS, ...(withRollup ? { rollup } : {}) })
+const devOf = (tree: ReturnType<typeof build>) => tree.teams.find(t => t.teamSlug === 'backend')?.members.find(m => m.key === 'dev') as MappedMemberNode
+
+const baseTeam = (...extra: SessionMeta[]) => [
+  lead('l', 'backend', 'running', NOW - 2 * H, { isProcessing: true }),
+  member('m', 'l', 'backend', 'dev', 'running', NOW - 2 * H, { isProcessing: true }),
+  ...extra,
+]
+
+describe('worker nodes', () => {
+  test('a worker task hangs under the member that started it, keyed by worker id; it never becomes a team lead', () => {
+    const tree = build(baseTeam(
+      worker('w1', 'm', 'formatter', 'running', NOW - 1 * H, { isProcessing: true }),
+      worker('w2', 'm', 'formatter', 'delivered', NOW - 5 * H),
+      worker('w3', 'm', 'linker', 'delivered', NOW - 4 * H),
+    ))
+    const be = tree.teams[0]!
+    expect(be.latestSessionId).toBe('l')
+    expect(tree.teams.map(t => t.key)).toEqual(['backend#l'])
+    const dev = devOf(tree)
+    expect(dev.workers.map(w => [w.key, w.kind, w.name, w.state, w.model])).toEqual([
+      ['formatter', 'worker', 'Formatter', 'working', 'haiku-5-5'],
+      ['linker', 'worker', 'Linker', 'idle', 'haiku-5-5'],
+    ])
+    const formatter = dev.workers[0]!
+    expect(formatter.latestSessionId).toBe('w1')
+    expect(formatter.currentTask).toBe(`task ${NOW - 1 * H}`)
+    expect(formatter.recent.map(r => r.sessionId)).toEqual(['w2'])
+    expect(dev.workerSummary).toEqual({ working: 1, idle: 1, attention: 0, total: 2 })
+  })
+
+  test('worker names come from the supplied names, else the humanized id', () => {
+    const tree = buildMappedTree({
+      orchestrator: ORCH, sessions: [ORCH, ...baseTeam(worker('w', 'm', 'csv-cleaner', 'delivered', NOW - H))], teams: TEAMS,
+      workerNames: new Map([['backend/dev/csv-cleaner', 'CSV cleaner']]),
+    })
+    expect(devOf(tree).workers[0]!.name).toBe('CSV cleaner')
+    expect(devOf(build(baseTeam(worker('w', 'm', 'csv-cleaner', 'delivered', NOW - H)))).workers[0]!.name).toBe('Csv cleaner')
+  })
+
+  test('a running worker keeps the team running; a failed one lifts attention and the orchestrator failed count', () => {
+    const quiet = build([
+      lead('l', 'backend', 'delivered', NOW - 2 * H), member('m', 'l', 'backend', 'dev', 'delivered', NOW - 2 * H),
+      worker('w', 'm', 'f', 'running', NOW - H, { isProcessing: true }),
+    ])
+    expect(quiet.teams[0]!.running).toBe(true)
+    expect(isBranchActive(devOf(quiet).workers[0]!)).toBe(true)
+
+    const failed = build([
+      lead('l', 'backend', 'delivered', NOW - 2 * H), member('m', 'l', 'backend', 'dev', 'delivered', NOW - 2 * H),
+      worker('w', 'm', 'f', 'failed', NOW - H, { delegation: del('worker', 'failed', NOW - H, { summary: 'bad input' }) }),
+    ])
+    expect(devOf(failed).workers[0]).toMatchObject({ state: 'failed', currentTask: 'bad input' })
+    expect(failed.teams[0]!.attention).toBe(true)
+  })
+
+  test('a worker whose member has no session in the project is not shown (nothing to hang it under)', () => {
+    const tree = build([lead('l', 'backend', 'delivered', NOW - H), worker('w', 'ghost', 'f', 'running', NOW, { isProcessing: true })])
+    expect(devOf(tree)).toBeUndefined()
+  })
+
+  test('workers join the live-region snapshot, so a failure is announced', () => {
+    const before = snapshotStates(build(baseTeam(worker('w', 'm', 'f', 'running', NOW - H, { isProcessing: true }))).teams)
+    const after = snapshotStates(build(baseTeam(worker('w', 'm', 'f', 'failed', NOW - H, { delegation: del('worker', 'failed', NOW - H) }))).teams)
+    const key = 'worker:backend#l:dev:f'
+    expect(before.get(key)?.state).toBe('working')
+    expect(stateChanges(before, after)).toEqual([{ key, name: 'F', state: 'failed' }])
+  })
+
+  test('summary counts split working, attention and idle', () => {
+    const tree = build(baseTeam(
+      worker('a', 'm', 'a', 'running', NOW, { isProcessing: true }),
+      worker('b', 'm', 'b', 'failed', NOW - H, { delegation: del('worker', 'failed', NOW - H) }),
+      worker('c', 'm', 'c', 'delivered', NOW - 2 * H, { sessionStatus: 'needs-review' }),
+      worker('d', 'm', 'd', 'delivered', NOW - 3 * H),
+      worker('e', 'm', 'e', 'stopped', NOW - 4 * H),
+    ))
+    expect(summarizeWorkers(devOf(tree).workers)).toEqual({ working: 1, idle: 2, attention: 2, total: 5 })
+  })
+})
+
+describe('workers under assignment nodes', () => {
+  test('each assignment node keeps its own member and the workers that member started', () => {
+    const tree = build([
+      lead('a', 'backend', 'delivered', NOW - 6 * H), member('ma', 'a', 'backend', 'dev', 'delivered', NOW - 6 * H),
+      worker('wa', 'ma', 'formatter', 'delivered', NOW - 5 * H),
+      lead('b', 'backend', 'running', NOW - 2 * H, { isProcessing: true }), member('mb', 'b', 'backend', 'dev', 'running', NOW - 2 * H, { isProcessing: true }),
+      worker('wb1', 'mb', 'formatter', 'running', NOW - H, { isProcessing: true }),
+      worker('wb2', 'mb', 'linker', 'running', NOW - H, { isProcessing: true }),
+    ])
+    const byKey = new Map(tree.teams.map(t => [t.key, t]))
+    const a = byKey.get('backend#a')!.members[0]!, b = byKey.get('backend#b')!.members[0]!
+    expect(a.workers.map(w => [w.key, w.latestSessionId])).toEqual([['formatter', 'wa']])
+    expect(b.workers.map(w => [w.key, w.latestSessionId]).sort()).toEqual([['formatter', 'wb1'], ['linker', 'wb2']])
+    // the finished assignment's worker doesn't make it "running"
+    expect(byKey.get('backend#a')!.running).toBe(false)
+    expect(byKey.get('backend#b')!.running).toBe(true)
+    // workers are keyed per node in the snapshot, so the same worker id under two assignments stays apart
+    const keys = [...snapshotStates(tree.teams).keys()].filter(k => k.startsWith('worker:')).sort()
+    expect(keys).toEqual(['worker:backend#a:dev:formatter', 'worker:backend#b:dev:formatter', 'worker:backend#b:dev:linker'])
+  })
+
+  test('a worker started by a direct member delegation sits under the direct node', () => {
+    const tree = build([member('dm', 'orch', 'backend', 'dev', 'running', NOW - 2 * H, { isProcessing: true }), worker('w', 'dm', 'formatter', 'running', NOW - H, { isProcessing: true })])
+    expect(tree.teams.map(t => t.key)).toEqual(['backend'])
+    expect(devOf(tree).workers.map(w => w.key)).toEqual(['formatter'])
+  })
+})
+
+describe('visibleWorkers (collapse rules)', () => {
+  const sessionsFor = (specs: Array<[string, SessionDelegation['status'], number, Partial<SessionMeta>?]>) =>
+    baseTeam(...specs.map(([id, status, at, extra]) => worker(`s-${id}`, 'm', id, status, at, extra ?? {})))
+  const dev = (specs: Parameters<typeof sessionsFor>[0]) => devOf(build(sessionsFor(specs)))
+  const run = { isProcessing: true }
+
+  test('idle workers draw no nodes by default', () => {
+    const m = dev([['a', 'delivered', NOW - H], ['b', 'delivered', NOW - 2 * H]])
+    expect(visibleWorkers(m, { showIdle: false, now: NOW })).toEqual({ nodes: [], moreRunning: 0 })
+  })
+
+  test('running workers show; failed and needs-review stay pinned however old', () => {
+    const m = dev([
+      ['run', 'running', NOW - H, run],
+      ['bad', 'failed', NOW - 100 * H, { delegation: del('worker', 'failed', NOW - 100 * H) }],
+      ['rev', 'delivered', NOW - 90 * H, { sessionStatus: 'needs-review' }],
+      ['idle', 'delivered', NOW - 2 * H],
+    ])
+    expect(visibleWorkers(m, { showIdle: false, now: NOW }).nodes.map(w => w.key)).toEqual(['run', 'bad', 'rev'])
+  })
+
+  test('expanding adds idle workers seen in the last 24h; older idle ones stay in the chip only (24h rule)', () => {
+    const m = dev([['recent', 'delivered', NOW - 2 * H], ['old', 'delivered', NOW - 30 * H], ['stopped', 'stopped', NOW - 3 * H]])
+    expect(visibleWorkers(m, { showIdle: true, now: NOW }).nodes.map(w => w.key).sort()).toEqual(['recent', 'stopped'])
+    expect(m.workerSummary.idle).toBe(3)
+  })
+
+  test('more than 6 running: the first 6 by recent activity plus a "+n more", pinned failures still shown', () => {
+    const specs: Array<[string, SessionDelegation['status'], number, Partial<SessionMeta>?]> = Array.from({ length: 9 }, (_, i) => [`r${i}`, 'running', NOW - (i + 1) * 10 * 60_000, run])
+    specs.push(['bad', 'failed', NOW - 50 * H, { delegation: del('worker', 'failed', NOW - 50 * H) }])
+    const v = visibleWorkers(dev(specs), { showIdle: false, now: NOW })
+    expect(MAX_RUNNING_WORKER_NODES).toBe(6)
+    expect(v.nodes.map(w => w.key)).toEqual(['r0', 'r1', 'r2', 'r3', 'r4', 'r5', 'bad'])
+    expect(v.moreRunning).toBe(3)
+  })
+
+  test('exactly 6 running has no "+n more"', () => {
+    const specs: Array<[string, SessionDelegation['status'], number, Partial<SessionMeta>?]> = Array.from({ length: 6 }, (_, i) => [`r${i}`, 'running', NOW - i * 60_000, run])
+    expect(visibleWorkers(dev(specs), { showIdle: false, now: NOW })).toMatchObject({ moreRunning: 0 })
+  })
+})
+
+describe('cost per card', () => {
+  test('member = own sessions + its workers; team = lead + members + workers; no session counted twice; "of which workers"', () => {
+    const tree = buildWith([
+      lead('l', 'backend', 'running', NOW - 2 * H, { isProcessing: true, ...usage(0.5) }),
+      member('m', 'l', 'backend', 'dev', 'running', NOW - 2 * H, { isProcessing: true, ...usage(1) }),
+      worker('w1', 'm', 'f', 'delivered', NOW - H, usage(0.2)),
+      worker('w2', 'm', 'f', 'delivered', NOW - 90 * 60_000, usage(0.1)),
+    ])
+    const dev = devOf(tree)
+    expect(dev.cost!.workersCostUsd).toBeCloseTo(0.3, 6)
+    expect([dev.cost!.incomplete, dev.cost!.unknown]).toEqual([false, false])
+    expect(dev.cost!.costUsd).toBeCloseTo(1.3, 6)
+    expect(dev.workers[0]!.cost!.costUsd).toBeCloseTo(0.3, 6)
+    expect(dev.workers[0]!.cost!.workersCostUsd).toBeCloseTo(0.3, 6)
+    expect(tree.teams[0]!.cost!.costUsd).toBeCloseTo(1.8, 6)
+    expect(tree.teams[0]!.cost!.workersCostUsd).toBeCloseTo(0.3, 6)
+    expect(costDisplay(dev.cost)).toEqual({ kind: 'known', total: '$1.30', workers: '$0.30' })
+  })
+
+  test('a team with several members adds each once; a member reused over time adds each of its sessions', () => {
+    const tree = buildWith([
+      lead('l', 'backend', 'delivered', NOW - 5 * H, usage(0.1)),
+      member('m1', 'l', 'backend', 'dev', 'delivered', NOW - 5 * H, usage(1)),
+      member('m2', 'l', 'backend', 'dev', 'delivered', NOW - 4 * H, usage(2)),
+      member('m3', 'l', 'backend', 'qa', 'delivered', NOW - 3 * H, usage(4)),
+    ])
+    expect(devOf(tree).cost!.costUsd).toBeCloseTo(3, 6)
+    expect(tree.teams[0]!.cost!.costUsd).toBeCloseTo(7.1, 6)
+  })
+
+  test('an unpriced worker task: the worker shows "n/a"; its member\'s total, priced elsewhere, becomes "at least"', () => {
+    const tree = buildWith([
+      lead('l', 'backend', 'running', NOW - 2 * H, { isProcessing: true }),
+      member('m', 'l', 'backend', 'dev', 'running', NOW - 2 * H, { isProcessing: true, ...usage(1) }),
+      worker('w', 'm', 'f', 'delivered', NOW - H, usage(0, { costUnknown: true })),
+    ])
+    const dev = devOf(tree)
+    expect([dev.workers[0]!.cost!.incomplete, dev.workers[0]!.cost!.unknown]).toEqual([true, true])
+    expect(costDisplay(dev.workers[0]!.cost)).toEqual({ kind: 'unknown' })
+    expect([dev.cost!.incomplete, dev.cost!.unknown]).toEqual([true, false])
+    expect(costDisplay(dev.cost)).toEqual({ kind: 'at-least', total: '$1.00' })
+  })
+
+  test('a known part plus an unknown part is "at least"; nothing priced is "n/a"; no rollup means no cost', () => {
+    const mixed = buildWith(baseTeam(worker('w', 'm', 'f', 'delivered', NOW - H, usage(0.4, { costUnknown: true }))))
+    expect(costDisplay(devOf(mixed).cost)).toEqual({ kind: 'at-least', total: '$0.40', workers: '$0.40' })
+    expect(devOf(buildWith(baseTeam(worker('w', 'm', 'f', 'delivered', NOW - H, usage(0))), false)).cost).toBeUndefined()
+    expect(costDisplay(undefined)).toBeUndefined()
+  })
+
+  test('formatting: tiny amounts never read $0.00', () => {
+    expect(costDisplay({ costUsd: 0.004, workersCostUsd: 0, incomplete: false, unknown: false })).toEqual({ kind: 'known', total: '<$0.01' })
+    expect(costDisplay({ costUsd: 12.345, workersCostUsd: 0, incomplete: false, unknown: false })).toEqual({ kind: 'known', total: '$12.35' })
+    expect(costDisplay({ costUsd: 0, workersCostUsd: 0, incomplete: false, unknown: false })).toEqual({ kind: 'known', total: '$0.00' })
+  })
 })

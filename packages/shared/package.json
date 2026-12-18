@@ -55,6 +55,7 @@
     "./skills": "./src/skills/index.ts",
     "./teams": "./src/teams/index.ts",
     "./teams/types": "./src/teams/types.ts",
+    "./teams/cost": "./src/teams/cost.ts",
     "./workspaces": "./src/workspaces/index.ts",
     "./utils": "./src/utils/index.ts",
     "./utils/toolNames": "./src/utils/toolNames.ts",
