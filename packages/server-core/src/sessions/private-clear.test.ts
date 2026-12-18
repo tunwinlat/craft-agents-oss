@@ -89,6 +89,22 @@ describe('Private: clearPrivateSessions and setSessionPrivate', () => {
     for (const id of ['parent', 'child', 'solo']) expect(readSessionHeader(getSessionFilePath(root, id))?.isPrivate).toBeFalsy()
   })
 
+  it('one session failing to persist does not skip the others, and the failure is not thrown', async () => {
+    const good1 = await addSession('good-1', true)
+    await addSession('bad', true)
+    const good2 = await addSession('good-2', true)
+    const original = manager.setSessionPrivate.bind(manager)
+    manager.setSessionPrivate = async (id: string, isPrivate: boolean, authorize?: (id: string) => void) => {
+      if (id === 'bad') throw new Error('disk full')
+      return original(id, isPrivate, authorize)
+    }
+    // 2 moved, 1 failed (and logged): the count reports what actually moved
+    expect(await manager.clearPrivateSessions('fixture')).toBe(2)
+    expect(good1.isPrivate).toBeUndefined()
+    expect(good2.isPrivate).toBeUndefined()
+    expect(runtime.sessions.get('bad')!.isPrivate).toBe(true)
+  })
+
   it('works with no private sessions and with Private already removed from config.json', async () => {
     writeConfig(false)
     expect(await manager.clearPrivateSessions('fixture')).toBe(0)

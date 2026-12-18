@@ -10993,15 +10993,20 @@ export class SessionManager implements ISessionManager {
     // Sessions still loading in the background are not in the map yet and would stay hidden
     await this.waitForSessionsLoaded()
     const privateSessions = [...this.sessions.values()].filter(session => session.workspace.id === workspaceId && session.isPrivate)
-    await Promise.all(privateSessions.map(async session => {
+    // allSettled: one session failing to persist must not skip the others or the task cleanup below
+    const results = await Promise.allSettled(privateSessions.map(async session => {
       // A parent's move may already have cleared this one (a family moves together)
       if (session.isPrivate) await this.setSessionPrivate(session.id, false)
     }))
+    const failed = results.flatMap((result, i) => result.status === 'rejected' ? [{ id: privateSessions[i]!.id, reason: result.reason }] : [])
+    for (const { id, reason } of failed) {
+      sessionLog.error(`Could not move session ${id} back out of Private: ${reason instanceof Error ? reason.message : String(reason)}`)
+    }
     const workspace = getWorkspaceByNameOrId(workspaceId)
     if (workspace) {
       for (const slug of listPrivateTaskSlugs(workspace.rootPath)) setTaskPrivate(workspace.rootPath, slug, false)
     }
-    return privateSessions.length
+    return privateSessions.length - failed.length
   }
 
   /** The chat's media picker: per role, the models set up and the current choice. */

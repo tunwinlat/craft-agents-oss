@@ -7,10 +7,12 @@ import {
   CLIENT_FREE_ATTEMPTS,
   CURRENT_SCRYPT_PARAMS,
   PinAttemptLimiter,
+  PrivatePinBusyError,
   WORKSPACE_FREE_ATTEMPTS,
   checkPrivatePin,
   hashPrivatePin,
   isValidPrivatePin,
+  setPrivatePinHashQueueLimit,
   type PrivateSessionsConfig,
 } from '../private-pin.ts';
 
@@ -94,6 +96,9 @@ describe('checking a PIN', () => {
       { ...config, N: 2 ** 30 },
       { ...config, N: 3 },
       { ...config, r: 1000 },
+      { ...config, r: 16 },
+      { ...config, N: 2 ** 18 },
+      { ...config, p: 2 },
       { ...config, p: 1000 },
       { ...config, kdf: undefined },
       { ...config, N: undefined },
@@ -192,6 +197,60 @@ describe('rate limit', () => {
   });
 });
 
+describe('rate limit: success and eviction', () => {
+  test('an owner unlock does not reset the workspace budget of an attacker rotating ids', async () => {
+    for (let i = 0; i < 15; i++) await check(BAD, `rotating-${i}`);
+    expect(await check('246810', 'owner')).toEqual({ ok: true });
+    // Had the success cleared the workspace bucket, these would all be free again
+    for (let i = 15; i < 19; i++) expect(await check(BAD, `rotating-${i}`)).toMatchObject({ code: 'wrong_pin' });
+    expect(await check(BAD, 'rotating-last')).toMatchObject({ code: 'locked_out' });
+  });
+
+  test('a success gives back the attempt it was charged, so it never starts a workspace lockout itself', async () => {
+    for (let i = 0; i < WORKSPACE_FREE_ATTEMPTS - 1; i++) await check(BAD, `rotating-${i}`);
+    // This right PIN is the 20th charged attempt: the lock it would start goes away with the refund
+    expect(await check('246810', 'owner')).toEqual({ ok: true });
+    expect(await check('246810', 'owner-2')).toEqual({ ok: true });
+  });
+
+  test('the workspace bucket survives more than 2000 client buckets', async () => {
+    const clients: Record<string, unknown> = {};
+    for (let i = 0; i < 2100; i++) clients[`ws\u0000c${i}`] = { failures: 1, updatedAt: 1_000_000, lockedUntil: 0 };
+    writeFileSync(lockFile, JSON.stringify({
+      version: 1,
+      clients,
+      workspaces: { ws: { failures: WORKSPACE_FREE_ATTEMPTS, updatedAt: 1_000_000, lockedUntil: 1_000_000 + 10 * MIN } },
+    }));
+    const loaded = new PinAttemptLimiter(lockFile);
+    // Any attempt makes it prune and write the file back
+    expect(await check(BAD, 'new', 1_000_001, config, loaded, 'other-ws')).toMatchObject({ code: 'wrong_pin' });
+    const state = JSON.parse(readFileSync(lockFile, 'utf-8'));
+    expect(Object.keys(state.clients).length).toBeLessThanOrEqual(2000);
+    expect(state.workspaces.ws).toMatchObject({ failures: WORKSPACE_FREE_ATTEMPTS });
+    expect(await check('246810', 'fresh-client', 1_000_002, config, new PinAttemptLimiter(lockFile))).toMatchObject({ ok: false, code: 'locked_out' });
+  });
+});
+
+describe('hash queue cap', () => {
+  test('beyond the cap a hash is refused at once, nothing is computed or counted, and the queue recovers', async () => {
+    const previous = setPrivatePinHashQueueLimit(0);
+    try {
+      // Two hashes take both slots (the slot is taken synchronously)
+      const busy = [hashPrivatePin('111111'), hashPrivatePin('222222')];
+      await expect(hashPrivatePin('333333')).rejects.toBeInstanceOf(PrivatePinBusyError);
+      const refused = await check('000000', 'a');
+      expect(refused).toMatchObject({ ok: false, code: 'locked_out', retryAfterMs: expect.any(Number) });
+      await Promise.all(busy);
+      // The refused check was not charged: this is the client's first wrong attempt
+      expect(await check('000000', 'a')).toMatchObject({ code: 'wrong_pin', attemptsLeft: 4 });
+      // and the queue works again
+      expect((await hashPrivatePin('444444')).pinHash).toHaveLength(64);
+    } finally {
+      setPrivatePinHashQueueLimit(previous);
+    }
+  });
+});
+
 describe('persistence', () => {
   test('a lockout survives a restart', async () => {
     for (let i = 0; i < CLIENT_FREE_ATTEMPTS; i++) await check(BAD, 'a');
@@ -206,12 +265,13 @@ describe('persistence', () => {
     expect(await check(BAD, 'b', 1_000, config, new PinAttemptLimiter(join(dir, 'other.json')))).toMatchObject({ code: 'wrong_pin', attemptsLeft: 2 });
   });
 
-  test('a success clears the persisted state', async () => {
+  test('a success clears the client\'s persisted state and keeps the workspace\'s earlier failures', async () => {
     await check(BAD, 'a');
     await check('246810', 'a');
     const state = JSON.parse(readFileSync(lockFile, 'utf-8'));
     expect(state.clients).toEqual({});
-    expect(state.workspaces).toEqual({});
+    // One failure (the wrong attempt); the right attempt's own charge was given back
+    expect(state.workspaces.ws).toMatchObject({ failures: 1, lockedUntil: 0 });
   });
 
   test('a corrupt file is set aside: no crash, the PIN is still required', async () => {

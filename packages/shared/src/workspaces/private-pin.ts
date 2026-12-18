@@ -63,11 +63,40 @@ interface ScryptParams { N: number; r: number; p: number }
 export const LEGACY_SCRYPT_PARAMS: ScryptParams = { N: 2 ** 14, r: 8, p: 1 };
 /** What new hashes use. */
 export const CURRENT_SCRYPT_PARAMS: ScryptParams = { N: 2 ** 17, r: 8, p: 1 };
-/** Largest cost a stored hash may ask for: a tampered config must not make the server allocate without bound. */
-const MAX_SCRYPT_N = 2 ** 18;
-const MAX_SCRYPT_R = 16;
-const MAX_SCRYPT_P = 4;
+/**
+ * Largest cost a stored hash may ask for: a tampered config must not make the server allocate or
+ * spin without bound. It is exactly the current cost (128 MiB), so a stored hash can never cost more
+ * than a fresh one. Raise CURRENT_SCRYPT_PARAMS and these follow; hashes made with lower costs stay valid.
+ */
+const MAX_SCRYPT_N = CURRENT_SCRYPT_PARAMS.N;
+const MAX_SCRYPT_R = CURRENT_SCRYPT_PARAMS.r;
+const MAX_SCRYPT_P = CURRENT_SCRYPT_PARAMS.p;
 const MAX_CONCURRENT_HASHES = 2;
+/** Hashes allowed to wait for a slot. Beyond it a request is refused at once instead of queueing without bound. */
+let maxQueuedHashes = 8;
+
+/** The hash queue is full: the server is busy checking PINs. Nothing was computed or counted. */
+export class PrivatePinBusyError extends Error {
+  readonly retryAfterMs = BUSY_RETRY_MS;
+  constructor() {
+    super(BUSY_ERROR);
+    this.name = 'PrivatePinBusyError';
+  }
+}
+const BUSY_RETRY_MS = 3_000;
+const BUSY_ERROR = 'The server is busy checking PINs. Try again in a moment.';
+
+/** Whether another hash would have to be refused right now. */
+function hashQueueFull(): boolean {
+  return activeHashes >= MAX_CONCURRENT_HASHES && hashWaiters.length >= maxQueuedHashes;
+}
+
+/** Tests only: change how many hashes may wait for a slot. Returns the previous limit. */
+export function setPrivatePinHashQueueLimit(limit: number): number {
+  const previous = maxQueuedHashes;
+  maxQueuedHashes = limit;
+  return previous;
+}
 
 function isPowerOfTwo(n: number): boolean {
   return Number.isInteger(n) && n >= 2 && (n & (n - 1)) === 0;
@@ -97,6 +126,7 @@ async function acquireHashSlot(): Promise<void> {
     activeHashes++;
     return;
   }
+  if (hashQueueFull()) throw new PrivatePinBusyError();
   await new Promise<void>(resolve => hashWaiters.push(resolve));
 }
 
@@ -145,7 +175,8 @@ async function matches(pin: string, config: PrivateSessionsConfig): Promise<bool
   let actual: Buffer;
   try {
     actual = await derive(pin, Buffer.from(config.pinSalt, 'hex'), expected.length || KEY_LENGTH, params);
-  } catch {
+  } catch (error) {
+    if (error instanceof PrivatePinBusyError) throw error;
     return false;
   }
   return expected.length === actual.length && timingSafeEqual(expected, actual);
@@ -284,10 +315,23 @@ export class PinAttemptLimiter {
     };
   }
 
-  /** The PIN was right: forget this client's failures and the workspace's. */
+  /**
+   * The PIN was right: forget this client's failures and give back the attempt `begin` charged to
+   * the workspace. The workspace's other failures stay: clearing them would hand a client that
+   * rotates ids a fresh allowance every time the owner unlocks.
+   */
   succeed(workspaceKey: string, clientKey: string, now: number): void {
     delete this.state.clients[`${workspaceKey}\u0000${clientKey}`];
-    delete this.state.workspaces[workspaceKey];
+    const workspace = this.state.workspaces[workspaceKey];
+    if (workspace) {
+      const failures = Math.max(0, decayedFailures(workspace, WORKSPACE_DECAY_MS, now) - 1);
+      this.state.workspaces[workspaceKey] = {
+        failures,
+        updatedAt: now,
+        // A lock this very attempt started goes with the refunded attempt; an earlier one stays
+        lockedUntil: lockFor(failures, WORKSPACE_FREE_ATTEMPTS) > 0 ? workspace.lockedUntil : 0,
+      };
+    }
     this.save(now);
   }
 
@@ -324,6 +368,11 @@ export interface PinCheckOptions {
 
 const LOCKED_OUT_ERROR = 'Too many wrong attempts. Try again later.';
 
+/** Refusal while the hash queue is full. It uses the `locked_out` code (try again after `retryAfterMs`); no attempt is counted. */
+export function busyResult(): { ok: false; code: 'locked_out'; error: string; retryAfterMs: number } {
+  return { ok: false, code: 'locked_out', error: BUSY_ERROR, retryAfterMs: BUSY_RETRY_MS };
+}
+
 /** Check a PIN for a workspace, with lockout after repeated wrong attempts. */
 export async function checkPrivatePin(
   workspaceKey: string,
@@ -332,13 +381,21 @@ export async function checkPrivatePin(
   options: PinCheckOptions = {},
 ): Promise<PinCheck> {
   if (!config) return { ok: false, code: 'not_enabled', error: 'Private sessions are not enabled for this workspace.' };
+  if (hashQueueFull()) return busyResult();
   const limiter = options.limiter ?? getDefaultLimiter();
   const clientKey = options.clientKey || 'anonymous';
   const now = options.now ?? Date.now();
   const verdict = limiter.begin(workspaceKey, clientKey, now);
   if (!verdict.allowed) return { ok: false, code: 'locked_out', retryAfterMs: verdict.retryAfterMs, error: LOCKED_OUT_ERROR };
 
-  if (await matches(pin, config)) {
+  let right: boolean;
+  try {
+    right = await matches(pin, config);
+  } catch (error) {
+    if (error instanceof PrivatePinBusyError) return busyResult();
+    throw error;
+  }
+  if (right) {
     limiter.succeed(workspaceKey, clientKey, now);
     const params = paramsOf(config);
     // Migrate to the current parameters only now that the PIN is proven right

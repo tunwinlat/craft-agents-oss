@@ -142,7 +142,40 @@ it('enforces the Private PIN per connection for unlock, lock, PIN change, disabl
       assert.equal(upgraded.enabledAt, 42)
       assert.notEqual(upgraded.pinHash, legacy.pinHash)
       assert.deepEqual(await call('d', RPC_CHANNELS.workspace.PRIVATE_UNLOCK, workspace.id, '111111'), { ok: true })
-      assert.equal((await call('d', RPC_CHANNELS.workspace.PRIVATE_DISABLE, workspace.id, '111111')).ok, true)
+
+      // Two connections unlocking the same legacy hash at once both succeed (the second finds it already re-hashed)
+      const putLegacy = (pin) => {
+        const salt = randomBytes(16)
+        const config = loadWorkspaceConfig(workspace.rootPath)
+        config.privateSessions = { pinHash: scryptSync(pin, salt, 32).toString('hex'), pinSalt: salt.toString('hex'), enabledAt: 7 }
+        saveWorkspaceConfig(workspace.rootPath, config)
+      }
+      putLegacy('111111')
+      const both = await Promise.all([
+        call('e', RPC_CHANNELS.workspace.PRIVATE_UNLOCK, workspace.id, '111111'),
+        call('f', RPC_CHANNELS.workspace.PRIVATE_UNLOCK, workspace.id, '111111'),
+      ])
+      assert.deepEqual(both, [{ ok: true }, { ok: true }])
+      assert.equal(loadWorkspaceConfig(workspace.rootPath).privateSessions.kdf, 'scrypt')
+
+      // A PIN change racing a migrating unlock: the new PIN stays, whatever the order
+      putLegacy('111111')
+      const [, changed] = await Promise.all([
+        call('g', RPC_CHANNELS.workspace.PRIVATE_UNLOCK, workspace.id, '111111'),
+        call('h', RPC_CHANNELS.workspace.PRIVATE_CHANGE_PIN, workspace.id, '111111', '333333'),
+      ])
+      assert.deepEqual(changed, { ok: true })
+      assert.equal((await call('i', RPC_CHANNELS.workspace.PRIVATE_UNLOCK, workspace.id, '111111')).ok, false)
+      assert.deepEqual(await call('i', RPC_CHANNELS.workspace.PRIVATE_UNLOCK, workspace.id, '333333'), { ok: true })
+      assert.equal(loadWorkspaceConfig(workspace.rootPath).privateSessions.kdf, 'scrypt')
+      // A disable racing a migrating unlock: Private stays off
+      putLegacy('333333')
+      await Promise.all([
+        call('j', RPC_CHANNELS.workspace.PRIVATE_UNLOCK, workspace.id, '333333'),
+        call('k', RPC_CHANNELS.workspace.PRIVATE_DISABLE, workspace.id, '333333'),
+      ])
+      assert.equal(loadWorkspaceConfig(workspace.rootPath).privateSessions, undefined)
+      assert.equal(store.size(), 0)
 
       // The exclusion is applied by ripgrep itself: list the files it would read
       const rg = join(process.cwd(), 'node_modules', '@vscode', 'ripgrep', 'bin', process.platform === 'win32' ? 'rg.exe' : 'rg')
