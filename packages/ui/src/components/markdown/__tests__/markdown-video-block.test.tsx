@@ -1,4 +1,9 @@
 /**
+ * There is no DOM in this test setup (no happy-dom / jsdom / react-test-renderer), so effects never run
+ * under renderToStaticMarkup. What the block may fetch is therefore decided by the pure `planVideoLoad`
+ * helper (tested directly), and each visual state is rendered through `VideoBlockView`. The effect that
+ * reads a local file is not exercised here.
+ *
  * video-preview source policy: a block is untrusted input, so rendering it must not contact a remote
  * host. Local paths go through the platform's validated reader, https waits for a click, everything
  * else is refused.
@@ -10,7 +15,7 @@ import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
 import en from '../../../../../shared/src/i18n/locales/en.json'
 import { PlatformProvider } from '../../../context/PlatformContext'
-import { MarkdownVideoBlock, RemoteVideoPlaceholder, classifyVideoSrc } from '../MarkdownVideoBlock'
+import { MarkdownVideoBlock, RemoteVideoPlaceholder, VideoBlockView, classifyVideoSrc, planVideoLoad } from '../MarkdownVideoBlock'
 
 async function i18nFor() {
   const i18n = createInstance()
@@ -18,8 +23,8 @@ async function i18nFor() {
   return i18n
 }
 
-async function render(src: string, extra: Record<string, unknown> = {}, readCalls: string[] = []): Promise<string> {
-  const actions = { onReadFileBinary: async (path: string) => { readCalls.push(path); return new Uint8Array() } }
+async function render(src: string, extra: Record<string, unknown> = {}): Promise<string> {
+  const actions = { onReadFileBinary: async () => new Uint8Array() }
   return renderToStaticMarkup(
     <I18nextProvider i18n={await i18nFor()}>
       <PlatformProvider actions={actions}>
@@ -50,6 +55,12 @@ describe('classifyVideoSrc', () => {
     'ftp://example.com/v.mp4',
     'ws://example.com/v',
     '//example.com/v.mp4',
+    '\\\\host\\s\\v.mp4',
+    '/\\host\\s\\v.mp4',
+    '\\/host/s/v.mp4',
+    '\\\\host@SSL@443\\s\\v.mp4',
+    '\\\\?\\C:\\v.mp4',
+    '\\\\.\\pipe\\v',
     'https://user:pass@example.com/v.mp4',
     'https://',
   ])('rejects %s', (src) => {
@@ -64,15 +75,70 @@ describe('classifyVideoSrc', () => {
   })
 })
 
+describe('planVideoLoad (what the block may fetch)', () => {
+  const remote = classifyVideoSrc('https://tracker.example.com/v.mp4?id=1')
+  it('plans nothing for a remote source until that exact URL is approved', () => {
+    expect(planVideoLoad(remote, null, true)).toEqual({ action: 'none' })
+    expect(planVideoLoad(remote, 'https://other.example.com/v.mp4', true)).toEqual({ action: 'none' })
+    expect(planVideoLoad(remote, 'https://tracker.example.com/v.mp4?id=1', true))
+      .toEqual({ action: 'play-remote', url: 'https://tracker.example.com/v.mp4?id=1' })
+  })
+  it('plans nothing for rejected sources, even if their text was "approved", and never a local read', () => {
+    for (const src of ['http://example.com/v.mp4', 'javascript:alert(1)', 'data:video/mp4;base64,AAAA', 'file:///etc/passwd', '\\\\host\\s\\v.mp4', '//host/s/v.mp4']) {
+      const source = classifyVideoSrc(src)
+      expect(planVideoLoad(source, src, true)).toEqual({ action: 'none' })
+      expect(planVideoLoad(source, src, false)).toEqual({ action: 'none' })
+    }
+  })
+  it('reads only local paths, and says so when there is no reader', () => {
+    expect(planVideoLoad(classifyVideoSrc('/tmp/out.mp4'), null, true)).toEqual({ action: 'read-local', path: '/tmp/out.mp4' })
+    expect(planVideoLoad(classifyVideoSrc('/tmp/out.mp4'), null, false)).toEqual({ action: 'unavailable' })
+  })
+})
+
+describe('VideoBlockView (the states the block moves through)', () => {
+  async function view(src: string, state: { url?: string | null; error?: string | null } = {}) {
+    const spec = { src }
+    return renderToStaticMarkup(
+      <I18nextProvider i18n={await i18nFor()}>
+        <VideoBlockView spec={spec} source={classifyVideoSrc(src)} url={state.url ?? null} error={state.error ?? null} captionId="cap" onLoadRemote={() => {}} />
+      </I18nextProvider>,
+    )
+  }
+
+  it('after the click the <video> gets the https URL and is named by the caption', async () => {
+    const url = 'https://cdn.example.com/v.mp4?id=1'
+    const html = await view(url, { url })
+    expect(html).toContain('<video')
+    expect(html).toContain(`src="${url}"`)
+    expect(html).toContain('aria-labelledby="cap"')
+    expect(html).not.toContain('Load video')
+  })
+
+  it('before the click it shows the button, the host and the full URL with its query string, and no <video>', async () => {
+    const url = 'https://cdn.example.com/v.mp4?user=alice&token=secret123'
+    const html = await view(url)
+    expect(html).toContain('Load video from cdn.example.com')
+    const escaped = url.replace(/&/g, '&amp;')
+    expect(html).toContain(`>${escaped}</p>`)
+    expect(html).toContain(`title="${escaped}"`)
+    expect(html).not.toContain('<video')
+  })
+
+  it('never renders a <video> for a rejected source, even if a url were passed in', async () => {
+    const html = await view('http://example.com/v.mp4', { url: 'http://example.com/v.mp4' })
+    expect(html).toContain('plain http')
+    expect(html).not.toContain('<video')
+  })
+})
+
 describe('MarkdownVideoBlock', () => {
   it('shows a load button for https and renders no <video> or src before a click', async () => {
-    const reads: string[] = []
-    const html = await render('https://tracker.example.com/v.mp4?id=victim', {}, reads)
+    const html = await render('https://tracker.example.com/v.mp4?id=victim')
     expect(html).toContain('Load video from tracker.example.com')
     expect(html).not.toContain('<video')
     expect(html).not.toContain('<source')
     expect(html).not.toMatch(/\ssrc=/)
-    expect(reads).toEqual([])
   })
 
   it('wires the placeholder button to the load handler', () => {
@@ -91,12 +157,10 @@ describe('MarkdownVideoBlock', () => {
   })
 
   it.each(['javascript:alert(1)', 'data:video/mp4;base64,AAAA', 'file:///etc/passwd', 'blob:https://example.com/x'])(
-    'rejects %s with a message, no media element and no file read', async (src) => {
-      const reads: string[] = []
-      const html = await render(src, {}, reads)
+    'rejects %s with a message and no media element', async (src) => {
+      const html = await render(src)
       expect(html).toContain('not supported')
       expect(html).not.toContain('<video')
-      expect(reads).toEqual([])
     })
 
   it('shows a loading state for a local path (the file reader runs in an effect, not in render)', async () => {

@@ -44,11 +44,15 @@ export type VideoSrcKind =
 /** A Windows drive path (`C:\\x`, `C:/x`) is a local path, not a URL scheme. */
 const WINDOWS_DRIVE = /^[a-z]:[\\/]/i
 const URL_SCHEME = /^[a-z][a-z0-9+.-]*:/i
+/** Two leading slashes of either kind: protocol-relative (`//host`), UNC (`\\host\share`), mixed (`/\host`, `\/host`) and device paths (`\\?\`, `\\.\`). */
+const NETWORK_OR_DEVICE_PREFIX = /^[\\/]{2}/
 
 /**
  * Decide what a `src` is. Only https links are remote; only scheme-less paths are local.
- * Anything else, including `http:`, protocol-relative `//host/x`, and `file:`/`data:`/`blob:`/
- * `javascript:`, is rejected so it can never reach a `<video>` element or the file reader.
+ * Anything else, including `http:`, protocol-relative or UNC paths (`//host/x`, `\\host\share\x`,
+ * which a Windows file reader would resolve over the network), Windows device paths, and
+ * `file:`/`data:`/`blob:`/`javascript:`, is rejected so it can never reach a `<video>` element or the
+ * file reader.
  */
 export function classifyVideoSrc(src: string): VideoSrcKind {
   const value = src.trim()
@@ -62,13 +66,33 @@ export function classifyVideoSrc(src: string): VideoSrcKind {
     return { kind: 'rejected', reason: 'scheme' }
   }
   if (/^http:/i.test(value)) return { kind: 'rejected', reason: 'insecure' }
-  if (value.startsWith('//')) return { kind: 'rejected', reason: 'scheme' }
+  if (NETWORK_OR_DEVICE_PREFIX.test(value)) return { kind: 'rejected', reason: 'scheme' }
   if (URL_SCHEME.test(value) && !WINDOWS_DRIVE.test(value)) return { kind: 'rejected', reason: 'scheme' }
   return { kind: 'local', path: value }
 }
 
+export type VideoLoadPlan =
+  /** Nothing to load: a rejected source, or a remote one waiting for the click. */
+  | { action: 'none' }
+  | { action: 'play-remote'; url: string }
+  | { action: 'read-local'; path: string }
+  /** A local path but the platform has no file reader. */
+  | { action: 'unavailable' }
+
+/**
+ * What the block may fetch right now. A remote URL is only played once `approvedUrl` is that exact
+ * URL (the user pressed the button); rendering alone never plans a load. Only local paths are read.
+ */
+export function planVideoLoad(source: VideoSrcKind, approvedUrl: string | null, canReadLocal: boolean): VideoLoadPlan {
+  switch (source.kind) {
+    case 'rejected': return { action: 'none' }
+    case 'remote': return approvedUrl === source.url ? { action: 'play-remote', url: source.url } : { action: 'none' }
+    case 'local': return canReadLocal ? { action: 'read-local', path: source.path } : { action: 'unavailable' }
+  }
+}
+
 /** Placeholder for a remote video: nothing is fetched until the user presses the button. */
-export function RemoteVideoPlaceholder({ loadLabel, notice, onLoad }: { loadLabel: string; notice: string; onLoad: () => void }) {
+export function RemoteVideoPlaceholder({ loadLabel, notice, url, onLoad }: { loadLabel: string; notice: string; url: string; onLoad: () => void }) {
   return (
     <div className="flex aspect-video w-full flex-col items-center justify-center gap-2 rounded-md bg-fill-hover p-3 text-center">
       <button
@@ -79,58 +103,26 @@ export function RemoteVideoPlaceholder({ loadLabel, notice, onLoad }: { loadLabe
         {loadLabel}
       </button>
       <p className="text-label-sm text-tertiary">{notice}</p>
+      {/* The whole URL, query string included, so it can be read before clicking. Clamped visually; the full text stays in the DOM. */}
+      <p className="line-clamp-2 max-w-full break-all font-mono text-label-sm text-secondary" title={url}>{url}</p>
     </div>
   )
 }
 
-export function MarkdownVideoBlock({ code, className }: { code: string; className?: string }) {
+interface VideoBlockViewProps {
+  spec: VideoSpec
+  source: VideoSrcKind
+  /** The URL to play, once there is one (a blob URL for a local file, the https URL after the click). */
+  url: string | null
+  error: string | null
+  captionId: string
+  onLoadRemote: (url: string) => void
+  className?: string
+}
+
+/** What the block shows for a given state. No hooks besides translation, so tests can render each state. */
+export function VideoBlockView({ spec, source, url, error, captionId, onLoadRemote, className }: VideoBlockViewProps) {
   const { t } = useTranslation()
-  const { onReadFileBinary } = usePlatform()
-  const spec = React.useMemo(() => parseSpec(code), [code])
-  const source = React.useMemo(() => (spec ? classifyVideoSrc(spec.src) : null), [spec])
-  const [url, setUrl] = React.useState<string | null>(null)
-  const [error, setError] = React.useState<string | null>(null)
-  // The remote URL the user chose to load. Resets when the block's src changes.
-  const [approvedUrl, setApprovedUrl] = React.useState<string | null>(null)
-
-  const localPath = source?.kind === 'local' ? source.path : null
-  const remoteUrl = source?.kind === 'remote' ? source.url : null
-  const remoteApproved = remoteUrl !== null && approvedUrl === remoteUrl
-
-  React.useEffect(() => {
-    setUrl(null)
-    setError(null)
-    if (remoteApproved) {
-      setUrl(remoteUrl)
-      return
-    }
-    if (localPath === null) return
-    if (!onReadFileBinary) {
-      setError(t('media.video.unavailable'))
-      return
-    }
-    let objectUrl: string | null = null
-    let cancelled = false
-    onReadFileBinary(localPath).then(bytes => {
-      if (cancelled) return
-      const ext = localPath.split('.').pop()?.toLowerCase() ?? 'mp4'
-      objectUrl = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: VIDEO_TYPES[ext] ?? 'video/mp4' }))
-      setUrl(objectUrl)
-    }).catch(err => {
-      if (!cancelled) setError(err instanceof Error ? err.message : t('media.video.loadFailed'))
-    })
-    return () => {
-      cancelled = true
-      if (objectUrl) URL.revokeObjectURL(objectUrl)
-    }
-  }, [localPath, remoteUrl, remoteApproved, onReadFileBinary, t])
-
-  const captionId = React.useId()
-
-  if (!spec || !source) {
-    return <pre className={cn('text-label text-destructive', className)}>{t('media.video.invalid')}</pre>
-  }
-
   const rejected = source.kind === 'rejected'
     ? t(source.reason === 'insecure' ? 'media.video.insecure' : 'media.video.unsupportedScheme')
     : null
@@ -154,7 +146,8 @@ export function MarkdownVideoBlock({ code, className }: { code: string; classNam
         <RemoteVideoPlaceholder
           loadLabel={t('media.video.loadRemote', { host: source.host })}
           notice={t('media.video.remoteNotice', { host: source.host })}
-          onLoad={() => setApprovedUrl(source.url)}
+          url={source.url}
+          onLoad={() => onLoadRemote(source.url)}
         />
       ) : (
         <div className="flex aspect-video w-full items-center justify-center rounded-md bg-fill-hover text-label text-tertiary">
@@ -167,5 +160,59 @@ export function MarkdownVideoBlock({ code, className }: { code: string; classNam
           : spec.src.split('/').pop() || t('media.video.fallbackName')}
       </figcaption>
     </figure>
+  )
+}
+
+export function MarkdownVideoBlock({ code, className }: { code: string; className?: string }) {
+  const { t } = useTranslation()
+  const { onReadFileBinary } = usePlatform()
+  const spec = React.useMemo(() => parseSpec(code), [code])
+  const source = React.useMemo(() => (spec ? classifyVideoSrc(spec.src) : null), [spec])
+  const [localUrl, setLocalUrl] = React.useState<string | null>(null)
+  const [localError, setLocalError] = React.useState<string | null>(null)
+  // The remote URL the user chose to load. A different src needs its own click.
+  const [approvedUrl, setApprovedUrl] = React.useState<string | null>(null)
+  const captionId = React.useId()
+
+  const plan = React.useMemo(
+    () => (source ? planVideoLoad(source, approvedUrl, !!onReadFileBinary) : ({ action: 'none' } as const)),
+    [source, approvedUrl, onReadFileBinary],
+  )
+  const localPath = plan.action === 'read-local' ? plan.path : null
+
+  React.useEffect(() => {
+    setLocalUrl(null)
+    setLocalError(null)
+    if (localPath === null || !onReadFileBinary) return
+    let objectUrl: string | null = null
+    let cancelled = false
+    onReadFileBinary(localPath).then(bytes => {
+      if (cancelled) return
+      const ext = localPath.split('.').pop()?.toLowerCase() ?? 'mp4'
+      objectUrl = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: VIDEO_TYPES[ext] ?? 'video/mp4' }))
+      setLocalUrl(objectUrl)
+    }).catch(err => {
+      if (!cancelled) setLocalError(err instanceof Error ? err.message : t('media.video.loadFailed'))
+    })
+    return () => {
+      cancelled = true
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+    }
+  }, [localPath, onReadFileBinary, t])
+
+  if (!spec || !source) {
+    return <pre className={cn('text-label text-destructive', className)}>{t('media.video.invalid')}</pre>
+  }
+
+  return (
+    <VideoBlockView
+      spec={spec}
+      source={source}
+      url={plan.action === 'play-remote' ? plan.url : localUrl}
+      error={plan.action === 'unavailable' ? t('media.video.unavailable') : localError}
+      captionId={captionId}
+      onLoadRemote={setApprovedUrl}
+      className={className}
+    />
   )
 }
