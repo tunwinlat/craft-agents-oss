@@ -7,6 +7,7 @@ import { spawn, type Subprocess } from "bun";
 import { existsSync, rmSync, cpSync, readFileSync, statSync, mkdirSync } from "fs";
 import { join, basename } from "path";
 import * as esbuild from "esbuild";
+import { assertSandboxSafePreload } from "./check-preload-sandbox.mjs";
 import { downloadUv, type Platform, type Arch } from "./build/common";
 import { compileCraftyInput } from "./build/crafty-input";
 import { buildPiAgentServer as bundlePiAgentServer } from "../packages/pi-agent-server/build.ts";
@@ -420,7 +421,10 @@ async function main(): Promise<void> {
     ),
     runEsbuild(
       "apps/electron/src/preload/bootstrap.ts",
-      "apps/electron/dist/bootstrap-preload.cjs"
+      "apps/electron/dist/bootstrap-preload.cjs",
+      {},
+      // Sandboxed renderer: no Node built-ins (same as the watcher below)
+      { platform: "browser" }
     ),
     runEsbuild(
       "apps/electron/src/preload/browser-toolbar.ts",
@@ -480,6 +484,16 @@ async function main(): Promise<void> {
   if (!toolbarPreloadValid.valid) {
     console.error("❌ browser-toolbar-preload.cjs is invalid:", toolbarPreloadValid.error);
     process.exit(1);
+  }
+
+  // Both preloads run in sandboxed renderers: they may require nothing but electron
+  for (const preloadPath of [preloadCjsPath, toolbarPreloadCjsPath]) {
+    try {
+      assertSandboxSafePreload(preloadPath);
+    } catch (err) {
+      console.error(`❌ ${basename(preloadPath)} is not sandbox-safe:`, err instanceof Error ? err.message : err);
+      process.exit(1);
+    }
   }
 
   // Only loaded while Crafty is on, so a failure here doesn't stop the app from starting

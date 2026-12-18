@@ -66,11 +66,11 @@ describe('windows that load bootstrap-preload.cjs', () => {
 describe('every view in src/main is sandboxed (#116)', () => {
   const files = sourceFiles(MAIN).map(path => ({ path, text: readFileSync(path, 'utf8') }))
 
-  it('no source file in main sets `sandbox: false`', () => {
+  it('no source file in main sets `sandbox` to anything but the literal `true` (so not `false`, `isDev`, `!app.isPackaged`, ...)', () => {
     const hits = files.flatMap(({ path, text }) =>
       codeLines(text)
-        .filter(({ line }) => /\bsandbox\s*:\s*false\b/.test(line))
-        .map(({ n }) => `${relative(MAIN, path)}:${n}`))
+        .filter(({ line }) => /\bsandbox\s*:/.test(line) && !/\bsandbox\s*:\s*true\s*,?\s*(\/\/.*)?$/.test(line))
+        .map(({ n, line }) => `${relative(MAIN, path)}:${n}: ${line.trim()}`))
     expect(hits).toEqual([])
   })
 
@@ -92,15 +92,18 @@ describe('every view in src/main is sandboxed (#116)', () => {
     const manager = files.find(({ path }) => relative(MAIN, path) === 'browser-pane-manager.ts')!
     const prefs = webPreferencesAround(manager.text, "browser-toolbar-preload.cjs")
     expect(prefs).not.toBeNull()
-    expect(prefs).toMatch(/\bsandbox:\s*true\b/)
-    expect(prefs).toMatch(/\bcontextIsolation:\s*true\b/)
-    expect(prefs).toMatch(/\bnodeIntegration:\s*false\b/)
+    const code = codeLines(prefs!).map(({ line }) => line)
+    // Every `sandbox:` line (comments excluded) is exactly `sandbox: true`, and there is one
+    expect(code.filter(line => /\bsandbox\s*:/.test(line)).map(line => line.trim())).toEqual(['sandbox: true,'])
+    expect(code.some(line => /\bcontextIsolation:\s*true\b/.test(line))).toBe(true)
+    expect(code.some(line => /\bnodeIntegration:\s*false\b/.test(line))).toBe(true)
   })
 
   it('every `new BrowserView` / `new BrowserWindow` in browser-pane-manager.ts sets sandbox: true', () => {
     const manager = files.find(({ path }) => relative(MAIN, path) === 'browser-pane-manager.ts')!
-    const constructions = manager.text.match(/new Browser(?:View|Window)\(\{/g) ?? []
-    const sandboxed = manager.text.match(/\bsandbox:\s*true\b/g) ?? []
+    const code = codeLines(manager.text).map(({ line }) => line).join('\n')
+    const constructions = code.match(/new Browser(?:View|Window)\(\{/g) ?? []
+    const sandboxed = code.match(/\bsandbox:\s*true\b/g) ?? []
     expect(constructions.length).toBeGreaterThanOrEqual(4)
     expect(sandboxed.length).toBeGreaterThanOrEqual(constructions.length)
   })
