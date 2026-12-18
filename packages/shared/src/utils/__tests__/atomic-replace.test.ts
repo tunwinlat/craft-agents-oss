@@ -242,50 +242,68 @@ describe('atomic replace', () => {
     });
   });
 
-  describe('symlinked targets', () => {
+  describe('symlinked targets are replaced, never written through', () => {
     const posix = process.platform === 'win32' ? it.skip : it;
+    let previousUmask: number;
+    beforeEach(() => { previousUmask = process.umask(0o022); });
+    afterEach(() => { process.umask(previousUmask); });
 
-    posix('atomicWriteFileSync writes through the link: the link stays, the file it points to is replaced', () => {
-      const realDir = join(dir, 'real');
-      mkdirSync(realDir);
-      const real = join(realDir, 'config.json');
-      writeFileSync(real, 'old', { mode: 0o600 });
+    posix('atomicWriteFileSync on a symlink leaves the link target byte-identical and replaces the link', () => {
+      const outsideDir = join(dir, 'outside');
+      mkdirSync(outsideDir);
+      const outside = join(outsideDir, 'victim.json');
+      writeFileSync(outside, 'victim bytes', { mode: 0o600 });
+      const link = join(dir, 'STATE.md');
+      symlinkSync(outside, link);
+
+      atomicWriteFileSync(link, 'agent text');
+
+      expect(readFileSync(outside, 'utf-8')).toBe('victim bytes');
+      expect(statSync(outside).mode & 0o777).toBe(0o600);
+      expect(lstatSync(link).isSymbolicLink()).toBe(false);
+      expect(readFileSync(link, 'utf-8')).toBe('agent text');
+      expect(readdirSync(outsideDir)).toEqual(['victim.json']); // nothing written beside it either
+    });
+
+    posix('a dangling link creates nothing behind it', () => {
+      const behind = join(dir, 'created-behind.txt');
+      const link = join(dir, 'dangling.txt');
+      symlinkSync(behind, link);
+
+      atomicWriteFileSync(link, 'data');
+
+      expect(existsSync(behind)).toBe(false);
+      expect(lstatSync(link).isSymbolicLink()).toBe(false);
+      expect(readFileSync(link, 'utf-8')).toBe('data');
+    });
+
+    posix('the replaced link gets the new-file mode, not the mode of what it pointed to', async () => {
+      const outside = join(dir, 'outside.txt');
+      writeFileSync(outside, 'x');
+      chmodSync(outside, 0o644);
       const link = join(dir, 'config.json');
-      symlinkSync(real, link);
+      symlinkSync(outside, link);
 
-      atomicWriteFileSync(link, 'new');
+      atomicWriteFileSync(link, '{}', { mode: 0o600 });
+      expect(statSync(link).mode & 0o777).toBe(0o600);
 
-      expect(lstatSync(link).isSymbolicLink()).toBe(true);
-      expect(readFileSync(real, 'utf-8')).toBe('new');
-      expect(statSync(real).mode & 0o777).toBe(0o600);
-      expect(readdirSync(realDir)).toEqual(['config.json']); // temp file was beside the real file
-      expect(readdirSync(dir).sort()).toEqual(['config.json', 'data.txt', 'real']);
+      rmSync(link);
+      symlinkSync(outside, link);
+      await atomicWriteFile(link, '{}', { mode: 0o600 });
+      expect(lstatSync(link).isSymbolicLink()).toBe(false);
+      expect(statSync(link).mode & 0o777).toBe(0o600);
+      expect(readFileSync(outside, 'utf-8')).toBe('x');
     });
 
-    posix('follows a chain of links and a relative one, and creates the file behind a dangling link', () => {
-      const real = join(dir, 'real.json');
-      symlinkSync('real.json', join(dir, 'a.json')); // relative, dangling
-      symlinkSync(join(dir, 'a.json'), join(dir, 'b.json'));
-      atomicWriteFileSync(join(dir, 'b.json'), 'created');
-      expect(lstatSync(join(dir, 'b.json')).isSymbolicLink()).toBe(true);
-      expect(readFileSync(real, 'utf-8')).toBe('created');
-    });
-
-    posix('refuses a link loop instead of spinning', () => {
-      symlinkSync(join(dir, 'y'), join(dir, 'x'));
-      symlinkSync(join(dir, 'x'), join(dir, 'y'));
-      expect(() => atomicWriteFileSync(join(dir, 'x'), 'data')).toThrow();
-    });
-
-    posix('without followSymlinks (the session writers) the link is replaced by a regular file', async () => {
-      const real = join(dir, 'real.txt');
-      writeFileSync(real, 'untouched');
+    posix('the session writers behave the same (default temp name)', async () => {
+      const outside = join(dir, 'session-outside.jsonl');
+      writeFileSync(outside, 'untouched');
       const link = join(dir, 'link.txt');
-      symlinkSync(real, link);
+      symlinkSync(outside, link);
       await atomicWriteFile(link, 'new');
       expect(lstatSync(link).isSymbolicLink()).toBe(false);
       expect(readFileSync(link, 'utf-8')).toBe('new');
-      expect(readFileSync(real, 'utf-8')).toBe('untouched');
+      expect(readFileSync(outside, 'utf-8')).toBe('untouched');
     });
   });
 

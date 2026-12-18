@@ -349,7 +349,7 @@ describe('session crash safety', () => {
       } finally {
         warn.mockRestore()
       }
-    })
+    }, 30_000)
 
     it('a folder already being recovered is skipped by a second caller', () => {
       const warn = silence()

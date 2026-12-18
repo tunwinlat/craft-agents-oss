@@ -36,14 +36,15 @@ export function readJsonFileSync<T = unknown>(filePath: string): T {
  * file is fsynced before the rename and a rename Windows refuses (EPERM/EBUSY/EACCES) is retried
  * briefly; see `utils/atomic-replace.ts`. The replacement keeps the target's permission bits (a 0600
  * file stays 0600 under any umask); `options.mode` is the mode of a file that doesn't exist yet. A
- * symlink as target is written through: the file it points to is replaced, the link stays.
+ * symlink as target is replaced by a regular file (with the mode of a new file): the file it points
+ * to is never written or read, so a planted link can't redirect a write.
  */
 export function atomicWriteFileSync(filePath: string, data: string, options: { mode?: number } = {}): void {
   // Unique temp name per write: a fixed `${filePath}.tmp` lets two concurrent
   // writers to the same target (e.g. a page's refresh script and a host one-shot
   // both regenerating snapshot.json) clobber each other's temp mid-rename,
   // producing a torn/empty file or ENOENT. pid + random keeps them disjoint.
-  atomicWriteFileSyncDurable(filePath, data, { uniqueTmp: true, followSymlinks: true, mode: options.mode });
+  atomicWriteFileSyncDurable(filePath, data, { uniqueTmp: true, mode: options.mode });
 }
 
 export interface FileAttachment {

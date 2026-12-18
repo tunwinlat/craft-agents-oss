@@ -17,10 +17,10 @@
  */
 
 import {
-  chmodSync, closeSync, fsyncSync, lstatSync, openSync, readlinkSync, renameSync, statSync, unlinkSync, writeSync,
+  chmodSync, closeSync, fsyncSync, lstatSync, openSync, renameSync, unlinkSync, writeSync,
 } from 'node:fs';
-import { chmod, open, rename, stat } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { chmod, lstat, open, rename } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { randomBytes } from 'node:crypto';
 
 /** Errors with which Windows refuses to rename over a file another handle holds open, or a read-only one. */
@@ -122,6 +122,15 @@ function sleepSync(ms: number): void {
 
 const MODE_BITS = 0o7777;
 
+/**
+ * The mode to keep: that of a regular file at the target. A symlink (or anything else) is not
+ * looked through: the rename replaces the link itself with a regular file, which gets the mode of
+ * a new file, never that of whatever the link points to.
+ */
+function regularMode(st: { mode: number; isFile(): boolean }): number | undefined {
+  return st.isFile() ? st.mode : undefined;
+}
+
 /** The mode the replacement gets: the target's, else `options.mode`, else the temp file's own. */
 function modeFor(existing: number | undefined, options: AtomicReplaceOptions): number | undefined {
   if ((options.platform ?? process.platform) === 'win32') return undefined; // only a read-only bit there
@@ -147,7 +156,7 @@ function warnDirectorySync(dir: string, error: unknown): void {
  */
 export async function replaceFile(tmpFile: string, target: string, options: AtomicReplaceOptions = {}): Promise<void> {
   let existing: number | undefined;
-  try { existing = (await stat(target)).mode; } catch { /* no target yet */ }
+  try { existing = regularMode(await lstat(target)); } catch { /* no target yet */ }
   const mode = modeFor(existing, options);
   if (mode !== undefined) await chmod(tmpFile, mode);
 
@@ -169,7 +178,7 @@ export async function replaceFile(tmpFile: string, target: string, options: Atom
 /** Synchronous {@link replaceFile}; the retry waits block the thread (at most about 0.4 s). */
 export function replaceFileSync(tmpFile: string, target: string, options: AtomicReplaceOptions = {}): void {
   let existing: number | undefined;
-  try { existing = statSync(target).mode; } catch { /* no target yet */ }
+  try { existing = regularMode(lstatSync(target)); } catch { /* no target yet */ }
   const mode = modeFor(existing, options);
   if (mode !== undefined) chmodSync(tmpFile, mode);
 
@@ -243,12 +252,6 @@ export interface AtomicWriteOptions extends AtomicReplaceOptions {
    * fails (it then holds the newest data, and startup recovery looks for it by that name).
    */
   uniqueTmp?: boolean;
-  /**
-   * When `target` is a symlink, write through to the file it points to (as an in-place write
-   * would) instead of replacing the link with a regular file. The temp file is then created beside
-   * the resolved file. Default false.
-   */
-  followSymlinks?: boolean;
 }
 
 /** A unique temp name beside `target`, for writers that can overlap. */
@@ -256,21 +259,8 @@ export function uniqueTmpPath(target: string): string {
   return `${target}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
 }
 
-/** Follow symlinks (also dangling ones) to the path a write would reach; throws ELOOP after 40 hops. */
-export function resolveWriteTarget(path: string): string {
-  let current = path;
-  for (let hops = 0; hops < 40; hops++) {
-    let isLink = false;
-    try { isLink = lstatSync(current).isSymbolicLink(); } catch { return current; }
-    if (!isLink) return current;
-    current = resolve(dirname(current), readlinkSync(current));
-  }
-  throw Object.assign(new Error(`Too many levels of symbolic links: ${path}`), { code: 'ELOOP' });
-}
-
-function plan(target: string, options: AtomicWriteOptions): { real: string; tmpFile: string } {
-  const real = options.followSymlinks ? resolveWriteTarget(target) : target;
-  return { real, tmpFile: options.uniqueTmp ? uniqueTmpPath(real) : `${real}.tmp` };
+function plan(target: string, options: AtomicWriteOptions): string {
+  return options.uniqueTmp ? uniqueTmpPath(target) : `${target}.tmp`;
 }
 
 /**
@@ -286,11 +276,10 @@ export async function atomicWriteFile(
   const end = beginAtomicWrite(target);
   let tmpFile: string | undefined;
   try {
-    const planned = plan(target, options);
-    tmpFile = planned.tmpFile;
+    tmpFile = plan(target, options);
     // An existing target's mode is applied by replaceFile after the write: until then the data is
     // owner-only, so a 0600 file is never briefly readable under a looser umask
-    const exists = await stat(planned.real).then(() => true, () => false);
+    const exists = await lstat(target).then(st => st.isFile(), () => false);
     const handle = await open(tmpFile, 'w', exists ? 0o600 : options.mode);
     try {
       await handle.writeFile(data, typeof data === 'string' ? 'utf-8' : undefined);
@@ -298,7 +287,7 @@ export async function atomicWriteFile(
     } finally {
       await handle.close();
     }
-    await replaceFile(tmpFile, planned.real, options);
+    await replaceFile(tmpFile, target, options);
   } catch (error) {
     if (options.uniqueTmp && tmpFile) { try { unlinkSync(tmpFile); } catch { /* never created, or renamed */ } }
     throw error;
@@ -316,9 +305,8 @@ export function atomicWriteFileSyncDurable(
   const end = beginAtomicWrite(target);
   let tmpFile: string | undefined;
   try {
-    const planned = plan(target, options);
-    tmpFile = planned.tmpFile;
-    const exists = (() => { try { statSync(planned.real); return true; } catch { return false; } })();
+    tmpFile = plan(target, options);
+    const exists = (() => { try { return lstatSync(target).isFile(); } catch { return false; } })();
     const fd = openSync(tmpFile, 'w', exists ? 0o600 : options.mode);
     try {
       const bytes = typeof data === 'string' ? Buffer.from(data, 'utf-8') : data;
@@ -328,7 +316,7 @@ export function atomicWriteFileSyncDurable(
     } finally {
       closeSync(fd);
     }
-    replaceFileSync(tmpFile, planned.real, options);
+    replaceFileSync(tmpFile, target, options);
   } catch (error) {
     if (options.uniqueTmp && tmpFile) { try { unlinkSync(tmpFile); } catch { /* never created, or renamed */ } }
     throw error;
