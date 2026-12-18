@@ -96,13 +96,18 @@ describe('validateFilePath refuses the app config secrets', () => {
   })
 
   it('refuses the ~/ form', async () => {
-    // `~` expands against os.homedir(), which a test cannot move, so use the default config dir
-    // (~/.craft-agent). Nothing is read: the path is refused by name before any file access.
+    // `~` expands against os.homedir(), which Bun caches at startup (setting process.env.HOME in a
+    // test does not move it), so this uses the default config dir of the real home (~/.craft-agent)
+    // and must not depend on what exists there. Only names the deny list covers even when the file
+    // is absent are asserted: the known secret names (config.json, credentials.enc and its legacy
+    // backup). Dated `config.json.bak-*` names are default-denied from a directory listing, so they
+    // are covered above against the seeded config dir, not through `~`. Nothing is read.
     delete process.env.CRAFT_CONFIG_DIR
     try {
       await expect(validateFilePath('~/.craft-agent/config.json')).rejects.toThrow(DENIED)
-      await expect(validateFilePath('~/.craft-agent/config.json.bak-2026-12-17')).rejects.toThrow(DENIED)
       await expect(validateFilePath('~/.craft-agent/credentials.enc')).rejects.toThrow(DENIED)
+      await expect(validateFilePath('~/.craft-agent/credentials.enc.legacy-craft-v2.bak')).rejects.toThrow(DENIED)
+      await expect(validateFilePath('~/.craft-agent/logs/server.log')).rejects.toThrow(DENIED)
     } finally {
       process.env.CRAFT_CONFIG_DIR = configDir
     }
