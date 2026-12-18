@@ -1,7 +1,8 @@
 /**
  * MarkdownImageBlock - Renders ```image-preview code blocks as inline image previews.
  *
- * Loads image(s) from file(s) (via `src` or `items` field) using data URLs.
+ * Loads image(s) from file(s) (via `src` or `items` field) using data URLs: a bounded preview for
+ * inline display when the platform offers one (`onReadInlineImage`), the original in the lightbox.
  * Supports multiple items with a swipeable card stack preview.
  *
  * Expected JSON shapes:
@@ -36,6 +37,7 @@ import {
   PreviewBlockLoading,
 } from './PreviewBlockChrome'
 import { useTranslation } from 'react-i18next'
+import { useNearViewport } from '../../lib/use-near-viewport'
 
 interface PreviewItem {
   src: string
@@ -87,7 +89,7 @@ function detectImageRatio(src: string): Promise<number | null> {
 
 export function MarkdownImageBlock({ code, className, onCreateRegionAnnotation: _onCreateRegionAnnotation }: MarkdownImageBlockProps) {
   const { t } = useTranslation()
-  const { onReadFileDataUrl } = usePlatform()
+  const { onReadFileDataUrl, onReadInlineImage } = usePlatform()
 
   const spec = React.useMemo<ImagePreviewSpec | null>(() => {
     try {
@@ -114,8 +116,14 @@ export function MarkdownImageBlock({ code, className, onCreateRegionAnnotation: 
   const [activeIndex, setActiveIndex] = React.useState(0)
   const [isFullscreen, setIsFullscreen] = React.useState(false)
 
-  // Content cache: src path → data URL string
+  // Inline images are fetched once the block is near the viewport, not when it mounts
+  const [stageRef, nearViewport] = useNearViewport<HTMLDivElement>()
+
+  // Content cache: src path → image shown inline (a bounded preview when the platform has one)
   const [contentCache, setContentCache] = React.useState<Record<string, string>>({})
+  // Full-size images for the lightbox, kept apart from the inline previews so the overlay
+  // never shows (or caches) a reduced copy as if it were the original
+  const fullSizeCache = React.useRef<Record<string, string>>({})
   // Ratio cache: src path → intrinsic width/height ratio
   const [ratioCache, setRatioCache] = React.useState<Record<string, number>>({})
   const [loading, setLoading] = React.useState(false)
@@ -124,6 +132,7 @@ export function MarkdownImageBlock({ code, className, onCreateRegionAnnotation: 
   const activeItem = items[activeIndex]
   const safeActiveItem = activeItem ?? items[0]
   const activeDataUrl = safeActiveItem ? contentCache[safeActiveItem.src] : undefined
+  const activeRatio = safeActiveItem ? (safeActiveItem.ratio ?? ratioCache[safeActiveItem.src]) : undefined
   const hasMultiple = items.length > 1
 
   React.useEffect(() => {
@@ -137,7 +146,7 @@ export function MarkdownImageBlock({ code, className, onCreateRegionAnnotation: 
   }, [activeIndex, activeItem, items.length])
 
   React.useEffect(() => {
-    if (!onReadFileDataUrl || items.length === 0) return
+    if (!onReadFileDataUrl || items.length === 0 || !nearViewport) return
 
     const pendingItems = items.filter((item) => !contentCache[item.src])
     if (pendingItems.length === 0) {
@@ -151,9 +160,12 @@ export function MarkdownImageBlock({ code, className, onCreateRegionAnnotation: 
 
     Promise.allSettled(
       pendingItems.map(async (item) => {
-        const dataUrl = await onReadFileDataUrl(item.src)
-        const ratio = await detectImageRatio(dataUrl)
-        return { src: item.src, dataUrl, ratio }
+        const image = onReadInlineImage
+          ? await onReadInlineImage(item.src)
+          : { dataUrl: await onReadFileDataUrl(item.src), ratio: undefined }
+        // A preview reports the source ratio; only a full-size read has to be decoded to learn it
+        const ratio = image.ratio ?? await detectImageRatio(image.dataUrl)
+        return { src: item.src, dataUrl: image.dataUrl, ratio }
       })
     )
       .then((results) => {
@@ -196,15 +208,17 @@ export function MarkdownImageBlock({ code, className, onCreateRegionAnnotation: 
     return () => {
       cancelled = true
     }
-  }, [items, onReadFileDataUrl, contentCache])
+  }, [items, onReadFileDataUrl, onReadInlineImage, contentCache, nearViewport])
 
+  // Lightbox: always the original file, never the inline preview
   const handleLoadDataUrl = React.useCallback(async (path: string) => {
-    if (contentCache[path]) return contentCache[path]
+    const cached = fullSizeCache.current[path]
+    if (cached) return cached
     if (!onReadFileDataUrl) throw new Error('Cannot load image')
     const dataUrl = await onReadFileDataUrl(path)
-    setContentCache((prev) => ({ ...prev, [path]: dataUrl }))
+    fullSizeCache.current[path] = dataUrl
     return dataUrl
-  }, [contentCache, onReadFileDataUrl])
+  }, [onReadFileDataUrl])
 
   if (!spec || items.length === 0 || !onReadFileDataUrl) {
     return <CodeBlock code={code} language="json" mode="full" className={className} />
@@ -243,7 +257,7 @@ export function MarkdownImageBlock({ code, className, onCreateRegionAnnotation: 
         </PreviewBlockHeader>
 
         {/* Fixed 320px stage: images and the card stack load into a box that never resizes */}
-        <div className="relative flex h-[320px] items-center justify-center p-3">
+        <div ref={stageRef} className="relative flex h-[320px] items-center justify-center p-3">
           {hasMultiple && stackItems.length > 0 && (
             <ImageCardStack
               items={stackItems}
@@ -259,6 +273,9 @@ export function MarkdownImageBlock({ code, className, onCreateRegionAnnotation: 
               src={activeDataUrl}
               alt={safeActiveItem?.label || safeActiveItem?.src.split('/').pop() || t('preview.imagePreview')}
               className="max-w-full max-h-full cursor-zoom-in rounded-sm object-contain"
+              style={activeRatio ? { aspectRatio: activeRatio } : undefined}
+              loading="lazy"
+              decoding="async"
               draggable={false}
               onClick={() => setIsFullscreen(true)}
             />

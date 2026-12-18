@@ -63,7 +63,7 @@ import {
   type BackgroundTask,
 } from '@/atoms/sessions'
 import { isPrivateLockedError, isPrivateUnlockedFor, privateUnlockedWorkspacesAtom, withoutWorkspaces } from '@/atoms/private-sessions'
-import { fileDataUrlLoader, rethrowReportingPrivateLock, setPrivateLockedFileHandler } from '@/lib/file-loaders'
+import { fileDataUrlLoader, loadInlineImage, rethrowReportingPrivateLock, setPrivateLockedFileHandler } from '@/lib/file-loaders'
 import { sourcesAtom } from '@/atoms/sources'
 import { skillsAtom } from '@/atoms/skills'
 import {
@@ -2122,6 +2122,8 @@ export default function App() {
     // Read file as data URL (used by image-preview blocks)
     // Cached, deduped and limited to a few reads at a time; PRIVATE_LOCKED locks Private here (#101)
     onReadFileDataUrl: (path: string) => fileDataUrlLoader.load(path),
+    // Inline transcript images: bounded preview for raster files, full-size fallback
+    onReadInlineImage: loadInlineImage,
     // Read file as binary Uint8Array (used by PDF preview blocks)
     onReadFileBinary: (path: string) => window.electronAPI.readFileBinary(path).catch(rethrowReportingPrivateLock),
     // Reveal a file in the system file manager (Finder on macOS, Explorer on Windows, etc.)
