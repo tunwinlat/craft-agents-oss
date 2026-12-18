@@ -1,14 +1,18 @@
-import { describe, expect, it } from 'bun:test'
+import { describe, expect, it, mock } from 'bun:test'
 import { setupI18n } from '@craft-agent/shared/i18n/setupI18n'
+
+// The renderer chain pulls in @craft-agent/ui, which imports the pdfjs worker via Vite's `?url`
+// suffix (bun can't resolve it), and pdfjs-dist itself needs browser globals such as DOMMatrix.
+// Stub both, like mapped-view.test.tsx does.
+mock.module('pdfjs-dist/build/pdf.worker.min.mjs?url', () => ({ default: '' }))
+mock.module('pdfjs-dist', () => ({ GlobalWorkerOptions: { workerSrc: '' }, getDocument: () => ({}) }))
 
 // Bootstrap i18next with bundled English resources before importing the
 // component-under-test so its top-level i18n.t() calls return real strings.
 setupI18n()
 
-import {
-  getTransportBannerCopy,
-  shouldShowTransportConnectionBanner,
-} from '../TransportConnectionBanner'
+// Dynamic import: a static one is evaluated before mock.module takes effect.
+const { getTransportBannerCopy, shouldShowTransportConnectionBanner } = await import('../TransportConnectionBanner')
 import type { TransportConnectionState } from '../../../../shared/types'
 
 function state(overrides: Partial<TransportConnectionState>): TransportConnectionState {
