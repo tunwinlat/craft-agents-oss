@@ -329,7 +329,7 @@ describe('other session reads', () => {
     expect(imageCalls).toHaveLength(1)
   })
 
-  it('file read debug log names only the base name, size and timing, and a refused read logs nothing (#104)', async () => {
+  it('file read debug log carries the extension, a keyed path id, size and timing, and a refused read logs nothing (#104)', async () => {
     const { call, locked, debugLogs, sessions } = unlockedHarness()
     const folderPath = sessions.get('priv')!.sessionFolderPath as string
     const pic = join(folderPath, 'pic.png')
@@ -345,15 +345,41 @@ describe('other session reads', () => {
     expect(reads.map(r => r.rpc)).toEqual(['readDataUrl', 'readPreviewDataUrl:64'])
     expect(reads[0]!.bytes).toBe(dataUrl.length)
     for (const r of reads) {
-      expect(r.file).toBe('pic.png')
+      expect(r.ext).toBe('.png')
+      expect(r.id).toMatch(/^[0-9a-f]{10}$/)
+      expect(r.file).toBeUndefined()
       expect(typeof r.ms).toBe('number')
       expect(typeof r.checkMs).toBe('number')
     }
-    // Neither the folder (session id, workspace layout) nor any content reaches the log
+    // Neither the folder (session id, workspace layout), the file name nor any content reaches the log
     const logged = JSON.stringify(debugLogs)
     expect(logged).not.toContain(folderPath)
     expect(logged).not.toContain('png-bytes')
     expect(logged).not.toContain(Buffer.from('png-bytes').toString('base64'))
+  })
+
+  it('file read debug log never contains the file name, and repeat reads of one file share an id (#104)', async () => {
+    const { call, debugLogs, sessions } = unlockedHarness()
+    const folderPath = sessions.get('priv')!.sessionFolderPath as string
+    const secretName = 'c0ffee00-1111-2222-3333-444455556666_Holiday Album Scan.png'
+    const other = 'other-image.png'
+    writeFileSync(join(folderPath, secretName), 'png-bytes')
+    writeFileSync(join(folderPath, other), 'png-bytes')
+
+    await call(UNLOCKED, RPC_CHANNELS.file.READ_DATA_URL, join(folderPath, secretName))
+    await call(UNLOCKED, RPC_CHANNELS.file.READ_DATA_URL, join(folderPath, secretName))
+    await call(UNLOCKED, RPC_CHANNELS.file.READ_PREVIEW_DATA_URL, join(folderPath, secretName), 64)
+    await call(UNLOCKED, RPC_CHANNELS.file.READ_DATA_URL, join(folderPath, other))
+
+    const logged = JSON.stringify(debugLogs)
+    for (const part of [secretName, 'Holiday Album', 'Scan.png', 'c0ffee00', other, 'other-image', folderPath]) {
+      expect(logged).not.toContain(part)
+    }
+    const reads = debugLogs.filter(l => l[0] === '[file-read]').map(l => l[1] as Record<string, unknown>)
+    expect(reads).toHaveLength(4)
+    expect(reads[0]!.id).toBe(reads[1]!.id)
+    expect(reads[0]!.id).toBe(reads[2]!.id)
+    expect(reads[3]!.id).not.toBe(reads[0]!.id)
   })
 
   it('fs:search never lists files of a locked private session', async () => {
