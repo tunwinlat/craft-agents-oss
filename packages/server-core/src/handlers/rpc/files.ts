@@ -9,7 +9,7 @@ import type { StoredAttachment } from '@craft-agent/core/types'
 import { readFileAttachment, validateImageForClaudeAPI, IMAGE_LIMITS } from '@craft-agent/shared/utils'
 import { getSessionAttachmentsPath, validateSessionId } from '@craft-agent/shared/sessions'
 import { getWorkspaceByNameOrId } from '@craft-agent/shared/config'
-import { resizeImageForAPI, inspectImageBuffer, isHeicMime, isHeicBuffer, decodeHeicToJpeg, thumbnailCache, buildImagePreview, clampImagePreviewSize, assertImagePixelsWithinLimit, isImageTooLargeError } from '@craft-agent/server-core/services'
+import { resizeImageForAPI, inspectImageBuffer, isHeicMime, isHeicBuffer, decodeHeicToJpeg, thumbnailCache, buildImagePreview, clampImagePreviewSize, assertImagePixelsWithinLimit, assertDimensionsWithinLimit, IMAGE_PREVIEW_MAX_SOURCE_BYTES, isImageTooLargeError } from '@craft-agent/server-core/services'
 import { sanitizeFilename, validateFilePath, assertNotAppSecret, getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
 import { MarkItDown } from 'markitdown-js'
 import type { RpcServer } from '@craft-agent/server-core/transport'
@@ -26,6 +26,23 @@ import {
   lockedFoldersFor,
   privateUnlocks as defaultPrivateUnlocks,
 } from '../../sessions/private-access'
+
+/** The file extension only: enough to debug a preview, with no path or file name in the log. */
+function pathExtension(path: unknown): string {
+  return typeof path === 'string' ? extname(path).toLowerCase().slice(0, 8) : ''
+}
+
+/**
+ * What to log when a preview fails: the error code (ENOENT, EACCES) or its message when that carries
+ * no path, plus the extension. System and sharp errors quote the path ("ENOENT: ..., open '/x'",
+ * "Input file is missing: /x"), and a file name can expose a Private session's content.
+ */
+function describePreviewFailure(error: unknown, path: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code
+  const message = error instanceof Error ? error.message : ''
+  const detail = typeof code === 'string' ? code : (message && !/[\\/]/.test(message) ? message : (error instanceof Error ? error.name : 'unknown'))
+  return `${detail} (${pathExtension(path) || 'no extension'})`
+}
 
 export const HANDLED_CHANNELS = [
   RPC_CHANNELS.file.READ,
@@ -113,8 +130,25 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
       const size = Number.isFinite(maxSize) ? Math.max(16, Math.min(256, Math.floor(maxSize))) : 64
       // Guarded above; the cache only skips re-decoding an unchanged file
       return await thumbnailCache.get(safePath, `preview:${size}`, async () => {
-        await assertImagePixelsWithinLimit(safePath, { allowUnknown: true }) // header only: refuse an over-cap image before decoding it
-        const preview = await deps.platform.imageProcessor.process(safePath, {
+        // Header only: refuse an over-cap image before decoding it. A file with a known image signature
+        // whose size can't be read is refused too; only unrecognised files (SVG/ICO/...) pass on.
+        await assertImagePixelsWithinLimit(safePath, { allowUnknown: true })
+        let input: Buffer | string = safePath
+        const processor = deps.platform.imageProcessor
+        if (processor.metadataIsHeaderOnly) {
+          // The header can understate (GIF frame past its screen, AVIF decoy `ispe`): ask the decoder's own
+          // size, which doesn't decode pixels here. Skipped where getMetadata would itself decode (Electron's
+          // nativeImage, HEIC): there the header gate above is the only protection.
+          const info = await stat(safePath)
+          if (info.size > IMAGE_PREVIEW_MAX_SOURCE_BYTES) throw new Error('Image is too large to preview')
+          const source = await readFile(safePath)
+          if (!isHeicBuffer(source)) {
+            const meta = await processor.getMetadata(source)
+            if (meta) assertDimensionsWithinLimit(meta)
+          }
+          input = source
+        }
+        const preview = await processor.process(input, {
           resize: { width: size, height: size },
           fit: 'inside',
           format: 'png',
@@ -124,7 +158,7 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
     } catch (error) {
       if (isPrivateLockedError(error) || isImageTooLargeError(error)) throw error
       const message = error instanceof Error ? error.message : 'Unknown error'
-      deps.platform.logger.error('readFilePreviewDataUrl error:', message)
+      deps.platform.logger.error('readFilePreviewDataUrl error:', describePreviewFailure(error, path))
       throw new Error(`Failed to read file preview: ${message}`)
     }
   })
@@ -146,11 +180,11 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
       if (isPrivateLockedError(error)) throw error
       // Over the pixel cap: an expected refusal, rethrown with its code. Log the extension, never the path.
       if (isImageTooLargeError(error)) {
-        deps.platform.logger.warn('readImagePreview refused: IMAGE_TOO_LARGE', typeof path === 'string' ? extname(path).toLowerCase().slice(0, 8) : '')
+        deps.platform.logger.warn('readImagePreview refused: IMAGE_TOO_LARGE', pathExtension(path))
         throw error
       }
       const message = error instanceof Error ? error.message : 'Unknown error'
-      deps.platform.logger.error('readImagePreview error:', message)
+      deps.platform.logger.error('readImagePreview error:', describePreviewFailure(error, path))
       throw new Error(`Failed to read image preview: ${message}`)
     }
   })

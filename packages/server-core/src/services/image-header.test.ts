@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import sharp from 'sharp'
-import { parseImageHeaderSize, readImageHeaderSize } from './image-header'
+import { detectImageHeaderKind, parseImageHeaderSize, readImageHeader, readImageHeaderSize } from './image-header'
 import { IMAGE_PREVIEW_MAX_PIXELS, assertImagePixelsWithinLimit, isImageTooLargeError } from './image-preview'
 
 const dir = mkdtempSync(join(tmpdir(), 'image-header-'))
@@ -52,6 +52,116 @@ describe('parseImageHeaderSize', () => {
   })
 })
 
+/** GIF with a 1x1 logical screen and one image descriptor of `w`x`h` at (`left`, `top`). */
+function gifWithFrame(w: number, h: number, left = 0, top = 0): Buffer {
+  const head = Buffer.alloc(13); head.write('GIF89a', 0, 'latin1'); head.writeUInt16LE(1, 6); head.writeUInt16LE(1, 8)
+  const desc = Buffer.alloc(10); desc[0] = 0x2c; desc.writeUInt16LE(left, 1); desc.writeUInt16LE(top, 3); desc.writeUInt16LE(w, 5); desc.writeUInt16LE(h, 7)
+  return Buffer.concat([head, desc, Buffer.from([0x02, 0x02, 0x4c, 0x01, 0x00, 0x3b])])
+}
+
+/** A box: size, type, payload. */
+const box = (type: string, payload: Buffer) => { const b = Buffer.alloc(8 + payload.length); b.writeUInt32BE(b.length, 0); b.write(type, 4, 'latin1'); payload.copy(b, 8); return b }
+const ispe = (w: number, h: number) => { const p = Buffer.alloc(12); p.writeUInt32BE(w, 4); p.writeUInt32BE(h, 8); return box('ispe', p) }
+const ftyp = (brand: string) => box('ftyp', Buffer.concat([Buffer.from(brand, 'latin1'), Buffer.alloc(4), Buffer.from(brand, 'latin1')]))
+
+/** Rewrite the SOF dimensions of a JPEG (height, width). */
+function patchJpegSof(jpeg: Buffer, w: number, h: number): Buffer {
+  const out = Buffer.from(jpeg)
+  for (let o = 2; o + 9 < out.length; ) {
+    const m = out[o + 1]!
+    if (m >= 0xc0 && m <= 0xc2) { out.writeUInt16BE(h, o + 5); out.writeUInt16BE(w, o + 7); return out }
+    o += 2 + out.readUInt16BE(o + 2)
+  }
+  throw new Error('no SOF')
+}
+/** Insert `extra` right after the first (APP0/JFIF) segment, i.e. before the SOF. */
+function insertBeforeSof(jpeg: Buffer, extra: Buffer): Buffer {
+  const at = 2 + 2 + jpeg.readUInt16BE(4)
+  return Buffer.concat([jpeg.subarray(0, at), extra, jpeg.subarray(at)])
+}
+const appSegment = (len: number) => { const s = Buffer.alloc(2 + len); s[0] = 0xff; s[1] = 0xe1; s.writeUInt16BE(len, 2); return s }
+
+describe('GIF: the frame can outgrow the logical screen', () => {
+  it('reports the 16000x16000 frame of a GIF whose screen says 1x1 (a 29-byte file)', () => {
+    const gif = gifWithFrame(16000, 16000)
+    expect(gif.length).toBeLessThan(40)
+    expect(parseImageHeaderSize(gif)).toEqual({ width: 16000, height: 16000 })
+  })
+
+  it('counts the frame offset, takes the max over frames, and keeps the screen size when it is larger', () => {
+    expect(parseImageHeaderSize(gifWithFrame(100, 50, 7000, 3))).toEqual({ width: 7100, height: 53 })
+    const two = Buffer.concat([gifWithFrame(10, 10).subarray(0, -1), gifWithFrame(9000, 9000).subarray(13)])
+    expect(parseImageHeaderSize(two)).toEqual({ width: 9000, height: 9000 })
+    const screen = Buffer.from(gifWithFrame(10, 10)); screen.writeUInt16LE(640, 6); screen.writeUInt16LE(480, 8)
+    expect(parseImageHeaderSize(screen)).toEqual({ width: 640, height: 480 })
+  })
+
+  it('still reads real GIFs, animated or not, and one with a global colour table', async () => {
+    const gif = await solid(31, 17).gif().toBuffer()
+    expect(parseImageHeaderSize(gif)).toEqual({ width: 31, height: 17 })
+    const frames = await sharp(Buffer.alloc(20 * 60 * 3, 128), { raw: { width: 20, height: 60, channels: 3 } }).gif().toBuffer()
+    expect(parseImageHeaderSize(frames)).toEqual({ width: 20, height: 60 })
+  })
+
+  it('sharp agrees the crafted GIF is huge (the premise), and the cap refuses it before sharp is asked', async () => {
+    const path = join(dir, 'frame-bomb.gif')
+    writeFileSync(path, gifWithFrame(16000, 16000))
+    expect((await sharp(path).metadata()).width).toBe(16000)
+    const error = await assertImagePixelsWithinLimit(path).then(() => null, (e) => e)
+    expect(error?.code).toBe('IMAGE_TOO_LARGE')
+  })
+})
+
+describe('AVIF/HEIC: the largest ispe wins', () => {
+  it('reads a small ispe placed before a huge one as the huge one', () => {
+    for (const brand of ['avif', 'heic']) {
+      const file = Buffer.concat([ftyp(brand), box('meta', Buffer.concat([Buffer.alloc(4), ispe(512, 512), ispe(20000, 20000)]))])
+      expect(parseImageHeaderSize(file)).toEqual({ width: 20000, height: 20000 })
+    }
+  })
+
+  it('reads a tiled HEIC as its full size, not a tile', () => {
+    const file = Buffer.concat([ftyp('heic'), box('meta', Buffer.concat([Buffer.alloc(4), ispe(512, 512), ispe(512, 512), ispe(4032, 3024)]))])
+    expect(parseImageHeaderSize(file)).toEqual({ width: 4032, height: 3024 })
+  })
+
+  it('ignores an ispe-looking string that is not a box', () => {
+    const file = Buffer.concat([ftyp('avif'), Buffer.from('xispe\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0'), box('meta', Buffer.concat([Buffer.alloc(4), ispe(64, 64)]))])
+    expect(parseImageHeaderSize(file)?.width).toBeLessThanOrEqual(64)
+  })
+})
+
+describe('JPEG: tolerate what libjpeg tolerates', () => {
+  it('finds a SOF behind junk bytes between segments', async () => {
+    const jpeg = patchJpegSof(await solid(10, 10).jpeg().toBuffer(), 16000, 16000)
+    const junk = insertBeforeSof(jpeg, Buffer.from('this is not a marker'))
+    expect(parseImageHeaderSize(junk)).toEqual({ width: 16000, height: 16000 })
+    expect(parseImageHeaderSize(insertBeforeSof(jpeg, Buffer.alloc(7)))).toEqual({ width: 16000, height: 16000 })
+  })
+
+  it('returns null (kind still jpeg) when there is no SOF in reach', async () => {
+    const jpeg = patchJpegSof(await solid(10, 10).jpeg().toBuffer(), 100, 100)
+    const far = Buffer.concat([jpeg.subarray(0, 2), ...Array.from({ length: 10 }, () => appSegment(60000)), jpeg.subarray(2)])
+    const path = join(dir, 'far-sof.jpg')
+    writeFileSync(path, far)
+    expect(far.length).toBeGreaterThan(512 * 1024)
+    const read = await readImageHeader(path)
+    expect(read).toEqual({ kind: 'jpeg', size: null })
+  })
+})
+
+describe('detectImageHeaderKind', () => {
+  it('names every supported signature and nothing for text', async () => {
+    expect(detectImageHeaderKind(await solid(8, 8).png().toBuffer())).toBe('png')
+    expect(detectImageHeaderKind(await solid(8, 8).jpeg().toBuffer())).toBe('jpeg')
+    expect(detectImageHeaderKind(await solid(8, 8).gif().toBuffer())).toBe('gif')
+    expect(detectImageHeaderKind(await solid(8, 8).webp().toBuffer())).toBe('webp')
+    expect(detectImageHeaderKind(ftyp('avif'))).toBe('isobmff')
+    expect(detectImageHeaderKind(Buffer.from('BM\0\0'))).toBe('bmp')
+    expect(detectImageHeaderKind(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'))).toBeNull()
+  })
+})
+
 describe('assertImagePixelsWithinLimit', () => {
   it('passes a normal image and refuses over the cap with IMAGE_TOO_LARGE', async () => {
     const ok = join(dir, 'ok.png')
@@ -74,5 +184,21 @@ describe('assertImagePixelsWithinLimit', () => {
     writeFileSync(text, 'hello')
     await expect(assertImagePixelsWithinLimit(text)).rejects.toThrow('Not a valid image')
     expect(await assertImagePixelsWithinLimit(text, { allowUnknown: true })).toBeNull()
+    const svg = join(dir, 'pic.svg')
+    writeFileSync(svg, '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>')
+    expect(await assertImagePixelsWithinLimit(svg, { allowUnknown: true })).toBeNull() // unrecognised signature: let the processor have it
+  })
+
+  it('allowUnknown does NOT let through a file with a known signature and an unreadable size', async () => {
+    for (const [name, bytes] of [
+      ['trunc.png', Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0])],
+      ['trunc.jpg', Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00])],
+      ['noispe.avif', ftyp('avif')],
+      ['zero.gif', Buffer.from('GIF89a\0\0\0\0\0\0\0')],
+    ] as const) {
+      const path = join(dir, name)
+      writeFileSync(path, bytes)
+      await expect(assertImagePixelsWithinLimit(path, { allowUnknown: true })).rejects.toThrow('Not a valid image')
+    }
   })
 })
