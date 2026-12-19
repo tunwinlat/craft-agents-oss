@@ -23,7 +23,7 @@
  */
 
 import * as React from 'react'
-import { Image as ImageIcon, Maximize2 } from 'lucide-react'
+import { Image as ImageIcon, ImageOff, Maximize2 } from 'lucide-react'
 import { cn } from '../../lib/utils'
 import { CodeBlock } from './CodeBlock'
 import { ImagePreviewOverlay } from '../overlay/ImagePreviewOverlay'
@@ -126,6 +126,9 @@ export function MarkdownImageBlock({ code, className, onCreateRegionAnnotation: 
   const fullSizeCache = React.useRef<Record<string, string>>({})
   // Ratio cache: src path → intrinsic width/height ratio
   const [ratioCache, setRatioCache] = React.useState<Record<string, number>>({})
+  // Sources the platform declined to load inline (over its size cap). Shown as a placeholder; the
+  // lightbox skips them too, because it would read the original into the renderer.
+  const [tooLargeSrcs, setTooLargeSrcs] = React.useState<Record<string, true>>({})
   const [loading, setLoading] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
 
@@ -148,7 +151,7 @@ export function MarkdownImageBlock({ code, className, onCreateRegionAnnotation: 
   React.useEffect(() => {
     if (!onReadFileDataUrl || items.length === 0 || !nearViewport) return
 
-    const pendingItems = items.filter((item) => !contentCache[item.src])
+    const pendingItems = items.filter((item) => !contentCache[item.src] && !tooLargeSrcs[item.src])
     if (pendingItems.length === 0) {
       setError(null)
       return
@@ -162,10 +165,11 @@ export function MarkdownImageBlock({ code, className, onCreateRegionAnnotation: 
       pendingItems.map(async (item) => {
         const image = onReadInlineImage
           ? await onReadInlineImage(item.src)
-          : { dataUrl: await onReadFileDataUrl(item.src), ratio: undefined }
+          : { dataUrl: await onReadFileDataUrl(item.src), ratio: undefined, tooLarge: false }
+        if (image.tooLarge) return { src: item.src, dataUrl: '', ratio: null, tooLarge: true }
         // A preview reports the source ratio; only a full-size read has to be decoded to learn it
         const ratio = image.ratio ?? await detectImageRatio(image.dataUrl)
-        return { src: item.src, dataUrl: image.dataUrl, ratio }
+        return { src: item.src, dataUrl: image.dataUrl, ratio, tooLarge: false }
       })
     )
       .then((results) => {
@@ -173,10 +177,13 @@ export function MarkdownImageBlock({ code, className, onCreateRegionAnnotation: 
 
         const nextCache: Record<string, string> = {}
         const nextRatios: Record<string, number> = {}
+        const nextTooLarge: Record<string, true> = {}
         let failedCount = 0
 
         for (const result of results) {
-          if (result.status === 'fulfilled') {
+          if (result.status === 'fulfilled' && result.value.tooLarge) {
+            nextTooLarge[result.value.src] = true
+          } else if (result.status === 'fulfilled') {
             nextCache[result.value.src] = result.value.dataUrl
             if (result.value.ratio && Number.isFinite(result.value.ratio)) {
               nextRatios[result.value.src] = result.value.ratio
@@ -188,6 +195,9 @@ export function MarkdownImageBlock({ code, className, onCreateRegionAnnotation: 
 
         if (Object.keys(nextCache).length > 0) {
           setContentCache((prev) => ({ ...prev, ...nextCache }))
+        }
+        if (Object.keys(nextTooLarge).length > 0) {
+          setTooLargeSrcs((prev) => ({ ...prev, ...nextTooLarge }))
         }
         if (Object.keys(nextRatios).length > 0) {
           setRatioCache((prev) => ({ ...prev, ...nextRatios }))
@@ -208,7 +218,7 @@ export function MarkdownImageBlock({ code, className, onCreateRegionAnnotation: 
     return () => {
       cancelled = true
     }
-  }, [items, onReadFileDataUrl, onReadInlineImage, contentCache, nearViewport])
+  }, [items, onReadFileDataUrl, onReadInlineImage, contentCache, tooLargeSrcs, nearViewport])
 
   // Lightbox: always the original file, never the inline preview
   const handleLoadDataUrl = React.useCallback(async (path: string) => {
@@ -236,6 +246,14 @@ export function MarkdownImageBlock({ code, className, onCreateRegionAnnotation: 
     return acc
   }, [])
 
+  // The lightbox reads originals, so it only offers images that were not declined as too large
+  const overlayItems = items.filter((item) => !tooLargeSrcs[item.src])
+  const canFullscreen = overlayItems.length > 0 && !tooLargeSrcs[safeActiveItem?.src ?? '']
+  const openFullscreen = () => { if (canFullscreen) setIsFullscreen(true) }
+  const tooLargeCount = items.filter((item) => tooLargeSrcs[item.src]).length
+  const activeTooLarge = !!safeActiveItem && !!tooLargeSrcs[safeActiveItem.src]
+  const showTooLargePlaceholder = tooLargeCount > 0 && (hasMultiple ? stackItems.length === 0 : activeTooLarge)
+
   const fallback = <CodeBlock code={code} language="json" mode="full" className={className} />
 
   if (!safeActiveItem) {
@@ -249,11 +267,13 @@ export function MarkdownImageBlock({ code, className, onCreateRegionAnnotation: 
       <PreviewBlockFrame className={cn('overflow-visible', className)}>
         {/* Header: title · fullscreen */}
         <PreviewBlockHeader icon={<ImageIcon />} title={spec.title || t('preview.imagePreview')}>
-          <PreviewBlockAction
-            aria-label={t('common.viewFullscreen')}
-            icon={<Maximize2 />}
-            onClick={() => setIsFullscreen(true)}
-          />
+          {canFullscreen && (
+            <PreviewBlockAction
+              aria-label={t('common.viewFullscreen')}
+              icon={<Maximize2 />}
+              onClick={openFullscreen}
+            />
+          )}
         </PreviewBlockHeader>
 
         {/* Fixed 320px stage: images and the card stack load into a box that never resizes */}
@@ -263,7 +283,7 @@ export function MarkdownImageBlock({ code, className, onCreateRegionAnnotation: 
               items={stackItems}
               currentIndex={activeIndex}
               onIndexChange={setActiveIndex}
-              onTopCardTap={() => setIsFullscreen(true)}
+              onTopCardTap={openFullscreen}
               className="max-w-full max-h-full"
             />
           )}
@@ -277,15 +297,35 @@ export function MarkdownImageBlock({ code, className, onCreateRegionAnnotation: 
               loading="lazy"
               decoding="async"
               draggable={false}
-              onClick={() => setIsFullscreen(true)}
+              onClick={openFullscreen}
             />
+          )}
+
+          {showTooLargePlaceholder && (
+            <div role="status" className="flex min-w-0 flex-col items-center justify-center gap-1 px-3 py-6 text-label text-tertiary">
+              <ImageOff aria-hidden className="size-5 shrink-0" />
+              <span>
+                {hasMultiple ? t('preview.imagesTooLarge', { count: tooLargeCount }) : t('preview.imageTooLarge')}
+              </span>
+              {!hasMultiple && (
+                <span className="max-w-full truncate text-caption" title={safeActiveItem.src}>
+                  {safeActiveItem.label || safeActiveItem.src.split('/').pop()}
+                </span>
+              )}
+            </div>
+          )}
+
+          {hasMultiple && tooLargeCount > 0 && stackItems.length > 0 && (
+            <span role="status" className="absolute bottom-1 left-0 right-0 truncate px-3 text-center text-caption text-tertiary">
+              {t('preview.imagesTooLarge', { count: tooLargeCount })}
+            </span>
           )}
 
           {loading && (!activeDataUrl || (hasMultiple && stackItems.length === 0)) && (
             <PreviewBlockLoading>{t('common.loading')}</PreviewBlockLoading>
           )}
 
-          {!loading && error && (!activeDataUrl || (hasMultiple && stackItems.length === 0)) && (
+          {!loading && error && !showTooLargePlaceholder && (!activeDataUrl || (hasMultiple && stackItems.length === 0)) && (
             <PreviewBlockError>{error}</PreviewBlockError>
           )}
 
@@ -293,11 +333,11 @@ export function MarkdownImageBlock({ code, className, onCreateRegionAnnotation: 
       </PreviewBlockFrame>
 
       <ImagePreviewOverlay
-        isOpen={isFullscreen}
+        isOpen={isFullscreen && canFullscreen}
         onClose={() => setIsFullscreen(false)}
         filePath={safeActiveItem.src}
-        items={items}
-        initialIndex={activeIndex}
+        items={overlayItems}
+        initialIndex={Math.max(0, overlayItems.findIndex((item) => item.src === safeActiveItem.src))}
         loadDataUrl={handleLoadDataUrl}
         title={spec.title}
       />

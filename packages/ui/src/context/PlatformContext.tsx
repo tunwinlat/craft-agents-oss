@@ -132,6 +132,11 @@ export interface InlineImage {
   ratio?: number
   /** True when `dataUrl` is a reduced copy, not the original file. */
   isPreview: boolean
+  /**
+   * The image is over the platform's size cap and was deliberately not loaded: `dataUrl` is empty
+   * and the UI shows a placeholder. The original must not be read for inline display either.
+   */
+  tooLarge?: boolean
 }
 
 const PlatformContext = createContext<PlatformActions>({})

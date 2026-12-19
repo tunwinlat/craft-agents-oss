@@ -5,6 +5,7 @@ import {
   isPreviewableRaster,
   loadFilePreviewDataUrl,
   loadImagePreview,
+  isImageTooLargeError,
   loadInlineImage,
   rethrowReportingPrivateLock,
   setPrivateLockedFileHandler,
@@ -150,6 +151,35 @@ describe('file-loaders', () => {
       await expect(loadInlineImage('/s/shot.png')).rejects.toThrow('PRIVATE_LOCKED')
       expect(calls).toEqual(['inline:720:/s/shot.png'])
       expect(reported).toBe(1)
+    })
+
+    it('IMAGE_TOO_LARGE (by code) yields a placeholder result and never reads the full-size image', async () => {
+      previewFailWith = Object.assign(new Error('too big'), { code: 'IMAGE_TOO_LARGE' })
+      const image = await loadInlineImage('/s/huge.png')
+      expect(image).toEqual({ dataUrl: '', isPreview: true, tooLarge: true })
+      expect(calls).toEqual(['inline:720:/s/huge.png'])
+      expect(reported).toBe(0)
+    })
+
+    it('IMAGE_TOO_LARGE (message only, as over the contextBridge) is detected too', async () => {
+      previewFailWith = new Error('IMAGE_TOO_LARGE: 12000x9000 exceeds 40 MP')
+      expect((await loadInlineImage('/s/huge.jpg')).tooLarge).toBe(true)
+      expect(calls).toEqual(['inline:720:/s/huge.jpg'])
+    })
+
+    it('isImageTooLargeError matches the code or the message token, nothing else', () => {
+      expect(isImageTooLargeError(Object.assign(new Error('x'), { code: 'IMAGE_TOO_LARGE' }))).toBe(true)
+      expect(isImageTooLargeError(new Error('IMAGE_TOO_LARGE: x'))).toBe(true)
+      expect(isImageTooLargeError(new Error('NOT_IMAGE_TOO_LARGE_AT_ALL'))).toBe(false)
+      expect(isImageTooLargeError(new Error('boom'))).toBe(false)
+      expect(isImageTooLargeError(null)).toBe(false)
+    })
+
+    it('types outside the raster allowlist (SVG, TIFF, ICO) never use the preview channel', async () => {
+      for (const name of ['/s/a.svg', '/s/a.tif', '/s/a.tiff', '/s/a.ico']) {
+        expect((await loadInlineImage(name)).isPreview).toBe(false)
+      }
+      expect(calls.every((c) => c.startsWith('full:'))).toBe(true)
     })
 
     it('rejects when both the preview and the full-size read fail', async () => {
