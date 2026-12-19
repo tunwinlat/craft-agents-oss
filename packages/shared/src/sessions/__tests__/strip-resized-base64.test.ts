@@ -65,7 +65,9 @@ describe('stripResizedBase64', () => {
     const message = { id: 'm', type: 'user', content: 'hi', attachments: [attachment(), attachment({ id: 'a2' })] };
     stripResizedBase64InPlace(message as never);
     expect(message.attachments.some((a) => 'resizedBase64' in a)).toBe(false);
-    expect(stripResizedBase64InPlace({ id: 'n', type: 'user', content: 'no files' } as never)).toEqual({ id: 'n', type: 'user', content: 'no files' });
+    const withoutFiles: { id: string; type: string; content: string; attachments?: StoredAttachment[] } = { id: 'n', type: 'user', content: 'no files' };
+    expect(stripResizedBase64InPlace(withoutFiles)).toBe(withoutFiles);
+    expect(withoutFiles).toEqual({ id: 'n', type: 'user', content: 'no files' });
   });
 });
 
