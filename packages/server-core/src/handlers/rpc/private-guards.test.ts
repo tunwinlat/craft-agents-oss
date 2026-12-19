@@ -247,10 +247,11 @@ describe('sessions:command', () => {
     await locked(call(LOCKED, RPC_CHANNELS.sessions.COMMAND, 'priv', { type: 'dismissFailedStatus' }))
     expect(calls).toEqual([])
     expect(await call(UNLOCKED, RPC_CHANNELS.sessions.COMMAND, 'priv', { type: 'dismissFailedStatus', errorMessageId: 'e1' })).toEqual({ dismissed: true })
-    expect(calls).toEqual([{ method: 'dismissFailedStatus', args: ['priv', 'e1'] }])
+    // A caller-supplied extra field is not forwarded: the server keys the dismissal on its own state
+    expect(calls).toEqual([{ method: 'dismissFailedStatus', args: ['priv'] }])
     // A public session needs no unlock
     await call(LOCKED, RPC_CHANNELS.sessions.COMMAND, 'pub', { type: 'dismissFailedStatus' })
-    expect(calls[1]).toEqual({ method: 'dismissFailedStatus', args: ['pub', undefined] })
+    expect(calls[1]).toEqual({ method: 'dismissFailedStatus', args: ['pub'] })
   })
 
   it('refuses other content commands (refreshTitle, continueInNewSession, rename) by default', async () => {

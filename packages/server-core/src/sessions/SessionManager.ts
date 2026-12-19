@@ -6066,24 +6066,23 @@ export class SessionManager implements ISessionManager {
    * Records `failedDismissal` keyed to the failure being dismissed (see sessions/failed-dismissal.ts),
    * persists it with the session header and pushes `session_metadata_changed` to every client.
    *
-   * The error is keyed by the id of the persisted last message when that is an error: the id that
-   * survives a restart. `clientErrorMessageId` (the id of the error message the caller is showing) is
-   * used only when the server has no failing error of its own, because some error events are only
-   * displayed and never persisted (e.g. a failed queued-message replay). A client's live error
-   * message carries a local id, so the event always carries `lastErrorMessageId` with the
-   * dismissal: the client adopts the id the dismissal is keyed to and the two cannot diverge.
+   * The error is keyed only by the id of the persisted last message when that is an error: the id
+   * that survives a restart. The caller supplies nothing. A client's live error message carries a
+   * local id, so the event always carries `lastErrorMessageId` with the dismissal: the client
+   * adopts the id the dismissal is keyed to and the two cannot diverge. An error that was only
+   * displayed and never persisted (e.g. a failed queued-message replay) is not dismissed here.
    *
    * Returns `{ dismissed: false }` and changes nothing when there is nothing failing to dismiss
    * (unknown session, no error, delegation not failed, or already dismissed).
    */
-  async dismissFailedStatus(sessionId: string, clientErrorMessageId?: string): Promise<{ dismissed: boolean }> {
+  async dismissFailedStatus(sessionId: string): Promise<{ dismissed: boolean }> {
     const managed = this.sessions.get(sessionId)
     if (!managed) return { dismissed: false }
     await this.ensureMessagesLoaded(managed)
 
     const prev = managed.failedDismissal
 
-    // The error being dismissed: the id the caller shows, else the persisted last message when it is an error
+    // The error being dismissed: the persisted last message, when it is an error
     let serverErrorId: string | undefined
     if (managed.messagesLoaded && managed.messages.length > 0) {
       const last = managed.messages.findLast(m => m.role !== 'status')
@@ -6091,10 +6090,7 @@ export class SessionManager implements ISessionManager {
     } else if (managed.lastMessageRole === 'error') {
       serverErrorId = managed.lastErrorMessageId
     }
-    const callerErrorId = typeof clientErrorMessageId === 'string' && clientErrorMessageId.length > 0 && clientErrorMessageId.length <= 200
-      ? clientErrorMessageId
-      : undefined
-    const errorId = serverErrorId ?? callerErrorId
+    const errorId = serverErrorId
     const errorFailing = errorId !== undefined && prev?.errorMessageId !== errorId
 
     const delegationFailing = isDelegationFailed({ delegation: managed.delegation, failedDismissal: prev })
@@ -6111,7 +6107,7 @@ export class SessionManager implements ISessionManager {
     // A session that failed before lastErrorMessageId existed: derive it now so every client can match the key
     if (serverErrorId) managed.lastErrorMessageId = serverErrorId
     // Always with the dismissal: a client's live error message has a local id, and it must adopt the
-    // id the dismissal is keyed to (the server's; or its own, for an error the server never stored)
+    // id the dismissal is keyed to (the server's)
     const lastErrorMessageId = errorId ?? managed.lastErrorMessageId
     const changes: { failedDismissal: FailedStatusDismissal; lastErrorMessageId?: string } = {
       failedDismissal,

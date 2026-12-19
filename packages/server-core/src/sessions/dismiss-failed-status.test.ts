@@ -87,8 +87,8 @@ describe('SessionManager.dismissFailedStatus', () => {
 
   it('keys to the server id, not the local id of the error the client shows, and pushes the server id', async () => {
     await addError('server-e1')
-    // The renderer made its own local message for the live error event and passes that id
-    expect(await manager.dismissFailedStatus('work', 'renderer-local-id')).toEqual({ dismissed: true })
+    // The renderer made its own local message for the live error event; the server never sees that id
+    expect(await manager.dismissFailedStatus('work')).toEqual({ dismissed: true })
     expect(session.failedDismissal).toMatchObject({ errorMessageId: 'server-e1' })
     expect(headerOf().failedDismissal).toMatchObject({ errorMessageId: 'server-e1' })
     const pushed = events.find(e => e.type === 'session_metadata_changed') as { changes: Record<string, unknown> }
@@ -147,18 +147,21 @@ describe('SessionManager.dismissFailedStatus', () => {
     })
   })
 
-  it('uses the id the client shows for an error the server never persisted', async () => {
-    // e.g. a failed queued-message replay: only displayed, so the last persisted message is the user's
-    expect(await manager.dismissFailedStatus('work', 'client-local-id')).toEqual({ dismissed: true })
-    expect(session.failedDismissal).toMatchObject({ errorMessageId: 'client-local-id' })
+  it('is a no-op for an error the server never persisted, and ignores any extra arguments', async () => {
+    // e.g. a failed queued-message replay: only displayed, so the last persisted message is the user's.
+    // The server keys only on its own persisted error, never on an id a caller supplies.
+    const dismiss = manager.dismissFailedStatus.bind(manager) as (id: string, ...extra: unknown[]) => Promise<{ dismissed: boolean }>
+    expect(await dismiss('work', 'client-local-id')).toEqual({ dismissed: false })
+    expect(session.failedDismissal).toBeUndefined()
     expect(session.lastErrorMessageId).toBeUndefined()
-    // The client's own id is echoed so its meta and the dismissal's key are the same
-    expect(events.find(e => e.type === 'session_metadata_changed')).toMatchObject({
-      changes: { failedDismissal: { errorMessageId: 'client-local-id' }, lastErrorMessageId: 'client-local-id' },
-    })
-    // Bad ids are ignored (nothing failing on the server side then)
-    session.failedDismissal = undefined
-    expect(await manager.dismissFailedStatus('work', 'x'.repeat(500))).toEqual({ dismissed: false })
+    expect(headerOf().failedDismissal).toBeUndefined()
+    expect(events.filter(e => e.type === 'session_metadata_changed')).toEqual([])
+    // With a persisted error, a caller-supplied id (even a hostile one) is ignored: the key is the server's
+    await addError('server-e1')
+    expect(await dismiss('work', 'bad\u0000id\n'.repeat(50))).toEqual({ dismissed: true })
+    expect(session.failedDismissal).toMatchObject({ errorMessageId: 'server-e1' })
+    expect(headerOf().failedDismissal).toMatchObject({ errorMessageId: 'server-e1' })
+    expect(JSON.stringify(headerOf())).not.toContain('bad')
   })
 
   describe('failed delegation', () => {

@@ -97,7 +97,7 @@ export interface ISessionManager {
   flagSession(sessionId: string): Promise<void>
   unflagSession(sessionId: string): Promise<void>
   /** Dismiss the failed status (error as last message and/or failed delegation); `false` = nothing was failing. */
-  dismissFailedStatus(sessionId: string, errorMessageId?: string): Promise<{ dismissed: boolean }>
+  dismissFailedStatus(sessionId: string): Promise<{ dismissed: boolean }>
   archiveSession(sessionId: string): Promise<void>
   unarchiveSession(sessionId: string): Promise<void>
   renameSession(sessionId: string, name: string): Promise<void>

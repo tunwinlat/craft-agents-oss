@@ -569,10 +569,10 @@ export type SessionCommand =
    * `{ failedDismissal, lastErrorMessageId? }`: adopt BOTH, because a live error message has a local id
    * in the renderer and the dismissal is keyed to the server's. Returns `{ dismissed: boolean }`;
    * `false` (no-op) when nothing is failing.
-   * `errorMessageId`: the id of the error message the client is showing. Pass it: some errors are only
-   * displayed, never persisted. The server uses it only when it has no failing error of its own.
+   * The command takes no parameters: the server keys the dismissal to its own persisted error and/or
+   * failed delegation, and ignores any extra field.
    */
-  | { type: 'dismissFailedStatus'; errorMessageId?: string }
+  | { type: 'dismissFailedStatus' }
   | { type: 'setActiveViewing'; workspaceId: string }
   | { type: 'setPermissionMode'; mode: PermissionMode }
   | { type: 'setThinkingLevel'; level: ThinkingLevel }
