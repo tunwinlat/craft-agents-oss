@@ -245,7 +245,7 @@ describe('team binding with the real setters (#39)', () => {
     ;(sm as any).applyProfileSettings = async (m: ManagedSession) => { m.llmConnection = 'conn-lead' }
     await sm.setSessionTeam('chat', 'team-r')
     await sm.setSessionTeam('chat', null)
-    expect(managed.llmConnection).toBe('conn-default')
+    expect(managed.llmConnection as unknown).toBe('conn-default')
     expect(connectionCalls).toEqual(['conn-default'])
   })
 
