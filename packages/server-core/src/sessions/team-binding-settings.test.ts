@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AgentTeam, TeamProfile } from '@craft-agent/shared/teams/types'
@@ -81,7 +81,7 @@ describe('team binding restores the session settings (#39)', () => {
     expect(managed.preTeamSettings).toBeUndefined()
     // The renderer is told the restored values, not just that the team went
     const last = events.filter(e => e.type === 'session_metadata_changed').at(-1)!
-    expect(last.changes).toMatchObject({ team: undefined, ...mine })
+    expect(last.changes).toMatchObject({ team: null, ...mine })
   })
 
   it('switching teams starts from the session\'s own settings: team A\'s sources do not stay under team B', async () => {
@@ -156,5 +156,106 @@ describe('team context after an SDK-session reset (#39)', () => {
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true })
     }
+  })
+})
+
+describe('team binding with the real setters (#39)', () => {
+  let tmpRoot: string
+  let sm: SessionManager
+  let managed: ManagedSession
+  let events: Array<Record<string, any>>
+  let connectionCalls: string[]
+
+  // Only what needs the app's connection config or an agent is faked: the connection setter. Model,
+  // thinking level and sources go through the real setters (and their events).
+  beforeEach(() => {
+    tmpRoot = mkdtempSync(join(tmpdir(), 'sm-team-binding-real-'))
+    sm = new SessionManager()
+    events = []
+    connectionCalls = []
+    const s = sm as any
+    s.loadTeamsSafe = () => [team('team-r', profile('lead-r', { model: 'model-r', thinkingLevel: 'high', sources: ['src-r'] }))]
+    s.persistSession = () => {}
+    s.flushSession = async () => {}
+    s.ensureMessagesLoaded = async () => {}
+    s.existingSourceSlugs = (_root: string, slugs?: string[]) => slugs ?? []
+    s.llmConnectionExists = (slug: string) => slug.startsWith('conn-') && slug !== 'conn-gone'
+    s.setSessionConnection = async (_id: string, slug: string) => {
+      connectionCalls.push(slug)
+      managed.llmConnection = slug
+      s.sendEvent({ type: 'connection_changed', sessionId: 'chat', connectionSlug: slug }, 'ws-test')
+    }
+    sm.setEventSink((_channel: unknown, _target: unknown, e: any) => { events.push(e) })
+    managed = createManagedSession({ id: 'chat', name: 'chat' }, { id: 'ws-test', name: 'Test', rootPath: tmpRoot, createdAt: 1 } as never, { messagesLoaded: true })
+    managed.model = 'my-model'
+    managed.thinkingLevel = 'medium'
+    managed.enabledSourceSlugs = ['mine']
+    s.sessions.set('chat', managed)
+  })
+
+  afterEach(() => rmSync(tmpRoot, { recursive: true, force: true }))
+
+  it('bind, the user changes the model, unbind: the model the session had before the team wins', async () => {
+    await sm.setSessionTeam('chat', 'team-r')
+    expect(managed.model).toBe('model-r')
+    expect(managed.enabledSourceSlugs).toEqual(['src-r'])
+    expect(managed.thinkingLevel).toBe('high')
+
+    await sm.updateSessionModel('chat', 'ws-test', 'picked-by-user')
+    expect(managed.model).toBe('picked-by-user')
+
+    await sm.setSessionTeam('chat', null)
+    expect(managed.model).toBe('my-model')
+    expect(managed.thinkingLevel).toBe('medium')
+    expect(managed.enabledSourceSlugs).toEqual(['mine'])
+    expect(managed.team).toBeUndefined()
+    // Clients were told through the usual events, not only the metadata one
+    expect(events.filter(e => e.type === 'session_model_changed').at(-1)).toMatchObject({ model: 'my-model' })
+    expect(events.filter(e => e.type === 'sources_changed').length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('a cleared field reaches clients as null: JSON drops undefined, and the client merges what it gets', async () => {
+    managed.model = undefined
+    managed.enabledSourceSlugs = undefined
+    managed.thinkingLevel = undefined
+    await sm.setSessionTeam('chat', 'team-r')
+    await sm.setSessionTeam('chat', null)
+    const changes = JSON.parse(JSON.stringify(events.filter(e => e.type === 'session_metadata_changed').at(-1)!.changes))
+    expect(changes).toMatchObject({ team: null, model: null, thinkingLevel: null, enabledSourceSlugs: null })
+    expect(events.filter(e => e.type === 'session_model_changed').at(-1)).toMatchObject({ model: null })
+  })
+
+  it('a saved connection that was deleted since falls back to the workspace default, with its usual event, and drops the model that belonged to the old one', async () => {
+    writeFileSync(join(tmpRoot, 'config.json'), JSON.stringify({ defaults: { defaultLlmConnection: 'conn-default' } }))
+    managed.llmConnection = 'conn-gone'
+    ;(sm as any).applyProfileSettings = async (m: ManagedSession) => { m.llmConnection = 'conn-lead'; m.model = 'lead-model' }
+    await sm.setSessionTeam('chat', 'team-r')
+    expect(managed.llmConnection).toBe('conn-lead')
+
+    await sm.setSessionTeam('chat', null)
+    expect(connectionCalls).toEqual(['conn-default'])
+    expect(managed.llmConnection).toBe('conn-default')
+    expect(managed.model).toBeUndefined()
+    expect(events.some(e => e.type === 'connection_changed' && e.connectionSlug === 'conn-default')).toBe(true)
+  })
+
+  it('a session that never had a connection goes back to the workspace default, not to the lead\'s connection', async () => {
+    writeFileSync(join(tmpRoot, 'config.json'), JSON.stringify({ defaults: { defaultLlmConnection: 'conn-default' } }))
+    managed.llmConnection = undefined
+    ;(sm as any).applyProfileSettings = async (m: ManagedSession) => { m.llmConnection = 'conn-lead' }
+    await sm.setSessionTeam('chat', 'team-r')
+    await sm.setSessionTeam('chat', null)
+    expect(managed.llmConnection).toBe('conn-default')
+    expect(connectionCalls).toEqual(['conn-default'])
+  })
+
+  it('with no saved connection and no default, the lead\'s connection is cleared and the client is told so', async () => {
+    managed.llmConnection = undefined
+    ;(sm as any).applyProfileSettings = async (m: ManagedSession) => { m.llmConnection = 'conn-lead' }
+    await sm.setSessionTeam('chat', 'team-r')
+    await sm.setSessionTeam('chat', null)
+    expect(managed.llmConnection).toBeUndefined()
+    const changes = JSON.parse(JSON.stringify(events.filter(e => e.type === 'session_metadata_changed').at(-1)!.changes))
+    expect(changes.llmConnection).toBeNull()
   })
 })

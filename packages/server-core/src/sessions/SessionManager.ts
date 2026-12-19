@@ -9799,10 +9799,12 @@ export class SessionManager implements ISessionManager {
       managed.team = undefined
       managed.teamContextFingerprint = undefined
       this.persistSession(managed)
+      // `null`, not `undefined`, for what is now unset: JSON drops undefined, and a client merging the
+      // change would keep showing the lead's old value
       this.sendEvent({ type: 'session_metadata_changed', sessionId, changes: {
-        team: undefined, llmConnection: managed.llmConnection, model: managed.model,
-        thinkingLevel: managed.thinkingLevel, enabledSourceSlugs: managed.enabledSourceSlugs,
-      } }, managed.workspace.id)
+        team: null, llmConnection: managed.llmConnection ?? null, model: managed.model ?? null,
+        thinkingLevel: managed.thinkingLevel ?? null, enabledSourceSlugs: managed.enabledSourceSlugs ?? null,
+      } as never }, managed.workspace.id)
       return this.toSession(managed)
     }
     const team = this.loadTeamsSafe(managed.workspace.rootPath).find(t => t.slug === teamSlug)
@@ -9835,12 +9837,16 @@ export class SessionManager implements ISessionManager {
     const before = managed.preTeamSettings
     if (!before) return
     managed.preTeamSettings = undefined
-    if (before.llmConnection && before.llmConnection !== managed.llmConnection && this.llmConnectionExists(before.llmConnection)) {
-      await this.setSessionConnection(managed.id, before.llmConnection)
-    } else if (!before.llmConnection) {
-      managed.llmConnection = undefined
-    }
-    await this.updateSessionModel(managed.id, managed.workspace.id, before.model ?? null)
+    // The connection the session had, else (it was never set, or has been deleted since) the workspace
+    // default: through the normal setter, so clients get `connection_changed`
+    const wsDefault = loadWorkspaceConfig(managed.workspace.rootPath)?.defaults?.defaultLlmConnection
+    const candidates = [before.llmConnection, wsDefault].filter((slug): slug is string => !!slug && this.llmConnectionExists(slug))
+    const target = candidates[0]
+    if (target && target !== managed.llmConnection) await this.setSessionConnection(managed.id, target)
+    else if (!target) managed.llmConnection = undefined
+    // A model saved for a connection that is gone doesn't belong to the one now in use
+    const modelFits = !before.llmConnection || target === before.llmConnection
+    await this.updateSessionModel(managed.id, managed.workspace.id, modelFits ? before.model ?? null : null)
     managed.thinkingLevel = before.thinkingLevel
     if (before.thinkingLevel) managed.agent?.setThinkingLevel(before.thinkingLevel)
     // Sources the lead enabled go; sources that no longer exist are not brought back

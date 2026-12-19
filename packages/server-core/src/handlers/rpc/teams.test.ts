@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
@@ -127,10 +127,21 @@ describe('teams RPC workspace scope and field types', () => {
     expect(pushes).toEqual([])
   })
 
-  it('refuses to read another workspace\'s teams', async () => {
+  it('refuses to read another workspace\'s teams and setup info (the check, not an empty fixture, is what answers)', async () => {
     saveTeam(rootB, 'secret', { name: 'Secret' })
+    mkdirSync(join(rootB, 'skills', 'secret-skill'), { recursive: true })
+    writeFileSync(join(rootB, 'skills', 'secret-skill', 'SKILL.md'), '---\nname: Secret Skill\ndescription: only in workspace B\n---\nBody\n')
+    // Controls: a client bound to B does see them, so the refusals below are not vacuous
+    const own = { clientId: 'c3', workspaceId: 'ws-b', webContentsId: 3 } as never
+    expect((await call(RPC_CHANNELS.teams.LIST, own, 'ws-b') as Array<{ slug: string }>).map(t => t.slug)).toEqual(['secret'])
+    expect((await call(RPC_CHANNELS.teams.SETUP_INFO, own, 'ws-b') as { skills: Array<{ slug: string }> }).skills.map(s => s.slug)).toContain('secret-skill')
+    // A client bound to A asking for B gets nothing, whether it names B by id or by a name that isn't its own
     expect(await call(RPC_CHANNELS.teams.LIST, ctxA, 'ws-b')).toEqual([])
-    expect(await call(RPC_CHANNELS.teams.SETUP_INFO, ctxA, 'ws-b')).toEqual({ connections: [], sources: [], skills: [] })
+    const setup = await call(RPC_CHANNELS.teams.SETUP_INFO, ctxA, 'ws-b') as { sources: unknown[]; skills: unknown[] }
+    expect(setup.skills).toEqual([])
+    expect(setup.sources).toEqual([])
+    // And never A's own data in place of B's: the answer is the same empty one as for an unknown workspace
+    expect(await call(RPC_CHANNELS.teams.SETUP_INFO, ctxA, 'ws-b')).toEqual(await call(RPC_CHANNELS.teams.SETUP_INFO, ctxA, 'ws-missing'))
   })
 
   it('acts on the bound workspace when the name or id of the same workspace is given', async () => {
