@@ -105,3 +105,8 @@ jobs:
           bun run scripts/check-bundle-telemetry.ts
           # Native Codex launches this from next to dist/main.cjs in packaged builds
           test -f apps/electron/dist/mcp-bridge.mjs
+
+      # The Web UI aliases Node built-ins to browser shims (apps/webui/vite.config.ts); a new
+      # `node:*` import in shared code can break only this bundle, and no test or typecheck sees it.
+      - name: Web UI production build
+        run: bun run webui:build
