@@ -846,6 +846,12 @@ export interface ValidateStep {
    * reports it as skipped instead of running it, so a run without a key can still pass.
    */
   live?: boolean
+  /**
+   * Names of earlier steps whose output this step consumes (a message the model wrote, an
+   * automation run it triggered). If any of them is skipped under `--skip-live`, this step is
+   * skipped too, instead of failing on the missing input.
+   */
+  after?: string[]
   fn: (client: CliRpcClient, ctx: ValidateContext) => Promise<string>
 }
 
@@ -1300,6 +1306,7 @@ export function getValidateSteps(): ValidateStep[] {
     // ----- Session branching -----
     {
       name: 'sessions:branch',
+      after: ['send message + stream'],
       fn: async (client, ctx) => {
         if (!ctx.createdSessionId || !ctx.workspaceId) return 'skipped (no session)'
         const r = (await client.invoke('sessions:getMessages', ctx.createdSessionId)) as ValidateMessagesResponse
@@ -1318,6 +1325,7 @@ export function getValidateSteps(): ValidateStep[] {
     },
     {
       name: 'sessions:branch verify',
+      after: ['sessions:branch'],
       fn: async (client, ctx) => {
         if (!ctx.branchedSessionId) return 'skipped (no branch)'
         const r = (await client.invoke('sessions:getMessages', ctx.branchedSessionId)) as ValidateMessagesResponse
@@ -1438,6 +1446,7 @@ SKILLEOF`, 90_000, true, undefined, ctx.onEvent)
     },
     {
       name: 'skills:get (verify)',
+      after: ['send + skill create'],
       fn: async (client, ctx) => {
         if (!ctx.workspaceId || !ctx.createdSkillSlug) return 'skipped (no skill)'
         const r = (await client.invoke('skills:get', ctx.workspaceId)) as any[]
@@ -1458,6 +1467,7 @@ SKILLEOF`, 90_000, true, undefined, ctx.onEvent)
     },
     {
       name: 'skills:delete',
+      after: ['send + skill create'],
       fn: async (client, ctx) => {
         if (!ctx.workspaceId || !ctx.createdSkillSlug) return 'skipped (no skill)'
         await client.invoke('skills:delete', ctx.workspaceId, ctx.createdSkillSlug)
@@ -1598,6 +1608,7 @@ SKILLEOF`, 90_000, true, undefined, ctx.onEvent)
     },
     {
       name: 'automation:verify labels',
+      after: ['automation:trigger (status change)'],
       fn: async (client, ctx) => {
         if (!ctx.automationTestSessionId || !ctx.workspaceId) return 'skipped (no automation session)'
         // Verify label was auto-created
@@ -1617,6 +1628,7 @@ SKILLEOF`, 90_000, true, undefined, ctx.onEvent)
     },
     {
       name: 'automations:getLastExecuted',
+      after: ['automation:trigger (status change)'],
       fn: async (client, ctx) => {
         if (!ctx.workspaceId) return 'skipped (no workspace)'
         const history = (await client.invoke('automations:getLastExecuted', ctx.workspaceId)) as Record<string, number>
@@ -1650,6 +1662,7 @@ SKILLEOF`, 90_000, true, undefined, ctx.onEvent)
     },
     {
       name: 'webhook:verify failure',
+      after: ['automation:trigger (status change)'],
       fn: async (client, ctx) => {
         if (!ctx.workspaceRootPath) return 'skipped (no workspace root)'
         const { readFile } = await import('fs/promises')
@@ -1755,6 +1768,17 @@ SKILLEOF`, 90_000, true, undefined, ctx.onEvent)
   ]
 }
 
+/**
+ * Why `--skip-live` skips this step, or undefined if it still runs: it needs a live model, or it
+ * consumes the output of a step that was skipped.
+ */
+export function getSkipLiveReason(step: ValidateStep, skippedNames: ReadonlySet<string>): string | undefined {
+  if (step.live) return '--skip-live (no live model)'
+  const missing = step.after?.find((name) => skippedNames.has(name))
+  if (missing) return `needs output of skipped step "${missing}"`
+  return undefined
+}
+
 export async function runValidation(
   client: CliRpcClient,
   jsonMode: boolean,
@@ -1774,6 +1798,7 @@ export async function runValidation(
   let passed = 0
   let failed = 0
   let skipped = 0
+  const skippedNames = new Set<string>()
   const results: Array<{ step: string; status: string; detail: string; elapsed: number }> = []
   const totalStart = performance.now()
 
@@ -1782,9 +1807,11 @@ export async function runValidation(
     const num = `[${i + 1}/${total}]`
     const plainLen = num.length + 1 + step.name.length
 
-    if (skipLive && step.live) {
+    const skipReason = skipLive ? getSkipLiveReason(step, skippedNames) : undefined
+    if (skipReason) {
       skipped++
-      const detail = 'skipped: --skip-live (no live model)'
+      skippedNames.add(step.name)
+      const detail = `skipped: ${skipReason}`
       results.push({ step: step.name, status: 'SKIP', detail, elapsed: 0 })
       if (!jsonMode) {
         const dots = c.dim('.'.repeat(Math.max(1, 50 - plainLen)))
@@ -1878,13 +1905,21 @@ export async function runValidation(
     try {
       const detail = await step.fn(client, ctx)
       const elapsed = (performance.now() - stepStart) / 1000
-      passed++
-      results.push({ step: step.name, status: 'OK', detail, elapsed })
+      // A step that returns 'skipped (...)' did nothing (its own guard on missing input): not a pass
+      const didSkip = detail.startsWith('skipped')
+      if (didSkip) {
+        skipped++
+        skippedNames.add(step.name)
+      } else {
+        passed++
+      }
+      results.push({ step: step.name, status: didSkip ? 'SKIP' : 'OK', detail, elapsed })
       spinner?.stop()
       if (!jsonMode) {
         const dots = c.dim('.'.repeat(Math.max(1, 50 - plainLen)))
         const time = c.dim(elapsed < 1 ? `(${Math.round(elapsed * 1000)}ms)` : `(${elapsed.toFixed(1)}s)`)
-        process.stdout.write(`${c.cyan(num)} ${step.name} ${dots} ${c.green('✓')}  ${detail}  ${time}\n`)
+        const mark = didSkip ? c.yellow('-') : c.green('✓')
+        process.stdout.write(`${c.cyan(num)} ${step.name} ${dots} ${mark}  ${detail}  ${time}\n`)
       }
     } catch (e) {
       const elapsed = (performance.now() - stepStart) / 1000

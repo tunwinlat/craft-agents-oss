@@ -276,7 +276,7 @@ describe('shouldSetupLlmConnection', () => {
 // Validate steps structure tests
 // ---------------------------------------------------------------------------
 
-import { getValidateSteps, runValidation, type ValidateStep } from './index.ts'
+import { getSkipLiveReason, getValidateSteps, runValidation, type ValidateStep } from './index.ts'
 import type { CliRpcClient } from './client.ts'
 
 describe('getValidateSteps', () => {
@@ -442,5 +442,77 @@ describe('validate --skip-live', () => {
     ran.length = 0
     expect(await runValidation(client, true, true, undefined, { steps })).toBe(1)
     expect(ran).toEqual(['plain', 'needs model'])
+  })
+
+  it('every `after` dependency names an earlier step', () => {
+    const steps = getValidateSteps()
+    const names = steps.map((s) => s.name)
+    for (const step of steps) {
+      for (const dep of step.after ?? []) {
+        expect(names).toContain(dep)
+        expect(names.indexOf(dep)).toBeLessThan(names.indexOf(step.name))
+      }
+    }
+  })
+
+  it('under --skip-live no step that still runs depends on a skipped step (real step list)', () => {
+    const skipped = new Set<string>()
+    const running: ValidateStep[] = []
+    for (const step of getValidateSteps()) {
+      if (getSkipLiveReason(step, skipped)) skipped.add(step.name)
+      else running.push(step)
+    }
+    // The steps that consume a live step's output are skipped with it ...
+    for (const name of ['sessions:branch', 'sessions:branch verify', 'skills:delete', 'automations:getLastExecuted', 'webhook:verify failure']) {
+      expect(skipped.has(name)).toBe(true)
+    }
+    // ... and the server-only steps still run
+    for (const name of ['Connect + handshake', 'sessions:create', 'sources:create', 'automation:create', 'webhook:test (RPC)', 'automation:cleanup', 'Disconnect']) {
+      expect(skipped.has(name)).toBe(false)
+    }
+    for (const step of running) {
+      for (const dep of step.after ?? []) expect(skipped.has(dep)).toBe(false)
+    }
+  })
+
+  it('counts a step that returns "skipped (...)" as skipped, not passed', async () => {
+    const steps: ValidateStep[] = [
+      { name: 'plain', fn: async () => 'ok' },
+      { name: 'guarded', fn: async () => 'skipped (no skill)' },
+    ]
+    const client = { isConnected: false } as unknown as CliRpcClient
+    const written: string[] = []
+    const realWrite = process.stdout.write.bind(process.stdout)
+    process.stdout.write = ((chunk: string | Uint8Array) => { written.push(String(chunk)); return true }) as typeof process.stdout.write
+    let code: number
+    try {
+      code = await runValidation(client, true, true, undefined, { steps })
+    } finally {
+      process.stdout.write = realWrite
+    }
+    expect(code).toBe(0)
+    const report = JSON.parse(written.join(''))
+    expect(report.passed).toBe(1)
+    expect(report.skipped).toBe(1)
+    expect(report.results.map((r: { status: string }) => r.status)).toEqual(['OK', 'SKIP'])
+  })
+
+  it('skips a step that depends on a skipped live step instead of running it', async () => {
+    const ran: string[] = []
+    const steps: ValidateStep[] = [
+      { name: 'live', live: true, fn: async () => { ran.push('live'); return 'ok' } },
+      { name: 'consumer', after: ['live'], fn: async () => { ran.push('consumer'); throw new Error('needs live output') } },
+    ]
+    const client = { isConnected: false } as unknown as CliRpcClient
+    const realWrite = process.stdout.write.bind(process.stdout)
+    process.stdout.write = (() => true) as typeof process.stdout.write
+    let code: number
+    try {
+      code = await runValidation(client, true, true, undefined, { skipLive: true, steps })
+    } finally {
+      process.stdout.write = realWrite
+    }
+    expect(code).toBe(0)
+    expect(ran).toEqual([])
   })
 })

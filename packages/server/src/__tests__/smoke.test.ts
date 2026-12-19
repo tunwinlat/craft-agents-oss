@@ -42,7 +42,7 @@ function makeTempDir(prefix: string): string {
 
 function cleanupTempDirs(): void {
   for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
   }
 }
 
@@ -199,6 +199,51 @@ describe('smoke test child env', () => {
       CRAFT_CONFIG_DIR: '/tmp/home/config',
     })
   })
+})
+
+describe('smoke test child env (real child process)', () => {
+  const PARENT_ONLY = {
+    CRAFT_WEBUI_PASSWORD: 'parent-password-must-not-leak',
+    CRAFT_RPC_TLS_CERT: '/parent/only/cert.pem',
+    CRAFT_DEBUG: 'true',
+    MUSKEG_SERVER_TOKEN: 'parent-muskeg-token-must-not-leak',
+    ANTHROPIC_API_KEY: 'sk-parent-key-must-not-leak',
+    CLAUDECODE: '1',
+  }
+
+  afterEach(() => cleanupTempDirs())
+
+  it('a child started with the smoke env sees none of the parent-only CRAFT_*/MUSKEG_*/secret keys', async () => {
+    const homeDir = makeTempDir('craft-smoke-home-')
+    const configDir = join(homeDir, 'config')
+    mkdirSync(configDir, { recursive: true })
+    const saved: Record<string, string | undefined> = {}
+    for (const [key, value] of Object.entries(PARENT_ONLY)) {
+      saved[key] = process.env[key]
+      process.env[key] = value
+    }
+    try {
+      // The same env builder spawnTestServer and the short-token test use
+      const proc = Bun.spawn(['bun', '-e', 'console.log(JSON.stringify(process.env))'], {
+        env: buildChildEnv(process.env, homeDir, configDir),
+        stdout: 'pipe',
+        stderr: 'pipe',
+      })
+      const out = await new Response(proc.stdout).text()
+      await proc.exited
+      const childEnv = JSON.parse(out) as Record<string, string>
+
+      for (const key of Object.keys(PARENT_ONLY)) expect(childEnv[key]).toBeUndefined()
+      expect(Object.keys(childEnv).filter((k) => /^(CRAFT|MUSKEG)_/.test(k))).toEqual(['CRAFT_CONFIG_DIR'])
+      expect(childEnv.CRAFT_CONFIG_DIR).toBe(configDir)
+      expect(childEnv.HOME).toBe(homeDir)
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+    }
+  }, TEST_TIMEOUT)
 })
 
 describe('headless server smoke test', () => {
