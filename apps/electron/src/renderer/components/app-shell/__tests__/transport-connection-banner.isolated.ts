@@ -3,7 +3,8 @@ import { setupI18n } from '@craft-agent/shared/i18n/setupI18n'
 
 // The renderer chain pulls in @craft-agent/ui, which imports the pdfjs worker via Vite's `?url`
 // suffix (bun can't resolve it), and pdfjs-dist itself needs browser globals such as DOMMatrix.
-// Stub both, like mapped-view.test.tsx does.
+// Stub both, like mapped-view.test.tsx does. mock.module is process-global, so this file is
+// `.isolated.ts`: it runs in its own process and the stubs can't leak into other renderer tests.
 mock.module('pdfjs-dist/build/pdf.worker.min.mjs?url', () => ({ default: '' }))
 mock.module('pdfjs-dist', () => ({ GlobalWorkerOptions: { workerSrc: '' }, getDocument: () => ({}) }))
 

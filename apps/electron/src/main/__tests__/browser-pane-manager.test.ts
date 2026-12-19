@@ -286,6 +286,11 @@ describe('BrowserPaneManager', () => {
     mockShellOpenExternal.mockClear()
     mockIpcMainHandle.mockClear()
     manager = new BrowserPaneManager()
+    // The toolbar retry loop waits TOOLBAR_LOAD_RETRY_DELAY_MS between attempts. Skip the wait on
+    // every manager: tests that leave toolbarLoadFailuresRemaining > 0 would otherwise keep a
+    // real-time retry loop running after they end, which under load could consume the failures
+    // meant for a later test. Skipping it also removes the real waits from the screenshot tests.
+    ;(manager as any).sleep = async () => {}
     manager.setSessionPrivacyLookup(() => ({ workspaceId: 'workspace', isPrivate: false }))
   })
 
@@ -974,8 +979,8 @@ describe('BrowserPaneManager', () => {
     expect(manager.listInstances()).toHaveLength(0)
   })
 
-  // The toolbar retry loop waits TOOLBAR_LOAD_RETRY_DELAY_MS between attempts. Skip the wait and poll
-  // for the outcome instead of sleeping real time, so the result doesn't depend on machine load.
+  // The manager's sleep is stubbed in beforeEach, so poll for the outcome instead of sleeping real
+  // time; the result doesn't depend on machine load.
   async function waitFor(condition: () => boolean, timeoutMs = 5000) {
     const deadline = Date.now() + timeoutMs
     while (!condition()) {
@@ -993,7 +998,6 @@ describe('BrowserPaneManager', () => {
 
   it('retries toolbar load and recovers', async () => {
     toolbarLoadFailuresRemaining = 2
-    ;(manager as any).sleep = async () => {}
     manager.createInstance('retry-toolbar')
     const instance = (manager as any).instances.get('retry-toolbar')
 
@@ -1006,7 +1010,6 @@ describe('BrowserPaneManager', () => {
 
   it('loads toolbar fallback page after retry exhaustion', async () => {
     toolbarLoadFailuresRemaining = 20
-    ;(manager as any).sleep = async () => {}
     manager.createInstance('fallback-toolbar')
     const instance = (manager as any).instances.get('fallback-toolbar')
 
