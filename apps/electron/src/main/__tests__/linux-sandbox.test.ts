@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import {
   APPARMOR_CURRENT_PATHS,
   ENV_ELECTRON_DISABLE_SANDBOX,
@@ -526,5 +529,82 @@ describe('dialog language (#117)', () => {
     expect(shown).toBe(buildDialogContent(dialogTranslator('de')).title)
     expect(stderr).toContain('Muskeg Hub cannot use its security sandbox')
     expect(stderr).not.toContain(shown)
+  })
+})
+
+describe('revokeAlwaysChoice on a real disk', () => {
+  let dir: string
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'sandbox-revoke-'))
+  })
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  const rec: StartupSandboxRecord = { applicable: true, sandboxed: false, code: 'always-saved' }
+  const revoke = (markerPath: string) => {
+    const logs: string[] = []
+    const result = revokeAlwaysChoice({
+      platform: 'linux',
+      record: rec,
+      markerPath,
+      remove: unlinkSync,
+      log: { info: (m) => void logs.push(m), warn: (m) => void logs.push(m) },
+    })
+    return { result, logs }
+  }
+
+  it('deletes a plain marker file, and a second revoke is a no-op', () => {
+    const marker = join(dir, MARKER_FILE)
+    writeFileSync(marker, 'x')
+    expect(revoke(marker).result).toEqual({ ok: true, removed: true })
+    expect(existsSync(marker)).toBe(false)
+    expect(revoke(marker).result).toEqual({ ok: true, removed: false })
+  })
+
+  it('a missing marker in a missing folder is a no-op too', () => {
+    expect(revoke(join(dir, 'nope', MARKER_FILE)).result).toEqual({ ok: true, removed: false })
+  })
+
+  it('a symlink at the marker path: the link is removed and the target is left intact', () => {
+    const target = join(dir, 'precious.txt')
+    writeFileSync(target, 'keep me')
+    const marker = join(dir, MARKER_FILE)
+    symlinkSync(target, marker)
+    expect(revoke(marker).result).toEqual({ ok: true, removed: true })
+    expect(lstatSync(dir).isDirectory()).toBe(true)
+    expect(existsSync(marker)).toBe(false)
+    expect(readFileSync(target, 'utf8')).toBe('keep me')
+  })
+
+  it('a dangling symlink is removed as well', () => {
+    const marker = join(dir, MARKER_FILE)
+    symlinkSync(join(dir, 'gone'), marker)
+    expect(revoke(marker).result).toEqual({ ok: true, removed: true })
+    expect(() => lstatSync(marker)).toThrow()
+  })
+
+  it('a directory at the marker path: refused, and nothing inside it is deleted', () => {
+    const marker = join(dir, MARKER_FILE)
+    mkdirSync(marker)
+    const inner = join(marker, 'child.txt')
+    writeFileSync(inner, 'still here')
+    const { result } = revoke(marker)
+    expect(result).toEqual({ ok: false, removed: false })
+    expect(lstatSync(marker).isDirectory()).toBe(true)
+    expect(readFileSync(inner, 'utf8')).toBe('still here')
+  })
+
+  it('the log names the marker file and the error code, not the folder it lives in', () => {
+    const marker = join(dir, MARKER_FILE)
+    writeFileSync(marker, 'x')
+    const removed = revoke(marker)
+    expect(removed.logs.join('\n')).toContain(MARKER_FILE)
+    expect(removed.logs.join('\n')).not.toContain(dir)
+
+    mkdirSync(marker)
+    const refused = revoke(marker)
+    expect(refused.logs.join('\n')).toContain(MARKER_FILE)
+    expect(refused.logs.join('\n')).not.toContain(dir)
   })
 })

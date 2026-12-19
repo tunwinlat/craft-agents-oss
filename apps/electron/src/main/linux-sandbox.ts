@@ -306,9 +306,10 @@ export function revokeAlwaysChoice(io: RevokeIO): RevokeResult {
     io.remove(io.markerPath)
   } catch (err) {
     if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') return { ok: true, removed: false }
-    io.log.warn(`Could not remove the "always continue without the sandbox" choice: ${err instanceof Error ? err.message : String(err)}`)
+    // The log names the file and the error code only: an OS error message and the full path both carry the home directory
+    io.log.warn(`Could not remove the "always continue without the sandbox" choice (${MARKER_FILE}): ${(err as NodeJS.ErrnoException | null)?.code ?? 'unknown error'}`)
     return { ok: false, removed: false }
   }
-  io.log.info(`Removed the "always continue without the sandbox" choice (${io.markerPath})`)
+  io.log.info(`Removed the "always continue without the sandbox" choice (${MARKER_FILE})`)
   return { ok: true, removed: true }
 }

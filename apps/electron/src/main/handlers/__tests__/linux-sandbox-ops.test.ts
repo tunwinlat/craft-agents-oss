@@ -112,3 +112,21 @@ describe('linux sandbox IPC', () => {
     })
   })
 })
+
+describe('registration in main (thin-client mode)', () => {
+  const src = readFileSync(join(resolve(import.meta.dir, '../../..'), 'main/index.ts'), 'utf8')
+
+  it('registers the sandbox channels outside every `!isClientOnly` block', () => {
+    const registered = src.indexOf('registerLinuxSandboxOps(ipcMain')
+    expect(registered).toBeGreaterThan(-1)
+    // The first server-only block opens after the renderer transport; the registration comes before it,
+    // so a thin client (CRAFT_SERVER_URL set) still gets the channels
+    expect(registered).toBeLessThan(src.indexOf('if (!isClientOnly) {'))
+    expect(src.indexOf('registerLinuxSandboxOps(ipcMain')).toBe(src.lastIndexOf('registerLinuxSandboxOps(ipcMain'))
+  })
+
+  it('does not sit under an indented server-only block', () => {
+    const line = src.split('\n').find((l) => l.includes('registerLinuxSandboxOps(ipcMain'))!
+    expect(line.startsWith('      registerLinuxSandboxOps')).toBe(true) // 6 spaces: a bare block in the ready handler
+  })
+})
