@@ -135,6 +135,19 @@ describe('SessionManager.getProviderUsage: stale data (#34)', () => {
   })
 })
 
+describe('SessionManager.getProviderUsage: recency (#34)', () => {
+  it('an older snapshot from another session never overwrites a newer cached one', async () => {
+    const newer = usage({ updatedAt: Date.now() - 1000, windows: [{ id: 'five_hour', usedPercent: 60, resetsAt: Date.now() + HOUR }] })
+    const older = usage({ updatedAt: Date.now() - 20 * 60_000, windows: [{ id: 'five_hour', usedPercent: 10, resetsAt: Date.now() + HOUR }] })
+    const { sm } = setup('anthropic', [fakeAgent(() => older, { live: false })])
+    ;(sm as unknown as { noteProviderUsage(s: string, u: ProviderUsage): void }).noteProviderUsage('conn', newer)
+    ;(sm as unknown as { providerUsageCache: Map<string, { checkedAt: number }> }).providerUsageCache.get('conn')!.checkedAt = 0 // force a fetch
+    const served = await sm.getProviderUsage('s0')
+    expect(served?.windows[0]?.usedPercent).toBe(60)
+    expect(served?.updatedAt).toBe(newer.updatedAt)
+  })
+})
+
 describe('SessionManager.getProviderUsage: Codex never spawns for passive reads (#36, #38 O2)', () => {
   const pushed = (): ProviderUsage => usage({ provider: 'codex', providerName: 'Codex', windows: [{ id: 'primary', usedPercent: 12, windowMins: 300, resetsAt: Date.now() + HOUR }] })
 

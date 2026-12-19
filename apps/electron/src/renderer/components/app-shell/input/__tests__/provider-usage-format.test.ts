@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import type { ProviderUsage } from '@craft-agent/shared/agent/provider-usage'
-import { formatClock, formatResetsIn, usagePushConcerns, usageWindowLabelKey, visibleUsage } from '../provider-usage-format'
+import { createEpochGuard, formatClock, formatResetsIn, usageChipVisible, usagePushConcerns, usageWindowLabelKey, visibleUsage } from '../provider-usage-format'
 
 const HOUR = 3_600_000
 const NOW = 1_800_000_000_000
@@ -61,5 +61,44 @@ describe('usagePushConcerns', () => {
     expect(usagePushConcerns('conn-b', 'conn-a')).toBe(false)
     expect(usagePushConcerns('conn-b', undefined)).toBe(true)
     expect(usagePushConcerns(undefined, 'conn-a')).toBe(true)
+  })
+})
+
+describe('overage-only snapshots (#34)', () => {
+  const overageOnly: ProviderUsage = {
+    provider: 'anthropic', providerName: 'Claude', limited: false, updatedAt: NOW, windows: [],
+    overage: { status: 'allowed', inUse: true, resetsAt: NOW + 24 * HOUR },
+  }
+  it('keeps the chip for overage state, hides it for an empty Claude snapshot, keeps it for Codex', () => {
+    expect(usageChipVisible(overageOnly)).toBe(true)
+    expect(visibleUsage(overageOnly, NOW)).toBe(overageOnly) // not expired away
+    expect(usageChipVisible({ ...overageOnly, overage: undefined })).toBe(false)
+    expect(usageChipVisible({ ...overageOnly, overage: undefined, provider: 'codex', providerName: 'Codex' })).toBe(true)
+    expect(usageChipVisible(null)).toBe(false)
+  })
+  it('a Claude snapshot whose last window reset keeps its overage and shows the chip', () => {
+    const expired: ProviderUsage = { ...overageOnly, windows: [{ id: 'five_hour', usedPercent: 100, limited: true, resetsAt: NOW - 1 }], limited: true }
+    const shown = visibleUsage(expired, NOW)
+    expect(usageChipVisible(shown)).toBe(true)
+    expect(shown?.windows).toEqual([])
+    expect(shown?.limited).toBe(false)
+  })
+})
+
+describe('createEpochGuard (stale replies after a connection switch)', () => {
+  it('rejects a reply requested before bump(), accepts one requested after', () => {
+    const guard = createEpochGuard()
+    const oldRequest = guard.capture()
+    expect(oldRequest()).toBe(true) // still the same connection
+    guard.bump() // the user switched connection
+    const newRequest = guard.capture()
+    expect(oldRequest()).toBe(false) // the late reply for the old connection is ignored
+    expect(newRequest()).toBe(true)
+  })
+  it('replies to the same connection stay valid in any order', () => {
+    const guard = createEpochGuard()
+    const first = guard.capture()
+    const second = guard.capture()
+    expect([second(), first()]).toEqual([true, true])
   })
 })

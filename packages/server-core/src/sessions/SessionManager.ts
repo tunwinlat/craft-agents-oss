@@ -3744,13 +3744,15 @@ export class SessionManager implements ISessionManager {
           if (probed && (!best || probed.updatedAt >= best.updatedAt)) best = probed
         }
       }
-      if (best) value = best // a complete snapshot: what it no longer lists is gone
+      // A complete snapshot replaces the cached one (what it no longer lists is gone), but never an
+      // older one over a newer: two sessions on a connection hold snapshots of different ages.
+      if (best && (!cached?.value || best.updatedAt >= cached.value.updatedAt)) value = best
       if (spawn && !(best && Date.now() - best.updatedAt < CODEX_USAGE_TTL_MS)) {
         const host = getNativeCodexHost()
         if (host) {
           spawnedAt = Date.now()
           const read = await readNativeCodexUsage(host)
-          if (read) value = read
+          if (read && (!value || read.updatedAt >= value.updatedAt)) value = read
         }
       }
     } catch (error) {

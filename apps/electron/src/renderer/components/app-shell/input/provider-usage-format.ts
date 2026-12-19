@@ -25,6 +25,22 @@ export function visibleUsage(usage: ProviderUsage | null, now: number): Provider
   return usage.provider === 'codex' ? { provider: 'codex', providerName: usage.providerName, windows: [], updatedAt: usage.updatedAt } : null
 }
 
+/** Whether the chip has anything to show: windows, overage state, or (Codex) a chip to open and load. */
+export function usageChipVisible(usage: ProviderUsage | null): usage is ProviderUsage {
+  if (!usage) return false
+  return usage.windows.length > 0 || !!usage.overage || usage.provider === 'codex'
+}
+
+/**
+ * Drops replies that belong to an earlier session or connection: `bump()` when the chip's
+ * session/connection changes, `capture()` before a request, and the returned function says whether
+ * the reply may still be applied. Replies to the same session/connection stay valid, in any order.
+ */
+export function createEpochGuard(): { bump(): void; capture(): () => boolean } {
+  let epoch = 0
+  return { bump: () => { epoch++ }, capture: () => { const at = epoch; return () => at === epoch } }
+}
+
 /**
  * Whether a `providerUsageChanged` push (carrying the connection slug) concerns this chip. A chip
  * that does not know its connection (a session on the default one) refetches on any event.

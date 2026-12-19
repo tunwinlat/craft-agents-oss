@@ -4,7 +4,7 @@ import { Gauge } from 'lucide-react'
 import type { ProviderUsage, ProviderUsageWindow } from '@craft-agent/shared/agent/provider-usage'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
-import { formatClock, formatResetsIn, usageWindowLabelKey, usagePushConcerns, visibleUsage } from './provider-usage-format'
+import { createEpochGuard, formatClock, formatResetsIn, usageChipVisible, usageWindowLabelKey, usagePushConcerns, visibleUsage } from './provider-usage-format'
 
 /** Re-render this often so "resets in" and expired windows stay right (no server call). */
 const CLOCK_TICK_MS = 60_000
@@ -33,22 +33,29 @@ function barTone(percent: number): string {
 export function useProviderUsage(sessionId: string | undefined, isProcessing: boolean, connectionSlug?: string) {
   const [usage, setUsage] = React.useState<ProviderUsage | null>(null)
   const [loading, setLoading] = React.useState(false)
+  // A reply for the session/connection the chip has since left must not overwrite the new one.
+  const guard = React.useRef(createEpochGuard()).current
   const refresh = React.useCallback(async (allowSpawn = false) => {
     if (!sessionId || typeof window.electronAPI?.getProviderUsage !== 'function') return
+    const stillCurrent = guard.capture()
     if (allowSpawn) setLoading(true)
     try {
-      setUsage(await window.electronAPI.getProviderUsage(sessionId, allowSpawn ? { allowSpawn: true } : undefined))
+      const next = await window.electronAPI.getProviderUsage(sessionId, allowSpawn ? { allowSpawn: true } : undefined)
+      if (stillCurrent()) setUsage(next)
     } catch {
       // Usage is informational; keep the last value.
     } finally {
-      if (allowSpawn) setLoading(false)
+      if (allowSpawn && stillCurrent()) setLoading(false)
     }
-  }, [sessionId])
+  }, [sessionId, guard])
 
   React.useEffect(() => {
+    guard.bump()
     setUsage(null)
+    setLoading(false)
     void refresh()
-  }, [refresh, connectionSlug])
+    return () => guard.bump()
+  }, [refresh, connectionSlug, guard])
 
   React.useEffect(() => {
     if (typeof window.electronAPI?.onProviderUsageChanged !== 'function') return
@@ -105,8 +112,8 @@ export function ProviderUsageChip({ sessionId, isProcessing = false, connectionS
   const [open, setOpen] = React.useState(false)
   const now = useClock()
   const usage = visibleUsage(reported, now)
-  // A Claude snapshot with nothing current left has nothing to show; Codex keeps the chip so the popover can load it.
-  if (!usage || (usage.windows.length === 0 && usage.provider !== 'codex')) return null
+  // Nothing current left (and no overage state) hides a Claude chip; Codex keeps it so the popover can load.
+  if (!usageChipVisible(usage)) return null
 
   const locale = i18n.resolvedLanguage
   const labelOf = (window: ProviderUsageWindow) => {
@@ -131,7 +138,7 @@ export function ProviderUsageChip({ sessionId, isProcessing = false, connectionS
           className={cn(
             'input-toolbar-btn motion-press state-overlay inline-flex h-control shrink-0 items-center gap-1 rounded-full px-2',
             'text-label font-medium tabular-nums select-none',
-            top ? tone(usage, top) : 'bg-fill-hover text-secondary',
+            top ? tone(usage, top) : usage.overage?.inUse ? 'bg-fill-hover text-warning' : 'bg-fill-hover text-secondary',
           )}
         >
           <Gauge className="size-3.5 shrink-0" />
@@ -144,7 +151,7 @@ export function ProviderUsageChip({ sessionId, isProcessing = false, connectionS
           <span className="text-copy font-medium">{t('chat.usage.title', { provider: providerName })}</span>
           {usage.plan && <span className="text-label text-tertiary capitalize">{usage.plan}</span>}
         </div>
-        {usage.windows.length === 0 && (
+        {usage.windows.length === 0 && !usage.overage && (
           <p className="text-label text-tertiary">{loading ? t('chat.usage.loading') : t('chat.usage.unavailable')}</p>
         )}
         <div className="flex flex-col gap-2.5">
