@@ -22,8 +22,9 @@
  */
 
 import { readFile, stat } from 'node:fs/promises'
-import type { ImagePreviewResult } from '@craft-agent/shared/protocol'
+import { CodedError, type ImagePreviewResult } from '@craft-agent/shared/protocol'
 import type { ImageProcessor } from '../runtime/platform'
+import { readImageHeaderSize } from './image-header'
 
 export const IMAGE_PREVIEW_DEFAULT_SIZE = 720
 export const IMAGE_PREVIEW_MIN_SIZE = 64
@@ -34,10 +35,54 @@ const PASS_THROUGH_MAX_BYTES = 128 * 1024
 /** A preview decodes the whole source, so refuse files that could exhaust memory. */
 export const IMAGE_PREVIEW_MAX_SOURCE_BYTES = 64 * 1024 * 1024
 
-/** Clamp a client-supplied size to [64, 1280]; anything that isn't a finite number gets the default. */
+/**
+ * Sources with more pixels than this are refused before any decode (`IMAGE_TOO_LARGE`).
+ * 40 MP covers every phone/camera photo (12-50 MP is common, 48 MP+ modes are rare), 8K screenshots
+ * (33 MP) and 6000x6000 renders, and keeps a decode near ~0.2-0.5 s and ~160 MB of RGBA. The
+ * measured abuse case, a 1 MB 16000x16000 PNG (256 MP), costs ~13 s of CPU; 8000x8000 (64 MP) ~3.8 s.
+ */
+export const IMAGE_PREVIEW_MAX_PIXELS = 40_000_000
+
+/** The only preview sizes the server builds, so a client can't vary `maxSize` to miss the cache every time. */
+export const IMAGE_PREVIEW_SIZE_STEPS = [64, 256, 720, 1280] as const
+
+/** Error code the renderer checks (`err.code === 'IMAGE_TOO_LARGE'`); the message carries no path. */
+export const IMAGE_TOO_LARGE_CODE = 'IMAGE_TOO_LARGE'
+
+export function imageTooLargeError(): CodedError {
+  return new CodedError(IMAGE_TOO_LARGE_CODE, `${IMAGE_TOO_LARGE_CODE}: Image has too many pixels to preview`)
+}
+
+export function isImageTooLargeError(error: unknown): boolean {
+  return (error as { code?: unknown } | null)?.code === IMAGE_TOO_LARGE_CODE
+}
+
+/**
+ * Snap a client-supplied size UP to the next step (64/256/720/1280, so the result is never smaller
+ * than asked, and anything above 1280 becomes 1280); anything that isn't a finite number gets the default.
+ */
 export function clampImagePreviewSize(maxSize: unknown): number {
   if (typeof maxSize !== 'number' || !Number.isFinite(maxSize)) return IMAGE_PREVIEW_DEFAULT_SIZE
-  return Math.max(IMAGE_PREVIEW_MIN_SIZE, Math.min(IMAGE_PREVIEW_MAX_SIZE, Math.floor(maxSize)))
+  const wanted = Math.floor(maxSize)
+  return IMAGE_PREVIEW_SIZE_STEPS.find((step) => step >= wanted) ?? IMAGE_PREVIEW_MAX_SIZE
+}
+
+/**
+ * Refuse an image whose header says it has more than `IMAGE_PREVIEW_MAX_PIXELS`, before anything
+ * decodes it. Throws `IMAGE_TOO_LARGE`; a file with no recognisable header throws "Not a valid image"
+ * (fail closed: dimensions we can't read cheaply can't be bounded). `allowUnknown` lets such files
+ * through (returns `null`) for callers that also preview SVG/ICO/TIFF through the processor.
+ */
+export async function assertImagePixelsWithinLimit(safePath: string, opts: { allowUnknown: true }): Promise<{ width: number; height: number } | null>
+export async function assertImagePixelsWithinLimit(safePath: string, opts?: { allowUnknown?: boolean }): Promise<{ width: number; height: number }>
+export async function assertImagePixelsWithinLimit(safePath: string, opts?: { allowUnknown?: boolean }): Promise<{ width: number; height: number } | null> {
+  const size = await readImageHeaderSize(safePath)
+  if (!size) {
+    if (opts?.allowUnknown) return null
+    throw new Error('Not a valid image')
+  }
+  if (size.width * size.height > IMAGE_PREVIEW_MAX_PIXELS) throw imageTooLargeError()
+  return size
 }
 
 type SourceFormat = 'png' | 'jpeg' | 'gif' | 'webp' | 'other'
@@ -84,7 +129,7 @@ const PASS_THROUGH_MIME: Partial<Record<SourceFormat, string>> = {
 
 /**
  * Build the preview of the image at `safePath` (already authorized by the caller).
- * Throws "Not a valid image" for input the processor cannot decode.
+ * Throws `IMAGE_TOO_LARGE` over the pixel cap and "Not a valid image" for input the processor cannot decode.
  */
 export async function buildImagePreview(
   safePath: string,
@@ -96,6 +141,7 @@ export async function buildImagePreview(
   if (info.size > IMAGE_PREVIEW_MAX_SOURCE_BYTES) {
     throw new Error(`Image is too large to preview (${Math.round(info.size / 1024 / 1024)} MB)`)
   }
+  await assertImagePixelsWithinLimit(safePath) // header only: nothing decodes an over-cap image
   const source = await readFile(safePath)
   const meta = await imageProcessor.getMetadata(source)
   if (!meta || !(meta.width > 0) || !(meta.height > 0)) throw new Error('Not a valid image')

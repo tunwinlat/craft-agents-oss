@@ -1,6 +1,6 @@
 import { writeFileSync } from 'node:fs'
 import { readFile, writeFile, unlink, mkdir, readdir, stat } from 'fs/promises'
-import { isAbsolute, join, resolve, dirname, parse as parsePath } from 'path'
+import { isAbsolute, join, resolve, dirname, extname, parse as parsePath } from 'path'
 import { homedir } from 'os'
 import { validatePathFormat } from '../../utils/path-validation'
 import { randomUUID } from 'crypto'
@@ -9,7 +9,7 @@ import type { StoredAttachment } from '@craft-agent/core/types'
 import { readFileAttachment, validateImageForClaudeAPI, IMAGE_LIMITS } from '@craft-agent/shared/utils'
 import { getSessionAttachmentsPath, validateSessionId } from '@craft-agent/shared/sessions'
 import { getWorkspaceByNameOrId } from '@craft-agent/shared/config'
-import { resizeImageForAPI, inspectImageBuffer, isHeicMime, isHeicBuffer, decodeHeicToJpeg, thumbnailCache, buildImagePreview, clampImagePreviewSize } from '@craft-agent/server-core/services'
+import { resizeImageForAPI, inspectImageBuffer, isHeicMime, isHeicBuffer, decodeHeicToJpeg, thumbnailCache, buildImagePreview, clampImagePreviewSize, assertImagePixelsWithinLimit, isImageTooLargeError } from '@craft-agent/server-core/services'
 import { sanitizeFilename, validateFilePath, assertNotAppSecret, getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
 import { MarkItDown } from 'markitdown-js'
 import type { RpcServer } from '@craft-agent/server-core/transport'
@@ -113,6 +113,7 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
       const size = Number.isFinite(maxSize) ? Math.max(16, Math.min(256, Math.floor(maxSize))) : 64
       // Guarded above; the cache only skips re-decoding an unchanged file
       return await thumbnailCache.get(safePath, `preview:${size}`, async () => {
+        await assertImagePixelsWithinLimit(safePath, { allowUnknown: true }) // header only: refuse an over-cap image before decoding it
         const preview = await deps.platform.imageProcessor.process(safePath, {
           resize: { width: size, height: size },
           fit: 'inside',
@@ -121,7 +122,7 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
         return `data:image/png;base64,${preview.toString('base64')}`
       })
     } catch (error) {
-      if (isPrivateLockedError(error)) throw error
+      if (isPrivateLockedError(error) || isImageTooLargeError(error)) throw error
       const message = error instanceof Error ? error.message : 'Unknown error'
       deps.platform.logger.error('readFilePreviewDataUrl error:', message)
       throw new Error(`Failed to read file preview: ${message}`)
@@ -143,6 +144,11 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
       return JSON.parse(json) as ImagePreviewResult
     } catch (error) {
       if (isPrivateLockedError(error)) throw error
+      // Over the pixel cap: an expected refusal, rethrown with its code. Log the extension, never the path.
+      if (isImageTooLargeError(error)) {
+        deps.platform.logger.warn('readImagePreview refused: IMAGE_TOO_LARGE', typeof path === 'string' ? extname(path).toLowerCase().slice(0, 8) : '')
+        throw error
+      }
       const message = error instanceof Error ? error.message : 'Unknown error'
       deps.platform.logger.error('readImagePreview error:', message)
       throw new Error(`Failed to read image preview: ${message}`)
