@@ -24,7 +24,7 @@
 import { readFile, stat } from 'node:fs/promises'
 import { CodedError, type ImagePreviewResult } from '@craft-agent/shared/protocol'
 import type { ImageProcessor } from '../runtime/platform'
-import { readImageHeaderSize } from './image-header'
+import { readImageHeader } from './image-header'
 
 export const IMAGE_PREVIEW_DEFAULT_SIZE = 720
 export const IMAGE_PREVIEW_MIN_SIZE = 64
@@ -70,19 +70,29 @@ export function clampImagePreviewSize(maxSize: unknown): number {
 /**
  * Refuse an image whose header says it has more than `IMAGE_PREVIEW_MAX_PIXELS`, before anything
  * decodes it. Throws `IMAGE_TOO_LARGE`; a file with no recognisable header throws "Not a valid image"
- * (fail closed: dimensions we can't read cheaply can't be bounded). `allowUnknown` lets such files
- * through (returns `null`) for callers that also preview SVG/ICO/TIFF through the processor.
+ * (fail closed: dimensions we can't read cheaply can't be bounded).
+ *
+ * `allowUnknown` lets a file through (returns `null`) ONLY when its first bytes carry no known image
+ * signature at all, for callers that also preview SVG/ICO/TIFF through the processor. A file that
+ * claims PNG/JPEG/GIF/WebP/BMP/AVIF/HEIC but whose size can't be read is still refused: decoders are
+ * more forgiving than our parsers (libjpeg skips junk between markers), so "can't parse" must not
+ * mean "can't be a bomb".
  */
 export async function assertImagePixelsWithinLimit(safePath: string, opts: { allowUnknown: true }): Promise<{ width: number; height: number } | null>
 export async function assertImagePixelsWithinLimit(safePath: string, opts?: { allowUnknown?: boolean }): Promise<{ width: number; height: number }>
 export async function assertImagePixelsWithinLimit(safePath: string, opts?: { allowUnknown?: boolean }): Promise<{ width: number; height: number } | null> {
-  const size = await readImageHeaderSize(safePath)
+  const { kind, size } = await readImageHeader(safePath)
   if (!size) {
-    if (opts?.allowUnknown) return null
+    if (opts?.allowUnknown && kind === null) return null
     throw new Error('Not a valid image')
   }
   if (size.width * size.height > IMAGE_PREVIEW_MAX_PIXELS) throw imageTooLargeError()
   return size
+}
+
+/** Throws `IMAGE_TOO_LARGE` when the decoder's own dimensions exceed the cap (the header can understate them). */
+export function assertDimensionsWithinLimit(dims: { width: number; height: number }): void {
+  if (dims.width * dims.height > IMAGE_PREVIEW_MAX_PIXELS) throw imageTooLargeError()
 }
 
 type SourceFormat = 'png' | 'jpeg' | 'gif' | 'webp' | 'other'
@@ -145,6 +155,10 @@ export async function buildImagePreview(
   const source = await readFile(safePath)
   const meta = await imageProcessor.getMetadata(source)
   if (!meta || !(meta.width > 0) || !(meta.height > 0)) throw new Error('Not a valid image')
+  // The header can understate (a GIF whose frame outgrows its screen, an AVIF with a decoy ispe): trust the
+  // decoder's size before `process` does the expensive part. Where `getMetadata` itself decodes (Electron's
+  // nativeImage), the header gate above is the only protection; see `ImageProcessor.metadataIsHeaderOnly`.
+  assertDimensionsWithinLimit(meta)
 
   const format = detectFormat(source)
   const passThroughMime = PASS_THROUGH_MIME[format]
