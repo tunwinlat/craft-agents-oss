@@ -18,6 +18,7 @@ import {
   type DialogChoice,
   type FactsIO,
   type HostFacts,
+  type LinuxSandboxStatus,
   type PreflightDeps,
   type StartupSandboxRecord,
 } from '../linux-sandbox'
@@ -388,7 +389,7 @@ describe('getLinuxSandboxStatus', () => {
     expect(seen).toEqual(['/path/to/allow-no-sandbox'])
   })
   it('exposes nothing off Linux, before the preflight ran, or where it did not apply', () => {
-    const none = { applicable: false, sandboxed: false, code: 'not-applicable', alwaysSaved: false }
+    const none: LinuxSandboxStatus = { applicable: false, sandboxed: false, code: 'not-applicable', alwaysSaved: false }
     for (const platform of ['darwin', 'win32'] as const) expect(status({ platform })).toEqual(none)
     expect(status({ record: null })).toEqual(none)
     expect(status({ record: { applicable: false, sandboxed: true, code: 'not-applicable' } })).toEqual(none)
