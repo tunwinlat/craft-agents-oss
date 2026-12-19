@@ -34,6 +34,8 @@ export interface CliArgs {
   /** Start the `run` session in coding mode (lean coding prompt + session tools) */
   coding: boolean
   noSpinner: boolean
+  /** `--validate-server`: skip the steps that need a live model (see ValidateStep.live) */
+  skipLive: boolean
   verbose: boolean
   serverEntry?: string
   workspaceDir?: string
@@ -61,6 +63,7 @@ export function parseArgs(argv: string[]): CliArgs {
   let noCleanup = false
   let coding = false
   let noSpinner = false
+  let skipLive = false
   let verbose = false
   let serverEntry: string | undefined
   let workspaceDir: string | undefined
@@ -112,6 +115,9 @@ export function parseArgs(argv: string[]): CliArgs {
       case '--no-spinner':
         noSpinner = true
         break
+      case '--skip-live':
+        skipLive = true
+        break
       case '--verbose':
       case '-v':
         verbose = true
@@ -162,7 +168,7 @@ export function parseArgs(argv: string[]): CliArgs {
   if (!apiKey) apiKey = process.env.LLM_API_KEY ?? ''
   if (!baseUrl) baseUrl = process.env.LLM_BASE_URL ?? ''
 
-  return { url, token, workspace, timeout, json, tlsCa, sendTimeout, command, rest, sources, mode, outputFormat, noCleanup, coding, noSpinner, verbose, serverEntry, workspaceDir, provider, model, apiKey, baseUrl }
+  return { url, token, workspace, timeout, json, tlsCa, sendTimeout, command, rest, sources, mode, outputFormat, noCleanup, coding, noSpinner, skipLive, verbose, serverEntry, workspaceDir, provider, model, apiKey, baseUrl }
 }
 
 // ---------------------------------------------------------------------------
@@ -762,6 +768,7 @@ async function cmdValidate(args: CliArgs): Promise<void> {
       baseUrl: args.baseUrl,
       apiKey: args.apiKey,
       provider: args.provider,
+      skipLive: args.skipLive,
     })
     client.destroy()
     if (server) await server.stop()
@@ -834,6 +841,11 @@ async function cmdListen(client: CliRpcClient, args: CliArgs): Promise<void> {
 
 export interface ValidateStep {
   name: string
+  /**
+   * The step needs a live model (an API key and network access to the provider). `--skip-live`
+   * reports it as skipped instead of running it, so a run without a key can still pass.
+   */
+  live?: boolean
   fn: (client: CliRpcClient, ctx: ValidateContext) => Promise<string>
 }
 
@@ -1219,6 +1231,7 @@ export function getValidateSteps(): ValidateStep[] {
     },
     {
       name: 'send message + stream',
+      live: true,
       fn: async (client, ctx) => {
         if (!ctx.createdSessionId) return 'skipped (no session)'
         return await waitForSendEvents(client, ctx.createdSessionId,
@@ -1227,6 +1240,7 @@ export function getValidateSteps(): ValidateStep[] {
     },
     {
       name: 'send message + tool use',
+      live: true,
       fn: async (client, ctx) => {
         if (!ctx.createdSessionId) return 'skipped (no session)'
         return await waitForSendEvents(client, ctx.createdSessionId,
@@ -1248,6 +1262,7 @@ export function getValidateSteps(): ValidateStep[] {
     },
     {
       name: 'session-tools:set_session_labels',
+      live: true,
       fn: async (client, ctx) => {
         if (!ctx.createdSessionId) return 'skipped (no session)'
         if (!ctx.e2eTestLabelId) return 'skipped (no e2e-test label)'
@@ -1264,6 +1279,7 @@ export function getValidateSteps(): ValidateStep[] {
     },
     {
       name: 'session-tools:get_session_info',
+      live: true,
       fn: async (client, ctx) => {
         if (!ctx.createdSessionId) return 'skipped (no session)'
         return await waitForSendEvents(client, ctx.createdSessionId,
@@ -1273,6 +1289,7 @@ export function getValidateSteps(): ValidateStep[] {
     },
     {
       name: 'session-tools:list_sessions',
+      live: true,
       fn: async (client, ctx) => {
         if (!ctx.createdSessionId) return 'skipped (no session)'
         return await waitForSendEvents(client, ctx.createdSessionId,
@@ -1317,6 +1334,7 @@ export function getValidateSteps(): ValidateStep[] {
     },
     {
       name: 'sessions:branch send',
+      live: true,
       fn: async (client, ctx) => {
         if (!ctx.branchedSessionId) return 'skipped (no branch)'
         return await waitForSendEvents(client, ctx.branchedSessionId,
@@ -1341,6 +1359,7 @@ export function getValidateSteps(): ValidateStep[] {
     },
     {
       name: 'send + source mention',
+      live: true,
       fn: async (client, ctx) => {
         if (!ctx.createdSessionId || !ctx.createdSourceSlug) return 'skipped (no session or source)'
         // Enable the source on the session
@@ -1355,6 +1374,7 @@ export function getValidateSteps(): ValidateStep[] {
     // ----- MCP source validation (pre-committed in .github/agents/sources/) -----
     {
       name: 'mcp:craft-public (auth:none)',
+      live: true,
       fn: async (client, ctx) => {
         if (!ctx.createdSessionId) return 'skipped (no session)'
         // Enable the pre-committed craft-public MCP source on the session
@@ -1370,6 +1390,7 @@ export function getValidateSteps(): ValidateStep[] {
     },
     {
       name: 'mcp:stitch-mcp (header-auth)',
+      live: true,
       fn: async (client, ctx) => {
         if (!ctx.createdSessionId) return 'skipped (no session)'
         const apiKey = process.env.STITCH_API_KEY
@@ -1390,6 +1411,7 @@ export function getValidateSteps(): ValidateStep[] {
     // ----- Skill lifecycle -----
     {
       name: 'send + skill create',
+      live: true,
       fn: async (client, ctx) => {
         if (!ctx.createdSessionId || !ctx.workspaceRootPath) return 'skipped (no session or workspace)'
         ctx.createdSkillSlug = '__cli-validate-skill'
@@ -1426,6 +1448,7 @@ SKILLEOF`, 90_000, true, undefined, ctx.onEvent)
     },
     {
       name: 'send + skill mention',
+      live: true,
       fn: async (client, ctx) => {
         if (!ctx.createdSessionId || !ctx.createdSkillSlug) return 'skipped (no session or skill)'
         return await waitForSendEvents(client, ctx.createdSessionId,
@@ -1488,6 +1511,7 @@ SKILLEOF`, 90_000, true, undefined, ctx.onEvent)
     },
     {
       name: 'automation:trigger (status change)',
+      live: true,
       fn: async (client, ctx) => {
         if (!ctx.createdSessionId || !ctx.workspaceId) return 'skipped (no session or workspace)'
         // Get available statuses to find one containing "in-progress"
@@ -1547,6 +1571,7 @@ SKILLEOF`, 90_000, true, undefined, ctx.onEvent)
     },
     {
       name: 'automation:verify session',
+      live: true,
       fn: async (client, ctx) => {
         if (!ctx.automationTestSessionId) return 'skipped (no automation session)'
         // Wait for the automation session to complete
@@ -1735,9 +1760,10 @@ export async function runValidation(
   jsonMode: boolean,
   noSpinner?: boolean,
   workspaceDir?: string,
-  validateOptions?: { baseUrl?: string; apiKey?: string; provider?: string },
+  validateOptions?: { baseUrl?: string; apiKey?: string; provider?: string; skipLive?: boolean; steps?: ValidateStep[] },
 ): Promise<number> {
-  const steps = getValidateSteps()
+  const steps = validateOptions?.steps ?? getValidateSteps()
+  const skipLive = validateOptions?.skipLive === true
   const total = steps.length
   const ctx: ValidateContext = {
     workspaceDir,
@@ -1747,6 +1773,7 @@ export async function runValidation(
   }
   let passed = 0
   let failed = 0
+  let skipped = 0
   const results: Array<{ step: string; status: string; detail: string; elapsed: number }> = []
   const totalStart = performance.now()
 
@@ -1754,6 +1781,17 @@ export async function runValidation(
     const step = steps[i]
     const num = `[${i + 1}/${total}]`
     const plainLen = num.length + 1 + step.name.length
+
+    if (skipLive && step.live) {
+      skipped++
+      const detail = 'skipped: --skip-live (no live model)'
+      results.push({ step: step.name, status: 'SKIP', detail, elapsed: 0 })
+      if (!jsonMode) {
+        const dots = c.dim('.'.repeat(Math.max(1, 50 - plainLen)))
+        process.stdout.write(`${c.cyan(num)} ${step.name} ${dots} ${c.yellow('-')}  ${detail}\n`)
+      }
+      continue
+    }
 
     // Spinner + live event printer
     // Spinner keeps running until the agent produces real output (text_delta/tool_start).
@@ -1903,12 +1941,13 @@ export async function runValidation(
   const totalSec = ((performance.now() - totalStart) / 1000).toFixed(1)
 
   if (jsonMode) {
-    out({ total, passed, failed, results, elapsedSeconds: parseFloat(totalSec) }, true)
+    out({ total, passed, failed, skipped, results, elapsedSeconds: parseFloat(totalSec) }, true)
   } else {
+    const skippedNote = skipped > 0 ? `, ${skipped} skipped` : ''
     if (failed === 0) {
-      process.stdout.write(`\n${c.green(`✓ ${passed}/${total} passed`)} ${c.dim(`in ${totalSec}s`)}\n`)
+      process.stdout.write(`\n${c.green(`✓ ${passed}/${total} passed${skippedNote}`)} ${c.dim(`in ${totalSec}s`)}\n`)
     } else {
-      process.stdout.write(`\n${c.red(`✗ ${passed}/${total} passed, ${failed} failed`)} ${c.dim(`in ${totalSec}s`)}\n`)
+      process.stdout.write(`\n${c.red(`✗ ${passed}/${total} passed, ${failed} failed${skippedNote}`)} ${c.dim(`in ${totalSec}s`)}\n`)
     }
   }
 
@@ -1964,6 +2003,7 @@ Commands:
   invoke <channel> [...] Raw RPC call with JSON args
   listen <channel>       Subscribe to push events (Ctrl+C to stop)
   --validate-server      Multi-step server integration test
+                         --skip-live         Skip the steps that need a live model (no API key)
                          --verbose, -v       Show server stderr output
 
 Examples:

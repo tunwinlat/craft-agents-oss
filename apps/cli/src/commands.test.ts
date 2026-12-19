@@ -276,7 +276,8 @@ describe('shouldSetupLlmConnection', () => {
 // Validate steps structure tests
 // ---------------------------------------------------------------------------
 
-import { getValidateSteps } from './index.ts'
+import { getValidateSteps, runValidation, type ValidateStep } from './index.ts'
+import type { CliRpcClient } from './client.ts'
 
 describe('getValidateSteps', () => {
   it('returns a non-empty array of steps', () => {
@@ -407,5 +408,39 @@ describe('getValidateSteps', () => {
     const srcDelete = names.indexOf('sources:delete')
     expect(cleanup).toBeGreaterThan(-1)
     expect(cleanup).toBeLessThan(srcDelete)
+  })
+})
+
+describe('validate --skip-live', () => {
+  it('parseArgs reads --skip-live and defaults it to false', () => {
+    expect(parseArgs(['bun', 'index.ts', '--validate-server']).skipLive).toBe(false)
+    const args = parseArgs(['bun', 'index.ts', '--validate-server', '--skip-live'])
+    expect(args.command).toBe('validate')
+    expect(args.skipLive).toBe(true)
+  })
+
+  it('marks every step that sends a message to a model as live, and no connection step', () => {
+    const steps = getValidateSteps()
+    const live = steps.filter((s) => s.live).map((s) => s.name)
+    for (const name of ['send message + stream', 'send message + tool use', 'send + skill create', 'automation:verify session']) {
+      expect(live).toContain(name)
+    }
+    for (const name of ['Connect + handshake', 'sessions:create', 'webhook:test (RPC)', 'Disconnect']) {
+      expect(live).not.toContain(name)
+    }
+  })
+
+  it('skips live steps under skipLive and exits 0; runs them (and can fail) without it', async () => {
+    const ran: string[] = []
+    const steps: ValidateStep[] = [
+      { name: 'plain', fn: async () => { ran.push('plain'); return 'ok' } },
+      { name: 'needs model', live: true, fn: async () => { ran.push('needs model'); throw new Error('No text_delta events received') } },
+    ]
+    const client = { isConnected: false } as unknown as CliRpcClient
+    expect(await runValidation(client, true, true, undefined, { skipLive: true, steps })).toBe(0)
+    expect(ran).toEqual(['plain'])
+    ran.length = 0
+    expect(await runValidation(client, true, true, undefined, { steps })).toBe(1)
+    expect(ran).toEqual(['plain', 'needs model'])
   })
 })
