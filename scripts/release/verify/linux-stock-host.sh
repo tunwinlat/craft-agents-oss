@@ -82,6 +82,7 @@ export DISPLAY=${DISPLAY:-:99}
 home=$(mktemp -d)
 trap 'rm -rf "$home"' EXIT
 stop_app
+rm -f "$EV/launch.exit"   # a stale file from an earlier run would end the wait below at once
 # ELECTRON_DISABLE_SANDBOX only keeps the "security sandbox" dialog out of the way on Ubuntu 24.04; the
 # sandbox itself is checked by linux-sandbox.sh. MUSKEG_DISABLE_UPDATES: no network.
 ( env -u APPIMAGE_EXTRACT_AND_RUN HOME="$home" XDG_CONFIG_HOME="$home/.config" MUSKEG_DISABLE_UPDATES=1 \

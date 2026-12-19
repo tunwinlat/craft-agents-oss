@@ -114,8 +114,8 @@ AppImages from 1.0.2 and earlier fail on a fresh Linux host with `dlopen(): erro
 
 | Distribution | Command |
 |---|---|
-| Debian, Kali, Ubuntu 22.04 and earlier | `sudo apt install libfuse2` |
-| Ubuntu 24.04 and later | `sudo apt install libfuse2t64` |
+| Debian 12, Ubuntu 22.04 and earlier | `sudo apt install libfuse2` |
+| Debian 13 and later, Kali, Ubuntu 24.04 and later | `sudo apt install libfuse2t64` |
 | Fedora | `sudo dnf install fuse-libs` |
 | Arch | `sudo pacman -S fuse2` |
 
