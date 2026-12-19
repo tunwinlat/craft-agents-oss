@@ -204,10 +204,12 @@ export function ProfileEditor({
           <Field
             label={t('teams.sources', 'Sources')}
             hint={t('teams.sourcesHint', 'Enabled when this profile works.')}
+            group
           >
-            {({ labelId }) => (
+            {({ labelId, describedBy }) => (
               <ChipPicker
                 labelledBy={labelId}
+                describedBy={describedBy}
                 options={info.sources.map(s => ({ value: s.slug, label: s.name || s.slug }))}
                 selected={draft.sources}
                 onChange={(value) => set('sources', value)}
@@ -219,10 +221,12 @@ export function ProfileEditor({
           <Field
             label={t('teams.skills', 'Skills')}
             hint={t('teams.skillsHint', 'Read before relevant work.')}
+            group
           >
-            {({ labelId }) => (
+            {({ labelId, describedBy }) => (
               <ChipPicker
                 labelledBy={labelId}
+                describedBy={describedBy}
                 options={info.skills.map(s => ({ value: s.slug, label: s.name || s.slug }))}
                 selected={draft.skills}
                 onChange={(value) => set('skills', value)}

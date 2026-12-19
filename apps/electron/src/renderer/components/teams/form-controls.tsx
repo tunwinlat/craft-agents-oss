@@ -25,17 +25,19 @@ export interface FieldIds {
  * hint) to the control; a plain child is rendered as is (unlinked). `required` marks the label with
  * an asterisk (the control carries `aria-required`).
  */
-export function Field({ label, hint, required, children }: {
+export function Field({ label, hint, required, group, children }: {
   label: string
   hint?: string
   required?: boolean
+  /** The control is a group (`role="group"` named through `labelId`), not a labelable element: no `htmlFor` */
+  group?: boolean
   children: React.ReactNode | ((ids: FieldIds) => React.ReactNode)
 }) {
   const base = React.useId()
   const ids: FieldIds = { id: `${base}-control`, labelId: `${base}-label`, describedBy: hint ? `${base}-hint` : undefined }
   return (
     <div className="space-y-1.5">
-      <Label id={ids.labelId} htmlFor={typeof children === 'function' ? ids.id : undefined} className="text-label-sm font-medium text-secondary">
+      <Label id={ids.labelId} htmlFor={typeof children === 'function' && !group ? ids.id : undefined} className="text-label-sm font-medium text-secondary">
         {label}
         {required && <span aria-hidden="true" className="text-destructive">*</span>}
       </Label>
@@ -71,6 +73,7 @@ export function ChipPicker({
   onChange,
   emptyText,
   labelledBy,
+  describedBy,
 }: {
   options: Array<{ value: string; label: string }>
   selected: string[]
@@ -78,6 +81,8 @@ export function ChipPicker({
   emptyText: string
   /** Id of the element naming the group (the `Field` label) */
   labelledBy?: string
+  /** Id of the element describing the group (the `Field` hint) */
+  describedBy?: string
 }) {
   const { t } = useTranslation()
   const known = new Set(options.map(o => o.value))
@@ -91,7 +96,7 @@ export function ChipPicker({
     onChange(selected.includes(value) ? selected.filter(v => v !== value) : [...selected, value])
 
   return (
-    <div role="group" aria-labelledby={labelledBy} className="flex flex-wrap gap-1.5">
+    <div role="group" aria-labelledby={labelledBy} aria-describedby={describedBy} className="flex flex-wrap gap-1.5">
       {all.map(option => {
         const on = selected.includes(option.value)
         return (

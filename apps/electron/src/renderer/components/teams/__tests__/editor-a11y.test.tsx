@@ -51,9 +51,9 @@ describe('Field', () => {
 describe('ChipPicker', () => {
   it('is a group named by its field label', async () => {
     const html = await render(
-      <Field label="Sources">
-        {({ labelId }) => (
-          <ChipPicker labelledBy={labelId} options={[{ value: 'a', label: 'A' }]} selected={['a']} onChange={() => {}} emptyText="none" />
+      <Field label="Sources" hint="Enabled when it works" group>
+        {({ labelId, describedBy }) => (
+          <ChipPicker labelledBy={labelId} describedBy={describedBy} options={[{ value: 'a', label: 'A' }]} selected={['a']} onChange={() => {}} emptyText="none" />
         )}
       </Field>,
     )
@@ -61,6 +61,12 @@ describe('ChipPicker', () => {
     expect(labelId).toBeTruthy()
     expect(html).toContain('role="group"')
     expect(attr(html, 'div', 'aria-labelledby')).toBe(labelId)
+    // A group has no labelable element: the label must not point (htmlFor) at an id that doesn't exist
+    expect(attr(html, 'label', 'for')).toBeUndefined()
+    // ...and the hint describes the group
+    const hintId = attr(html, 'div', 'aria-describedby')
+    expect(hintId).toBeTruthy()
+    expect(html).toContain(`id="${hintId}"`)
     expect(html).toContain('aria-pressed="true"')
   })
 })

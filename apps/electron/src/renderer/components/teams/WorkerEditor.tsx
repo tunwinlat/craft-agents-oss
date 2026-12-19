@@ -140,10 +140,11 @@ export function WorkerEditor({ open, onOpenChange, workspaceId, teamSlug, member
             </Field>
           </div>
 
-          <Field label={t('teams.sources', 'Sources')} hint={t('teams.workers.editor.sourcesHint', 'Only sources the member itself has.')}>
-            {({ labelId }) => (
+          <Field label={t('teams.sources', 'Sources')} hint={t('teams.workers.editor.sourcesHint', 'Only sources the member itself has.')} group>
+            {({ labelId, describedBy }) => (
               <ChipPicker
                 labelledBy={labelId}
+                describedBy={describedBy}
                 options={sourceOptions}
                 selected={draft.sources}
                 onChange={(value) => set('sources', value)}

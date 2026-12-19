@@ -33,10 +33,16 @@ const requested = new Set<string>()
 /** Exported for tests; components use `useTeamsState`. */
 export function acquireTeamsSubscription(apply: Apply): () => void {
   applyPush = apply
-  if (subscribers++ === 0) {
+  subscribers++
+  // Also covers a bridge that wasn't ready at the first acquire: the next reader tries again
+  if (!unsubscribe) {
     unsubscribe = window.electronAPI?.onTeamsChanged?.((workspaceId, teams) => applyPush?.(workspaceId, teams))
   }
+  let released = false
   return () => {
+    // Releasing twice must not take a count that belongs to another reader
+    if (released) return
+    released = true
     if (--subscribers === 0) {
       unsubscribe?.()
       unsubscribe = undefined

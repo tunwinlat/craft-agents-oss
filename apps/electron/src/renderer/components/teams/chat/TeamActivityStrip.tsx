@@ -14,13 +14,13 @@
  */
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
-import { atom, useAtomValue } from 'jotai'
+import { atom, useAtomValue, useStore } from 'jotai'
 import { selectAtom } from 'jotai/utils'
 import { AlertCircle, ArrowUpRight, Check, ChevronRight, CircleDashed, CircleSlash, Hand, MessageSquare, Send, Square, Users, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Spinner } from '@craft-agent/ui'
 import type { AgentTeam } from '@craft-agent/shared/teams/types'
-import { sessionMetaMapAtom } from '@/atoms/sessions'
+import { markSessionPrivateLockedAtom, sessionMetaMapAtom } from '@/atoms/sessions'
 import { projectsAtom } from '@/atoms/projects'
 import { useTeams } from '@/atoms/teams'
 import { useAppShellContext } from '@/context/AppShellContext'
@@ -47,6 +47,7 @@ import {
   type DelegationRow,
   type HasPendingPrompt,
 } from './team-chat-helpers'
+import { sendDelegationMessage } from './send-delegation-message'
 
 export interface TeamActivityStripProps {
   sessionId: string
@@ -249,6 +250,7 @@ function DelegationRowView({ row, status, now, teams, t, locale }: {
   const [draft, setDraft] = React.useState('')
   const [sending, setSending] = React.useState(false)
   const [stopping, setStopping] = React.useState(false)
+  const store = useStore()
   const inputRef = React.useRef<HTMLInputElement>(null)
 
   const label = statusLabel(status, t)
@@ -284,18 +286,23 @@ function DelegationRowView({ row, status, now, teams, t, locale }: {
     const text = draft.trim()
     if (!text || sending) return
     setSending(true)
-    try {
-      await window.electronAPI.sendMessage(session.id, text)
+    const result = await sendDelegationMessage(
+      (id, body) => window.electronAPI.sendMessage(id, body),
+      session.id,
+      text,
+      t('teams.genericError', 'Something went wrong. Try again.'),
+    )
+    setSending(false)
+    if (!result) return
+    if (result.ok) {
       setDraft('')
       setMessageOpen(false)
       toast.success(t('teams.activity.messageSent', 'Message sent to {{name}}', { name: info?.label ?? delegation.title }))
-    } catch (error) {
-      toast.error(t('teams.activity.sendFailed', 'Could not send the message'), {
-        description: (error instanceof Error ? error.message : String(error)).trim() || t('teams.genericError', 'Something went wrong. Try again.'),
-      })
-    } finally {
-      setSending(false)
+      return
     }
+    // Private and locked for this connection: lock the session here too, as the chat's own send does (#14)
+    if (result.privateLocked) store.set(markSessionPrivateLockedAtom, session.id)
+    toast.error(t('teams.activity.sendFailed', 'Could not send the message'), { description: result.message })
   }
 
   return (
