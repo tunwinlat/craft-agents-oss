@@ -27,7 +27,7 @@ function noise(width: number, height: number, channels: 3 | 4): Buffer {
   return data
 }
 
-async function write(name: string, image: sharp.Sharp): Promise<string> {
+async function write(name: string, image: ReturnType<typeof sharp>): Promise<string> {
   const path = join(dir, name)
   writeFileSync(path, await image.toBuffer())
   return path
