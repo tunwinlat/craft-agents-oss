@@ -4,6 +4,7 @@ import { createElement } from 'react'
 import { storedToMessage, type StoredMessage } from '@craft-agent/core'
 import { groupMessagesByTurn } from '../turn-utils'
 import { TeamReportCard } from '../TeamReportCard'
+import { normalizeTeamReportMeta } from '../team-report'
 
 /**
  * #119: the shared-session viewer showed a team report as the user's own bubble. SessionViewer now
@@ -52,5 +53,23 @@ describe('team reports in the shared-session viewer (#119)', () => {
     const report = { ...META, outcome: 'failed' as const }
     expect(renderToStaticMarkup(createElement(TeamReportCard, { content: REPORT_TEXT, report }))).not.toContain('Open session')
     expect(renderToStaticMarkup(createElement(TeamReportCard, { content: REPORT_TEXT, report, onOpenSession: () => {} }))).toContain('Open session')
+  })
+
+  it('failure path: stored metadata that is not what the runtime writes cannot crash the card (outcome "constructor", "__proto__", non-strings)', () => {
+    for (const outcome of ['constructor', '__proto__', 'toString', 'hasOwnProperty', 7, null, undefined]) {
+      const html = renderToStaticMarkup(createElement(TeamReportCard, { content: REPORT_TEXT, report: { ...META, outcome } as never }))
+      expect(html).toContain('data-team-report')
+      expect(html).toContain('Stopped')
+    }
+    const odd = renderToStaticMarkup(createElement(TeamReportCard, { content: REPORT_TEXT, report: { outcome: 'delivered', profileName: { x: 1 }, role: 3 } as never }))
+    expect(odd).toContain('data-team-report')
+  })
+
+  it('normalizeTeamReportMeta keeps known outcomes, coerces the rest, and refuses non-objects', () => {
+    expect(normalizeTeamReportMeta(META)).toEqual(META)
+    expect(normalizeTeamReportMeta({ ...META, outcome: 'failed' })!.outcome).toBe('failed')
+    expect(normalizeTeamReportMeta({ ...META, outcome: 'constructor' })!.outcome).toBe('stopped')
+    expect(normalizeTeamReportMeta({ outcome: 'delivered' })).toEqual({ fromSessionId: '', profileName: '', role: '', teamName: '', outcome: 'delivered' })
+    for (const bad of [null, undefined, 'x', 5, [], true]) expect(normalizeTeamReportMeta(bad)).toBeUndefined()
   })
 })

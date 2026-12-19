@@ -6,6 +6,26 @@
  */
 import type { TeamReportMeta } from '@craft-agent/core/types'
 
+const REPORT_OUTCOMES: ReadonlySet<string> = new Set(['delivered', 'failed', 'stopped'])
+
+/**
+ * `teamReport` metadata as stored data (a shared session is not trusted): an object whose fields are
+ * strings and whose outcome is one of the three known ones, else `stopped` (so a value such as
+ * "constructor" can never index an object's inherited members). Returns undefined for a non-object.
+ */
+export function normalizeTeamReportMeta(value: unknown): TeamReportMeta | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const v = value as Record<string, unknown>
+  const text = (x: unknown) => typeof x === 'string' ? x : ''
+  return {
+    fromSessionId: text(v.fromSessionId),
+    profileName: text(v.profileName),
+    role: text(v.role),
+    teamName: text(v.teamName),
+    outcome: typeof v.outcome === 'string' && REPORT_OUTCOMES.has(v.outcome) ? v.outcome as TeamReportMeta['outcome'] : 'stopped',
+  }
+}
+
 export interface ParsedTeamReport {
   /** The trusted line(s) before the body, without the "[Team update — …]" marker (may be empty) */
   summary: string

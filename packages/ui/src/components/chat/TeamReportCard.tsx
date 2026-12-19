@@ -11,7 +11,7 @@ import { useTranslation } from 'react-i18next'
 import { ArrowUpRight, ChevronDown, ChevronRight, CircleAlert, CircleCheck, CircleSlash, Users } from 'lucide-react'
 import type { TeamReportMeta } from '@craft-agent/core/types'
 import { cn } from '../../lib/utils'
-import { parseTeamReport, shouldCollapseTeamReport, teamReportLabel } from './team-report'
+import { normalizeTeamReportMeta, parseTeamReport, shouldCollapseTeamReport, teamReportLabel } from './team-report'
 
 const OUTCOMES = {
   delivered: { icon: CircleCheck, className: 'text-success', fallback: 'Delivered' },
@@ -26,14 +26,16 @@ export interface TeamReportCardProps {
   onOpenSession?: (sessionId: string) => void
 }
 
-export function TeamReportCard({ content, report, onOpenSession }: TeamReportCardProps) {
+export function TeamReportCard({ content, report: rawReport, onOpenSession }: TeamReportCardProps) {
+  // Stored data: never index with an unchecked outcome
+  const report = useMemo(() => normalizeTeamReportMeta(rawReport) ?? { fromSessionId: '', profileName: '', role: '', teamName: '', outcome: 'stopped' as const }, [rawReport])
   const { t } = useTranslation()
   const parsed = useMemo(() => parseTeamReport(content), [content])
   const collapsible = shouldCollapseTeamReport(parsed.body)
   const [expanded, setExpanded] = useState(false)
   const bodyId = useId()
 
-  const outcome = OUTCOMES[report.outcome] ?? OUTCOMES.stopped
+  const outcome = OUTCOMES[report.outcome]
   const OutcomeIcon = outcome.icon
   const outcomeText = t(`teams.report.outcome.${report.outcome}`, outcome.fallback)
   const title = t('teams.report.title', 'Team report')

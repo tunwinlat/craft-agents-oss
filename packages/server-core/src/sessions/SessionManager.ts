@@ -143,7 +143,7 @@ import type { TeamsCapability, TeamDelegationReport, TeamDelegationStarted } fro
 import { resolveDelegationPermissionMode, setSessionRoleResolver, setWorkerLookup } from '@craft-agent/shared/agent'
 import {
   buildAssignmentMessage, buildChiefContext, buildProfileContext, buildPrivateDelegationReport, buildReportMessage, delegationTitle, describeTeams,
-  describeResolutionFailure, effectiveProfileId, envelopeUntrusted, formatTranscript, neutralizeReportText, isDelegationStalled, leadOf, MAX_DELEGATION_DEPTH, MAX_HANDOVER_CHAIN, MAX_REPORT_ROUNDS, PRIVATE_DELEGATION_NAME, privateDelegationReportHeader, readDelegationReportHeader, resolveProfile, resolveTeam, safeTitle, summarize, TEAM_REPORT_TRUST_LINE, type SkillRef,
+  buildHelperMessage, describeResolutionFailure, effectiveProfileId, envelopeUntrusted, formatTranscript, neutralizeReportText, isDelegationStalled, leadOf, MAX_DELEGATION_DEPTH, MAX_HANDOVER_CHAIN, MAX_REPORT_ROUNDS, PRIVATE_DELEGATION_NAME, privateDelegationReportHeader, readDelegationReportHeader, resolveProfile, resolveTeam, safeTitle, summarize, TEAM_REPORT_TRUST_LINE, type SkillRef,
 } from './teams-runtime'
 import { checkProjectMove, planProjectMove, type ProjectChange, type ProjectMoveNode } from './project-move'
 import { ProjectOrchestration, toOrchestrationSession, runningDelegationsInProject, isBackgroundProjectChild, orchestrationProjectIds, ORCHESTRATOR_NAME_FIXED_ERROR, ORCHESTRATOR_BRANCH_ERROR, type OrchestratorRequester } from './orchestration'
@@ -889,6 +889,8 @@ export interface ManagedSession {
   deferredTeamReports?: string[]
   // Agent Teams: the deferred reports this turn carried (resent on an auth retry)
   turnDeferredReports?: string[]
+  /** Messages this helper (a session spawned by delegated work) has sent its parent that woke it; capped, reset when a person writes (#119). In memory: a restart starts it again. */
+  helperMessageRounds?: number
   // Agent Teams: the user stopped this session; team reports wait for the next message sent to it
   // instead of starting a turn. Persisted (session header), so it holds across a restart.
   stoppedByUser?: boolean
@@ -10065,6 +10067,21 @@ export class SessionManager implements ISessionManager {
       throw new Error("Worker tasks aren't reopened; start a new one with delegate_to_worker.")
     }
     this.assertMayMessageSession(sender, sessionId)
+    if (sender.parentSessionId === sessionId && !sender.delegation && this.inDelegatedLineage(sender)) {
+      // A helper answering the session that started it: data in the report envelope, and capped like
+      // a report (member → helper → member would otherwise never end). Past the cap it is recorded
+      // without a turn; a person writing to the session starts the count again.
+      const parent = this.sessions.get(sessionId)
+      const enveloped = buildHelperMessage({ sessionId: sender.id, sessionName: sender.name ?? sender.id, text: message })
+      const rounds = sender.helperMessageRounds ?? 0
+      if (parent && rounds >= MAX_REPORT_ROUNDS) {
+        sessionLog.info(`[teams] ${sender.id} → ${parent.id}: recorded without a turn (message limit of ${MAX_REPORT_ROUNDS} reached)`)
+        await this.deferTeamReport(parent, enveloped, `A session started from here (${sender.id}) sent a message, but it has already woken this session ${MAX_REPORT_ROUNDS} times on its own, so nothing was started automatically. Send a message here (it goes with it), or open that session.`)
+        return { delivery: 'queued' }
+      }
+      sender.helperMessageRounds = rounds + 1
+      return this.deliverAgentMessage(sender, sessionId, enveloped, attachments)
+    }
     return this.deliverAgentMessage(sender, sessionId, message, attachments)
   }
 
@@ -10451,6 +10468,7 @@ export class SessionManager implements ISessionManager {
    */
   private resetReportRounds(session: ManagedSession): void {
     const reset = (target: ManagedSession) => {
+      target.helperMessageRounds = undefined
       const delegation = target.delegation
       if (!delegation || delegation.kind === 'worker' || !delegation.rounds) return
       target.delegation = { ...delegation, rounds: 0 }
