@@ -980,6 +980,21 @@ app.whenReady().then(async () => {
             (url) => isRendererAppUrl(url),
           ),
         })
+
+        // Linux sandbox status and "revoke Always" for App settings (#117): two fixed channels, no arguments
+        const { registerLinuxSandboxOps, createLinuxSandboxSenderCheck } = await import('./handlers/linux-sandbox-ops')
+        const { getSandboxStatusForSettings, revokeAlwaysForSettings } = await import('./linux-sandbox-main')
+        registerLinuxSandboxOps(ipcMain, {
+          getStatus: getSandboxStatusForSettings,
+          revokeAlways: revokeAlwaysForSettings,
+          checkSender: createLinuxSandboxSenderCheck(
+            (id) => {
+              const win = windowManager?.getWindowByWebContentsId(id)
+              return !!win && !win.isDestroyed()
+            },
+            (url) => isRendererAppUrl(url),
+          ),
+        })
       }
 
       // The renderer never receives the server token: config and status carry `hasToken` only,
