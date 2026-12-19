@@ -35,6 +35,7 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 - **Rename puts the cursor in the name field** — Choosing **Rename** in a Page's ⋯ menu now focuses the name field.
 - **Agents can no longer inspect private or other-workspace sessions** — `get_session_info` now answers "not found" for a private session (unless asked from a private session) and for a session in another workspace, as `read_session` already did.
 - **Project names can't reach other workspaces** — A project name or id that contains path parts (`../`) is now treated as "not found" instead of being resolved against another workspace's folder.
+- **Protected files stay protected from swapped paths and hard links** — The file viewer, attachments, thumbnails, `call_llm` and the browser tool's file upload now read from the file they opened, so a link swapped in after the check can no longer redirect a read to your config or credentials. A hard link to a protected file is refused with its own message, and ordinary files with several links (such as `node_modules`) still work. The browser tool uploads a private copy of the file and deletes it when the browser window closes. Windows path spellings (short names, `\\?\` and device prefixes, alternate streams, trailing dots) are refused or resolved first, and Codex's file sandbox is refreshed before the next turn when the protected set changes.
 
 ## Breaking Changes
 
