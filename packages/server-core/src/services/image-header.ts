@@ -48,6 +48,11 @@ function jpegSize(b: Buffer): ImageHeaderSize | null {
     // Fill bytes: any number of 0xFF may precede the marker code
     while (marker === 0xff && offset + 2 < b.length) { offset++; marker = b[offset + 1]! }
     offset += 2
+    // FF 00 is a stuffed zero, not a marker: libjpeg discards it and keeps scanning for the next FF.
+    // Never read a length for it, or a decoy SOF can hide the real one. (A buffer that ends in fill
+    // bytes leaves marker 0xFF: nothing more to read.)
+    if (marker === 0x00) continue
+    if (marker === 0xff) return null
     // Standalone markers have no length: SOI, TEM, RSTn
     if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue
     if (marker === 0xd9 || marker === 0xda) return null // EOI / start of scan before any SOF
@@ -159,7 +164,7 @@ export type ImageHeaderKind = 'png' | 'jpeg' | 'gif' | 'webp' | 'bmp' | 'isobmff
 /** The format named by the first bytes of `head`, or `null` when they carry no known image signature. */
 export function detectImageHeaderKind(head: Buffer): ImageHeaderKind | null {
   if (head.length >= 8 && PNG_SIGNATURE.every((v, i) => head[i] === v)) return 'png'
-  if (head.length >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) return 'jpeg'
+  if (head.length >= 2 && head[0] === 0xff && head[1] === 0xd8) return 'jpeg'
   if (head.length >= 4 && head.toString('latin1', 0, 4) === 'GIF8') return 'gif'
   if (head.length >= 12 && head.toString('latin1', 0, 4) === 'RIFF' && head.toString('latin1', 8, 12) === 'WEBP') return 'webp'
   if (head.length >= 2 && head[0] === 0x42 && head[1] === 0x4d) return 'bmp'
