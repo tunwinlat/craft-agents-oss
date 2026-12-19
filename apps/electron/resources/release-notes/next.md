@@ -35,6 +35,7 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 - **Rename puts the cursor in the name field** — Choosing **Rename** in a Page's ⋯ menu now focuses the name field.
 - **Agents can no longer inspect private or other-workspace sessions** — `get_session_info` now answers "not found" for a private session (unless asked from a private session) and for a session in another workspace, as `read_session` already did.
 - **Project names can't reach other workspaces** — A project name or id that contains path parts (`../`) is now treated as "not found" instead of being resolved against another workspace's folder.
+- **ChatGPT Codex sign-in updates the connection list at once** — The list refreshes as soon as ChatGPT sign-in finishes, without waiting for a background update, and the sign-in error messages are translated in every language.
 
 ## Breaking Changes
 
