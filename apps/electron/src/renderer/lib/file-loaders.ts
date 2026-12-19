@@ -79,12 +79,23 @@ export function isPreviewableRaster(path: string): boolean {
   return PREVIEWABLE_RASTER.test(path)
 }
 
+/** The server refused to decode an image over its pixel cap (`IMAGE_TOO_LARGE`). Same dual check as PRIVATE_LOCKED. */
+export function isImageTooLargeError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return typeof error === 'string' && /\bIMAGE_TOO_LARGE\b/.test(error)
+  if ((error as { code?: unknown }).code === 'IMAGE_TOO_LARGE') return true
+  const message = (error as { message?: unknown }).message
+  return typeof message === 'string' && /\bIMAGE_TOO_LARGE\b/.test(message)
+}
+
 /**
  * An image for inline display in the transcript: the bounded preview for raster files, the full
- * file for everything else. If the preview cannot be had (an older server without the channel,
- * an image the server cannot decode, a malformed reply) the full-size path is used instead, so
- * an image never fails to show just because the preview did. A `PRIVATE_LOCKED` refusal is not
- * retried: the loader already reported it, and the full-size read would be refused the same way.
+ * file for everything else (SVG, GIF, TIFF, ICO and other types outside the raster allowlist never
+ * go through the preview channel). If the preview cannot be had (an older server without the
+ * channel, an image the server cannot decode, a malformed reply) the full-size path is used
+ * instead, so an image never fails to show just because the preview did. Two refusals are not
+ * retried: `PRIVATE_LOCKED` (the loader already reported it, and the full-size read would be
+ * refused the same way) and `IMAGE_TOO_LARGE` (the full-size read would hand the renderer the
+ * very image the server declined to decode; the result is a `tooLarge` placeholder instead).
  */
 export async function loadInlineImage(path: string): Promise<InlineImage> {
   if (isPreviewableRaster(path)) {
@@ -99,6 +110,7 @@ export async function loadInlineImage(path: string): Promise<InlineImage> {
       return { dataUrl: preview.dataUrl, ratio, isPreview: true }
     } catch (error) {
       if (isPrivateLockedError(error)) throw error
+      if (isImageTooLargeError(error)) return { dataUrl: '', isPreview: true, tooLarge: true }
     }
   }
   return { dataUrl: await fileDataUrlLoader.load(path), isPreview: false }

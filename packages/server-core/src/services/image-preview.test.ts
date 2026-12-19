@@ -2,7 +2,7 @@ import { afterAll, describe, expect, it } from 'bun:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import sharp from 'sharp'
+import sharp, { type Sharp } from 'sharp'
 import { createHeadlessPlatform } from '../runtime/platform-headless'
 import {
   IMAGE_PREVIEW_DEFAULT_SIZE,
@@ -27,7 +27,7 @@ function noise(width: number, height: number, channels: 3 | 4): Buffer {
   return data
 }
 
-async function write(name: string, image: ReturnType<typeof sharp>): Promise<string> {
+async function write(name: string, image: Sharp): Promise<string> {
   const path = join(dir, name)
   writeFileSync(path, await image.toBuffer())
   return path
@@ -36,7 +36,7 @@ async function write(name: string, image: ReturnType<typeof sharp>): Promise<str
 const decode = (dataUrl: string) => Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64')
 
 describe('clampImagePreviewSize', () => {
-  it('defaults and clamps to [64, 1280]', () => {
+  it('defaults, and snaps up to the fixed steps 64/256/720/1280', () => {
     expect(clampImagePreviewSize(undefined)).toBe(IMAGE_PREVIEW_DEFAULT_SIZE)
     expect(clampImagePreviewSize(NaN)).toBe(IMAGE_PREVIEW_DEFAULT_SIZE)
     expect(clampImagePreviewSize('900')).toBe(IMAGE_PREVIEW_DEFAULT_SIZE)
@@ -44,7 +44,16 @@ describe('clampImagePreviewSize', () => {
     expect(clampImagePreviewSize(-500)).toBe(IMAGE_PREVIEW_MIN_SIZE)
     expect(clampImagePreviewSize(1_000_000)).toBe(IMAGE_PREVIEW_MAX_SIZE)
     expect(clampImagePreviewSize(Infinity)).toBe(IMAGE_PREVIEW_DEFAULT_SIZE)
-    expect(clampImagePreviewSize(300.9)).toBe(300)
+    expect(clampImagePreviewSize(64)).toBe(64)
+    expect(clampImagePreviewSize(65)).toBe(256)
+    expect(clampImagePreviewSize(256)).toBe(256)
+    expect(clampImagePreviewSize(300.9)).toBe(720)
+    expect(clampImagePreviewSize(721)).toBe(1280)
+    expect(clampImagePreviewSize(1280)).toBe(1280)
+    // Every size a client can send lands on one of four values, so it can't vary the cache key
+    const seen = new Set<number>()
+    for (let n = 0; n <= 3000; n++) seen.add(clampImagePreviewSize(n))
+    expect([...seen].sort((a, b) => a - b)).toEqual([64, 256, 720, 1280])
   })
 })
 
