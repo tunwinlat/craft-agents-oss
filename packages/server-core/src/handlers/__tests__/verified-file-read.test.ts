@@ -57,16 +57,17 @@ describe('verified file reads', () => {
     expect(consumed).toBe(false)
   })
 
-  test('refuses multiply linked files even on the unrestricted draft path', async () => {
+  test('refuses a hardlink to a protected file, also on the unrestricted draft path', async () => {
     const secretAlias = join(project, 'alias.json')
     linkSync(join(config, 'config.json'), secretAlias)
-    await expect(withValidatedFile(secretAlias, [], contents)).rejects.toThrow('sensitive')
-    await expect(withValidatedFile(secretAlias, null, contents)).rejects.toThrow('sensitive')
+    await expect(withValidatedFile(secretAlias, [], contents)).rejects.toThrow('hard link to a protected file')
+    await expect(withValidatedFile(secretAlias, null, contents)).rejects.toThrow('hard link to a protected file')
+  })
 
+  test('allows an ordinary file that has other links (package managers hardlink node_modules)', async () => {
     const publicAlias = join(project, 'public-copy.json')
     linkSync(file, publicAlias)
-    await expect(withValidatedFile(file, [], contents)).rejects.toThrow('sensitive')
-    rmSync(publicAlias)
     await expect(withValidatedFile(file, [], contents)).resolves.toBe('{"fixture":"public"}')
+    await expect(withValidatedFile(publicAlias, null, contents)).resolves.toBe('{"fixture":"public"}')
   })
 })
