@@ -20,6 +20,16 @@ export type {
   SessionPersistentField,
 } from './types.ts';
 
+// Failed-status dismissal (pure helpers shared by server and renderer)
+export type { FailedStatusDismissal, FailedMetaInput } from './failed-dismissal.ts';
+export {
+  isSessionErrorDismissed,
+  isSessionFailed,
+  isDelegationFailureDismissed,
+  isDelegationFailed,
+  canDismissFailedStatus,
+} from './failed-dismissal.ts';
+
 // Field constants
 export { SESSION_PERSISTENT_FIELDS } from './types.ts';
 
