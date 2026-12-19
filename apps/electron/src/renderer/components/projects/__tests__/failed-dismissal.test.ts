@@ -1,10 +1,21 @@
-import { describe, expect, test } from 'bun:test'
+import { beforeAll, describe, expect, mock, test } from 'bun:test'
 import type { AgentTeam, SessionDelegation } from '@craft-agent/shared/teams/types'
 import type { SessionMeta } from '@/atoms/sessions'
 import { buildStripModel } from '../orchestrator-console'
 import { buildMappedTree, compareTeamNodes, snapshotStates, stateChanges, summarizeWorkers, visibleWorkers } from '../mapped-tree'
-import { stateKeyOf, STATE_KEY, STATE_TONE } from '../MappedView'
 import { countDelegations, delegationDisplayStatus, buildDelegationRows } from '../../teams/chat/team-chat-helpers'
+
+// MappedView pulls in @craft-agent/ui (pdfjs worker via Vite's `?url`) and the app shell context.
+mock.module('pdfjs-dist/build/pdf.worker.min.mjs?url', () => ({ default: '' }))
+mock.module('pdfjs-dist', () => ({ GlobalWorkerOptions: { workerSrc: '' }, getDocument: () => ({}) }))
+mock.module('@/context/ThemeContext', () => ({ useTheme: () => ({ isDark: false }) }))
+
+let stateKeyOf: typeof import('../MappedView').stateKeyOf
+let STATE_KEY: typeof import('../MappedView').STATE_KEY
+let STATE_TONE: typeof import('../MappedView').STATE_TONE
+beforeAll(async () => {
+  ;({ stateKeyOf, STATE_KEY, STATE_TONE } = await import('../MappedView'))
+})
 
 const H = 60 * 60 * 1000
 const NOW = 1_000 * H

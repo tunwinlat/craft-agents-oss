@@ -101,7 +101,7 @@ describe('SessionManager.dismissFailedStatus', () => {
   it('survives a restart: a reloaded manager still has the session dismissed', async () => {
     await addError('e1')
     await manager.dismissFailedStatus('work')
-    const reloaded = createManagedSession({ id: 'work', ...headerOf() } as never, workspace())
+    const reloaded = createManagedSession({ ...headerOf() } as never, workspace())
     expect(reloaded.failedDismissal).toMatchObject({ errorMessageId: 'e1' })
     expect(isSessionFailed(reloaded)).toBe(false)
   })
