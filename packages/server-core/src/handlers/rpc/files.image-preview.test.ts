@@ -223,6 +223,21 @@ describe('crafted files whose header understates their size', () => {
       expect(processCalls.length).toBe(processBefore)
     })
 
+    it(`${channel}: refuses a JPEG that starts FF D8 00, and one whose FF 00 length jumps over the real SOF to a 1x1 decoy`, async () => {
+      const sof = (w: number, h: number) => { const b = Buffer.from([0xff, 0xc0, 0x00, 0x0b, 0x08, 0, 0, 0, 0, 0x01, 0x01, 0x11, 0x00]); b.writeUInt16BE(h, 5); b.writeUInt16BE(w, 7); return b }
+      const files: Array<[string, Buffer]> = [
+        ['soi-zero.jpg', Buffer.concat([Buffer.from([0xff, 0xd8, 0x00]), sof(30000, 30000)])],
+        ['stuffed-zero.jpg', Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0x00, 0x00, 0x0f]), sof(30000, 30000), sof(1, 1)])],
+      ]
+      const processBefore = processCalls.length
+      for (const [name, bytes] of files) {
+        const path = join(dir, `${channel.replace(':', '-')}-${name}`)
+        writeFileSync(path, bytes)
+        expect((await failure(invoke(path)))?.code).toBe('IMAGE_TOO_LARGE')
+      }
+      expect(processCalls.length).toBe(processBefore)
+    })
+
     it(`${channel}: refuses (does not pass on) a JPEG whose SOF is more than 512 KB in`, async () => {
       const base = patchedJpeg(await sharp({ create: { width: 10, height: 10, channels: 3, background: '#c81e5a' } }).jpeg().toBuffer(), 16000, 16000)
       const app = Buffer.alloc(2 + 60000); app[0] = 0xff; app[1] = 0xe1; app.writeUInt16BE(60000, 2)

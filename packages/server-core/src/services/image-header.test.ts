@@ -150,6 +150,41 @@ describe('JPEG: tolerate what libjpeg tolerates', () => {
   })
 })
 
+/** A baseline SOF0 segment (marker included) for a 1-component image. */
+const sof0 = (w: number, h: number) => {
+  const b = Buffer.from([0xff, 0xc0, 0x00, 0x0b, 0x08, 0, 0, 0, 0, 0x01, 0x01, 0x11, 0x00])
+  b.writeUInt16BE(h, 5); b.writeUInt16BE(w, 7)
+  return b
+}
+/** FF 00 whose "length" field (15) jumps over the real SOF (13 bytes + the 2 length bytes) to a 1x1 decoy SOF. */
+const stuffedZeroDecoy = (w: number, h: number) =>
+  Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0x00, 0x00, 0x0f]), sof0(w, h), sof0(1, 1)])
+
+describe('JPEG: markers libjpeg skips', () => {
+  it('recognises a JPEG that starts FF D8 00 (SOI alone is enough for libjpeg) and measures it', () => {
+    const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0x00]), sof0(30000, 30000)])
+    expect(detectImageHeaderKind(jpeg)).toBe('jpeg')
+    expect(parseImageHeaderSize(jpeg)).toEqual({ width: 30000, height: 30000 })
+  })
+
+  it('does not read a length for FF 00: the real SOF behind it is not skipped for a 1x1 decoy', () => {
+    const file = stuffedZeroDecoy(30000, 30000)
+    expect(detectImageHeaderKind(file)).toBe('jpeg')
+    expect(parseImageHeaderSize(file)).toEqual({ width: 30000, height: 30000 })
+  })
+
+  it('also handles FF 00 right after SOI and stacked fill bytes before it', () => {
+    const file = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xff, 0xff, 0x00, 0x00, 0x0f]), sof0(30000, 20000), sof0(1, 1)])
+    expect(parseImageHeaderSize(file)).toEqual({ width: 30000, height: 20000 })
+  })
+
+  it('still treats TEM and RSTn as length-less and returns null when the buffer ends in fill bytes', () => {
+    const file = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0x01, 0xff, 0xd0, 0xff, 0x00]), sof0(300, 200)])
+    expect(parseImageHeaderSize(file)).toEqual({ width: 300, height: 200 })
+    expect(parseImageHeaderSize(Buffer.from([0xff, 0xd8, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]))).toBeNull()
+  })
+})
+
 describe('detectImageHeaderKind', () => {
   it('names every supported signature and nothing for text', async () => {
     expect(detectImageHeaderKind(await solid(8, 8).png().toBuffer())).toBe('png')
