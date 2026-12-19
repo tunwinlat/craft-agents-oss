@@ -1,5 +1,5 @@
-import { writeFileSync } from 'node:fs'
-import { readFile, writeFile, unlink, mkdir, readdir, stat } from 'fs/promises'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { writeFile, unlink, mkdir, readdir, stat } from 'fs/promises'
 import { isAbsolute, join, resolve, dirname, parse as parsePath } from 'path'
 import { homedir } from 'os'
 import { validatePathFormat } from '../../utils/path-validation'
@@ -10,7 +10,7 @@ import { readFileAttachment, validateImageForClaudeAPI, IMAGE_LIMITS } from '@cr
 import { getSessionAttachmentsPath, validateSessionId } from '@craft-agent/shared/sessions'
 import { getWorkspaceByNameOrId } from '@craft-agent/shared/config'
 import { resizeImageForAPI, inspectImageBuffer, isHeicMime, isHeicBuffer, decodeHeicToJpeg, thumbnailCache } from '@craft-agent/server-core/services'
-import { sanitizeFilename, validateFilePath, assertNotAppSecret, getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
+import { sanitizeFilename, withValidatedFile, getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
 import { MarkItDown } from 'markitdown-js'
 import type { RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
@@ -51,10 +51,8 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
   server.handle(RPC_CHANNELS.file.READ, async (ctx, path: string) => {
     try {
       const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
-      const safePath = await validateFilePath(path, getWorkspaceAllowedDirs(workspaceId))
-      await guardPath(ctx, safePath)
-      const content = await readFile(safePath, 'utf-8')
-      return content
+      return await withValidatedFile(path, getWorkspaceAllowedDirs(workspaceId),
+        ({ handle }) => handle.readFile('utf-8'), target => guardPath(ctx, target))
     } catch (error) {
       if (isPrivateLockedError(error)) throw error
       const message = error instanceof Error ? error.message : 'Unknown error'
@@ -73,9 +71,8 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
   server.handle(RPC_CHANNELS.file.READ_DATA_URL, async (ctx, path: string) => {
     try {
       const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
-      const safePath = await validateFilePath(path, getWorkspaceAllowedDirs(workspaceId))
-      await guardPath(ctx, safePath)
-      const buffer = await readFile(safePath)
+      const { buffer, safePath } = await withValidatedFile(path, getWorkspaceAllowedDirs(workspaceId),
+        async ({ handle, path: safePath }) => ({ buffer: await handle.readFile(), safePath }), target => guardPath(ctx, target))
       const ext = safePath.split('.').pop()?.toLowerCase() ?? ''
 
       // Map previewable image extensions to MIME types.
@@ -107,18 +104,16 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
   server.handle(RPC_CHANNELS.file.READ_PREVIEW_DATA_URL, async (ctx, path: string, maxSize = 64) => {
     try {
       const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
-      const safePath = await validateFilePath(path, getWorkspaceAllowedDirs(workspaceId))
-      await guardPath(ctx, safePath)
       const size = Number.isFinite(maxSize) ? Math.max(16, Math.min(256, Math.floor(maxSize))) : 64
-      // Guarded above; the cache only skips re-decoding an unchanged file
-      return await thumbnailCache.get(safePath, `preview:${size}`, async () => {
-        const preview = await deps.platform.imageProcessor.process(safePath, {
-          resize: { width: size, height: size },
-          fit: 'inside',
-          format: 'png',
-        })
-        return `data:image/png;base64,${preview.toString('base64')}`
-      })
+      return await withValidatedFile(path, getWorkspaceAllowedDirs(workspaceId), file =>
+        thumbnailCache.get(file.path, `preview:${size}`, async () => {
+          const preview = await deps.platform.imageProcessor.process(await file.handle.readFile(), {
+            resize: { width: size, height: size },
+            fit: 'inside',
+            format: 'png',
+          })
+          return `data:image/png;base64,${preview.toString('base64')}`
+        }, file.stats), target => guardPath(ctx, target))
     } catch (error) {
       if (isPrivateLockedError(error)) throw error
       const message = error instanceof Error ? error.message : 'Unknown error'
@@ -132,11 +127,8 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
   server.handle(RPC_CHANNELS.file.READ_BINARY, async (ctx, path: string) => {
     try {
       const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
-      const safePath = await validateFilePath(path, getWorkspaceAllowedDirs(workspaceId))
-      await guardPath(ctx, safePath)
-      const buffer = await readFile(safePath)
-      // Return as Uint8Array (serializes to ArrayBuffer over IPC)
-      return new Uint8Array(buffer)
+      return await withValidatedFile(path, getWorkspaceAllowedDirs(workspaceId),
+        async ({ handle }) => new Uint8Array(await handle.readFile()), target => guardPath(ctx, target))
     } catch (error) {
       if (isPrivateLockedError(error)) throw error
       const message = error instanceof Error ? error.message : 'Unknown error'
@@ -164,28 +156,26 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
   server.handle(RPC_CHANNELS.file.READ_ATTACHMENT, async (ctx, path: string) => {
     try {
       const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
-      const safePath = await validateFilePath(path, getWorkspaceAllowedDirs(workspaceId))
-      await guardPath(ctx, safePath)
-      // Use shared utility that handles file type detection, encoding, etc.
-      const attachment = await readFileAttachment(safePath)
-      if (!attachment) return null
+      return await withValidatedFile(path, getWorkspaceAllowedDirs(workspaceId), async file => {
+        let contents: Buffer | undefined
+        const read = () => contents ??= readFileSync(file.handle.fd)
+        const attachment = readFileAttachment(file.path, { size: Number(file.stats.size), read })
+        if (!attachment) return null
 
-      // Generate thumbnail for image preview
-      // Only works for image formats the processor supports — PDFs/Office files get icon fallback
-      try {
-        ;(attachment as { thumbnailBase64?: string }).thumbnailBase64 = await thumbnailCache.get(safePath, 'attachment:200', async () => {
-          const thumbBuffer = await deps.platform.imageProcessor.process(safePath, {
-            resize: { width: 200, height: 200 },
-            format: 'png',
-          })
-          return thumbBuffer.toString('base64')
-        })
-      } catch (thumbError) {
-        // Thumbnail generation failed (non-image file or corrupt) — icon fallback
-        deps.platform.logger.info('Thumbnail generation failed (using fallback):', thumbError instanceof Error ? thumbError.message : thumbError)
-      }
-
-      return attachment
+        try {
+          ;(attachment as { thumbnailBase64?: string }).thumbnailBase64 = await thumbnailCache.get(file.path, 'attachment:200', async () => {
+            const thumbnail = await deps.platform.imageProcessor.process(read(), {
+              resize: { width: 200, height: 200 },
+              format: 'png',
+            })
+            return thumbnail.toString('base64')
+          }, file.stats)
+        } catch (thumbError) {
+          // Thumbnail generation failed (non-image file or corrupt) — icon fallback
+          deps.platform.logger.info('Thumbnail generation failed (using fallback):', thumbError instanceof Error ? thumbError.message : thumbError)
+        }
+        return attachment
+      }, target => guardPath(ctx, target))
     } catch (error) {
       if (isPrivateLockedError(error)) throw error
       const message = error instanceof Error ? error.message : 'Unknown error'
@@ -204,26 +194,28 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
     try {
       if (!path || typeof path !== 'string' || !isAbsolute(path)) return null
       await guardPath(ctx, path)
-      // No home-dir restriction here (drafts may sit anywhere), but never the app's own secrets.
-      await assertNotAppSecret(path)
-      const info = await stat(path).catch(() => null)
-      if (!info || !info.isFile()) return null
-      if (info.size > USER_ATTACHMENT_MAX_BYTES) {
-        deps.platform.logger.warn(`[readUserAttachment] file exceeds ${USER_ATTACHMENT_MAX_BYTES} bytes, skipping: ${path}`)
-        return null
-      }
-      const attachment = readFileAttachment(path)
-      if (!attachment) return null
-      try {
-        const thumbBuffer = await deps.platform.imageProcessor.process(path, {
-          resize: { width: 200, height: 200 },
-          format: 'png',
-        })
-        ;(attachment as { thumbnailBase64?: string }).thumbnailBase64 = thumbBuffer.toString('base64')
-      } catch {
-        // Non-image or corrupt — icon fallback, same as readFileAttachment
-      }
-      return attachment
+      // Drafts may sit anywhere, but their contents still come from a verified handle.
+      return await withValidatedFile(path, null, async file => {
+        const size = Number(file.stats.size)
+        if (size > USER_ATTACHMENT_MAX_BYTES) {
+          deps.platform.logger.warn(`[readUserAttachment] file exceeds ${USER_ATTACHMENT_MAX_BYTES} bytes, skipping: ${path}`)
+          return null
+        }
+        let contents: Buffer | undefined
+        const read = () => contents ??= readFileSync(file.handle.fd)
+        const attachment = readFileAttachment(path, { size, read })
+        if (!attachment) return null
+        try {
+          const thumbBuffer = await deps.platform.imageProcessor.process(read(), {
+            resize: { width: 200, height: 200 },
+            format: 'png',
+          })
+          ;(attachment as { thumbnailBase64?: string }).thumbnailBase64 = thumbBuffer.toString('base64')
+        } catch {
+          // Non-image or corrupt — icon fallback, same as readFileAttachment
+        }
+        return attachment
+      }, target => guardPath(ctx, target))
     } catch (error) {
       deps.platform.logger.error('readUserAttachment error:', error instanceof Error ? error.message : error)
       return null
